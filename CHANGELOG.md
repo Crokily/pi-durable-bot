@@ -2,6 +2,13 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.8.13 (2026-11-30)
+
+The bot stops at the payment step and pays only once the person confirms the amount and what it will be paid with.
+
+### Changed
+- **The payment waits for the person.** The main agent's prompt said to get the person's OK on what an action costs, then do it. Now the bot does the work up to the payment, then stops, shows the amount and what it will be paid with, and pays only once the person confirms. A bot had paid a top-up the person asked for without stopping at the payment step.
+
 ## 0.8.12 (2026-11-29)
 
 While the bot works after a message, people in that place see it typing until it posts there. Memory keeps facts: the pass after each run is off by default, and a tidy, at most once a day, deletes expired and duplicate memories and corrects ones that contradict. Block quotes the bot sends on Discord and Teams keep every line in the quote.

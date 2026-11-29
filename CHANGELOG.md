@@ -2,7 +2,12 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## Unreleased
+## 0.8.12 (2026-11-29)
+
+While the bot works after a message, people in that place see it typing until it posts there. Memory keeps facts: the pass after each run is off by default, and a tidy, at most once a day, deletes expired and duplicate memories and corrects ones that contradict. Block quotes the bot sends on Discord and Teams keep every line in the quote.
+
+### Added
+- **People see the bot typing while it works.** When the main agent works in a place after a message from there, people there see it typing, as they see a person type. That is after a DM, an @-mention, a click on its button, command or form, a wake from a child that works for that place, or a judge's wake with "respond" at 0.8 or more; below 0.8 the bot is still woken, without typing, and a wake with no place shows nothing. A new such message in the place while it works moves the typing to it. It stops right before the bot posts there (with `send`, also to the person of a DM, or with `call`), when the run ends (with or without a reply, with an error, at a page turn), or 10 minutes after it began without a post. Discord, Telegram and Teams show the platform's typing. Slack shows its status line, "<app name> is working…", under the message or in its thread (`assistant.threads.setStatus`, which the `chat:write` scope allows); a place with no message shows nothing. After a restart, the run that goes on shows it again where the bot has not posted since. A refusal of the platform, such as a missing permission or a rate limit, stops the typing in that place and is printed once; it is not tried again, and sends and runs never wait for it. The main agent's prompt says in one line that people there see it typing until it sends there.
 
 ### Changed
 - **The extraction pass is off by default.** The pass after each run of the main conversation now runs only with `"settings": {"memoryExtraction": true}` in `bot.json`; a `bot.json` without the key has it off. Everything else of the memory stays: the memory section of the prompt, the bot writing its memory itself, and the note on an old memory file. `settings.autoMemory` keeps its meaning: false turns the whole memory off. In one week on 5 bots the passes made 1,118 runs and 25 dreams, about 23% of all model spend, and they wrote standing rules that nobody had said, some credited to the wrong person.
@@ -12,7 +17,10 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 - **Expired memories leave the index.** A line of `MEMORY.md` that links to a memory whose `expires` date has passed is not shown in the prompt; the file stays on disk.
 - **The memory section names what does not match.** Links in `MEMORY.md` to files that are not there, and memory files with no line in it, are named under the index in the main agent's memory section, so the bot can fix them.
 - **The passes no longer read the message log.** `sqlite3` is gone from the commands their shell may run: the extraction pass looks only at the messages it is given, and the tidy only at the memory.
-- **At the upgrade**, the prompts of the main agent and of children change, so each bot's prompt cache is written once more after the upgrade.
+- **`@slack/web-api` is a dependency of Pots**, for Slack's status line, which goes through a Slack client of its own. It was installed with Pots before, through the Chat SDK.
+- **Chat SDK 4.45.0** (was 4.44.0). A Markdown block quote the bot sends on Discord or Teams now stays one quote: before, only the first line of each paragraph in it got the quote mark, so later lines, list items and code lines fell out of the quote, and Teams ran its paragraphs and list items together.
+- **Effect 4.1.5** (was 4.1.4), a patch release. For development: @types/node 26.6.10, fast-check 4.11.0 and Vitest 5.1.2.
+- **At the upgrade**, each bot's `bot.sqlite` gets a table `bot_working` (where typing shows, for a restart) and a column `bot_wakes.at_address` (the message or thread a wake is for). The prompts of the main agent and of children change, so each bot's prompt cache is written once more after the upgrade.
 
 ## 0.8.11 (2026-11-26)
 

@@ -3,6 +3,8 @@ import { type LazyStreamObserver, lazyStream } from "@earendil-works/pi-ai/api/l
 import { type ClientIdentity, mergeClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import { POTS_HOME } from "../core/home.ts";
+import { readSettings } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
 
 /**
@@ -29,7 +31,46 @@ export async function openModels(): Promise<Models> {
   models.registerNativeProvider(llama.createLlamaProvider().provider);
   const codex = await piCodexProvider();
   if (codex) models.registerNativeProvider(withCodexImages(codex));
+  await registerExtensionProviders(models);
   return identify(await observeRequests(models));
+}
+
+/**
+ * The providers of the pi extensions in POTS_HOME/settings.json's "extensions", such as pi-claude-code's claude-code (a
+ * Claude subscription through the Claude Code CLI), registered as a pi session registers them. Never the extensions pi
+ * itself has installed, and only their providers: their tools, commands and events are for pi's own sessions. An
+ * extension that fails to load is skipped, as pi skips it.
+ */
+async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
+  const sources = readSettings().extensions ?? [];
+  if (sources.length === 0) return;
+  const { DefaultResourceLoader: Loader, getAgentDir, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  // POTS_HOME as the working directory, so relative paths are relative to it.
+  const loader = new Loader({
+    cwd: POTS_HOME,
+    agentDir: getAgentDir(),
+    settingsManager: SettingsManager.create(POTS_HOME, getAgentDir()),
+    noExtensions: true,
+    additionalExtensionPaths: sources,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  });
+  await loader.reload();
+  const { runtime } = loader.getExtensions();
+  for (const { name, config } of runtime.pendingProviderRegistrations) tryRegister(() => models.registerProvider(name, config));
+  for (const { provider } of runtime.pendingNativeProviderRegistrations) tryRegister(() => models.registerNativeProvider(provider));
+  for (const { definition } of runtime.pendingVirtualModelRegistrations) tryRegister(() => models.registerVirtualModel(definition));
+  await models.refresh({ allowNetwork: false });
+}
+
+function tryRegister(register: () => void): void {
+  try {
+    register();
+  } catch {
+    // pi reports it as a diagnostic of the extension and goes on without it.
+  }
 }
 
 /**

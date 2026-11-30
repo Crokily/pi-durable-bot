@@ -1,37 +1,87 @@
 ------------------------------- MODULE Outbox -------------------------------
 (***************************************************************************)
 (* The outbox of src/gateway/outbox.ts: one message per send ID, also when *)
-(* the process dies at any point.                                          *)
+(* the process dies at any point, and the messages of a place on the       *)
+(* platform in the order of the sends.                                     *)
 (*                                                                         *)
 (* The agent's send tool runs until pi-durable records its result. After a *)
 (* crash, pi-durable runs an unfinished tool call again with the same task *)
 (* ID, so the outbox gets the same send ID again.                          *)
+(*                                                                         *)
+(* Sends to one place wait in a line, in memory, in the order they came:   *)
+(* each goes on once the one before it has ended, posted or failed. Sends  *)
+(* to other places have lines of their own.                                *)
 (*                                                                         *)
 (* Assumptions:                                                            *)
 (* - findSent is exact: a message the platform accepted is found by its    *)
 (*   send ID. (Slack: the adapter reads the channel history.)              *)
 (* - One call at a time per send ID (one tool call). A second concurrent   *)
 (*   call fails on the primary key of gw_outbox and sends nothing.         *)
+(* - The sends come in the order of the calls, also when pi-durable runs   *)
+(*   the unfinished ones again after a crash: it starts the tool calls of  *)
+(*   an answer in call order, and resumes unfinished tasks in that order.  *)
+(* - The platform keeps its messages in the order their posts reach it.    *)
+(*                                                                         *)
+(* A send whose call failed goes out of its line, and the next one there   *)
+(* goes on. When the process dies before pi-durable records the failure,   *)
+(* pi-durable runs the call again, and the outbox tries it again, as it    *)
+(* does for a redo with the same send ID: a new post, after the ones that  *)
+(* went on meanwhile.                                                      *)
 (***************************************************************************)
-EXTENDS Naturals
+EXTENDS Naturals, Sequences
 
-CONSTANTS SendIds, MaxCrashes
+CONSTANTS
+    Calls,      \* the place of each send, in the order of the calls
+    Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer
+    MaxCrashes
+
+\* The calls of one answer: to place p, to place q, and to place p again.
+OneAnswer == <<"p", "q", "p">>
+
+SendIds == 1..Len(Calls)
+Places == {Calls[s] : s \in SendIds}
+Place(s) == Calls[s]
 
 VARIABLES
     outbox,    \* durable: gw_outbox state per send ID, "none", "sending" or "sent"
-    platform,  \* the platform: how many messages carry this send ID
-    done,      \* durable: pi-durable has the tool's result, so it does not run the call again
+    posted,    \* the platform: its messages, as send IDs, in the order it took them
+    done,      \* durable: pi-durable has the tool's result, "no", "sent" or "failed"
     pc,        \* in memory: where the running send call is
-    crashes
+    line,      \* in memory: per place, the sends in its line, in the order they came
+    crashes,
+    retried    \* history: the sends whose call failed and then ran again after a crash
 
-vars == <<outbox, platform, done, pc, crashes>>
+vars == <<outbox, posted, done, pc, line, crashes, retried>>
 
 Init ==
     /\ outbox = [s \in SendIds |-> "none"]
-    /\ platform = [s \in SendIds |-> 0]
-    /\ done = [s \in SendIds |-> FALSE]
-    /\ pc = [s \in SendIds |-> "read"]
+    /\ posted = <<>>
+    /\ done = [s \in SendIds |-> "no"]
+    /\ pc = [s \in SendIds |-> "new"]
+    /\ line = [p \in Places |-> <<>>]
     /\ crashes = 0
+    /\ retried = {}
+
+\* How often the platform has this send ID.
+Copies(s) == Len(SelectSeq(posted, LAMBDA t : t = s))
+
+\* The send leaves its line, as the outbox's effect ends: the next one there may go on.
+Leave(s) == line' = [line EXCEPT ![Place(s)] = Tail(@)]
+
+\* The agent's send call reaches the outbox, after every earlier call, and takes the last place in its place's line.
+Call(s) ==
+    /\ pc[s] = "new"
+    /\ \A t \in SendIds : t < s => pc[t] # "new"
+    /\ line' = [line EXCEPT ![Place(s)] = Append(@, s)]
+    /\ pc' = [pc EXCEPT ![s] = "wait"]
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
+
+\* Its turn: every send before it in the line has ended.
+Turn(s) ==
+    /\ pc[s] = "wait"
+    /\ Head(line[Place(s)]) = s
+    /\ pc' = [pc EXCEPT ![s] = "read"]
+    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried>>
 
 \* log.outbox(sendId): sent -> return it; sending -> a crash left it unclear; nothing -> record "sending" first.
 Read(s) ==
@@ -39,50 +89,71 @@ Read(s) ==
     /\ pc' = [pc EXCEPT ![s] = CASE outbox[s] = "sent" -> "finish"
                                  [] outbox[s] = "sending" -> "check"
                                  [] OTHER -> "begin"]
-    /\ UNCHANGED <<outbox, platform, done, crashes>>
+    /\ IF outbox[s] = "sent" THEN Leave(s) ELSE UNCHANGED line
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
 
 \* log.outboxStart: the intent to send is on disk before the platform hears of it.
 Begin(s) ==
     /\ pc[s] = "begin"
     /\ outbox' = [outbox EXCEPT ![s] = "sending"]
     /\ pc' = [pc EXCEPT ![s] = "send"]
-    /\ UNCHANGED <<platform, done, crashes>>
+    /\ UNCHANGED <<posted, done, line, crashes, retried>>
 
 \* adapter.findSent: check, then send.
 Check(s) ==
     /\ pc[s] = "check"
-    /\ pc' = [pc EXCEPT ![s] = IF platform[s] > 0 THEN "record" ELSE "send"]
-    /\ UNCHANGED <<outbox, platform, done, crashes>>
+    /\ pc' = [pc EXCEPT ![s] = IF Copies(s) > 0 THEN "record" ELSE "send"]
+    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried>>
 
-\* adapter.send: the platform accepts the message.
+\* adapter.send: the platform takes the message.
 PlatformSend(s) ==
     /\ pc[s] = "send"
-    /\ platform' = [platform EXCEPT ![s] = @ + 1]
+    /\ posted' = Append(posted, s)
     /\ pc' = [pc EXCEPT ![s] = "record"]
-    /\ UNCHANGED <<outbox, done, crashes>>
+    /\ UNCHANGED <<outbox, done, line, crashes, retried>>
 
-\* log.outboxDone.
+\* The platform refuses the post, or findSent fails: nothing is posted, the call fails, gw_outbox stays "sending".
+Refused(s) ==
+    /\ Failures
+    /\ pc[s] \in {"check", "send"}
+    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ Leave(s)
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
+
+\* The platform takes the message, but its answer is lost: the call fails all the same.
+Lost(s) ==
+    /\ Failures
+    /\ pc[s] = "send"
+    /\ posted' = Append(posted, s)
+    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ Leave(s)
+    /\ UNCHANGED <<outbox, done, crashes, retried>>
+
+\* log.outboxDone, and the send leaves its line.
 Record(s) ==
     /\ pc[s] = "record"
     /\ outbox' = [outbox EXCEPT ![s] = "sent"]
     /\ pc' = [pc EXCEPT ![s] = "finish"]
-    /\ UNCHANGED <<platform, done, crashes>>
+    /\ Leave(s)
+    /\ UNCHANGED <<posted, done, crashes, retried>>
 
 \* pi-durable journals the tool's result.
 Finish(s) ==
-    /\ pc[s] = "finish"
-    /\ done' = [done EXCEPT ![s] = TRUE]
+    /\ pc[s] \in {"finish", "failed"}
+    /\ done' = [done EXCEPT ![s] = IF pc[s] = "finish" THEN "sent" ELSE "failed"]
     /\ pc' = [pc EXCEPT ![s] = "idle"]
-    /\ UNCHANGED <<outbox, platform, crashes>>
+    /\ UNCHANGED <<outbox, posted, line, crashes, retried>>
 
-\* The process dies between any two steps. On restart pi-durable runs every unfinished send call again.
+\* The process dies between any two steps: the lines are gone. On restart pi-durable runs every unfinished send call again.
 CrashAndRestart ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
-    /\ pc' = [s \in SendIds |-> IF done[s] THEN "idle" ELSE "read"]
-    /\ UNCHANGED <<outbox, platform, done>>
+    /\ pc' = [s \in SendIds |-> IF done[s] # "no" THEN "idle" ELSE "new"]
+    /\ line' = [p \in Places |-> <<>>]
+    /\ retried' = retried \cup {s \in SendIds : pc[s] = "failed"}
+    /\ UNCHANGED <<outbox, posted, done>>
 
-Step(s) == Read(s) \/ Begin(s) \/ Check(s) \/ PlatformSend(s) \/ Record(s) \/ Finish(s)
+Step(s) == Call(s) \/ Turn(s) \/ Read(s) \/ Begin(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
 
 Next == (\E s \in SendIds : Step(s)) \/ CrashAndRestart
 
@@ -90,18 +161,33 @@ Spec == Init /\ [][Next]_vars /\ \A s \in SendIds : WF_vars(Step(s))
 
 TypeOK ==
     /\ outbox \in [SendIds -> {"none", "sending", "sent"}]
-    /\ platform \in [SendIds -> Nat]
-    /\ done \in [SendIds -> BOOLEAN]
-    /\ pc \in [SendIds -> {"read", "begin", "check", "send", "record", "finish", "idle"}]
+    /\ posted \in Seq(SendIds)
+    /\ done \in [SendIds -> {"no", "sent", "failed"}]
+    /\ pc \in [SendIds -> {"new", "wait", "read", "begin", "check", "send", "record", "finish", "failed", "idle"}]
+    /\ line \in [Places -> Seq(SendIds)]
     /\ crashes \in 0..MaxCrashes
+    /\ retried \subseteq SendIds
 
 \* Never the same message twice.
-NoDuplicateSend == \A s \in SendIds : platform[s] <= 1
+NoDuplicateSend == \A s \in SendIds : Copies(s) <= 1
 
-\* A finished send went out and is recorded.
-DoneMeansSent == \A s \in SendIds : done[s] => outbox[s] = "sent" /\ platform[s] = 1
+\* A send that finished well went out and is recorded.
+DoneMeansSent == \A s \in SendIds : done[s] = "sent" => outbox[s] = "sent" /\ Copies(s) = 1
+
+\* A place's messages are on the platform in the order of the sends; only a failed send tried again lands later.
+InOrder ==
+    \A i, j \in 1..Len(posted) :
+        i < j /\ Place(posted[i]) = Place(posted[j]) => posted[i] < posted[j] \/ posted[j] \in retried
+
+\* One send of a place at a time between its turn and its end: the first in the place's line.
+OneAtATime ==
+    \A s \in SendIds :
+        pc[s] \in {"read", "begin", "check", "send", "record"} => line[Place(s)] # <<>> /\ Head(line[Place(s)]) = s
 
 \* Every send goes out in the end, however often the process dies.
-EverySendGoesOut == <>(\A s \in SendIds : done[s])
+EverySendGoesOut == <>(\A s \in SendIds : done[s] = "sent")
+
+\* Every call ends in the end, sent or failed: a failed send does not hold up the ones after it.
+EveryCallEnds == <>(\A s \in SendIds : done[s] # "no")
 
 =============================================================================

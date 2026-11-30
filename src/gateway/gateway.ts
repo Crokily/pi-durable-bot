@@ -242,7 +242,8 @@ export class Gateway {
    */
   send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan): Promise<SendResult> {
     const parent = this.telemetry.spanOf(trace);
-    return this.#run(Effect.flatMap(this.#wakeSpans.find(wakes), (spans) => this.#outbox.send(sendId, to, text, spans, parent)));
+    // The outbox's effect starts at once, so the send takes its place in its place's line in the order of these calls.
+    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent));
   }
 
   react(message: Address, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void> {

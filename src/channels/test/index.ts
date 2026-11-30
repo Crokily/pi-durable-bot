@@ -30,11 +30,14 @@ import { expandHome } from "../../core/env-file.ts";
  * files: [{ name, type, url }], where url is a file path, relative to the directory; fetchFile reads it.
  * The bot's typing goes to `working.jsonl` in the same directory, { type: "show" | "stop", to, at }, shown again every
  * `workingEvery` ms (by default 1000). While a file `refuse-working` is there, the platform refuses to show it.
+ * `slowPosts` ({ <text>: ms }) makes the platform take that long to post a message with that text, as a real platform
+ * sometimes takes longer for one post than for the next.
  */
 export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
   if (typeof config.dir !== "string") throw new Error(`channel ${config.id}: "dir" must name the test platform directory`);
   const every = typeof config.workingEvery === "number" ? config.workingEvery : 1_000;
-  return new TestChannel(config.id, expandHome(config.dir), typeof config.me === "string" ? config.me : "bot", env, every);
+  const slow = typeof config.slowPosts === "object" && config.slowPosts !== null ? (config.slowPosts as Record<string, number>) : {};
+  return new TestChannel(config.id, expandHome(config.dir), typeof config.me === "string" ? config.me : "bot", env, every, slow);
 }
 
 interface PlatformRecord {
@@ -59,14 +62,16 @@ class TestChannel implements ChannelAdapter {
   readonly #file: string;
   readonly #me: string;
   readonly #env: ChannelEnv;
+  readonly #slow: Record<string, number>;
   #offset = 0;
   #timer?: NodeJS.Timeout;
   #reading: Promise<void> = Promise.resolve();
   #sink?: ChannelSink;
   readonly working: WorkingSign;
 
-  constructor(id: string, dir: string, me: string, env: ChannelEnv, every: number) {
+  constructor(id: string, dir: string, me: string, env: ChannelEnv, every: number, slow: Record<string, number>) {
     this.id = id;
+    this.#slow = slow;
     const record = async (type: string, to: Address) => {
       if (existsSync(join(dir, "refuse-working"))) throw new Error("the test platform refuses typing");
       await appendFile(join(dir, "working.jsonl"), `${JSON.stringify({ type, to, at: Date.now() })}\n`);
@@ -205,6 +210,8 @@ class TestChannel implements ChannelAdapter {
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const { place, thread } = await this.#target(to);
     await this.#sink?.sending(this.#place(place).address);
+    const slow = this.#slow[text];
+    if (slow) await new Promise((resolve) => setTimeout(resolve, slow));
     const record = await this.#append({ type: "message", place, text, send_id: sendId, ...(thread ? { thread } : {}) });
     return { message: this.#message(place, record.id), place: this.#place(place).address, raw: record };
   }

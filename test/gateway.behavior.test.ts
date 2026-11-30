@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, coworker, type FakeModel, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
+import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 // The gateway seen from outside, with a real `pots start` process: people write on the test platform, the bot is
@@ -11,8 +11,10 @@ import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 let model: FakeModel;
 let gateway: TestGateway;
 
-async function setUp(options: { judge?: string; settings?: Record<string, unknown>; modelDelayMs?: number } = {}): Promise<void> {
-  model = await startFakeModel(undefined, { delayMs: options.modelDelayMs ?? 0 });
+async function setUp(
+  options: { judge?: string; settings?: Record<string, unknown>; modelDelayMs?: number; script?: (request: FakeRequest) => FakeReply; slowPosts?: Record<string, number> } = {},
+): Promise<void> {
+  model = await startFakeModel(options.script, { delayMs: options.modelDelayMs ?? 0 });
   gateway = new TestGateway({ model, ...options });
   await gateway.start();
 }
@@ -23,6 +25,22 @@ afterEach(async () => {
   // Nothing went wrong on the way: no failed step and no unhandled error in the gateway's output.
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
+
+/**
+ * The agent answers a wake with three sends to general, and with `elsewhere` one to random, in one answer, as a model
+ * that calls tools in parallel does.
+ */
+const inParts =
+  (elsewhere: boolean) =>
+  (request: FakeRequest): FakeReply =>
+    request.messages.at(-1)?.role === "user"
+      ? {
+          calls: [
+            ...["part 1", "part 2", "part 3"].map((text) => ({ name: "send", arguments: { to: `${CHANNEL}:#general`, text } })),
+            ...(elsewhere ? [{ name: "send", arguments: { to: `${CHANNEL}:#random`, text: "elsewhere" } }] : []),
+          ],
+        }
+      : { text: "done" };
 
 const event = (id: string) => gateway.query<{ kind: string; wake: string | null; place: string; mentions_me: number }>(
   "SELECT e.kind, e.wake, e.place, e.mentions_me FROM gw_events e JOIN gw_messages m ON m.address = e.message WHERE m.address = ?",
@@ -117,6 +135,15 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
 
     await waitFor(() => gateway.sent().length === 2, { what: "two replies" });
     expect(gateway.sent().map((record) => record.place).sort()).toEqual(["general", "random"]);
+  });
+
+  it("posts the messages of one answer to a place in the order of the sends, and a send to another place does not wait", async () => {
+    // The platform takes longer for the first post: sent at the same time, the later ones would land before it.
+    await setUp({ script: inParts(true), slowPosts: { "part 1": 1_500 } });
+    gateway.say("general", "alice", `@${ME} tell me in parts`);
+
+    await waitFor(() => gateway.sent().length === 4, { what: "the four messages" });
+    expect(gateway.sent().map((record) => `${record.place}: ${record.text}`)).toEqual(["random: elsewhere", "general: part 1", "general: part 2", "general: part 3"]);
   });
 });
 
@@ -247,6 +274,21 @@ describe("crashes and restarts", { timeout: 90_000 }, () => {
     await waitFor(() => agentRequests(model).at(-1)?.messages.at(-1)?.content.includes("not sent again") === true, { what: "the tool answer" });
     await pause(1_000);
     expect(gateway.sent()).toHaveLength(1);
+  });
+
+  it("sends each message of an answer once, in order, when the gateway dies after the platform took the first", async () => {
+    await setUp({ script: inParts(false) });
+    gateway.crashAfterNextSend();
+    gateway.say("general", "alice", `@${ME} tell me in parts`);
+
+    // The other two waited for the first.
+    await gateway.exited();
+    expect(gateway.sent().map((record) => record.text)).toEqual(["part 1"]);
+
+    await gateway.start();
+    await waitFor(() => gateway.sent().length === 3, { what: "the three messages" });
+    await pause(1_000);
+    expect(gateway.sent().map((record) => record.text)).toEqual(["part 1", "part 2", "part 3"]);
   });
 
   it("wakes the bot once when the gateway dies right after the bot took the wake", async () => {

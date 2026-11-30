@@ -476,6 +476,13 @@ describe("Teams: sending", () => {
       "/teams/v3/conversations/a:new-dm/activities",
       "/teams/v3/conversations/a:new-dm/activities",
     ]);
+
+    // An address written with an extra @ mentions all the same.
+    await channel.send(`teams:#${CHANNEL}`, "Hi <@teams:@aad-bob>", "s7");
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
+      text: "Hi <at>Bob</at>",
+      entities: [{ type: "mention", text: "<at>Bob</at>", mentioned: { id: BOB.id, name: "Bob" } }],
+    });
   });
 
   it("refuses a text over the limit, never cuts it, and finds no sent message by its send ID", async () => {

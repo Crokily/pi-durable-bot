@@ -660,6 +660,10 @@ describe("Discord channel", () => {
     expect(body().path).toBe("/channels/700/messages");
     expect(dm).toMatchObject({ place: "discord:#700", message: "discord:#700/907" });
     expect(await channel.findSent("discord:#20", "tool:abc", 0)).toBeUndefined();
+
+    // An address written with an extra @, as in Discord's own <@…>, mentions all the same.
+    await channel.send("discord:#20", "<@discord:@200> in <@discord:#20>", "tool:at");
+    expect(body().body).toMatchObject({ content: "<@200> in <#20>" });
   });
 
   it("reacts with Unicode, custom and named emoji, in the message's own channel", async () => {

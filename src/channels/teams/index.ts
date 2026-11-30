@@ -1009,12 +1009,12 @@ export class TeamsChannel implements ChannelAdapter {
 
   /**
    * The text as Teams takes it: Markdown through Chat SDK's converter, and each person address in angle brackets as a
-   * Teams mention, with the person's name from what the channel has seen.
+   * Teams mention, also when written with an extra @ (<@teams:@6f1c…>), with the person's name from what the channel has seen.
    */
   #outgoing(text: string): { text: string; entities: Record<string, unknown>[] } {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const people: string[] = [];
-    const marked = text.replace(new RegExp(`<${prefix}:@([^>\\s/]+)>`, "g"), (_token, id: string) => `${people.push(id) - 1}`);
+    const marked = text.replace(new RegExp(`<@?${prefix}:@([^>\\s/]+)>`, "g"), (_token, id: string) => `${people.push(id) - 1}`);
     const rendered = convertEmojiPlaceholders(converter.renderPostable({ markdown: marked }), "teams");
     const entities: Record<string, unknown>[] = [];
     const content = rendered.replace(/(\d+)/g, (_token, index: string) => {

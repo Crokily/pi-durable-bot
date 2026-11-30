@@ -2,6 +2,11 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## Unreleased
+
+### Fixed
+- **A mention written with an extra @ still mentions the person.** On Slack, Discord, Telegram and Teams, an address written as `<@slack:@U0123>` instead of `<slack:@U0123>` now becomes the mention, and on Slack, Discord and Telegram a place address written so becomes the link to the place, as before only the exact form did. A bot had written its mentions with an extra @, so they went out as raw text and the person was not woken.
+
 ## 0.8.13 (2026-11-30)
 
 The bot stops at the payment step and pays only once the person confirms the amount and what it will be paid with.

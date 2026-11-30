@@ -849,12 +849,12 @@ class SlackChannel implements ChannelAdapter {
     return { channel: parsed.channel, threadTs: first?.thread_ts ?? parsed.ts };
   }
 
-  /** Person and place addresses in angle brackets become Slack mentions. */
+  /** Person and place addresses in angle brackets become Slack mentions, also when written with an extra @ (<@slack:@U0123>). */
   #outgoing(text: string): string {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return text
-      .replace(new RegExp(`<${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>")
-      .replace(new RegExp(`<${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
+      .replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>")
+      .replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
   }
 
   react(message: Address, emoji: string, remove: boolean): Promise<void> {

@@ -1201,10 +1201,13 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/** The text as Discord gets it: person and place addresses in angle brackets become mentions, then Markdown is converted. */
+/**
+ * The text as Discord gets it: person and place addresses in angle brackets become mentions, also when written with an
+ * extra @ (<@discord:@1500>), then Markdown is converted.
+ */
 function outgoing(id: string, text: string): string {
   const prefix = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const mentions = text.replace(new RegExp(`<${prefix}:@(\\d+)>`, "g"), "<@$1>").replace(new RegExp(`<${prefix}:#(\\d+)>`, "g"), "<#$1>");
+  const mentions = text.replace(new RegExp(`<@?${prefix}:@(\\d+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#(\\d+)>`, "g"), "<#$1>");
   return convertEmojiPlaceholders(converter.renderPostable({ markdown: mentions }), "discord");
 }
 

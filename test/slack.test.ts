@@ -739,6 +739,9 @@ describe("sending", () => {
     const sent = await channel.send("slack:#C0GENERAL", "**hi** <slack:@U0BOB>, see <slack:#C0GENERAL> :tada:", "tool:1");
     expect(posted()).toEqual({ channel: GENERAL.id, markdown_text: "**hi** <@U0BOB>, see <#C0GENERAL> :tada:", unfurl_links: "false", unfurl_media: "false", metadata: metadata("tool:1") });
     expect(sent).toMatchObject({ message: expect.stringMatching(/^slack:#C0GENERAL\/\d+\.\d{6}$/), place: "slack:#C0GENERAL" });
+    // An address written with an extra @, as in Slack's own <@U…>, mentions all the same.
+    await channel.send("slack:#C0GENERAL", "<@slack:@U0BOB> see <@slack:#C0GENERAL>", "tool:0");
+    expect(posted()).toMatchObject({ markdown_text: "<@U0BOB> see <#C0GENERAL>" });
     // What send gives back is stored as the bot's own message, with its send ID.
     expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toEqual([
       expect.objectContaining({ kind: "message", message: sent.message, fromMe: true, person: { address: "slack:@UBOT", name: "Pots" }, sendId: "tool:1", mentions: ["slack:@U0BOB"] }),

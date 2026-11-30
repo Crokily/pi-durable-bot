@@ -266,6 +266,10 @@ describe("sending", () => {
     // To a topic's first message: a message in the topic, not a reply.
     await channel.send("telegram:#-100300/7", "next", "s2");
     expect(methods("sendRichMessage")[1]!.params).toEqual({ chat_id: "-100300", message_thread_id: 7, rich_message: { markdown: "next" } });
+
+    // An address written with an extra @ mentions all the same.
+    await channel.send("telegram:#-100300/7", "<@telegram:@111> and <@telegram:@222>", "s3");
+    expect(methods("sendRichMessage")[2]!.params.rich_message).toEqual({ markdown: "@alice and [Bob](tg://user?id=222)" });
   });
 
   it("keeps each line break of the text: Telegram reads a single one in rich Markdown as a space", async () => {

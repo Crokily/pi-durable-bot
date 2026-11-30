@@ -636,9 +636,9 @@ class TelegramChannel implements ChannelAdapter {
     return known.is_forum === true;
   }
 
-  /** Person and place addresses in angle brackets, for #outgoing. */
+  /** Person and place addresses in angle brackets, also when written with an extra @ (<@telegram:@123>), for #outgoing. */
   get #named(): RegExp {
-    return new RegExp(`<${this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:([@#])(-?\\d+)>`, "g");
+    return new RegExp(`<@?${this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:([@#])(-?\\d+)>`, "g");
   }
 
   /**

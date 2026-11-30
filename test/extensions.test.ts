@@ -30,12 +30,15 @@ function providerExtension(file: string, provider: string): void {
   );
 }
 
-async function listed(home: string, piDir: string): Promise<string> {
-  const { stdout } = await promisify(execFile)(process.execPath, [POTS, "login", "--list"], {
+async function run(home: string, piDir: string): Promise<{ stdout: string; stderr: string }> {
+  return await promisify(execFile)(process.execPath, [POTS, "login", "--list"], {
     cwd: root,
     env: { ...process.env, POTS_HOME: home, PI_CODING_AGENT_DIR: piDir, TEST_EXTENSION_KEY: "key", NO_COLOR: "1" },
   });
-  return stdout;
+}
+
+async function listed(home: string, piDir: string): Promise<string> {
+  return (await run(home, piDir)).stdout;
 }
 
 describe("pi extensions for Pots", { timeout: 60_000 }, () => {
@@ -55,5 +58,19 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
     const withOwn = await listed(home, piDir);
     expect(withOwn).toContain("own-ext/m1");
     expect(withOwn).not.toContain("global-ext/m1");
+  });
+
+  it("opens the models without extensions when settings.json cannot be read, and says why", async () => {
+    const piDir = join(root, "pi-unreadable");
+    mkdirSync(piDir, { recursive: true });
+    const home = join(root, "pots-unreadable");
+    mkdirSync(join(home, "extensions"), { recursive: true });
+    providerExtension(join(home, "extensions", "own.ts"), "own-ext");
+    writeFileSync(join(home, "settings.json"), `{ "extensions": ["./extensions/own.ts"], }`);
+
+    const { stdout, stderr } = await run(home, piDir);
+    expect(stdout).not.toContain("own-ext/m1");
+    expect(stderr).toContain("settings.json is not valid JSON");
+    expect(stderr).toContain("no pi extensions are loaded");
   });
 });

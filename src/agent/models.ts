@@ -39,10 +39,17 @@ export async function openModels(): Promise<Models> {
  * The providers of the pi extensions in POTS_HOME/settings.json's "extensions", such as pi-claude-code's claude-code (a
  * Claude subscription through the Claude Code CLI), registered as a pi session registers them. Never the extensions pi
  * itself has installed, and only their providers: their tools, commands and events are for pi's own sessions. An
- * extension that fails to load is skipped, as pi skips it.
+ * extension that fails to load is skipped, as pi skips it. When settings.json cannot be read, no extension is loaded and
+ * Pots starts as it would without them; the error goes to the log.
  */
 async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
-  const sources = readSettings().extensions ?? [];
+  let sources: string[];
+  try {
+    sources = readSettings().extensions ?? [];
+  } catch (error) {
+    console.error(`${error instanceof Error ? error.message : String(error)}; no pi extensions are loaded`);
+    return;
+  }
   if (sources.length === 0) return;
   const { DefaultResourceLoader: Loader, getAgentDir, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   // POTS_HOME as the working directory, so relative paths are relative to it.

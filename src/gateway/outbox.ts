@@ -30,15 +30,27 @@ export type SendError = BadSend | LogError | ChannelError | NoChannelForAddress;
  *   send when there is none ("check, then send");
  * - otherwise record "sending", send, record "sent".
  * A sent message goes into the inbox as an event, so the log gets it the same way as every other message.
+ *
+ * Sends to one place go out in the order they came, each once the one before it has ended (posted, or failed): a
+ * platform orders messages by when their posts reach it, so posts made at the same time can land out of order. Sends
+ * to other places do not wait. The line is in memory: after a crash, pi-durable runs the unfinished send calls again,
+ * in the order of their calls, and they line up again.
  */
 export class Outbox extends Context.Service<
   Outbox,
   {
     /**
-     * The send's span is a child of `parent` (the agent's tool call) and links to `wakes`, the wakes the agent works on.
-     * Without a parent, as from the command line, it is a child of the first wake.
+     * The send's span is a child of `parent` (the agent's tool call) and links to `wakes`, the spans of the wakes the
+     * agent works on, looked up when the send's turn comes. Without a parent, as from the command line, it is a child of
+     * the first wake. The send takes its place in its place's line when the effect starts.
      */
-    send(sendId: string, to: Address, text: string, wakes?: readonly Tracer.AnySpan[], parent?: Tracer.AnySpan): Effect.Effect<SendResult, SendError>;
+    send(
+      sendId: string,
+      to: Address,
+      text: string,
+      wakes?: Effect.Effect<readonly Tracer.AnySpan[]>,
+      parent?: Tracer.AnySpan,
+    ): Effect.Effect<SendResult, SendError>;
     readonly hooks: OutboxHooks;
   }
 >()("pots/gateway/Outbox") {
@@ -50,6 +62,25 @@ export class Outbox extends Context.Service<
       const inbox = yield* Inbox;
       const { print } = yield* GatewayConfig;
       const hooks: OutboxHooks = {};
+      // Per place, the end of the last send in its line: it settles once that send and every send before it ended.
+      const lines = new Map<Address, Promise<void>>();
+      const inLine = <A, E, R>(key: Address, effect: Effect.Effect<A, E, R>) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const before = lines.get(key);
+            let release!: () => void;
+            const mine = new Promise<void>((resolve) => (release = resolve));
+            // A send stopped while it waits must not let the next one pass the send before it.
+            const end = before ? before.then(() => mine) : mine;
+            lines.set(key, end);
+            void end.then(() => {
+              if (lines.get(key) === end) lines.delete(key);
+            });
+            return { before, release };
+          }),
+          ({ before }) => (before ? Effect.andThen(Effect.promise(() => before), effect) : effect),
+          ({ release }) => Effect.sync(release),
+        );
 
       const send = (sendId: string, to: Address, text: string) =>
         Effect.gen(function* () {
@@ -89,16 +120,20 @@ export class Outbox extends Context.Service<
 
       return Outbox.of({
         hooks,
-        send: (sendId, to, text, wakes = [], parent) => {
-          const [first, ...rest] = parent ? [parent, ...wakes] : wakes;
-          return send(sendId, to, text).pipe(
-            Effect.withSpan("send", {
-              attributes: { send: sendId, to },
-              ...(first ? { parent: first } : {}),
-              links: rest.map((span) => ({ span, attributes: {} })),
+        send: (sendId, to, text, wakes = Effect.succeed([]), parent) =>
+          inLine(
+            placeOf(channels.list(), to).place ?? to,
+            Effect.flatMap(wakes, (spans) => {
+              const [first, ...rest] = parent ? [parent, ...spans] : spans;
+              return send(sendId, to, text).pipe(
+                Effect.withSpan("send", {
+                  attributes: { send: sendId, to },
+                  ...(first ? { parent: first } : {}),
+                  links: rest.map((span) => ({ span, attributes: {} })),
+                }),
+              );
             }),
-          );
-        },
+          ),
       });
     }),
   );

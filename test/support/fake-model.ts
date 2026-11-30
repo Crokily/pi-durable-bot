@@ -29,6 +29,8 @@ export type FakeReply =
   | { readonly text: string }
   /** finish: how the stream ends instead of tool_calls, such as content_filter for a provider that cut the answer off. */
   | { readonly call: { readonly name: string; readonly arguments: Record<string, unknown> }; readonly finish?: string }
+  /** Several tool calls in one answer, in this order, as a model that calls tools in parallel. */
+  | { readonly calls: readonly { readonly name: string; readonly arguments: Record<string, unknown> }[] }
   /** An HTTP error, such as 401 for a login that expired. */
   | { readonly fail: { readonly status: number; readonly message: string } };
 
@@ -76,10 +78,19 @@ export async function startFakeModel(
         return;
       }
       const id = `fake-${++calls}`;
+      const toolCalls = "calls" in reply ? reply.calls : "call" in reply ? [reply.call] : [];
       const delta = "text" in reply
         ? { role: "assistant", content: reply.text }
-        : { role: "assistant", tool_calls: [{ index: 0, id: `call_${calls}`, type: "function", function: { name: reply.call.name, arguments: JSON.stringify(reply.call.arguments) } }] };
-      const finish = "text" in reply ? "stop" : (reply.finish ?? "tool_calls");
+        : {
+            role: "assistant",
+            tool_calls: toolCalls.map((call, index) => ({
+              index,
+              id: `call_${calls}${index ? `_${index}` : ""}`,
+              type: "function",
+              function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+            })),
+          };
+      const finish = "text" in reply ? "stop" : "call" in reply ? (reply.finish ?? "tool_calls") : "tool_calls";
       // As a provider whose prompt cache served most of the input.
       const usage = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110, prompt_tokens_details: { cached_tokens: 80 } };
       if (body.stream === false) {

@@ -2,7 +2,7 @@ import { Effect, Exit, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
-import type { ChannelSink } from "../src/core/channel.ts";
+import type { Address, ChannelSink, SentMessage } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { Inbox } from "../src/gateway/inbox.ts";
 import { MessageLog } from "../src/gateway/log.ts";
@@ -171,6 +171,85 @@ describe("send IDs", () => {
           // Every answer for one send ID names the same message.
           expect(new Set(results.get(sendId))).toEqual(new Set([`mem:#general/${channel.platform.find((record) => record.sendId === sendId)!.id}`]));
         }
+      }),
+      RUNS,
+    );
+  });
+});
+
+// ---- Send order ----
+
+/** How the platform ends a post: it takes the message, refuses it, or takes it but its answer is lost. */
+type Post = "posted" | "refused" | "lost";
+
+/** A platform whose posts wait until the test ends each one, in any order, as a real platform's posts take their time. */
+class HeldChannel extends MemoryChannel {
+  /** The posts on their way, in the order they reached the platform. */
+  readonly held: { sendId: string; place: Address; end: (post: Post) => void }[] = [];
+
+  override async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+    const post = await new Promise<Post>((resolve) => {
+      const entry = {
+        sendId,
+        place: this.placeOf(to)!,
+        end: (how: Post) => {
+          this.held.splice(this.held.indexOf(entry), 1);
+          resolve(how);
+        },
+      };
+      this.held.push(entry);
+    });
+    if (post === "refused") throw new Error("the platform refused it");
+    const sent = await super.send(to, text, sendId);
+    if (post === "lost") throw new Error("the platform did not answer");
+    return sent;
+  }
+}
+
+describe("send order", () => {
+  it("posts a place's messages one at a time, in the order of the sends, however long each post takes and however it ends; other places do not wait", async () => {
+    const send = fc.record({ place: fc.constantFrom("a", "b"), post: fc.constantFrom<Post>("posted", "posted", "refused", "lost") });
+    await fc.assert(
+      fc.asyncProperty(fc.array(send, { minLength: 1, maxLength: 8 }), fc.array(fc.nat(), { minLength: 8, maxLength: 8 }), async (sends, picks) => {
+        const channel = new HeldChannel();
+        const exits = await run(
+          withCore({}, () =>
+            Effect.gen(function* () {
+              const outbox = yield* Outbox;
+              yield* (yield* Channels).connect([channel], () => sink);
+              const exits: Exit.Exit<unknown, unknown>[] = [];
+              // All at once, in this order, as the send calls of one answer.
+              for (const [index, { place }] of sends.entries()) {
+                yield* Effect.forkChild(
+                  Effect.flatMap(Effect.exit(outbox.send(`send-${index}`, `mem:#${place}`, `text ${index}`)), (exit) => Effect.sync(() => (exits[index] = exit))),
+                  { startImmediately: true },
+                );
+              }
+              // In each place, the post on its way is the first send there that has not ended, and only that one.
+              const onTheirWay = () => ["a", "b"].map((place) => channel.held.filter((post) => post.place === `mem:#${place}`).map((post) => post.sendId));
+              const expected = () =>
+                ["a", "b"].map((place) => {
+                  const first = sends.findIndex((item, index) => item.place === place && exits[index] === undefined);
+                  return first < 0 ? [] : [`send-${first}`];
+                });
+              for (let step = 0; ; step++) {
+                for (let tries = 0; tries < 50 && JSON.stringify(onTheirWay()) !== JSON.stringify(expected()); tries++) yield* settle;
+                expect(onTheirWay()).toEqual(expected());
+                if (channel.held.length === 0) break;
+                // The platform ends one of the posts on their way, any of them.
+                const post = channel.held[picks[step % picks.length]! % channel.held.length]!;
+                post.end(sends[Number(post.sendId.slice("send-".length))]!.post);
+              }
+              return exits;
+            }),
+          ),
+        );
+        for (const place of ["a", "b"]) {
+          expect(channel.platform.filter((record) => record.place === place).map((record) => record.sendId)).toEqual(
+            sends.flatMap((item, index) => (item.place === place && item.post !== "refused" ? [`send-${index}`] : [])),
+          );
+        }
+        expect(exits.map((exit) => Exit.isSuccess(exit))).toEqual(sends.map((item) => item.post === "posted"));
       }),
       RUNS,
     );

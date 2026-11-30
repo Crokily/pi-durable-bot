@@ -28,6 +28,8 @@ export interface BotOptions {
   readonly moreModels?: boolean;
   /** Also a terminal channel, for `pots chat`. */
   readonly terminal?: boolean;
+  /** The test channel's slowPosts: the platform takes this many ms to post a message with this text. */
+  readonly slowPosts?: Record<string, number>;
   /**
    * The fake model takes system messages after the start of the conversation, as many providers' models do: a section
    * that changes is then sent at the end, and the leading system message stays as it was.
@@ -89,7 +91,10 @@ export class TestGateway {
       model: "fake/coworker",
       thinking: "off",
       judge: options.judge ?? "off",
-      channels: [{ id: CHANNEL, type: "test", dir: this.platformDir, me: ME }, ...(options.terminal ? [{ id: "terminal", type: "terminal" }] : [])],
+      channels: [
+        { id: CHANNEL, type: "test", dir: this.platformDir, me: ME, ...(options.slowPosts ? { slowPosts: options.slowPosts } : {}) },
+        ...(options.terminal ? [{ id: "terminal", type: "terminal" }] : []),
+      ],
       settings: { debounceMs: 300, debounceMaxMs: 2_000, ...options.settings },
     };
     writeFileSync(join(this.botDir, "bot.json"), JSON.stringify(definition, null, 2));

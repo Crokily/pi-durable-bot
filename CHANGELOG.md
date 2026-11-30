@@ -5,6 +5,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 ## Unreleased
 
 ### Fixed
+- **A reply in several messages arrives in order.** Messages the bot sends to one place now go out in the order it sent them, each once the one before it is posted or has failed; sends to other places do not wait. A bot had sent a three-part answer in one step, and Slack showed the third part above the first. Each later message of such a burst appears about one platform round trip later. The main agent's prompt no longer asks it to send such messages one after another.
 - **A mention written with an extra @ still mentions the person.** On Slack, Discord, Telegram and Teams, an address written as `<@slack:@U0123>` instead of `<slack:@U0123>` now becomes the mention, and on Slack, Discord and Telegram a place address written so becomes the link to the place, as before only the exact form did. A bot had written its mentions with an extra @, so they went out as raw text and the person was not woken.
 
 ## 0.8.13 (2026-11-30)

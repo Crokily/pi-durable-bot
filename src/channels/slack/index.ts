@@ -405,8 +405,13 @@ class SlackChannel implements ChannelAdapter {
         const before = event.previous_message;
         if (!inner.ts) return [];
         const author = authorOf(inner);
+        // A huddle's card in words changes when people join or it ends, also when Slack's text and edit time stay.
+        const huddle = await this.#huddleText(inner);
+        const huddleChanged = huddle !== undefined && huddle !== (before ? await this.#huddleText({ ...before, channel }) : undefined);
+        const textChanged = inner.text !== before?.text || inner.edited?.ts !== before?.edited?.ts;
         const common = {
-          at: tsToMs(inner.edited?.ts ?? event.event_ts ?? event.ts),
+          // A card that changed with no new edit time changed when the event came.
+          at: tsToMs((textChanged ? inner.edited?.ts : undefined) ?? event.event_ts ?? event.ts),
           place: await this.#placeInfo(channel),
           message: this.message(channel, inner.ts),
           ...(inner.thread_ts ? { thread: this.message(channel, inner.thread_ts) } : {}),
@@ -416,11 +421,10 @@ class SlackChannel implements ChannelAdapter {
         const person = author ? { person: await this.#personInfo(author, inner) } : {};
         // A thread's first message, deleted while it has replies, stays as a tombstone.
         if (inner.subtype === "tombstone") return [{ kind: "delete", ...common, ...person }];
-        const edited = inner.text !== before?.text || inner.edited?.ts !== before?.edited?.ts;
         // Not an edit: Slack changed the message (a link preview, the reply count). Nobody did it, so no person.
-        if (!edited) return [{ kind: "update", ...common, ...files(inner) }];
+        if (!textChanged && !huddleChanged) return [{ kind: "update", ...common, ...files(inner) }];
         const translated = await this.#sdk!.translate(inner);
-        const text = (await this.#huddleText(inner)) ?? markdownOf(translated);
+        const text = huddle ?? markdownOf(translated);
         return [{ kind: "edit", ...common, ...person, text, mentionsMe: translated.isMention === true, mentions: this.#mentions(inner), ...files(inner) }];
       }
       case "message_deleted": {

@@ -29,17 +29,23 @@ export function judgeInputThreads(events: readonly NewEvent[]): { thread: Addres
 }
 
 /**
- * The addresses the input needs beyond the messages it has: the first message of each thread a message is in, and each
- * message a reply answers.
+ * The addresses the input needs beyond the messages it has: the first message of each thread a message or an event is
+ * in, and each message a reply answers.
  */
-export function judgeInputNeeds(messages: readonly LoggedMessage[]): Address[] {
+export function judgeInputNeeds(messages: readonly LoggedMessage[], events: readonly NewEvent[] = []): Address[] {
   const have = new Set(messages.map((m) => m.address));
   const need = new Set<Address>();
   for (const m of messages) {
     if (m.thread && m.thread !== m.address) need.add(m.thread);
     if (m.reply_to) need.add(m.reply_to);
   }
+  for (const event of events) if (event.thread) need.add(event.thread);
   return [...need].filter((address) => !have.has(address));
+}
+
+/** The threads the messages and the events are in, for their names. */
+export function judgeInputThreadList(messages: readonly LoggedMessage[], events: readonly NewEvent[]): Address[] {
+  return [...new Set([...messages.map((m) => m.thread), ...events.map((event) => event.thread)].filter((thread): thread is Address => thread !== null))];
 }
 
 /** The people the messages mention, by address. */
@@ -134,9 +140,12 @@ export function judgeInput(args: {
   const judged = events.map((event): JudgeEvent => {
     const id = event.message ? ids.get(event.message.address) : undefined;
     const reaction = event.kind === "reaction_added" || event.kind === "reaction_removed";
+    // An event about no message shown, such as a topic that was closed, still says which thread it is in.
+    const thread = !id && event.thread ? event.thread : undefined;
     return {
       what: event.kind,
       ...(id ? { message: id } : {}),
+      ...(thread ? { thread: threadId(thread), ...(args.threadNames.has(thread) ? { threadName: args.threadNames.get(thread)! } : {}) } : {}),
       author: nameOf(event.person, event.fromMe, event.personName),
       time: localTime(event.at),
       ...(reaction && event.text ? { emoji: event.text } : {}),

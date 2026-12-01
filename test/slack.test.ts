@@ -524,6 +524,22 @@ describe("translate", () => {
       previous_message: card,
     };
     expect(await receive(changed)).toMatchObject([{ kind: "edit", message: `slack:#C0GENERAL/${TS}`, text: "A huddle started by Alice. In it: Alice, Bob Jones. It ended after 1 h 9 min." }]);
+    // Slack also changes the card with its text and edit time as they were: someone joins, the huddle ends. Its words
+    // change, at the time of the change.
+    const joined = { ...room, participants: [ALICE.id, BOB.id], participant_history: [ALICE.id, BOB.id] };
+    const edited = { user: "USLACKBOT", ts: "1793080300.000000" };
+    const same = (ts: string, now: Record<string, unknown>, then: Record<string, unknown>) => ({
+      ...changed,
+      ts,
+      event_ts: ts,
+      message: { ...card, room: now, edited },
+      previous_message: { ...card, room: then, edited },
+    });
+    expect(await receive(same("1793080400.000100", joined, room))).toMatchObject([{ kind: "edit", at: 1793080400_000, text: "A huddle started by Alice. In it: Alice, Bob Jones." }]);
+    const over = { ...joined, has_ended: true, date_end: 1793080260 + 30 * 60, participants: [] };
+    expect(await receive(same("1793082100.000100", over, joined))).toMatchObject([{ kind: "edit", at: 1793082100_000, text: "A huddle started by Alice. In it: Alice, Bob Jones. It ended after 30 min." }]);
+    // A change that leaves its words as they were is an update.
+    expect(await receive(same("1793082200.000100", { ...over, background_id: "B" }, over))).toMatchObject([{ kind: "update" }]);
   });
 
   it("translates a DM, with the person as the place's name, and a group DM", async () => {

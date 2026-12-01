@@ -77,7 +77,7 @@ function judgeState(input: JudgeInput): JsonObject {
       ...(m.reactions ? { reactions: Object.fromEntries(Object.entries(m.reactions).map(([emoji, who]) => [emoji, [...who]])) } : {}),
       ...(m.edited ? { edited: true } : {}),
     })),
-    new_events: input.events.map((event) => ({ ...event })),
+    new_events: input.events.map(({ threadName, ...event }) => ({ ...event, ...(threadName !== undefined ? { thread_name: threadName } : {}) })),
   };
 }
 

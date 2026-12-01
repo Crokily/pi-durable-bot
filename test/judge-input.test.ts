@@ -8,7 +8,15 @@ import { Effect } from "effect";
 import { openDatabase } from "../src/agent/agent.ts";
 import { judgeRequest } from "../src/agent/judge.ts";
 import { localTime } from "../src/core/time.ts";
-import { ANSWERED_NOT_AVAILABLE, judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreads, type NewEvent } from "../src/gateway/judge-input.ts";
+import {
+  ANSWERED_NOT_AVAILABLE,
+  judgeInput,
+  judgeInputMentions,
+  judgeInputNeeds,
+  judgeInputThreadList,
+  judgeInputThreads,
+  type NewEvent,
+} from "../src/gateway/judge-input.ts";
 import { type LoggedMessage, type LoggedPerson, type LoggedReaction, MessageLog } from "../src/gateway/log.ts";
 
 // The judge's view of a place: its messages as a person sees them now, with ids, and the new events. Facts only.
@@ -225,6 +233,26 @@ describe("the judge's input", () => {
     );
   });
 
+  it("says which thread an event about no message shown is in, with the thread's name", () => {
+    const topic = "p:#dev/topic";
+    const inTopic = logged("p:#dev/26", "carol", 26, "deploy failed", { thread: topic });
+    const closed = event(undefined, "system", { at: 27 * 60_000, person: "p:@colin", personName: "Colin", text: "closed the topic", thread: topic });
+    const other = event(undefined, "system", { at: 28 * 60_000, person: "p:@colin", personName: "Colin", text: "closed the topic", thread: "p:#dev/other" });
+    const started = event(undefined, "system", { at: 29 * 60_000, person: "p:@colin", personName: "Colin", text: 'started the thread "Plan"', thread: draft.address });
+    const judged = input([inTopic, draft], [closed, other, started], { threadNames: new Map([[topic, "Deploys"]]) });
+    assert.deepStrictEqual(judged.events, [
+      { what: "system", thread: "t1", threadName: "Deploys", author: "Colin", time: t(27), text: "closed the topic" },
+      { what: "system", thread: "t2", author: "Colin", time: t(28), text: "closed the topic" },
+      // A thread whose first message is shown: that message's id.
+      { what: "system", thread: "m1", author: "Colin", time: t(29), text: 'started the thread "Plan"' },
+    ]);
+    assert.deepStrictEqual(judgeRequest(judged).state.new_events, [
+      { what: "system", thread: "t1", author: "Colin", time: t(27), text: "closed the topic", thread_name: "Deploys" },
+      { what: "system", thread: "t2", author: "Colin", time: t(28), text: "closed the topic" },
+      { what: "system", thread: "m1", author: "Colin", time: t(29), text: 'started the thread "Plan"' },
+    ]);
+  });
+
   it("orders messages at the same time as the log logged them, and shows each once", () => {
     const a = logged("p:#dev/21", "colin", 24, "first");
     const b = logged("p:#dev/22", "probe", 24, "second");
@@ -243,6 +271,8 @@ describe("the judge's input", () => {
   it("asks the log for each thread's first message and each message answered, and a new message's thread", () => {
     assert.deepStrictEqual(judgeInputNeeds([add, mine, logged("p:#dev/24", "colin", 25, "re", { replyTo: "p:#dev/0" })]), ["p:#dev/1", "p:#dev/0"]);
     assert.deepStrictEqual(judgeInputNeeds([draft, add]), []);
+    assert.deepStrictEqual(judgeInputNeeds([draft], [event(undefined, "system", { thread: "p:#dev/3" }), event(add)]), ["p:#dev/3"]);
+    assert.deepStrictEqual(judgeInputThreadList([draft, ask], [event(undefined, "system", { thread: "p:#dev/topic" })]), ["p:#dev/1", "p:#dev/3", "p:#dev/topic"]);
     assert.deepStrictEqual(judgeInputThreads([event(reply), event(draft), event(add, "edit")]), [{ thread: "p:#dev/3", at: reply.at, seq: reply.seq }]);
     assert.deepStrictEqual(judgeInputMentions([draft, logged("p:#dev/25", "colin", 26, "x", { mentions: ["p:@bloom", "p:@carol"] })]), ["p:@bloom", "p:@carol"]);
   });

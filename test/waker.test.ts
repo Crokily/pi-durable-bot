@@ -642,6 +642,10 @@ describe("what the judge sees", () => {
         assert.strictEqual(event!.threadName, "Deploys");
         assert.strictEqual(event!.threadStart, undefined);
         assert.match(renderPlaceWake(recorder.wakes[0]!.wake, { used: 1000, window: 200_000, compactAt: 180_000 }), /thread mem:#general\/topic "Deploys"/);
+        // A notice in the topic, which is no message: the judge still sees which topic.
+        yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
+        yield* advance(20_000);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", thread: "t1", threadName: "Deploys", author: "alice", time: localTime(20_000), text: "closed the topic" }]);
       }),
     );
   });

@@ -6,7 +6,7 @@ import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments } from "./files.ts";
-import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreads, type NewEvent } from "./judge-input.ts";
+import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent } from "./judge-input.ts";
 import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
@@ -187,12 +187,11 @@ export class Waker extends Context.Service<
           for (const { thread, at, seq } of judgeInputThreads(latest)) shown.push(...(yield* log.threadBefore(thread, at, limit, seq)));
           shown.push(...latest.flatMap((event) => (event.message ? [event.message] : [])));
           // Twice: a message a reply answers can be in a thread of its own.
-          for (let round = 0; round < 2; round++) shown.push(...(yield* log.messages(judgeInputNeeds(shown))));
+          for (let round = 0; round < 2; round++) shown.push(...(yield* log.messages(judgeInputNeeds(shown, latest))));
           const unique = [...new Map(shown.map((m) => [m.address, m])).values()];
           const reactions = yield* log.reactions(unique.filter((m) => m.deleted_at === null).map((m) => m.address));
           const people = new Map((yield* log.people(judgeInputMentions(unique))).map((person) => [person.address, person]));
-          const threads = [...new Set(unique.flatMap((m) => (m.thread ? [m.thread] : [])))];
-          const threadNames = yield* log.threadNames(threads);
+          const threadNames = yield* log.threadNames(judgeInputThreadList(unique, latest));
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
           const now = yield* Clock.currentTimeMillis;
           const input = judgeInput({

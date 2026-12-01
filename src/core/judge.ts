@@ -44,6 +44,9 @@ export interface JudgeEvent {
   readonly time: string;
   /** The emoji of a reaction. */
   readonly emoji?: string;
+  /** For an event that is about no message shown, such as a closed topic: the thread it is in, as messages give it. */
+  readonly thread?: string;
+  readonly threadName?: string;
   /** What the platform said, for an event that is not about a message's text (a notice, someone who joined). */
   readonly text?: string;
 }

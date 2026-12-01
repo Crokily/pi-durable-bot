@@ -65,6 +65,8 @@ type Parsed = { channel: string; thread?: string; message?: string } | { user: s
 
 interface ApiUser {
   id: string;
+  /** Set, to true, only for a bot or an app. */
+  bot?: boolean;
   username?: string;
   global_name?: string | null;
   member?: { nick?: string | null };
@@ -92,7 +94,7 @@ interface ApiMessage {
   mention_roles?: string[];
   attachments?: ApiAttachment[];
   embeds?: { type?: string; title?: string; description?: string; fields?: { name: string; value: string }[] }[];
-  /** On a pin's system message: the message that was pinned. */
+  /** On a pin's system message: the message that was pinned. On a reply: the message it answers. */
   message_reference?: { message_id?: string };
   message_snapshots?: { message: { content?: string; attachments?: ApiAttachment[] } }[];
 }
@@ -104,6 +106,8 @@ interface ApiChannel {
   guild_id?: string;
   parent_id?: string | null;
   owner_id?: string;
+  /** A server channel's topic, which Discord shows under its name. */
+  topic?: string | null;
   recipients?: ApiUser[];
   last_message_id?: string | null;
   thread_metadata?: { archive_timestamp?: string; archived?: boolean };
@@ -223,7 +227,7 @@ export class DiscordChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName } : undefined;
+    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName, bot: true } : undefined;
   }
 
   get #rest(): REST {
@@ -544,6 +548,7 @@ export class DiscordChannel implements ChannelAdapter {
             at,
             place: await this.#placeInfo(thread.parent_id, thread.guild_id),
             thread: this.#threadAt(where),
+            ...(t !== "THREAD_DELETE" && thread.name ? { threadName: thread.name } : {}),
             ...(owner ? { person: await this.#personInfo(owner) } : {}),
             fromMe: owner !== undefined && owner === this.#botUserId,
             ...(t === "THREAD_DELETE" ? (thread.name ? { text: thread.name } : {}) : { text: threadText(t, thread) }),
@@ -580,13 +585,18 @@ export class DiscordChannel implements ChannelAdapter {
       (message.mentions ?? []).some((user) => user.id === this.#botUserId) || (message.mention_roles ?? []).some((role) => guild?.mine.has(role) === true);
     const time = Date.parse((kind === "edit" ? message.edited_timestamp : message.timestamp) ?? "");
     const thread = where.thread ? this.#threadAt(where) : undefined;
+    // The thread's name, when this adapter knows the thread (from the server's start, its creation or a lookup): no request
+    // for it, so a stored event translates the same when the thread is gone. The log keeps the name from the thread's start.
+    const threadName = where.thread ? this.#channels.get(where.thread)?.channel.name : undefined;
     return [
       {
         kind,
         at: Number.isFinite(time) ? time : at,
         place: await this.#placeInfo(where.place, guildId),
         message: this.#messageAt(where, message.id),
-        ...(thread ? { thread, ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
+        ...(thread ? { thread, ...(threadName ? { threadName } : {}), ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
+        // A reply answers a message in the same channel or thread.
+        ...(message.type === MessageType.Reply && message.message_reference?.message_id ? { replyTo: this.#messageAt(where, message.message_reference.message_id) } : {}),
         ...(author ? { person: await this.#personInfo(author) } : {}),
         fromMe: author !== undefined && author.id === this.#botUserId,
         mentionsMe,
@@ -832,7 +842,7 @@ export class DiscordChannel implements ChannelAdapter {
       }
       const server = channel.guild_id ? (await this.#guild(channel.guild_id).catch(() => undefined))?.name : undefined;
       const name = channel.name ? `${server ? `${server} ` : ""}#${channel.name}` : server;
-      return { address, kind: "channel", ...(name ? { name } : {}) };
+      return { address, kind: "channel", ...(name ? { name } : {}), description: channel.topic ?? "" };
     } catch (error) {
       this.#env.log("place lookup failed", { channel: channelId, error: String(error) });
       return { address, kind: guildId ? "channel" : "dm" };
@@ -843,7 +853,7 @@ export class DiscordChannel implements ChannelAdapter {
     const id = typeof user === "string" ? user : user.id;
     if (id === this.#botUserId) return this.me!;
     if (typeof user !== "string" && user.username) {
-      const person = { address: this.person(id), name: displayName(user) };
+      const person = { address: this.person(id), name: displayName(user), bot: user.bot === true };
       this.#people.set(id, { person, at: Date.now() });
       return person;
     }

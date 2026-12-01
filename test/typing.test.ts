@@ -23,8 +23,8 @@ const isChild = (request: FakeRequest) => request.system.includes("You are a chi
  */
 function script(request: FakeRequest): FakeReply {
   if (isJudge(request)) {
-    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { new_events?: { text?: string }[] } };
-    const texts = (state.state?.new_events ?? []).map((event) => event.text ?? "");
+    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { conversation?: { new?: boolean; text?: string }[] } };
+    const texts = (state.state?.conversation ?? []).filter((message) => message.new === true).map((message) => message.text ?? "");
     const score = texts.some((text) => /pricing/i.test(text)) ? 0.9 : texts.some((text) => /maybe/i.test(text)) ? 0.6 : 0.1;
     return { text: JSON.stringify({ related: score > 0.5 ? 0.9 : 0.1, respond: score }) };
   }

@@ -71,7 +71,8 @@ interface GraphMessage {
   channelIdentity?: { teamId?: string; channelId?: string } | null;
   from?: { user?: { id?: string; displayName?: string } | null; application?: { id?: string; displayName?: string } | null } | null;
   body?: { contentType?: string; content?: string };
-  attachments?: { contentType?: string; contentUrl?: string | null; name?: string | null }[];
+  /** A reply with a quote has the quoted message as one, of contentType messageReference, with that message's ID. */
+  attachments?: { id?: string | null; contentType?: string; contentUrl?: string | null; name?: string | null }[];
   mentions?: { mentioned?: { user?: { id?: string } | null; application?: { id?: string } | null } }[];
   /** A root message's replies, with $expand=replies. */
   replies?: GraphMessage[];
@@ -257,7 +258,7 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botId ? { address: this.person(this.#botId), name: this.#env.botName } : undefined;
+    return this.#botId ? { address: this.person(this.#botId), name: this.#env.botName, bot: true } : undefined;
   }
 
   /** The path Teams posts to in HTTP mode, once started. */
@@ -626,16 +627,19 @@ export class TeamsChannel implements ChannelAdapter {
     const from = activity.from as Account | undefined;
     const thread = this.#threadAt(where);
     const isReply = thread !== undefined && where.root !== activity.id;
+    const { text, quoted } = activityText(activity);
     return {
       kind,
       at,
       place: this.#placeInfo(where.conversation),
       message: this.#messageAt(where, activity.id),
       ...(isReply ? { thread, ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
+      // A reply with a quote: the message it answers, in the same chat or thread.
+      ...(quoted ? { replyTo: this.#messageAt(where, quoted) } : {}),
       ...this.#personOf(from),
       fromMe: from?.id !== undefined && from.id === this.#botId,
       mentionsMe: mentioned.some((entity: any) => entity.mentioned.id === (activity.recipient?.id ?? this.#botId)),
-      text: activityText(activity),
+      text,
       mentions: mentioned.filter((entity: any) => entity.mentioned.id !== this.#botId).map((entity: any) => this.person(this.#personId(entity.mentioned))),
       ...activityFiles(activity),
       raw: activity,
@@ -748,16 +752,28 @@ export class TeamsChannel implements ChannelAdapter {
     const user = message.from?.user;
     const application = message.from?.application;
     const fromMe = application?.id !== undefined && application.id === this.#clientId;
-    const person = fromMe ? this.me : user?.id ? { address: this.person(user.id), ...(user.displayName ? { name: user.displayName } : {}) } : undefined;
-    const content = message.body?.content ?? "";
+    const person = fromMe
+      ? this.me
+      : user?.id
+        ? { address: this.person(user.id), ...(user.displayName ? { name: user.displayName } : {}), bot: false }
+        : application?.id
+          ? { address: this.person(application.id), ...(application.displayName ? { name: application.displayName } : {}), bot: true }
+          : undefined;
+    const html = message.body?.contentType === "html";
+    const quote = html ? withoutQuote(message.body?.content ?? "") : { html: message.body?.content ?? "", quoted: undefined };
+    // A reply with a quote, as Graph gives it now: the quoted message as an attachment, and in the body only a tag for it.
+    const reference = (message.attachments ?? []).find((file) => file.contentType === "messageReference" && file.id);
+    const quoted = quote.quoted ?? reference?.id;
+    const content = reference?.id ? quote.html.replace(new RegExp(`<attachment id="${reference.id}"></attachment>`, "g"), "") : quote.html;
     const files = (message.attachments ?? []).filter((file) => file.contentType === "reference" && file.contentUrl);
     const common = {
       place,
       message: address,
+      ...(quoted ? { replyTo: this.#messageAt(where, quoted) } : {}),
       ...(person ? { person } : {}),
       fromMe,
       mentionsMe: (message.mentions ?? []).some((mention) => mention.mentioned?.application?.id !== undefined && mention.mentioned.application.id === this.#clientId),
-      text: message.body?.contentType === "html" ? htmlToMarkdown(content) : content,
+      text: html ? htmlToMarkdown(content) : content,
       mentions: (message.mentions ?? []).flatMap((mention) => (mention.mentioned?.user?.id ? [this.person(mention.mentioned.user.id)] : [])),
       ...(files.length ? { files: files.map((file) => ({ ...(file.name ? { name: file.name } : {}), url: file.contentUrl! })) } : {}),
       raw: message,
@@ -785,7 +801,7 @@ export class TeamsChannel implements ChannelAdapter {
         ...(isReply ? { thread, threadRoot: thread } : {}),
         ...this.#meAsPerson(),
         fromMe: true,
-        text: raw.markdown ?? activityText(activity),
+        text: raw.markdown ?? activityText(activity).text,
         ...(raw.sendId ? { sendId: raw.sendId } : {}),
         raw: activity,
       },
@@ -808,7 +824,9 @@ export class TeamsChannel implements ChannelAdapter {
     if (account.id !== undefined && account.id === this.#botId) return this.#meAsPerson();
     const id = this.#personId(account);
     const name = account.name || this.#state.people[id]?.name;
-    return { person: { address: this.person(id), ...(name ? { name } : {}) } };
+    // Teams IDs: 28: for a bot, 29: for a person.
+    const bot = account.id?.startsWith("28:") ? { bot: true } : account.id?.startsWith("29:") ? { bot: false } : {};
+    return { person: { address: this.person(id), ...(name ? { name } : {}), ...bot } };
   }
 
   /** The ID in a person's address: the Entra object ID, also when only the Teams ID came and the channel has seen both. */
@@ -1278,12 +1296,29 @@ function placeKind(conversation: string, type: string | undefined): PlaceKind {
   return "dm";
 }
 
-/** A message's text as Markdown: its HTML when Teams sent one, else its text. */
-function activityText(activity: Activity): string {
+/**
+ * A message's text as Markdown: its HTML when Teams sent one, else its text. quoted: the ID of the message a reply with a
+ * quote answers; the quote is left out of the text, as the message it quotes is a message of its own.
+ */
+function activityText(activity: Activity): { text: string; quoted?: string } {
   const html = (activity.attachments ?? []).find((attachment: any) => attachment?.contentType === "text/html" && typeof attachment.content === "string")?.content as string | undefined;
   const text = html ?? (typeof activity.text === "string" ? activity.text : "");
-  if (activity.textFormat === "markdown" && !html) return text;
-  return htmlToMarkdown(text);
+  if (activity.textFormat === "markdown" && !html) return { text };
+  const { html: rest, quoted } = withoutQuote(text);
+  return { text: htmlToMarkdown(rest), ...(quoted ? { quoted } : {}) };
+}
+
+/**
+ * The quote of a reply in Teams' HTML, a blockquote of type http://schema.skype.com/Reply whose itemid is the quoted
+ * message's ID: that ID, and the HTML without the quote.
+ */
+function withoutQuote(html: string): { html: string; quoted?: string } {
+  const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/i.exec(html);
+  if (!start) return { html };
+  const end = html.indexOf("</blockquote>", start.index);
+  const quoted = /\bitemid="([^"]+)"/.exec(start[0])?.[1];
+  const rest = end === -1 ? html : html.slice(0, start.index) + html.slice(end + "</blockquote>".length);
+  return { html: rest, ...(quoted ? { quoted } : {}) };
 }
 
 /** Teams' HTML as Markdown, with the line breaks of its blocks kept; mentions as @name. */

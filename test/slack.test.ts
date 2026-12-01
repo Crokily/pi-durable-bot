@@ -112,7 +112,7 @@ async function connect(options: Parameters<typeof memorySink>[0] = {}, requests?
 describe("receiving", () => {
   it("connects over Socket Mode with the app token, and knows itself from the bot token", async () => {
     const { fake, channel } = await connect();
-    expect(channel.me).toEqual({ address: "slack:@UBOT", name: "Pots" });
+    expect(channel.me).toEqual({ address: "slack:@UBOT", name: "Pots", bot: true });
     expect(fake.connections).toBe(1);
     expect(fake.called("apps.connections.open").map((call) => call.auth)).toEqual([`Bearer ${APP_TOKEN}`]);
     expect(fake.called("auth.test").map((call) => call.auth)).toEqual([`Bearer ${BOT_TOKEN}`]);
@@ -366,9 +366,9 @@ describe("buttons and forms", () => {
     expect(await again.translate(after.events[0]!.raw)).toEqual([
       expect.objectContaining({
         kind: "form",
-        place: { address: "slack:#C0GENERAL", kind: "channel", name: "general" },
+        place: { address: "slack:#C0GENERAL", kind: "channel", name: "general", description: "" },
         message: `slack:#C0GENERAL/${TS}`,
-        person: { address: "slack:@U0ALICE", name: "Alice", realName: "Alice Smith" },
+        person: { address: "slack:@U0ALICE", name: "Alice", realName: "Alice Smith", bot: false },
         fromMe: false,
         text: [
           'submitted form deploy (button "Fill in", action_id form:deploy:prod, extra: prod)',
@@ -428,9 +428,10 @@ describe("translate", () => {
     expect(happening).toEqual({
       kind: "message",
       at: 1793080260_000,
-      place: { address: "slack:#C0GENERAL", kind: "channel", name: "general" },
+      // Slack's channel has no description: an empty one, so the log drops one it had.
+      place: { address: "slack:#C0GENERAL", kind: "channel", name: "general", description: "" },
       message: `slack:#C0GENERAL/${TS}`,
-      person: { address: "slack:@U0ALICE", name: "Alice", realName: "Alice Smith" },
+      person: { address: "slack:@U0ALICE", name: "Alice", realName: "Alice Smith", bot: false },
       fromMe: false,
       mentionsMe: true,
       text: "hi @Pots and @Bob Jones, **today**",
@@ -475,6 +476,54 @@ describe("translate", () => {
     // A message with no replies has no thread.
     const [alone] = await receive(message({ ts: "1793080262.000100" }));
     expect(alone!.thread).toBeUndefined();
+  });
+
+  it("marks a reply sent with Also send to channel, as the place shows it too", async () => {
+    const { receive } = await connect();
+    const broadcast = message({ ts: "1793080261.000100", event_ts: "1793080261.000100", subtype: "thread_broadcast", thread_ts: TS, user: BOB.id, text: "for everyone" });
+    expect(await receive(broadcast)).toMatchObject([{ kind: "message", thread: `slack:#C0GENERAL/${TS}`, alsoInPlace: true, text: "for everyone" }]);
+    const [reply] = await receive(message({ ts: "1793080262.000100", event_ts: "1793080262.000100", thread_ts: TS, user: BOB.id, text: "only here" }));
+    expect(reply!.alsoInPlace).toBeUndefined();
+  });
+
+  it("gives the channel's description, and says whether a person is a bot", async () => {
+    const { fake, receive } = await connect();
+    fake.conversations.set("C0PLAN", { ...GENERAL, id: "C0PLAN", name: "plan", purpose: { value: "Where we plan releases" }, topic: { value: "v2 on Friday" } });
+    fake.conversations.set("C0TOPIC", { ...GENERAL, id: "C0TOPIC", name: "topic", purpose: { value: "" }, topic: { value: "v2 on Friday" } });
+    expect(await receive(message({ channel: "C0PLAN", text: "hi" }))).toMatchObject([{ place: { name: "plan", description: "Where we plan releases" }, person: { bot: false } }]);
+    // Without a description, its topic.
+    expect(await receive(message({ channel: "C0TOPIC", ts: "1793080261.000100", text: "hi" }))).toMatchObject([{ place: { description: "v2 on Friday" } }]);
+    // A DM has none.
+    const [dm] = await receive(message({ channel: DM.id, channel_type: "im", ts: "1793080262.000100" }));
+    expect(dm!.place).toEqual({ address: "slack:#D0ALICE", kind: "dm", name: "Alice" });
+    fake.users.set("U0HELPER", { ...BOB, id: "U0HELPER", name: "helper", real_name: "Helper", is_bot: true, profile: { display_name: "Helper", real_name: "Helper" } });
+    expect(await receive(message({ user: "U0HELPER", ts: "1793080263.000100", bot_id: "B0HELPER" }))).toMatchObject([{ person: { address: "slack:@U0HELPER", name: "Helper", bot: true } }]);
+  });
+
+  it("reads bold next to Chinese punctuation as Slack shows it, and writes it back without escapes", async () => {
+    const { receive } = await connect();
+    const [bold] = await receive(message({ text: "*Kit：日立列出的问题：*车队 dashboard 只显示历史数据。*today* and 2 * 3" }));
+    expect(bold!.text).toBe("**Kit：日立列出的问题：**车队 dashboard 只显示历史数据。**today** and 2 \\* 3");
+  });
+
+  it("writes a huddle's card in words: who started it, who was in it, and how long it lasted", async () => {
+    const { receive } = await connect();
+    const room = { id: "R0H", created_by: ALICE.id, date_start: 1793080260, date_end: 0, has_ended: false, participants: [ALICE.id], participant_history: [] };
+    const card = message({ user: "USLACKBOT", subtype: "huddle_thread", text: "", room, blocks: [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: "A huddle started" }] }] }] });
+    expect(await receive(card)).toMatchObject([{ kind: "message", text: "A huddle started by Alice. In it: Alice." }]);
+    const ended = { ...room, date_end: 1793080260 + 69 * 60, has_ended: true, participants: [], participant_history: [ALICE.id, BOB.id] };
+    const changed = {
+      type: "message",
+      subtype: "message_changed",
+      hidden: true,
+      channel: GENERAL.id,
+      channel_type: "channel",
+      ts: "1793084400.000100",
+      event_ts: "1793084400.000100",
+      message: { ...card, room: ended, edited: { user: "USLACKBOT", ts: "1793084400.000000" } },
+      previous_message: card,
+    };
+    expect(await receive(changed)).toMatchObject([{ kind: "edit", message: `slack:#C0GENERAL/${TS}`, text: "A huddle started by Alice. In it: Alice, Bob Jones. It ended after 1 h 9 min." }]);
   });
 
   it("translates a DM, with the person as the place's name, and a group DM", async () => {
@@ -587,7 +636,7 @@ describe("translate", () => {
     const { receive } = await connect();
     const own = { user: "UBOT", bot_id: "BBOT", app_id: "A0TEST", bot_profile: { id: "BBOT", app_id: "A0TEST", user_id: "UBOT", name: "pots" } };
     expect(await receive(message({ ...own, text: "done", metadata: { event_type: "pi_durable_bot_send", event_payload: { send_id: "tool:7" } } }))).toEqual([
-      expect.objectContaining({ kind: "message", person: { address: "slack:@UBOT", name: "Pots" }, fromMe: true, mentionsMe: false, text: "done", sendId: "tool:7" }),
+      expect.objectContaining({ kind: "message", person: { address: "slack:@UBOT", name: "Pots", bot: true }, fromMe: true, mentionsMe: false, text: "done", sendId: "tool:7" }),
     ]);
     // Metadata of another type is not a send ID.
     const [other] = await receive(message({ ...own, ts: "1793080261.000100", metadata: { event_type: "task_created", event_payload: { send_id: "x" } } }));
@@ -595,7 +644,7 @@ describe("translate", () => {
     expect(other!.sendId).toBeUndefined();
     // A message of an integration has a bot ID and a name, but no person in Slack.
     expect(await receive(message({ ts: "1793080262.000100", subtype: "bot_message", user: undefined, bot_id: "B0CI", username: "CI", text: "build failed" }))).toMatchObject([
-      { kind: "message", person: { address: "slack:@B0CI", name: "CI" }, fromMe: false, text: "build failed" },
+      { kind: "message", person: { address: "slack:@B0CI", name: "CI", bot: true }, fromMe: false, text: "build failed" },
     ]);
   });
 
@@ -744,7 +793,7 @@ describe("sending", () => {
     expect(posted()).toMatchObject({ markdown_text: "<@U0BOB> see <#C0GENERAL>" });
     // What send gives back is stored as the bot's own message, with its send ID.
     expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toEqual([
-      expect.objectContaining({ kind: "message", message: sent.message, fromMe: true, person: { address: "slack:@UBOT", name: "Pots" }, sendId: "tool:1", mentions: ["slack:@U0BOB"] }),
+      expect.objectContaining({ kind: "message", message: sent.message, fromMe: true, person: { address: "slack:@UBOT", name: "Pots", bot: true }, sendId: "tool:1", mentions: ["slack:@U0BOB"] }),
     ]);
 
     // A reply in a thread: in the thread of its first message.

@@ -17,8 +17,8 @@ export interface WakeFile {
   readonly error?: string;
 }
 
-/** The message that starts the thread a message is in. */
-export interface ThreadStart {
+/** A message the wake shows beside an event: the first message of its thread, or the message it answers. */
+export interface MessageShown {
   readonly person?: PersonInfo;
   readonly fromMe: boolean;
   readonly text: string;
@@ -26,8 +26,8 @@ export interface ThreadStart {
 }
 
 /**
- * One logged event the gateway tells the bot about, with what it says: the text, the start of its thread and its files.
- * Earlier messages and other details are in the log.
+ * One logged event the gateway tells the bot about, with what it says: the text, the first message of its thread, the
+ * message it answers and its files. Earlier messages and other details are in the log.
  */
 export interface WakeEvent {
   /** Row ID in the log's event table. */
@@ -36,6 +36,8 @@ export interface WakeEvent {
   readonly at: number;
   readonly message?: Address;
   readonly thread?: Address;
+  /** The thread's name, for a thread that has one of its own. */
+  readonly threadName?: string;
   readonly person?: PersonInfo;
   readonly mentionsMe: boolean;
   /** The message's current text for a message or an edit; the emoji for a reaction. */
@@ -44,8 +46,10 @@ export interface WakeEvent {
   readonly edited?: boolean;
   /** The message was deleted since. */
   readonly deleted?: boolean;
-  /** When the message is a reply in a thread: the message that starts it, as it is now. */
-  readonly threadStart?: ThreadStart;
+  /** When the message is a reply in a thread: the thread's first message, as it is now. */
+  readonly threadStart?: MessageShown;
+  /** Where the platform marks the message a reply: the message it answers, as it is now, when the log has it. */
+  readonly replyTo?: { readonly message: Address } & Partial<MessageShown>;
   readonly files?: readonly WakeFile[];
 }
 

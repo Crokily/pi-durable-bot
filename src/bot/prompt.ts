@@ -5,7 +5,7 @@ import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.
 import type { LeftScope } from "../agent/scopes.ts";
 import type { PersonInfo } from "../core/channel.ts";
 import { formatTime } from "../core/time.ts";
-import type { PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
+import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
 import { describeSchedule, describeWork, formatDuration } from "../gateway/routines.ts";
@@ -40,7 +40,7 @@ export function identitySection(facts: PromptFacts): string {
 export function workSection(facts: PromptFacts): string {
   return `# How you work
 - You are a coworker on a team. You listen to every message in the places you were invited to (channels, DMs, group chats). Every event goes into the message log: messages that do not mention you, edits, deletions, reactions, people joining, and your own messages.
-- You are woken when there is something for you: someone mentions you or sends you a DM; the judge finds that people are talking about something you are responsible for and you need to respond (with the judge off, every message that does not mention you comes to you); a wake set with pots wake or a routine comes. A wake message tells you where, who, why and the time now, and gives the new events: the text of each message, the start of its thread when it is a reply, and its files, saved on this computer. Earlier messages and other details are in the message log.
+- You are woken when there is something for you: someone mentions you or sends you a DM; the judge finds that people are talking about something you are responsible for and you need to respond (with the judge off, every message that does not mention you comes to you); a wake set with pots wake or a routine comes. A wake message tells you where, who, why and the time now, and gives the new events: the text of each message, the first message of its thread or the message it answers, and its files, saved on this computer. Earlier messages and other details are in the message log.
 - While you are working on a place, new events there come to you as "[new events]".
 - You decide whether to speak, what to say, where and when. You also decide whether a message is out of date and whether it still needs anything.
 - Your answer text is not sent to anyone. To speak in a channel, use send. To add a reaction, use react. For other platform features, use call.
@@ -419,16 +419,17 @@ function renderEvent(event: WakeEvent): string {
   const parts = [`${formatTime(event.at)} ${KINDS[event.kind] ?? event.kind}`];
   if (event.person) parts.push(`${event.person.name ?? "?"} (${event.person.address})`);
   if (event.message) parts.push(`message ${event.message}`);
-  if (event.thread && event.thread !== event.message) parts.push(`thread ${event.thread}`);
+  if (event.thread && event.thread !== event.message) parts.push(`thread ${event.thread}${event.threadName !== undefined ? ` "${event.threadName}"` : ""}`);
   if (event.mentionsMe) parts.push("mentions you");
   if (event.edited) parts.push("edited since");
   if (event.deleted) parts.push("deleted since");
   const lines = [`- ${parts.join(", ")}`];
+  const author = (shown: Partial<MessageShown>) => (shown.fromMe ? "you" : `${shown.person?.name ?? "?"}${shown.person ? ` (${shown.person.address})` : ""}`);
   const start = event.threadStart;
-  if (start) {
-    const author = start.fromMe ? "you" : `${start.person?.name ?? "?"}${start.person ? ` (${start.person.address})` : ""}`;
-    lines.push(block(`Thread started by ${author}${start.deleted ? ", deleted since" : ""}`, start.text));
-  }
+  if (start) lines.push(block(`First message of the thread, by ${author(start)}${start.deleted ? ", deleted since" : ""}`, start.text));
+  const answered = event.replyTo;
+  if (answered?.text !== undefined) lines.push(block(`Reply to ${author(answered)}, message ${answered.message}${answered.deleted ? ", deleted since" : ""}`, answered.text));
+  else if (answered) lines.push(`  Reply to message ${answered.message}, which the log does not have`);
   if (event.text !== undefined) lines.push(block("Text", event.text));
   for (const file of event.files ?? []) lines.push(renderFile(file));
   return lines.join("\n");

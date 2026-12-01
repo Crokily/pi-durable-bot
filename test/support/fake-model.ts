@@ -183,8 +183,8 @@ export function wakes(model: FakeModel): string[] {
  */
 export function coworker(request: FakeRequest): FakeReply {
   if (isJudge(request)) {
-    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { new_events?: { text?: string }[] } };
-    const yes = (state.state?.new_events ?? []).some((event) => /pricing/i.test(event.text ?? ""));
+    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { conversation?: { new?: boolean; text?: string }[] } };
+    const yes = (state.state?.conversation ?? []).some((message) => message.new === true && /pricing/i.test(message.text ?? ""));
     return { text: JSON.stringify({ related: yes ? 0.9 : 0.1, respond: yes ? 0.9 : 0.1 }) };
   }
   const last = request.messages.at(-1);

@@ -119,7 +119,7 @@ describe("receiving", () => {
         kind: "interaction",
         place: { address: "telegram:#-100200", kind: "channel", name: "Team" },
         message: "telegram:#-100200/40",
-        person: { address: "telegram:@111", name: "alice", realName: "Alice Smith" },
+        person: { address: "telegram:@111", name: "alice", realName: "Alice Smith", bot: false },
         fromMe: false,
         text: 'clicked button "Production" (callback_data deploy:prod)',
       }),
@@ -139,7 +139,7 @@ describe("translate", () => {
 
   it("turns updates into happenings", async () => {
     await channel.start(sink());
-    expect(channel.me).toEqual({ address: "telegram:@999", name: "pots_test_bot", realName: "Pots" });
+    expect(channel.me).toEqual({ address: "telegram:@999", name: "pots_test_bot", realName: "Pots", bot: true });
 
     expect(await translate(updates.dm)).toEqual([
       expect.objectContaining({
@@ -147,7 +147,7 @@ describe("translate", () => {
         at: 1793080260_000,
         place: { address: "telegram:#111", kind: "dm", name: "Alice Smith" },
         message: "telegram:#111/10",
-        person: { address: "telegram:@111", name: "alice", realName: "Alice Smith" },
+        person: { address: "telegram:@111", name: "alice", realName: "Alice Smith", bot: false },
         fromMe: false,
         mentionsMe: false,
         text: "hello **there**",
@@ -159,22 +159,26 @@ describe("translate", () => {
     expect(group).not.toHaveProperty("thread");
 
     expect(await translate(updates.mention)).toEqual([
-      expect.objectContaining({ person: { address: "telegram:@222", name: "Bob" }, mentionsMe: true, mentions: ["telegram:@999"] }),
+      expect.objectContaining({ person: { address: "telegram:@222", name: "Bob", bot: false }, mentionsMe: true, mentions: ["telegram:@999"] }),
     ]);
-    // A reply to the bot addresses it, and its thread is the message it answers.
-    expect(await translate(updates.replyToBot)).toEqual([
-      expect.objectContaining({ mentionsMe: true, thread: "telegram:#-100200/22", threadRoot: "telegram:#-100200/22", text: "yes please" }),
-    ]);
+    // A reply to the bot addresses it. Outside topics a reply is no thread: it is a message of the chat that shows the
+    // message it answers.
+    const [reply] = await translate(updates.replyToBot);
+    expect(reply).toMatchObject({ mentionsMe: true, replyTo: "telegram:#-100200/22", text: "yes please" });
+    expect(reply).not.toHaveProperty("thread");
+    expect(reply).not.toHaveProperty("threadRoot");
 
-    // A forum topic is a thread; its first message is the service message that created it, with the topic's name.
+    // A forum topic is a thread, with a name; the service message that created it is a notice, not words its creator
+    // wrote.
     expect(await translate(updates.topicStart)).toEqual([
-      expect.objectContaining({ kind: "message", message: "telegram:#-100300/7", thread: "telegram:#-100300/7", text: "Deploys", mentionsMe: false }),
+      expect.objectContaining({ kind: "system", message: "telegram:#-100300/7", thread: "telegram:#-100300/7", threadName: "Deploys", text: 'created the topic "Deploys"' }),
     ]);
-    expect(await translate(updates.topicMessage)).toEqual([
-      expect.objectContaining({ message: "telegram:#-100300/8", thread: "telegram:#-100300/7", threadRoot: "telegram:#-100300/7", mentionsMe: false }),
-    ]);
-    // A reply inside the topic stays in the topic's thread.
-    expect(await translate(updates.topicReply)).toEqual([expect.objectContaining({ message: "telegram:#-100300/9", thread: "telegram:#-100300/7" })]);
+    // A message in the topic that answers nothing: Telegram gives it as a reply to the topic's first message, which it is not.
+    const [inTopic] = await translate(updates.topicMessage);
+    expect(inTopic).toMatchObject({ message: "telegram:#-100300/8", thread: "telegram:#-100300/7", threadRoot: "telegram:#-100300/7", threadName: "Deploys", mentionsMe: false });
+    expect(inTopic).not.toHaveProperty("replyTo");
+    // A reply inside the topic stays in the topic's thread, and answers the message it quotes.
+    expect(await translate(updates.topicReply)).toEqual([expect.objectContaining({ message: "telegram:#-100300/9", thread: "telegram:#-100300/7", replyTo: "telegram:#-100300/8" })]);
 
     expect(await translate(updates.edit)).toEqual([
       expect.objectContaining({ kind: "edit", at: 1793080320_000, message: "telegram:#-100200/20", text: "lunch at 1pm?", fromMe: false }),
@@ -210,6 +214,11 @@ describe("translate", () => {
     ]);
     expect(await translate(updates.renamed)).toEqual([expect.objectContaining({ kind: "system", place: expect.objectContaining({ address: "telegram:#-100200" }), text: 'changed the name to "Team 2"' })]);
     expect(await translate(updates.topicClosed)).toEqual([expect.objectContaining({ kind: "system", message: "telegram:#-100300/12", thread: "telegram:#-100300/7", text: "closed the topic" })]);
+    // A renamed topic: its new name.
+    const { forum_topic_closed: _closed, ...closedIn } = updates.topicClosed.message as Record<string, unknown>;
+    expect(await translate({ update_id: 1100, message: { ...closedIn, message_id: 13, forum_topic_edited: { name: "Deploys, v2" } } })).toEqual([
+      expect.objectContaining({ kind: "system", thread: "telegram:#-100300/7", threadName: "Deploys, v2", text: 'renamed the topic to "Deploys, v2"' }),
+    ]);
   });
 
   it("gives the files of a message with URLs that hold no token, and fetchFile downloads them", async () => {

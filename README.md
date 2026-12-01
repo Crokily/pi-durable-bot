@@ -235,6 +235,14 @@ Then set `"model": "ollama/qwen3:8b"`. The agent needs a model that calls tools 
 { "model": "llama.cpp/<your chat model>", "judge": "llama.cpp/Kev-4B-Q4_K_M" }
 ```
 
+**Providers from pi extensions.** A pi extension can bring a model provider, such as [pi-claude-code](https://github.com/earendil-works/pi-claude-code), which uses a Claude Pro or Max subscription through the Claude Code CLI. Pots loads no pi extension that pi itself has installed. It loads only the extensions in `"extensions"` in `~/.pots/settings.json`, as pi's `-e` takes them: paths, relative to `~/.pots`, or package sources. From them it takes only their providers, for every bot on the computer; their tools and commands are for pi's own sessions. For example, after `git clone https://github.com/earendil-works/pi-claude-code ~/.pots/extensions/pi-claude-code` and `claude auth login`:
+
+```json
+{ "extensions": ["./extensions/pi-claude-code"] }
+```
+
+Then `pots login --list` shows the `claude-code/...` models, and a bot uses one as `"model": "claude-code/claude-sonnet-5-5"`. Pots reads the list when it starts: restart it with `pots service restart` after a change.
+
 **Images.** A bot makes and edits images in `codemode` scripts with `models.generateImages()`; `models.getAvailableOfType("image")` lists the image models it can use. With the ChatGPT subscription signed in to pi (`openai-codex`), that is `openai-codex/gpt-image-2`, through the same endpoint the Codex CLI uses, on the subscription's Codex usage. ChatGPT decides which accounts may: when it answers 403, the Codex CLI's own image tool is refused too. OpenRouter's image models work with an OpenRouter key.
 
 ### MCP servers

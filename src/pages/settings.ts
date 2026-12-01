@@ -4,7 +4,8 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { POTS_HOME } from "../core/home.ts";
 
-// POTS_HOME/settings.json: what every bot of this POTS_HOME shares. Today the page server's port and public address.
+// POTS_HOME/settings.json: what every bot of this POTS_HOME shares: the page server's port and public address, and the
+// pi extensions whose model providers Pots loads.
 
 /** ~/.pots/settings.json. */
 export const SETTINGS_FILE = join(POTS_HOME, "settings.json");
@@ -14,6 +15,8 @@ export interface HostSettings {
   publicUrl?: string;
   /** The page server's port on 127.0.0.1, chosen once and kept. */
   pagePort?: number;
+  /** pi extensions for Pots alone, as pi's -e takes them: paths (relative to POTS_HOME) or package sources. */
+  extensions?: string[];
 }
 
 /** Read settings.json; a missing file is no settings. Throws with a message a person can act on when it is not valid. */
@@ -35,6 +38,13 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
     const port = settings.pagePort;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) throw new Error(`${file}: "pagePort" must be a port number from 1 to 65535`);
     result.pagePort = port;
+  }
+  if (settings.extensions !== undefined && settings.extensions !== null) {
+    const extensions = settings.extensions;
+    if (!Array.isArray(extensions) || !extensions.every((entry) => typeof entry === "string" && entry !== "")) {
+      throw new Error(`${file}: "extensions" must be a list of paths or package sources`);
+    }
+    result.extensions = extensions;
   }
   return result;
 }

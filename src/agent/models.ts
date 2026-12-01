@@ -242,8 +242,10 @@ export async function judgeProblem(models: Models, judge: string, mainModel = ""
       responsibilities: "The team's releases.",
       now: time,
       place: { name: "general", kind: "channel" },
+      people: [{ name: "Pots", is: "me" }, { name: "alice", is: "person" }],
+      work: { tasks: [], reminders: [] },
       conversation: [{ id: "m1", new: true, time, author: "alice", authorIs: "person", in: "channel", text: "Is the build green?" }],
-      events: [{ what: "message", message: "m1", author: "alice", time }],
+      events: [{ what: "new message", message: "m1", by: "alice", time }],
     });
     await Promise.race([asked, timeout]);
     return undefined;

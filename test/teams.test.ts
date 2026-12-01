@@ -277,8 +277,10 @@ describe("Teams: receiving", () => {
     expect((await post(activity({ id: "1731800000004" }), { origin: "https://evil.example" })).status).toBe(403);
     expect((await fetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(activity({ id: "1731800000005" })) })).status).toBe(415);
     expect(events).toHaveLength(1);
-    // The bot learns its own ID from the first activity.
-    expect(channel.me?.address).toBe(`teams:@${BOT.id}`);
+    // The bot learns its own ID from the first activity, and the name Teams shows for it, when bot.json names it otherwise.
+    expect(channel.me).toEqual({ address: `teams:@${BOT.id}`, name: "Pots", bot: true });
+    expect((await post(activity({ id: "1731800000006", recipient: { ...BOT, name: "Pots Helper" } }))).status).toBe(200);
+    expect(channel.me).toEqual({ address: `teams:@${BOT.id}`, name: "Pots", realName: "Pots Helper", bot: true });
     // Its answer goes to the service URL the request named, with no token: playground mode has none.
     fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000900" }));
     await channel.send(`teams:#${CHAT}`, "hi", "s1");

@@ -150,6 +150,8 @@ class SlackChannel implements ChannelAdapter {
   #sink?: ChannelSink;
   #botToken?: string;
   #botUserId?: string;
+  /** The name Slack shows for the bot's user, once read. */
+  #botShownName?: string;
   readonly #places = new Map<string, { info: PlaceInfo; at: number }>();
   /** The newest logged message of each known place, by channel ID, read when the channel started: where its backfill starts. */
   #starts = new Map<string, string>();
@@ -163,7 +165,8 @@ class SlackChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName, bot: true } : undefined;
+    if (!this.#botUserId) return undefined;
+    return { address: this.person(this.#botUserId), name: this.#env.botName, ...(this.#botShownName && this.#botShownName !== this.#env.botName ? { realName: this.#botShownName } : {}), bot: true };
   }
 
   get #client() {
@@ -221,6 +224,8 @@ class SlackChannel implements ChannelAdapter {
     this.#botToken = tokens.SLACK_BOT_TOKEN!;
     this.#botUserId = sdk.botUserId;
     if (!this.#botUserId) throw new Error("Slack did not say who the bot is");
+    // The name people see for the bot here, which they may call it by.
+    this.#botShownName = (await sdk.getUser(this.#botUserId).catch(() => null))?.userName;
   }
 
   async stop(): Promise<void> {

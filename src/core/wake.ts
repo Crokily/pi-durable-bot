@@ -84,6 +84,23 @@ export interface Delivered {
   readonly run?: TelemetryCarrier | undefined;
 }
 
+/** What the bot works on now, for the judge. */
+export interface Work {
+  /** Its children that work now: each one's title, the place it works for and where in it (a message or a thread). */
+  readonly children: readonly { readonly title: string; readonly place?: Address; readonly at?: Address }[];
+  /** Its timed wakes to come: when (Unix ms), and the note. */
+  readonly wakes: readonly { readonly due: number; readonly note: string }[];
+}
+
+/** Another bot of the same Pots home, for the judge. */
+export interface Colleague {
+  readonly name: string;
+  /** What it is responsible for. */
+  readonly responsibilities: string;
+  /** Its own person in each of its channel accounts that runs. */
+  readonly people: readonly Address[];
+}
+
 /** The bot, as the gateway's waker sees it. */
 export interface WakeTarget {
   /** True while the bot's current work is about this place. */
@@ -102,6 +119,10 @@ export interface WakeTarget {
   beforeSend?(place: Address): Promise<void>;
   /** What the bot is responsible for, for the judge. */
   responsibilities(): Promise<string>;
+  /** What the bot works on now, for the judge. */
+  work?(): Promise<Work>;
+  /** The other bots of this Pots home that run, for the judge. */
+  colleagues?(): Promise<readonly Colleague[]>;
   /** The bot's name, for the judge. */
   readonly name: string;
 }

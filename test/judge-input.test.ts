@@ -7,12 +7,13 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { openDatabase } from "../src/agent/agent.ts";
 import { judgeRequest } from "../src/agent/judge.ts";
-import { localTime } from "../src/core/time.ts";
+import { localDayTime, localTime } from "../src/core/time.ts";
+import type { Colleague, Work } from "../src/core/wake.ts";
 import {
   ANSWERED_NOT_AVAILABLE,
   judgeInput,
-  judgeInputMentions,
   judgeInputNeeds,
+  judgeInputPeople,
   judgeInputThreadList,
   judgeInputThreads,
   type NewEvent,
@@ -22,13 +23,13 @@ import { type LoggedMessage, type LoggedPerson, type LoggedReaction, MessageLog 
 // The judge's view of a place: its messages as a person sees them now, with ids, and the new events. Facts only.
 
 const BOT = { name: "Probe", responsibilities: "Pots development", me: "p:@probe" };
-const PEOPLE: Record<string, { name: string; bot: number }> = {
-  "p:@colin": { name: "Colin", bot: 0 },
-  "p:@bloom": { name: "Bloom", bot: 1 },
-  "p:@probe": { name: "probe-app", bot: 1 },
-  "p:@carol": { name: "Carol", bot: 0 },
+const PEOPLE: Record<string, { name: string; real_name: string | null; bot: number }> = {
+  "p:@colin": { name: "Colin", real_name: "Colin", bot: 0 },
+  "p:@bloom": { name: "Bloom", real_name: null, bot: 1 },
+  "p:@probe": { name: "probe-app", real_name: null, bot: 1 },
+  "p:@carol": { name: "Carol", real_name: null, bot: 0 },
 };
-const PLACE = { name: "dev", kind: "channel" };
+const PLACE = { address: "p:#dev", name: "dev", kind: "channel" };
 const NOW = 30 * 60_000;
 
 let seq = 0;
@@ -80,10 +81,19 @@ function event(message: LoggedMessage | undefined, kind = "message", fields: Par
 const input = (
   messages: LoggedMessage[],
   events: NewEvent[],
-  more: { reactions?: LoggedReaction[]; threadNames?: Map<string, string>; description?: string; people?: Map<string, LoggedPerson> } = {},
+  more: {
+    reactions?: LoggedReaction[];
+    threadNames?: Map<string, string>;
+    description?: string;
+    people?: Map<string, LoggedPerson>;
+    alsoCalled?: string[];
+    colleagues?: Colleague[];
+    work?: Work;
+    places?: Map<string, { name: string | null; kind: string | null }>;
+  } = {},
 ) =>
   judgeInput({
-    bot: BOT,
+    bot: { ...BOT, ...(more.alsoCalled ? { alsoCalled: more.alsoCalled } : {}) },
     now: NOW,
     place: { ...PLACE, description: more.description ?? null },
     messages,
@@ -91,6 +101,9 @@ const input = (
     reactions: more.reactions ?? [],
     people: more.people ?? new Map(Object.entries(PEOPLE).map(([address, person]) => [address, { address, ...person }])),
     threadNames: more.threadNames ?? new Map(),
+    ...(more.colleagues ? { colleagues: more.colleagues } : {}),
+    ...(more.work ? { work: more.work } : {}),
+    ...(more.places ? { places: more.places } : {}),
   });
 
 const t = (minute: number) => localTime(minute * 60_000);
@@ -109,8 +122,14 @@ describe("the judge's input", () => {
     assert.deepStrictEqual(judged, {
       name: "Probe",
       responsibilities: "Pots development",
-      now: localTime(NOW),
+      now: localDayTime(NOW),
       place: { name: "dev", kind: "channel" },
+      people: [
+        { name: "Probe", is: "me" },
+        { name: "Bloom", is: "bot" },
+        { name: "Colin", is: "person" },
+      ],
+      work: { tasks: [], reminders: [] },
       conversation: [
         { id: "m1", time: t(1), author: "Probe", authorIs: "me", in: "channel", text: "@Bloom the draft", mentions: ["Bloom"] },
         { id: "m2", time: t(2), author: "Bloom", authorIs: "bot", thread: "m1", text: "add a line" },
@@ -119,7 +138,7 @@ describe("the judge's input", () => {
         { id: "m5", time: t(5), author: "Probe", authorIs: "me", thread: "m1", text: "new draft too" },
         { id: "m6", new: true, time: t(6), author: "Colin", authorIs: "person", thread: "m3", text: "I would keep 'with'" },
       ],
-      events: [{ what: "message", message: "m6", author: "Colin", time: t(6) }],
+      events: [{ what: "new message", message: "m6", by: "Colin", time: t(6) }],
     });
   });
 
@@ -128,14 +147,19 @@ describe("the judge's input", () => {
     assert.deepStrictEqual(request.state, {
       team_member: "Probe",
       what_this_team_member_is_responsible_for: "Pots development",
-      now: localTime(NOW),
+      now: localDayTime(NOW),
       place: { name: "dev", kind: "channel", description: "Pots development and marketing" },
+      people: [
+        { name: "Probe", is: "me" },
+        { name: "Colin", is: "person" },
+        { name: "Bloom", is: "bot" },
+      ],
       conversation: [
         { id: "m1", time: t(3), author: "Colin", author_is: "person", in: "channel", text: "is it too strong?" },
         { id: "m2", time: t(4), author: "Bloom", author_is: "bot", thread: "m1", text: "yes, a new draft" },
         { id: "m3", new: true, time: t(6), author: "Colin", author_is: "person", thread: "m1", text: "I would keep 'with'" },
       ],
-      new_events: [{ what: "message", message: "m3", author: "Colin", time: t(6) }],
+      new_events: [{ what: "new message", message: "m3", by: "Colin", time: t(6) }],
     });
     assert.deepStrictEqual(Object.keys(request.questions), ["related", "respond"]);
   });
@@ -219,9 +243,9 @@ describe("the judge's input", () => {
       ],
     );
     assert.deepStrictEqual(judged.events, [
-      { what: "reaction_added", message: "m1", author: "Colin", time: t(21), emoji: ":tada:" },
-      { what: "edit", message: "m2", author: "Carol", time: t(22) },
-      { what: "join", author: "Carol", time: t(23), text: "invited by Colin" },
+      { what: "added a reaction", message: "m1", by: "Colin", time: t(21), emoji: ":tada:" },
+      { what: "edited the message", message: "m2", by: "Carol", time: t(22) },
+      { what: "joined the place", by: "Carol", time: t(23), text: "invited by Colin" },
     ]);
     // The edited message is not new; it is marked edited.
     assert.deepStrictEqual(
@@ -240,16 +264,101 @@ describe("the judge's input", () => {
     const other = event(undefined, "system", { at: 28 * 60_000, person: "p:@colin", personName: "Colin", text: "closed the topic", thread: "p:#dev/other" });
     const started = event(undefined, "system", { at: 29 * 60_000, person: "p:@colin", personName: "Colin", text: 'started the thread "Plan"', thread: draft.address });
     const judged = input([inTopic, draft], [closed, other, started], { threadNames: new Map([[topic, "Deploys"]]) });
+    const notice = "a notice from the platform";
     assert.deepStrictEqual(judged.events, [
-      { what: "system", thread: "t1", threadName: "Deploys", author: "Colin", time: t(27), text: "closed the topic" },
-      { what: "system", thread: "t2", author: "Colin", time: t(28), text: "closed the topic" },
+      { what: notice, thread: "t1", threadName: "Deploys", by: "Colin", time: t(27), text: "closed the topic" },
+      { what: notice, thread: "t2", by: "Colin", time: t(28), text: "closed the topic" },
       // A thread whose first message is shown: that message's id.
-      { what: "system", thread: "m1", author: "Colin", time: t(29), text: 'started the thread "Plan"' },
+      { what: notice, thread: "m1", by: "Colin", time: t(29), text: 'started the thread "Plan"' },
     ]);
     assert.deepStrictEqual(judgeRequest(judged).state.new_events, [
-      { what: "system", thread: "t1", author: "Colin", time: t(27), text: "closed the topic", thread_name: "Deploys" },
-      { what: "system", thread: "t2", author: "Colin", time: t(28), text: "closed the topic" },
-      { what: "system", thread: "m1", author: "Colin", time: t(29), text: 'started the thread "Plan"' },
+      { what: notice, thread: "t1", by: "Colin", time: t(27), text: "closed the topic", thread_name: "Deploys" },
+      { what: notice, thread: "t2", by: "Colin", time: t(28), text: "closed the topic" },
+      { what: notice, thread: "m1", by: "Colin", time: t(29), text: 'started the thread "Plan"' },
+    ]);
+  });
+
+  it("says who each person is: the bot first with its other names, a real name that is another, and another bot of this Pots with what it is responsible for", () => {
+    const people = new Map<string, LoggedPerson>([
+      ["p:@colin", { address: "p:@colin", name: "Colin", real_name: "Colin Zheng", bot: 0 }],
+      ["p:@bloom", { address: "p:@bloom", name: "Bloom", real_name: null, bot: null }],
+      ["p:@gh", { address: "p:@gh", name: "GitHub", real_name: null, bot: 1 }],
+      ["p:@dave", { address: "p:@dave", name: "dave", real_name: "Dave Li", bot: 0 }],
+    ]);
+    const post = logged("p:#dev/30", "colin", 30, "@Bloom and @GitHub", { mentions: ["p:@bloom", "p:@gh"] });
+    const gone = logged("p:#dev/31", "carol", 31, "deleted words", { deleted: true });
+    const reactions: LoggedReaction[] = [{ message: "p:#dev/30", emoji: ":eyes:", person: "p:@dave", person_name: "dave", from_me: 0 }];
+    const colleagues: Colleague[] = [
+      { name: "Bloom", responsibilities: "Marketing", people: ["p:@bloom", "q:@bloom"] },
+      { name: "Kit", responsibilities: "Logistics", people: ["q:@kit"] },
+    ];
+    const judged = input([post, gone], [event(undefined, "join", { at: 32 * 60_000, person: "p:@erin", personName: "Erin" })], {
+      people,
+      reactions,
+      colleagues,
+      alsoCalled: ["probe", "Probe the dev", "probe the Dev", " "],
+    });
+    assert.deepStrictEqual(judged.people, [
+      { name: "Probe", is: "me", alsoCalled: ["Probe the dev"] },
+      { name: "Colin", is: "person", realName: "Colin Zheng" },
+      // Bloom is a bot of this Pots, also where the platform did not say it is a bot.
+      { name: "Bloom", is: "bot", responsibilities: "Marketing" },
+      { name: "GitHub", is: "bot" },
+      { name: "dave", is: "person", realName: "Dave Li" },
+      // Not known to the log: as the event names them.
+      { name: "Erin" },
+    ]);
+    assert.deepStrictEqual(judgeRequest(judged).state.people, [
+      { name: "Probe", is: "me", also_called: ["Probe the dev"] },
+      { name: "Colin", is: "person", real_name: "Colin Zheng" },
+      { name: "Bloom", is: "bot", what_this_team_member_is_responsible_for: "Marketing" },
+      { name: "GitHub", is: "bot" },
+      { name: "dave", is: "person", real_name: "Dave Li" },
+      { name: "Erin" },
+    ]);
+  });
+
+  it("gives what the bot works on now: its children with the place each works for, and its timed wakes, soonest first", () => {
+    const thread = logged("p:#dev/40", "colin", 40, "can you fix the login?", { thread: "p:#dev/40" });
+    const answer = logged("p:#dev/41", "probe", 41, "on it", { thread: "p:#dev/40" });
+    const work: Work = {
+      children: [
+        { title: "fix the login", place: "p:#dev", at: "p:#dev/40" },
+        { title: "write the\nrelease notes", place: "p:#dev", at: "p:#dev/0" },
+        { title: "answer Colin", place: "p:#D1", at: "p:#D1/5" },
+        { title: "look around", place: "p:#gone" },
+        { title: "a routine's look" },
+      ],
+      wakes: [
+        ...Array.from({ length: 11 }, (_, i) => ({ due: (100 + i) * 60_000, note: `check ${i}` })),
+        { due: 50 * 60_000, note: `look in on the login fix ${"x".repeat(300)}` },
+      ],
+    };
+    const judged = input([thread, answer], [event(logged("p:#dev/42", "colin", 42, "thanks"))], { work, places: new Map([["p:#D1", { name: "Colin", kind: "dm" }]]) });
+    assert.deepStrictEqual(judged.work.tasks, [
+      { task: "fix the login", place: "this place", message: "m1" },
+      { task: "write the release notes", place: "this place" },
+      { task: "answer Colin", place: "Colin (dm)" },
+      { task: "look around", place: "p:#gone (place)" },
+      { task: "a routine's look" },
+    ]);
+    assert.strictEqual(judged.work.reminders.length, 10);
+    assert.deepStrictEqual(judged.work.reminders[0], { due: t(50), note: `look in on the login fix ${"x".repeat(174)}…` });
+    assert.strictEqual(judged.work.reminders[0]!.note.length, 200);
+    assert.deepStrictEqual(judged.work.reminders.at(-1), { due: t(108), note: "check 8" });
+    const state = judgeRequest(judged).state;
+    assert.deepStrictEqual(state.what_this_team_member_is_working_on_now, judged.work.tasks);
+    assert.deepStrictEqual(state.reminders_this_team_member_set, judged.work.reminders);
+    assert.deepStrictEqual(Object.keys(state), [
+      "team_member",
+      "what_this_team_member_is_responsible_for",
+      "now",
+      "place",
+      "people",
+      "what_this_team_member_is_working_on_now",
+      "reminders_this_team_member_set",
+      "conversation",
+      "new_events",
     ]);
   });
 
@@ -268,13 +377,23 @@ describe("the judge's input", () => {
     );
   });
 
-  it("asks the log for each thread's first message and each message answered, and a new message's thread", () => {
+  it("asks the log for each thread's first message and each message answered, the thread of an event in one, and the people", () => {
     assert.deepStrictEqual(judgeInputNeeds([add, mine, logged("p:#dev/24", "colin", 25, "re", { replyTo: "p:#dev/0" })]), ["p:#dev/1", "p:#dev/0"]);
     assert.deepStrictEqual(judgeInputNeeds([draft, add]), []);
     assert.deepStrictEqual(judgeInputNeeds([draft], [event(undefined, "system", { thread: "p:#dev/3" }), event(add)]), ["p:#dev/3"]);
     assert.deepStrictEqual(judgeInputThreadList([draft, ask], [event(undefined, "system", { thread: "p:#dev/topic" })]), ["p:#dev/1", "p:#dev/3", "p:#dev/topic"]);
-    assert.deepStrictEqual(judgeInputThreads([event(reply), event(draft), event(add, "edit")]), [{ thread: "p:#dev/3", at: reply.at, seq: reply.seq }]);
-    assert.deepStrictEqual(judgeInputMentions([draft, logged("p:#dev/25", "colin", 26, "x", { mentions: ["p:@bloom", "p:@carol"] })]), ["p:@bloom", "p:@carol"]);
+    // An edit or a reaction in a thread shows the thread too, up to its time; a thread's first message has no thread to show.
+    const later = { at: 40 * 60_000, person: "p:@carol" };
+    assert.deepStrictEqual(judgeInputThreads([event(reply), event(draft), event(add, "edit", later), event(yes, "reaction_added", later), event(draft, "reaction_added", later)]), [
+      { thread: "p:#dev/3", at: reply.at, seq: reply.seq },
+      { thread: "p:#dev/1", at: later.at, seq: undefined },
+      { thread: "p:#dev/3", at: later.at, seq: undefined },
+    ]);
+    const reaction: LoggedReaction = { message: "p:#dev/1", emoji: ":+1:", person: "p:@dave", person_name: "Dave", from_me: 0 };
+    assert.deepStrictEqual(
+      judgeInputPeople([draft, logged("p:#dev/25", "colin", 26, "x", { mentions: ["p:@bloom", "p:@carol"] })], [reaction], [event(undefined, "join", { person: "p:@erin" })]),
+      ["p:@probe", "p:@bloom", "p:@colin", "p:@carol", "p:@dave", "p:@erin"],
+    );
   });
 });
 
@@ -341,9 +460,10 @@ describe("the log, for the judge", () => {
         ],
       );
       assert.deepStrictEqual(yield* log.people(["mem:@bloom", "mem:@colin", "mem:@nobody"]), [
-        { address: "mem:@bloom", name: "bloom", bot: 1 },
-        { address: "mem:@colin", name: "colin", bot: 0 },
+        { address: "mem:@bloom", name: "bloom", real_name: null, bot: 1 },
+        { address: "mem:@colin", name: "colin", real_name: null, bot: 0 },
       ]);
+      assert.deepStrictEqual(yield* log.placeList(["mem:#dev", "mem:#nowhere"]), [{ address: "mem:#dev", name: "dev", kind: "channel" }]);
       // A later event that does not say leaves it as it was.
       yield* log.apply("mem", "e7", [{ kind: "message", at: 3, place, message: "mem:#dev/2", fromMe: false, ...by("bloom"), text: "hi" }]);
       assert.strictEqual((yield* log.message("mem:#dev/2"))!.person_bot, 1);

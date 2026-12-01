@@ -133,11 +133,11 @@ afterEach(async () => {
 
 /** A started adapter on a fake Discord with the server Lab, and the sink it stores into. */
 /** token: the bot token as the env file has it. */
-async function connect(options: Parameters<typeof memorySink>[0] & { token?: string } = {}) {
+async function connect(options: Parameters<typeof memorySink>[0] & { token?: string; botName?: string } = {}) {
   const fake = await FakeDiscord.start();
   const dir = mkdtempSync(join(tmpdir(), "pots-discord-"));
   writeFileSync(join(dir, "discord.env"), `DISCORD_BOT_TOKEN=${options.token ?? "test-token"}\n`);
-  const channel = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+  const channel = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: options.botName ?? "Pots", log: () => {} }, fake.api);
   cleanup.push(async () => {
     await channel.stop();
     await fake.close();
@@ -195,6 +195,8 @@ describe("Discord channel", () => {
   it("connects through the gateway and stores events in Discord's order, its own messages too", async () => {
     const { fake, channel, gateway, translate } = await connect();
     expect(channel.me).toEqual({ address: "discord:@100", name: "Pots", bot: true });
+    // A bot named otherwise in bot.json: the name Discord shows for it is its real name, which people may call it by.
+    expect((await connect({ botName: "Coworker" })).channel.me).toEqual({ address: "discord:@100", name: "Coworker", realName: "Pots", bot: true });
     // The token goes only to Discord's API.
     expect(fake.requested("GET", "/gateway/bot")[0]!.auth).toBe("Bot test-token");
 

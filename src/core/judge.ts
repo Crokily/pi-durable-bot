@@ -36,11 +36,12 @@ export interface JudgeMessage {
   readonly edited?: true;
 }
 
-/** A new event: what happened, who did it and when; the message it is, or is about, by its id. */
+/** A new event: what happened, in plain words, who did it and when; the message it is, or is about, by its id. */
 export interface JudgeEvent {
   readonly what: string;
   readonly message?: string;
-  readonly author: string;
+  /** Who did it: who wrote the message, reacted, joined… */
+  readonly by: string;
   readonly time: string;
   /** The emoji of a reaction. */
   readonly emoji?: string;
@@ -51,12 +52,36 @@ export interface JudgeEvent {
   readonly text?: string;
 }
 
+/** Someone in the conversation or the new events: who they are, as the platform and this Pots know them. */
+export interface JudgePerson {
+  /** As the conversation names them. */
+  readonly name: string;
+  readonly is?: AuthorKind;
+  /** The name the platform gives as their real name, where it is another. */
+  readonly realName?: string;
+  /** For the bot itself: the other names its platforms give it, which people may call it by. */
+  readonly alsoCalled?: readonly string[];
+  /** For another bot of this Pots: what it is responsible for. */
+  readonly responsibilities?: string;
+}
+
+/** What the bot works on now. */
+export interface JudgeWork {
+  /** Its children that work now: the task, the place it is for ("this place" or another place's name and kind), and the message it is about, by its id. */
+  readonly tasks: readonly { readonly task: string; readonly place?: string; readonly message?: string }[];
+  /** Its timed wakes to come, soonest first: when, and its note to itself. */
+  readonly reminders: readonly { readonly due: string; readonly note: string }[];
+}
+
 export interface JudgeInput {
   readonly name: string;
   readonly responsibilities: string;
-  /** Local time, to the second, with its offset. */
+  /** Local time, to the second, with its offset and the day of the week. */
   readonly now: string;
   readonly place: { readonly name: string; readonly kind: string; readonly description?: string };
+  /** Everyone in the conversation and the new events, the bot first. */
+  readonly people: readonly JudgePerson[];
+  readonly work: JudgeWork;
   /** The place's messages a person would see around the new events, in time order, the new ones among them. */
   readonly conversation: readonly JudgeMessage[];
   readonly events: readonly JudgeEvent[];

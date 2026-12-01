@@ -25,7 +25,7 @@ import { KnownSecrets } from "../core/secrets.ts";
 import { VERSION } from "../core/version.ts";
 import type { Judge } from "../core/judge.ts";
 import { formatTime } from "../core/time.ts";
-import type { Delivered, PlaceWake, WakeEvent, WakeTarget } from "../core/wake.ts";
+import type { Colleague, Delivered, PlaceWake, WakeEvent, WakeTarget, Work } from "../core/wake.ts";
 import type { Print, RunCommand } from "../gateway/config.ts";
 import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
@@ -122,6 +122,8 @@ export interface BotEnvironment {
   cacheWarming?: () => CacheWarmingMode;
   /** The gateway's page server, which every bot shares. */
   pages: PageHost;
+  /** The other bots of this Pots home that run, for the judge. */
+  colleagues?: () => Promise<readonly Colleague[]>;
 }
 
 /** What the agent is told about the computer it runs on. Checked once per process, from when the gateway loads. */
@@ -696,6 +698,21 @@ export class Bot implements WakeTarget {
 
   responsibilities(): Promise<string> {
     return readFile(this.paths.responsibilities, "utf8").catch(() => "");
+  }
+
+  async work(): Promise<Work> {
+    const children = this.#workingChildren().map((child) => ({ title: child.title, ...(child.place ? { place: child.place } : {}), ...(child.at ? { at: child.at } : {}) }));
+    const wakes = (await this.#timers.pending()).map((timer) => ({ due: timer.due_at, note: timer.note }));
+    return { children, wakes };
+  }
+
+  async colleagues(): Promise<readonly Colleague[]> {
+    return (await this.#env.colleagues?.()) ?? [];
+  }
+
+  /** The bot's own person in each of its channel accounts that runs. */
+  get people(): Address[] {
+    return this.#gateway.channels.flatMap((channel) => (channel.me ? [channel.me.address] : []));
   }
 
   async #deliverTimer(timer: DueTimer, caller?: TelemetrySpan): Promise<Delivered> {

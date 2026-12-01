@@ -57,6 +57,11 @@ export async function runGateway(): Promise<void> {
   const failed = new Map<string, { text: string; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
+  /** For a bot's judge: the other bots that run, each with what it is responsible for and its own person in each channel account. */
+  const colleaguesOf = (self: string) =>
+    Promise.all(
+      [...running].filter(([id]) => id !== self).map(async ([, { bot }]) => ({ name: bot.name, responsibilities: await bot.responsibilities(), people: bot.people })),
+    );
 
   async function scan(): Promise<void> {
     const ids = existsSync(BOTS_DIR)
@@ -98,7 +103,8 @@ export async function runGateway(): Promise<void> {
           await current.bot.applyDefinition(read.definition);
           current.text = read.text;
         } else {
-          const bot = await Bot.start(id, paths.dir, read.definition, { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages }, print(id));
+          const env = { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, colleagues: () => colleaguesOf(id) };
+          const bot = await Bot.start(id, paths.dir, read.definition, env, print(id));
           running.set(id, { bot, text: read.text });
         }
         failed.delete(id);

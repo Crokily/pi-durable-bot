@@ -6,7 +6,7 @@ import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments } from "./files.ts";
-import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent } from "./judge-input.ts";
+import { judgeInput, judgeInputNeeds, judgeInputPeople, judgeInputThreadList, judgeInputThreads, type NewEvent } from "./judge-input.ts";
 import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
@@ -181,7 +181,7 @@ export class Waker extends Context.Service<
           for (const event of events) latest.push(yield* describe(event));
           const first = latest[0]!;
           const limit = settings.judgeContextMessages;
-          // What a person sees around the events: the place's last messages; for a new message in a thread, the thread's
+          // What a person sees around the events: the place's last messages; for an event in a thread, the thread's
           // earlier ones; the first message of each thread shown; each message a reply answers.
           const shown = [...(yield* log.messagesBefore(place.address, first.at, limit, first.kind === "message" ? first.message?.seq : undefined))];
           for (const { thread, at, seq } of judgeInputThreads(latest)) shown.push(...(yield* log.threadBefore(thread, at, limit, seq)));
@@ -190,19 +190,31 @@ export class Waker extends Context.Service<
           for (let round = 0; round < 2; round++) shown.push(...(yield* log.messages(judgeInputNeeds(shown, latest))));
           const unique = [...new Map(shown.map((m) => [m.address, m])).values()];
           const reactions = yield* log.reactions(unique.filter((m) => m.deleted_at === null).map((m) => m.address));
-          const people = new Map((yield* log.people(judgeInputMentions(unique))).map((person) => [person.address, person]));
+          // Who is who, as a person in the place knows: the bot's own names there, everyone's names, and the other bots of
+          // this Pots with what each is responsible for.
+          const me = channels.running(events[0]!.channel)?.me;
+          const people = new Map((yield* log.people([...judgeInputPeople(unique, reactions, latest), ...(me ? [me.address] : [])])).map((person) => [person.address, person]));
+          const meLogged = me ? people.get(me.address) : undefined;
+          const alsoCalled = [me?.name, me?.realName, meLogged?.name, meLogged?.real_name].filter((name): name is string => typeof name === "string");
           const threadNames = yield* log.threadNames(judgeInputThreadList(unique, latest));
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
+          const colleagues = bot.colleagues ? yield* Effect.promise(() => bot.colleagues!()) : [];
+          // What the bot works on now: its children that work, with the places they are for, and its timed wakes.
+          const work = bot.work ? yield* Effect.promise(() => bot.work!()) : undefined;
+          const places = new Map((yield* log.placeList([...new Set(work?.children.flatMap((child) => (child.place ? [child.place] : [])) ?? [])])).map((each) => [each.address, each]));
           const now = yield* Clock.currentTimeMillis;
           const input = judgeInput({
-            bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
+            bot: { name: bot.name, responsibilities, me: me?.address, alsoCalled },
             now,
-            place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
+            place: { address: place.address, name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
             messages: unique,
             events: latest,
             reactions,
             people,
             threadNames,
+            colleagues,
+            ...(work ? { work } : {}),
+            places,
           });
           let lastError: unknown;
           for (const wait of [0, ...JUDGE_RETRY_MS]) {

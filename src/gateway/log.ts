@@ -195,7 +195,15 @@ export interface LoggedReaction {
 export interface LoggedPerson {
   address: string;
   name: string | null;
+  real_name: string | null;
   bot: number | null;
+}
+
+/** A place as the log knows it. */
+export interface LoggedPlace {
+  address: string;
+  name: string | null;
+  kind: string | null;
 }
 
 const MESSAGE_SELECT = `SELECT m.address, m.place, m.thread, m.person, p.name AS person_name, p.bot AS person_bot, m.from_me, m.text, m.at, m.edited_at,
@@ -265,6 +273,8 @@ export class MessageLog extends Context.Service<
     reactions(messages: readonly Address[]): Effect.Effect<LoggedReaction[], LogError>;
     /** The people with these addresses that the log knows. */
     people(addresses: readonly Address[]): Effect.Effect<LoggedPerson[], LogError>;
+    /** The places with these addresses that the log knows. */
+    placeList(addresses: readonly Address[]): Effect.Effect<LoggedPlace[], LogError>;
     /** The names of these threads, for those that have one. */
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     // Outbox
@@ -447,7 +457,12 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     people: (addresses) =>
       addresses.length === 0
         ? Effect.succeed([])
-        : db(() => sql.all<LoggedPerson>("SELECT address, name, bot FROM gw_people WHERE address IN (SELECT value FROM json_each(?))", JSON.stringify(addresses))),
+        : db(() => sql.all<LoggedPerson>("SELECT address, name, real_name, bot FROM gw_people WHERE address IN (SELECT value FROM json_each(?))", JSON.stringify(addresses))),
+
+    placeList: (addresses) =>
+      addresses.length === 0
+        ? Effect.succeed([])
+        : db(() => sql.all<LoggedPlace>("SELECT address, name, kind FROM gw_places WHERE address IN (SELECT value FROM json_each(?))", JSON.stringify(addresses))),
 
     threadNames: (threads) =>
       threads.length === 0

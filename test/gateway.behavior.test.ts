@@ -244,6 +244,34 @@ describe("the judge", { timeout: 60_000 }, () => {
     expect(gateway.sent()).toHaveLength(1);
   });
 
+  it("tells the judge who the people are, with what another bot of this Pots is responsible for, and the bot's timed wakes", async () => {
+    await setUp({ judge: "main" });
+    // A second bot of this Pots on the same platform.
+    const second = join(gateway.home, "bots", "second");
+    mkdirSync(second, { recursive: true });
+    writeFileSync(join(second, "responsibilities.md"), "Marketing posts");
+    writeFileSync(
+      join(second, "bot.json"),
+      JSON.stringify({ name: "Second", model: "fake/coworker", thinking: "off", judge: "main", channels: [{ id: CHANNEL, type: "test", dir: gateway.platformDir, me: "second" }], settings: { debounceMs: 300 } }),
+    );
+    await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot started"), { what: "the second bot" });
+    gateway.pots("wake", "--bot", "coworker", "--in", "2h", "--note", "look at the build again");
+    gateway.say("random", "second", "the launch post is out");
+    gateway.say("random", "bob", "nice");
+
+    // Both bots have a judge on the same model: the coworker's.
+    const asked = () => judgeRequests(model).map((request) => (JSON.parse(request.messages.at(-1)!.content) as { state: Record<string, unknown> }).state);
+    await waitFor(() => asked().some((each) => each.team_member === "Coworker"), { what: "the coworker's judge" });
+    const state = asked().find((each) => each.team_member === "Coworker")!;
+    expect(state.people).toEqual([
+      { name: "Coworker", is: "me" },
+      { name: "second", is: "bot", what_this_team_member_is_responsible_for: "Marketing posts" },
+      { name: "bob" },
+    ]);
+    expect(state.reminders_this_team_member_set).toEqual([{ due: expect.any(String), note: "look at the build again" }]);
+    expect(state.now).toMatch(/ (Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/);
+  });
+
   it("with no judge, every message wakes the bot", async () => {
     await setUp({ judge: "off" });
     const id = gateway.say("random", "bob", "anyone up for lunch?");

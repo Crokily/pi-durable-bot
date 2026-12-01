@@ -232,6 +232,8 @@ export class TeamsChannel implements ChannelAdapter {
   #tenantId?: string;
   /** The bot's Teams ID, 28:<client ID>. */
   #botId?: string;
+  /** The name Teams shows for the bot, from the activities that come to it. */
+  #botShownName?: string;
   /** Activities are stored one after another, in the order they came. */
   #storing: Promise<unknown> = Promise.resolve();
   #refilling: Promise<void> = Promise.resolve();
@@ -258,7 +260,8 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botId ? { address: this.person(this.#botId), name: this.#env.botName, bot: true } : undefined;
+    if (!this.#botId) return undefined;
+    return { address: this.person(this.#botId), name: this.#env.botName, ...(this.#botShownName && this.#botShownName !== this.#env.botName ? { realName: this.#botShownName } : {}), bot: true };
   }
 
   /** The path Teams posts to in HTTP mode, once started. */
@@ -469,6 +472,7 @@ export class TeamsChannel implements ChannelAdapter {
     const recipient = activity.recipient as Account | undefined;
     // Teams gives the bot's ID as 28:<client ID>; Agents Playground gives an ID of its own.
     if (!this.#botId && recipient?.id && (recipient.id.startsWith("28:") || this.#options.playground)) this.#botId = recipient.id;
+    if (recipient?.id !== undefined && recipient.id === this.#botId && recipient.name) this.#botShownName = recipient.name;
     const where = whereOf(activity);
     if (where) {
       const conversation = (this.#state.conversations[where.conversation] ??= {});

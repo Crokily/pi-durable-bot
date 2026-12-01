@@ -24,7 +24,7 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
   };
 }
 
-const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. The user message is JSON: "state" has the team member, what they are responsible for, the time now, the place, its conversation as people see it (messages in time order, the new ones marked) and the new events; "questions" has two yes-or-no questions about the new events.
+const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. The user message is JSON: "state" has the team member, what they are responsible for, the time now, the place, who the people there are, what the team member works on now, the place's conversation as people see it (messages in time order, the new ones marked) and the new events; "questions" has two yes-or-no questions about the new events.
 For each question, give the probability from 0 to 1 that the answer is yes. Answer with only this JSON: {"related": <probability>, "respond": <probability>}`;
 
 function chatJudge(models: Models, mainModel: () => string): Judge {
@@ -54,11 +54,21 @@ export function judgeRequest(input: JudgeInput): { state: JsonObject; questions:
 }
 
 function judgeState(input: JudgeInput): JsonObject {
+  const { tasks, reminders } = input.work;
   return {
     team_member: input.name,
     what_this_team_member_is_responsible_for: input.responsibilities,
     now: input.now,
     place: { ...input.place },
+    people: input.people.map((person) => ({
+      name: person.name,
+      ...(person.is !== undefined ? { is: person.is } : {}),
+      ...(person.realName !== undefined ? { real_name: person.realName } : {}),
+      ...(person.alsoCalled ? { also_called: [...person.alsoCalled] } : {}),
+      ...(person.responsibilities !== undefined ? { what_this_team_member_is_responsible_for: person.responsibilities } : {}),
+    })),
+    ...(tasks.length ? { what_this_team_member_is_working_on_now: tasks.map((task) => ({ ...task })) } : {}),
+    ...(reminders.length ? { reminders_this_team_member_set: reminders.map((reminder) => ({ ...reminder })) } : {}),
     conversation: input.conversation.map((m) => ({
       id: m.id,
       ...(m.new ? { new: true } : {}),

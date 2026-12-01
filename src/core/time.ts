@@ -17,6 +17,13 @@ export function formatTime(ms: number): string {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.weekday} (${parts.timeZoneName})`;
 }
 
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** "2026-11-25 22:16:41 +11:00 Wednesday": localTime with the day of the week. */
+export function localDayTime(ms: number): string {
+  return `${localTime(ms)} ${WEEKDAYS[new Date(ms).getDay()]}`;
+}
+
 /** "2026-11-25 22:16:41 +11:00": the machine's local time, to the second, with its offset from UTC. */
 export function localTime(ms: number): string {
   const date = new Date(ms);

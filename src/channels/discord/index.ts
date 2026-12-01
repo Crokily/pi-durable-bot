@@ -199,6 +199,8 @@ export class DiscordChannel implements ChannelAdapter {
   #typingRest?: REST;
   #sink?: ChannelSink;
   #botUserId?: string;
+  /** The name Discord shows for the bot's user, once known. */
+  #botShownName?: string;
   /** The gateway session, for event IDs: a dispatch is unique by its session and sequence number. */
   #session?: string;
   #readies = 0;
@@ -227,7 +229,8 @@ export class DiscordChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName, bot: true } : undefined;
+    if (!this.#botUserId) return undefined;
+    return { address: this.person(this.#botUserId), name: this.#env.botName, ...(this.#botShownName && this.#botShownName !== this.#env.botName ? { realName: this.#botShownName } : {}), bot: true };
   }
 
   get #rest(): REST {
@@ -283,6 +286,7 @@ export class DiscordChannel implements ChannelAdapter {
     this.#typingRest = new REST({ api: this.#api, retries: 0, rejectOnRateLimit: () => true, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(client.token ?? token!);
     this.#botUserId ??= client.user?.id;
     if (!this.#botUserId) throw new Error("Discord did not say who the bot is");
+    this.#botShownName ??= client.user?.globalName ?? client.user?.username ?? undefined;
   }
 
   /** Take no more events, then store the ones already taken before stop ends: Discord does not send them again. */
@@ -310,6 +314,7 @@ export class DiscordChannel implements ChannelAdapter {
         case "READY":
           this.#session = d.session_id;
           this.#botUserId = d.user.id;
+          this.#botShownName = d.user.global_name ?? d.user.username ?? undefined;
           this.#servers.clear();
           for (const guild of d.guilds) this.#servers.add(guild.id);
           if (this.#readies++ > 0) {

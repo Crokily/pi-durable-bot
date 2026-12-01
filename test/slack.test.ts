@@ -77,13 +77,13 @@ afterEach(async () => {
 
 /** A fake Slack with the workspace Lab: #general, a DM with Alice and a group DM; and a channel for it, not started. */
 /** requests: the channel's retries and request timeout, by default its own. */
-async function setUp(requests?: SlackRequests) {
+async function setUp(requests?: SlackRequests, botName = "Pots") {
   const fake = await FakeSlack.start();
   for (const conversation of [GENERAL, DM, GROUP]) fake.conversations.set(conversation.id, conversation);
   for (const user of [ALICE, BOB, POTS]) fake.users.set(user.id, user);
   const dir = mkdtempSync(join(tmpdir(), "pots-slack-"));
   writeFileSync(join(dir, "slack.env"), `SLACK_APP_TOKEN=${APP_TOKEN}\nSLACK_BOT_TOKEN=${BOT_TOKEN}\n`);
-  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api, requests);
+  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName, log: () => {} }, fake.api, requests);
   cleanup.push(async () => {
     await channel.stop();
     await fake.close();
@@ -116,6 +116,12 @@ describe("receiving", () => {
     expect(fake.connections).toBe(1);
     expect(fake.called("apps.connections.open").map((call) => call.auth)).toEqual([`Bearer ${APP_TOKEN}`]);
     expect(fake.called("auth.test").map((call) => call.auth)).toEqual([`Bearer ${BOT_TOKEN}`]);
+  });
+
+  it("knows the name Slack shows for the bot, when bot.json names it otherwise", async () => {
+    const { channel } = await setUp(undefined, "Coworker");
+    await channel.start(memorySink().sink);
+    expect(channel.me).toEqual({ address: "slack:@UBOT", name: "Coworker", realName: "Pots", bot: true });
   });
 
   it("stores an event before it acks it, without Slack's verification token", async () => {

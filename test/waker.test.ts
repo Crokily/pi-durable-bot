@@ -10,7 +10,7 @@ import { Waker } from "../src/gateway/waker.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import type { Happening } from "../src/core/channel.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
-import { localTime } from "../src/core/time.ts";
+import { localDayTime, localTime } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
 
 // The waker on Effect's TestClock: the debounce and the judge's retries happen at exact times, without waiting.
@@ -597,7 +597,7 @@ describe("what the judge sees", () => {
 
         const input = asked[0]!;
         assert.deepStrictEqual(input.place, { name: "general", kind: "channel", description: "Releases" });
-        assert.strictEqual(input.now, localTime(53_000));
+        assert.strictEqual(input.now, localDayTime(53_000));
         const texts = input.conversation.map((m) => `${m.id} ${m.new ? "new " : ""}${m.text}`);
         // The thread's first message and its earlier reply, the answered message, the place's last messages without the deleted one.
         assert.deepStrictEqual(texts, [
@@ -612,8 +612,8 @@ describe("what the judge sees", () => {
         assert.deepStrictEqual(input.conversation[1], { id: "m2", time: localTime(2_000), author: "helper", authorIs: "bot", thread: "m1", text: "looks good" });
         assert.deepStrictEqual(input.conversation.at(-1), { id: "m24", new: true, time: localTime(51_000), author: "bob", authorIs: "person", in: "channel", replyTo: "m3", text: "yes" });
         assert.deepStrictEqual(input.events, [
-          { what: "message", message: "m23", author: "carol", time: localTime(50_000) },
-          { what: "message", message: "m24", author: "bob", time: localTime(51_000) },
+          { what: "new message", message: "m23", by: "carol", time: localTime(50_000) },
+          { what: "new message", message: "m24", by: "bob", time: localTime(51_000) },
         ]);
         // The wake gives the thread's first message and the message a reply answers.
         const [inTheThread, reply] = recorder.wakes[0]!.wake.events;
@@ -645,7 +645,76 @@ describe("what the judge sees", () => {
         // A notice in the topic, which is no message: the judge still sees which topic.
         yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
         yield* advance(20_000);
-        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", thread: "t1", threadName: "Deploys", author: "alice", time: localTime(20_000), text: "closed the topic" }]);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "a notice from the platform", thread: "t1", threadName: "Deploys", by: "alice", time: localTime(20_000), text: "closed the topic" }]);
+      }),
+    );
+  });
+  it.effect("an edit and a reaction in an old thread: the judge sees the thread's earlier messages", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const inThread = { thread: "mem:#general/root", threadRoot: "mem:#general/root" };
+        yield* logHappening(said("root", 1_000, "alice", "the release plan"));
+        yield* logHappening(said("r1", 2_000, "bob", "which day?", inThread));
+        yield* logHappening(said("r2", 3_000, "alice", "Friday", inThread));
+        // 20 more messages in the place push the thread out of its last 20.
+        for (let i = 0; i < 20; i++) yield* logHappening(said(`c${i}`, 10_000 + i * 1_000, "dave", `chat ${i}`));
+        yield* advance(40_000);
+        yield* waker.add(yield* logHappening({ ...said("r2", 40_000, "alice", "Saturday", inThread), kind: "edit" }));
+        yield* advance(3_000);
+        yield* waker.add(yield* logHappening({ ...said("r1", 50_000, "carol", ":+1:", inThread), kind: "reaction_added" }));
+        yield* advance(3_000);
+        for (const input of asked) {
+          const texts = input.conversation.filter((m) => m.thread !== undefined || m.text === "the release plan").map((m) => m.text);
+          assert.deepStrictEqual(texts, ["the release plan", "which day?", "Saturday"]);
+        }
+        assert.strictEqual(asked.length, 2);
+        assert.deepStrictEqual(asked[0]!.events, [{ what: "edited the message", message: "m3", by: "alice", time: localTime(40_000) }]);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "added a reaction", message: "m2", by: "carol", time: localTime(50_000), emoji: ":+1:" }]);
+      }),
+    );
+  });
+
+  it.effect("who the people are and what the bot works on: its names here, the other bots of this Pots, its children and timed wakes", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        const channel = new MemoryChannel();
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget({
+          ...recorder.target(),
+          colleagues: async () => [{ name: "Helper", responsibilities: "Marketing", people: ["mem:@helper", "other:@helper"] }],
+          work: async () => ({
+            children: [
+              { title: "fix the build", place: "mem:#general", at: "mem:#general/plan" },
+              { title: "answer bob", place: "mem:#dm-bob" },
+            ],
+            wakes: [{ due: 90_000, note: "look in on the build fix" }],
+          }),
+        });
+        // The log has the bot's own person with the platform's names for it.
+        yield* logHappening(said("hello", 500, "bot", "hello", { person: { address: "mem:@bot", name: "Coworker", realName: "Coworker Bot", bot: true } }));
+        yield* logHappening({ ...message("dm-bob", "hi", { person: "bob", at: 600 }) });
+        yield* logHappening(said("plan", 1_000, "alice", "the build is red", { person: { address: "mem:@alice", name: "alice", realName: "Alice Smith", bot: false } }));
+        yield* advance(2_000);
+        yield* waker.add(yield* logHappening(said("more", 2_000, "helper", "I can post about it")));
+        yield* advance(3_000);
+        const input = asked[0]!;
+        assert.deepStrictEqual(input.people, [
+          { name: "Coworker", is: "me", alsoCalled: ["Coworker Bot"] },
+          { name: "alice", is: "person", realName: "Alice Smith" },
+          { name: "helper", is: "bot", responsibilities: "Marketing" },
+        ]);
+        assert.deepStrictEqual(input.work, {
+          tasks: [
+            { task: "fix the build", place: "this place", message: "m2" },
+            { task: "answer bob", place: "dm-bob (dm)" },
+          ],
+          reminders: [{ due: localTime(90_000), note: "look in on the build fix" }],
+        });
       }),
     );
   });

@@ -168,7 +168,7 @@ pots init
 `pots init` asks four things:
 
 1. **Your bot's name.**
-2. **Its AI.** Sign in with a subscription you already pay for (ChatGPT, Claude, Google AI Pro or Ultra, GitHub Copilot, Grok, Kimi and more), use an API key, or point it at a local server (Ollama, LM Studio, llama.cpp). After a Claude subscription login, it shows pi's notice that a third-party program such as Pots draws from Claude's extra usage, billed per token, not from your plan's limits; `pots login` and the login page show it too. pi's setting `warnings.anthropicExtraUsage` (`/settings` in pi) turns it off in both.
+2. **Its AI.** Sign in with a subscription you already pay for (ChatGPT, Claude, Google AI Pro or Ultra, GitHub Copilot, Grok, Kimi and more), use an API key, or point it at a local server (Ollama, LM Studio, llama.cpp).
 3. **Who decides on group messages that do not mention it.** By default the bot itself: every such message wakes it. Or Jev, a fast judge from TypeSafe, with your TypeSafe API key, or a judge model you already set up in pi; the bot then wakes only for the messages about its work.
 4. **In one sentence, what it is for.** Optional. The bot writes its own persona and responsibilities from it.
 

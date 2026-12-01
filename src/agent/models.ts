@@ -84,7 +84,7 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
  * Google's own Antigravity CLI. Not part of Pots: `pots login` adds it when someone chooses it. POTS_PI_AGY names
  * another source, such as a local checkout, for development.
  */
-export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:pi-agy" } as const;
+export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:@pots/pi-agy" } as const;
 
 /**
  * Add a pi extension to settings.json, for every bot of this computer, and load its providers into these models now.

@@ -2,6 +2,17 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.8.15 (2026-12-02)
+
+A bot can think with the models of a Google AI Pro or Ultra subscription, Gemini 4 Neon among them, through Google's own Antigravity CLI: `pots login` sets it up.
+
+### Added
+- **Gemini with a Google AI Pro or Ultra subscription.** `pots login` → "Sign in with a subscription" → "Google AI Pro or Ultra: Gemini and more through Antigravity". Pots does not bundle it: the choice adds the pi extension [pi-agy](https://github.com/Crokily/pi-agy) (`npm:@pots/pi-agy`) to `"extensions"` in `~/.pots/settings.json`, installs Google's Antigravity CLI (`agy`) with Google's own install script when it is missing (after asking), and signs in with Antigravity's own sign-in: a link, then the code the page shows, which also works over SSH. After `pots service restart`, a bot uses `"model": "agy/gemini-4-neon"`, or Gemini 4 Carbon or Hydrogen, an Orchestrator, or a Claude model the account has. Each run of the bot is a turn of Google's own agent through `agy acp`, as Antigravity's terms allow; AGY's own tools do files, commands and web search, and the bot's other tools (send, react, call, task, screen, codemode) reach it over MCP. pi-agy does not run while Antigravity's AI credits are on, as they could spend money when the quota runs out. `docs/for-agents.md` tells a setting-up agent the same.
+
+### Changed
+- **A provider that runs tools itself works where the bot's own tools would.** Every model request carries the conversation's tool environment: the bot's folder, the command environment (`POTS_BOT`, and `POTS_CHILD` for a child), the masking of known secrets and the files they come from. A provider such as pi-agy runs its own commands there, keeps its own tools away from those files and masks secrets in their output. A memory pass, and every conversation under a host's tool policy, keeps Pots' own tools. Other providers ignore it.
+- **Model providers from pi extensions list the models they learn at run time**, such as the models of the signed-in account: after a sign-in in `pots login` or on the login page, and in the background when the gateway starts. Before, Pots knew only the list such a provider had stored.
+
 ## 0.8.14 (2026-12-01)
 
 The wake judge sees a place as the people in it see it: its messages in order, threads, replies, reactions and edits, and who is a bot. A reply in several messages arrives in order, and a mention written with an extra @ still mentions the person. The log keeps replies, thread names and place descriptions, and Slack bold next to Chinese punctuation, huddles and Teams quotes read right. Pots can use model providers from pi extensions.

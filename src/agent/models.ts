@@ -5,7 +5,7 @@ import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-ag
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { POTS_HOME } from "../core/home.ts";
 import { localTime } from "../core/time.ts";
-import { readSettings } from "../pages/settings.ts";
+import { readSettings, writeSetting } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
 
 /**
@@ -51,7 +51,12 @@ async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
     console.error(`${error instanceof Error ? error.message : String(error)}; no pi extensions are loaded`);
     return;
   }
-  if (sources.length === 0) return;
+  extensionProviders = await loadExtensionProviders(models, sources);
+}
+
+/** Load pi extensions and register their providers. Returns the IDs of the providers they brought. */
+async function loadExtensionProviders(models: ModelRuntime, sources: readonly string[]): Promise<string[]> {
+  if (sources.length === 0) return [];
   const { DefaultResourceLoader: Loader, getAgentDir, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   // POTS_HOME as the working directory, so relative paths are relative to it.
   const loader = new Loader({
@@ -59,7 +64,7 @@ async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
     agentDir: getAgentDir(),
     settingsManager: SettingsManager.create(POTS_HOME, getAgentDir()),
     noExtensions: true,
-    additionalExtensionPaths: sources,
+    additionalExtensionPaths: [...sources],
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
@@ -71,6 +76,39 @@ async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
   for (const { provider } of runtime.pendingNativeProviderRegistrations) tryRegister(() => models.registerNativeProvider(provider));
   for (const { definition } of runtime.pendingVirtualModelRegistrations) tryRegister(() => models.registerVirtualModel(definition));
   await models.refresh({ allowNetwork: false });
+  return [...runtime.pendingProviderRegistrations.map(({ name }) => name), ...runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider.id)];
+}
+
+/**
+ * pi-agy: the models of a Google AI subscription (Gemini, and what else Google's Antigravity gives the account) through
+ * Google's own Antigravity CLI. Not part of Pots: `pots login` adds it when someone chooses it. POTS_PI_AGY names
+ * another source, such as a local checkout, for development.
+ */
+export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:pi-agy" } as const;
+
+/**
+ * Add a pi extension to settings.json, for every bot of this computer, and load its providers into these models now.
+ * Returns the IDs of the providers it brought. The gateway loads it at its next start.
+ */
+export async function addExtension(models: Models, source: string): Promise<string[]> {
+  const extensions = readSettings().extensions ?? [];
+  if (!extensions.includes(source)) await writeSetting("extensions", [...extensions, source]);
+  const ids = await loadExtensionProviders(models as unknown as ModelRuntime, [source]);
+  extensionProviders = [...new Set([...extensionProviders, ...ids])];
+  return ids;
+}
+
+/** The providers the pi extensions of settings.json brought, at the last openModels. */
+let extensionProviders: string[] = [];
+
+/**
+ * Let the providers of pi extensions publish the models they learn at run time, such as the models an account has:
+ * pi asks every provider for its models only from its stored list when it starts. Errors are each provider's own and
+ * are returned, not thrown.
+ */
+export async function refreshExtensionModels(models: Models): Promise<ReadonlyMap<string, Error>> {
+  if (extensionProviders.length === 0) return new Map();
+  return (await models.refresh({ providers: extensionProviders })).errors;
 }
 
 function tryRegister(register: () => void): void {

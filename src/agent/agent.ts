@@ -71,6 +71,7 @@ import { modelRef, POTS_IDENTITY, requireModel } from "./models.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
 import { CacheRetentions } from "./retention.ts";
+import { ToolEnvironments } from "./tool-environment.ts";
 import { CacheWarming, type CacheWarmingMode } from "./warming.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -545,11 +546,24 @@ export class Agent {
     const retentions = new CacheRetentions((conversation) => conversation === String(ROOT_CONVERSATION_ID));
     // pi-durable hands a hook the task's runtime, whose abort signal is the request's: so the request is known as the
     // conversation's when it goes out.
+    // Where each conversation's tools run, for a provider that runs tools itself: the bot's folder and command
+    // environment, a child's with POTS_CHILD, the masking of known secrets and their files. A memory pass's fork, and
+    // every conversation under a host's tool policy, keeps Pots' own tools, whose rules apply only to them.
+    const environments = new ToolEnvironments();
     const requestHooks = hook(GenerationTask, {
       beforeRequest: (_request, api) => {
         const signal = (api as { signal?: AbortSignal }).signal;
-        retentions.request(String(api.conversationId), signal);
-        warming?.request(String(api.conversationId), signal);
+        const conversation = String(api.conversationId);
+        retentions.request(conversation, signal);
+        warming?.request(conversation, signal);
+        const child = children.find((each) => each.conversationId === conversation);
+        environments.request(signal, {
+          conversation,
+          cwd: options.workspace,
+          env: { ...base, ...(child ? { POTS_CHILD: child.id } : {}) },
+          ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
+          native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
+        });
         return undefined;
       },
       afterResponse: (message, api) => warming?.response(String(api.conversationId), message),
@@ -675,7 +689,7 @@ export class Agent {
       storage,
       {
         // The retention first, so a warm repeats the request with it, and pi times the warm by that entry's lifetime.
-        models: retentions.wrap(warming ? warming.wrap(models) : models),
+        models: environments.wrap(retentions.wrap(warming ? warming.wrap(models) : models)),
         // pi-durable names pi to providers unless told otherwise.
         identity: POTS_IDENTITY,
         registry,

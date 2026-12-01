@@ -720,6 +720,8 @@ export class BotLogins {
       }
       committed = true;
       saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
+      // pi updates the provider's stored model list only; a provider that learns its models from the new login gives them now.
+      await models.refresh({ providers: [login.provider] }).catch(() => undefined);
     } catch (error) {
       const reason = login.stopped === "cancelled" ? "Cancelled." : error instanceof Error ? error.message : String(error);
       failure = { ok: false, provider: login.provider, name: login.name, way: login.way, cancelled: login.stopped === "cancelled", error: clip(reason) };

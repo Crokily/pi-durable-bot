@@ -91,6 +91,11 @@ export class KnownSecrets {
     this.#binary = binary;
   }
 
+  /** The files and folders the known secrets come from, as absolute paths. */
+  paths(): readonly string[] {
+    return this.#sources().map((source) => resolve(expandHome(source)));
+  }
+
   /** The values, longest first. */
   values(): readonly string[] {
     this.#refresh();

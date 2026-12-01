@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openModels, piSettings } from "./agent/models.ts";
+import { openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
 import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/scopes.ts";
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
@@ -47,6 +47,13 @@ export async function runGateway(): Promise<void> {
   const potsCommand = writePotsCommand();
   const log = print(undefined);
   const models = await openModels();
+  // In the background: the bots start with the models pi has stored, and a pi extension's provider adds those it learns now.
+  void refreshExtensionModels(models).then(
+    (errors) => {
+      for (const [provider, error] of errors) log("a pi extension's provider could not list its models", { provider, error: error.message });
+    },
+    (error: unknown) => log("the models of pi extensions could not be refreshed", { error: String(error) }),
+  );
   const settings = await piSettings();
   // One page server for every bot, on its kept port; a port that is taken is reported, and the bots run without it.
   const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log });

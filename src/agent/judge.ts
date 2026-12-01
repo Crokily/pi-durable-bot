@@ -90,8 +90,11 @@ function judgeQuestions(name: string): Record<keyof JudgeAnswer, ClassifierQuest
     },
     respond: {
       type: "bool",
-      instructions: `Does ${name} need to respond to the new events?`,
-      criteria: { true: `${name} should respond`, false: `${name} does not need to respond` },
+      instructions: `Does ${name} need to respond to the new events? A message that replies to another team member is for that team member to answer, unless it also asks ${name}.`,
+      criteria: {
+        true: `${name} should respond: the events are addressed to ${name} or reply to ${name}, or no one else is the one to answer`,
+        false: `${name} does not need to respond: the events reply to someone else, or need no answer`,
+      },
     },
   };
 }

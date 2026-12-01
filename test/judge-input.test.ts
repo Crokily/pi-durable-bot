@@ -137,7 +137,22 @@ describe("the judge's input", () => {
       ],
       new_events: [{ what: "message", message: "m3", author: "Colin", time: t(6) }],
     });
-    assert.deepStrictEqual(Object.keys(request.questions), ["related", "respond"]);
+    // The questions as Jev was tested with them on Colin's labels (judge-exp4, Nq).
+    assert.deepStrictEqual(request.questions, {
+      related: {
+        type: "bool",
+        instructions: "Are the new events about something Probe is responsible for, or addressed to Probe?",
+        criteria: { true: "About Probe's responsibilities, or addressed to Probe", false: "Not about Probe" },
+      },
+      respond: {
+        type: "bool",
+        instructions: "Does Probe need to respond to the new events? A message that replies to another team member is for that team member to answer, unless it also asks Probe.",
+        criteria: {
+          true: "Probe should respond: the events are addressed to Probe or reply to Probe, or no one else is the one to answer",
+          false: "Probe does not need to respond: the events reply to someone else, or need no answer",
+        },
+      },
+    });
   });
 
   it("gives a thread whose first message is not shown an id of its own, with the thread's name", () => {

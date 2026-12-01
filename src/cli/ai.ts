@@ -63,7 +63,15 @@ const setUpWay = (models: Models, way: "oauth" | "api_key" | "local") =>
   attempt(
     Effect.gen(function* () {
       if (way === "local") return { model: yield* setUpLocal(models) };
-      const providerId = yield* chooseProvider(models, way);
+      let providerId = yield* chooseProvider(models, way);
+      if (providerId === ADD_AGY) {
+        const { addExtension, PI_AGY } = yield* Effect.promise(piModels);
+        yield* Console.log(`Adding pi-agy (${PI_AGY.source}) to Pots' extensions…`);
+        const added = yield* Effect.tryPromise({ try: () => addExtension(models, PI_AGY.source), catch: (error) => userError(`pi-agy could not be added: ${error instanceof Error ? error.message : String(error)}`) });
+        if (!added.includes(PI_AGY.provider)) return { failed: `pi-agy was added to settings.json, but it brought no "${PI_AGY.provider}" provider.` };
+        yield* Console.log("Added. Restart the gateway after this (pots service restart) so the bots can use it.");
+        providerId = PI_AGY.provider;
+      }
       const error = yield* tryLogin(models, providerId, way);
       if (error !== undefined) return { failed: `Login failed: ${error}` };
       const pi = yield* Effect.promise(piModels);
@@ -98,7 +106,7 @@ const chooseWay = (message: string, ready: number, done: boolean) =>
       message,
       choices: [
         ...(ready > 0 ? [{ title: `A model you have already set up in pi (${ready})`, value: "existing" as const }] : []),
-        { title: "Sign in with a subscription", value: "oauth", description: "ChatGPT, Claude, GitHub Copilot, Grok, Kimi and more" },
+        { title: "Sign in with a subscription", value: "oauth", description: "ChatGPT, Claude, Google AI (Gemini), GitHub Copilot, Grok, Kimi and more" },
         { title: "Use an API key", value: "api_key", description: "Any of pi's providers, also TypeSafe for the Jev judge" },
         { title: "A local or OpenAI-compatible server", value: "local", description: "Ollama, LM Studio, llama.cpp, vLLM, a proxy. Your data stays on your machines." },
         ...(done ? [{ title: "Done", value: "done" as const, description: "List what pi can use, and leave" }] : []),
@@ -106,18 +114,26 @@ const chooseWay = (message: string, ready: number, done: boolean) =>
     }),
   );
 
+/** The choice that adds pi-agy first: a Google AI subscription's models come through it, and Pots does not bundle it. */
+const ADD_AGY = "+pi-agy";
+
 const chooseProvider = (models: Models, way: "oauth" | "api_key") =>
   Prompt.run(
     Prompt.Select({
       message: way === "oauth" ? "Which subscription?" : "Which provider?",
       maxPerPage: 15,
-      choices: models
-        .getProviders()
-        .filter((provider) => (way === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login))
-        .map((provider) => ({
-          title: way === "oauth" ? (provider.auth.oauth?.loginLabel ?? provider.auth.oauth?.name ?? provider.name) : provider.name,
-          value: provider.id,
-        })),
+      choices: [
+        ...models
+          .getProviders()
+          .filter((provider) => (way === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login))
+          .map((provider) => ({
+            title: way === "oauth" ? (provider.auth.oauth?.loginLabel ?? provider.auth.oauth?.name ?? provider.name) : provider.name,
+            value: provider.id,
+          })),
+        ...(way === "oauth" && !models.getProvider("agy")
+          ? [{ title: "Google AI Pro or Ultra: Gemini and more through Antigravity", value: ADD_AGY, description: "Adds pi-agy and Google's Antigravity CLI, then signs in" }]
+          : []),
+      ],
     }),
   );
 
@@ -206,6 +222,9 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     );
     if (error === undefined) {
       yield* Console.log("Signed in.");
+      // pi updates the provider's stored model list only; a provider that learns its models from the new login, such as
+      // the models of the account, gives them now.
+      yield* Effect.promise(() => models.refresh({ providers: [providerId] }).catch(() => undefined));
       return undefined;
     }
     if (Terminal.isQuitError(error)) return yield* Effect.fail(error);

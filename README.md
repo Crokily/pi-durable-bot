@@ -168,7 +168,7 @@ pots init
 `pots init` asks four things:
 
 1. **Your bot's name.**
-2. **Its AI.** Sign in with a subscription you already pay for (ChatGPT, Claude, GitHub Copilot, Grok, Kimi and more), use an API key, or point it at a local server (Ollama, LM Studio, llama.cpp). After a Claude subscription login, it shows pi's notice that a third-party program such as Pots draws from Claude's extra usage, billed per token, not from your plan's limits; `pots login` and the login page show it too. pi's setting `warnings.anthropicExtraUsage` (`/settings` in pi) turns it off in both.
+2. **Its AI.** Sign in with a subscription you already pay for (ChatGPT, Claude, Google AI Pro or Ultra, GitHub Copilot, Grok, Kimi and more), use an API key, or point it at a local server (Ollama, LM Studio, llama.cpp). After a Claude subscription login, it shows pi's notice that a third-party program such as Pots draws from Claude's extra usage, billed per token, not from your plan's limits; `pots login` and the login page show it too. pi's setting `warnings.anthropicExtraUsage` (`/settings` in pi) turns it off in both.
 3. **Who decides on group messages that do not mention it.** By default the bot itself: every such message wakes it. Or Jev, a fast judge from TypeSafe, with your TypeSafe API key, or a judge model you already set up in pi; the bot then wakes only for the messages about its work.
 4. **In one sentence, what it is for.** Optional. The bot writes its own persona and responsibilities from it.
 
@@ -242,6 +242,8 @@ Then set `"model": "ollama/qwen3:8b"`. The agent needs a model that calls tools 
 ```
 
 Then `pots login --list` shows the `claude-code/...` models, and a bot uses one as `"model": "claude-code/claude-sonnet-5-5"`. Pots reads the list when it starts: restart it with `pots service restart` after a change.
+
+**Gemini with a Google AI Pro or Ultra subscription.** Run bots on Gemini 4 Neon and the rest of the Google plan you already pay for, with no API key. `pots login` → "Sign in with a subscription" → "Google AI Pro or Ultra: Gemini and more through Antigravity". It adds the pi extension [pi-agy](https://github.com/Crokily/pi-agy) (`npm:@pots/pi-agy`) to `"extensions"`, installs Google's Antigravity CLI (`agy`) with Google's own install script when it is missing, and signs in with Antigravity's own sign-in. After `pots service restart`, a bot uses `"model": "agy/gemini-4-neon"`, or Carbon, Hydrogen, an Orchestrator or a Claude model the account has. Each run of the bot is a turn of Google's own agent through `agy acp`, as Antigravity's terms allow: AGY's own tools do files, commands and web search, and the bot's other tools reach it over MCP. Antigravity's AI credits must stay off; pi-agy does not run while they are on. It is about twice as fast as pi-antigravity-acp-provider on the same task, and one `agy` process serves every bot. The [pi-agy README](https://github.com/Crokily/pi-agy#readme) has the numbers and the details.
 
 **Images.** A bot makes and edits images in `codemode` scripts with `models.generateImages()`; `models.getAvailableOfType("image")` lists the image models it can use. With the ChatGPT subscription signed in to pi (`openai-codex`), that is `openai-codex/gpt-image-2`, through the same endpoint the Codex CLI uses, on the subscription's Codex usage. ChatGPT decides which accounts may: when it answers 403, the Codex CLI's own image tool is refused too. OpenRouter's image models work with an OpenRouter key.
 

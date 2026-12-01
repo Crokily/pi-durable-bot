@@ -769,6 +769,8 @@ export class BotLogins {
    */
   async #tryAfter(login: Running): Promise<Extract<Outcome, { ok: true }>> {
     const models = this.#models();
+    // pi updates the provider's stored model list only; a provider that learns its models from the new login gives them now.
+    await models.refresh({ providers: [login.provider] }).catch(() => undefined);
     const extraUsage = (await this.#options.extraUsage?.(models, login.provider).catch(() => false)) === true;
     const base = { ok: true as const, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces, ...(extraUsage ? { extraUsage } : {}) };
     const chat = await models.getAvailable(login.provider);

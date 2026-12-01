@@ -292,25 +292,8 @@ export async function judgeProblem(models: Models, judge: string, mainModel = ""
   }
 }
 
-/** The notice pi gives when Claude is signed in with a Claude subscription, as the pi CLI words it. */
-export const EXTRA_USAGE_NOTICE =
-  "Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage.";
-/** How to turn it off: pi's own setting, so it is off in Pots and in pi alike. */
-export const EXTRA_USAGE_OFF = "To turn this notice off here and in pi: pi's /settings, or warnings.anthropicExtraUsage false in pi's settings.json.";
-
-/**
- * Whether pi's notice belongs after a login to this provider: as in the pi CLI, Anthropic with a subscription login,
- * unless pi's setting warnings.anthropicExtraUsage is false.
- */
-export async function extraUsageNotice(models: Models, provider: string): Promise<boolean> {
-  if (provider !== "anthropic") return false;
-  if ((await piSettings())().getWarnings().anthropicExtraUsage === false) return false;
-  return (await models.checkAuth("anthropic"))?.type === "oauth";
-}
-
 /** What a login page needs of pi, beyond its models: its device ID, its default models, and a try of a model or judge. */
 export const piLoginHelpers = {
-  extraUsage: extraUsageNotice,
   deviceId: piDeviceId,
   defaultModel: piDefaultModel,
   tryModel: async (models: Models, name: string) => {

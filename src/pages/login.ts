@@ -153,8 +153,6 @@ export type Outcome =
       readonly judge?: string;
       readonly judgeProblem?: string;
       readonly models: number;
-      /** pi's notice that a Claude subscription login pays for third-party use from extra usage. */
-      readonly extraUsage?: boolean;
     }
   | { readonly ok: false; readonly provider: string; readonly name: string; readonly way: AuthType; readonly cancelled: boolean; readonly error: string };
 
@@ -203,8 +201,6 @@ export interface LoginOptions {
   /** Ask a model or a judge for a word: why it cannot answer, or undefined. */
   readonly tryModel?: (models: Models, model: string) => Promise<string | undefined>;
   readonly tryJudge?: (models: Models, judge: string) => Promise<string | undefined>;
-  /** Whether pi gives its extra usage notice after a login to this provider. */
-  readonly extraUsage?: (models: Models, provider: string) => Promise<boolean>;
 }
 
 /** What one started link has in this process: the login that runs, and what the page waits for. */
@@ -771,8 +767,7 @@ export class BotLogins {
     const models = this.#models();
     // pi updates the provider's stored model list only; a provider that learns its models from the new login gives them now.
     await models.refresh({ providers: [login.provider] }).catch(() => undefined);
-    const extraUsage = (await this.#options.extraUsage?.(models, login.provider).catch(() => false)) === true;
-    const base = { ok: true as const, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces, ...(extraUsage ? { extraUsage } : {}) };
+    const base = { ok: true as const, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces };
     const chat = await models.getAvailable(login.provider);
     if (chat.length > 0) {
       const preferred = await this.#options.defaultModel?.(login.provider).catch(() => undefined);

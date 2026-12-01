@@ -194,7 +194,7 @@ function componentClick(id: string, customId: string, on: ReturnType<typeof mess
 describe("Discord channel", () => {
   it("connects through the gateway and stores events in Discord's order, its own messages too", async () => {
     const { fake, channel, gateway, translate } = await connect();
-    expect(channel.me).toEqual({ address: "discord:@100", name: "Pots" });
+    expect(channel.me).toEqual({ address: "discord:@100", name: "Pots", bot: true });
     // The token goes only to Discord's API.
     expect(fake.requested("GET", "/gateway/bot")[0]!.auth).toBe("Bot test-token");
 
@@ -275,9 +275,10 @@ describe("Discord channel", () => {
     expect(happening).toEqual({
       kind: "message",
       at: Date.parse(TIME),
-      place: { address: "discord:#20", kind: "channel", name: "Lab #general" },
+      // The channel has no topic: an empty description, so the log drops one it had.
+      place: { address: "discord:#20", kind: "channel", name: "Lab #general", description: "" },
       message: "discord:#20/501",
-      person: { address: "discord:@200", name: "Alice" },
+      person: { address: "discord:@200", name: "Alice", bot: false },
       fromMe: false,
       mentionsMe: true,
       text: "hi @Pots and @bob, see #general",
@@ -311,16 +312,34 @@ describe("Discord channel", () => {
     const [root, created, reply, , post] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
     expect(root).toMatchObject({ message: "discord:#20/600", place: { address: "discord:#20" } });
     expect(root!.thread).toBeUndefined();
-    expect(created).toMatchObject({ kind: "system", thread: "discord:#20/600", person: { address: "discord:@200" }, text: 'started the thread "Release plan"', fromMe: false });
+    expect(created).toMatchObject({ kind: "system", thread: "discord:#20/600", threadName: "Release plan", person: { address: "discord:@200" }, text: 'started the thread "Release plan"', fromMe: false });
     expect(reply).toMatchObject({
       kind: "message",
       place: { address: "discord:#20", name: "Lab #general" },
       message: "discord:#20/600/601",
       thread: "discord:#20/600",
+      threadName: "Release plan",
       threadRoot: "discord:#20/600",
     });
     // A forum post's first message is in the post and has its ID: its address is the thread's.
-    expect(post).toMatchObject({ place: { address: "discord:#21", name: "Lab #ideas" }, message: "discord:#21/800", thread: "discord:#21/800" });
+    expect(post).toMatchObject({ place: { address: "discord:#21", name: "Lab #ideas" }, message: "discord:#21/800", thread: "discord:#21/800", threadName: "New idea" });
+    // A thread that is renamed: its new name.
+    const [renamed] = await gateway([["THREAD_UPDATE", { ...thread("600", "20", "Release plan, v2") }]]);
+    expect(await translate(renamed!.raw)).toMatchObject([{ kind: "system", thread: "discord:#20/600", threadName: "Release plan, v2" }]);
+  });
+
+  it("gives the message a reply answers, the channel's topic, and whether a person is a bot", async () => {
+    const { fake, gateway, translate } = await connect();
+    fake.route("GET", "/channels/22", () => ({ ...textChannel("22", "releases"), guild_id: "10", topic: "Where we ship" }));
+    const events = await gateway([
+      ["MESSAGE_CREATE", message({ id: "700", channel_id: "22", content: "v2 is out" })],
+      ["MESSAGE_CREATE", message({ id: "701", channel_id: "22", type: 19, author: { ...BOB, bot: true }, content: "congrats", message_reference: { message_id: "700", channel_id: "22", guild_id: "10" } })],
+    ]);
+    const [first, reply] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    expect(first).toMatchObject({ place: { address: "discord:#22", description: "Where we ship" }, person: { address: "discord:@200", bot: false } });
+    expect(first!.replyTo).toBeUndefined();
+    expect(reply).toMatchObject({ message: "discord:#22/701", replyTo: "discord:#22/700", person: { address: "discord:@201", bot: true } });
+    expect(reply!.thread).toBeUndefined();
   });
 
   it("makes a server's welcome message a join, once, and leaves out the bot's own", async () => {
@@ -536,7 +555,7 @@ describe("Discord channel", () => {
         kind: "form",
         place: expect.objectContaining({ address: "discord:#20" }),
         message: "discord:#20/700",
-        person: { address: "discord:@200", name: "Alice" },
+        person: { address: "discord:@200", name: "Alice", bot: false },
         fromMe: false,
         text: ["submitted form deploy (custom_id form:deploy:prod, extra: prod)", "why: the login fix", "  and the logo", "ticket: (empty)", "env: value prod"].join("\n"),
       }),

@@ -148,7 +148,7 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
 });
 
 describe("what a wake gives", { timeout: 60_000 }, () => {
-  it("gives each message's text, the start of its thread and its files, saved when the message came", async () => {
+  it("gives each message's text, the first message of its thread and its files, saved when the message came", async () => {
     await setUp();
     mkdirSync(gateway.platformDir, { recursive: true });
     writeFileSync(join(gateway.platformDir, "report.txt"), "the numbers");
@@ -165,7 +165,7 @@ describe("what a wake gives", { timeout: 60_000 }, () => {
     // The bot's own address is in the wake, not in the system prompt, which stays the same while a channel connects.
     expect(wake).toContain(`\nYou here: ${CHANNEL}:@${ME}\n`);
     expect(agentRequests(model).at(-1)!.system).not.toContain(`${CHANNEL}:@${ME}`);
-    expect(wake).toContain(`Thread started by bob (${CHANNEL}:@bob): here is the plan\n    second line`);
+    expect(wake).toContain(`First message of the thread, by bob (${CHANNEL}:@bob): here is the plan\n    second line`);
     expect(wake).toContain(`  Text: @${ME} see these`);
     const saved = /^ {2}File: report\.txt \(text\/plain\), saved at (.+)$/m.exec(wake)?.[1];
     expect(saved?.startsWith(join(gateway.botDir, "files", "tmp"))).toBe(true);

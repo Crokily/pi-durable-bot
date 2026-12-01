@@ -16,6 +16,8 @@ export const PlaceInfo = Schema.Struct({
   address: Schema.String,
   name: Schema.optional(Schema.String),
   kind: PlaceKind,
+  /** What the place is for, as the platform shows it (a channel's description or topic); empty when the adapter looked and it has none. */
+  description: Schema.optional(Schema.String),
 });
 export type PlaceInfo = typeof PlaceInfo.Type;
 
@@ -23,6 +25,8 @@ export const PersonInfo = Schema.Struct({
   address: Schema.String,
   name: Schema.optional(Schema.String),
   realName: Schema.optional(Schema.String),
+  /** A bot or an app, as the platform marks it; absent when the platform does not say. */
+  bot: Schema.optional(Schema.Boolean),
 });
 export type PersonInfo = typeof PersonInfo.Type;
 
@@ -51,10 +55,16 @@ export const Happening = Schema.Struct({
   place: Schema.optional(PlaceInfo),
   /** The thread the message is in. */
   thread: Schema.optional(Schema.String),
-  /** The message that starts the thread, when the adapter knows it. */
+  /** The thread's name, for a thread that has one of its own (a Discord thread, a Telegram topic). */
+  threadName: Schema.optional(Schema.String),
+  /** The first message of the thread, when the adapter knows it. */
   threadRoot: Schema.optional(Schema.String),
   /** The message this is, or is about. */
   message: Schema.optional(Schema.String),
+  /** The message this one answers, where the platform marks it (a reply that shows what it answers). */
+  replyTo: Schema.optional(Schema.String),
+  /** A message in a thread that the place shows too (Slack's "Also send to channel"). */
+  alsoInPlace: Schema.optional(Schema.Boolean),
   /** Who did it. */
   person: Schema.optional(PersonInfo),
   /** Done by this channel account itself. */

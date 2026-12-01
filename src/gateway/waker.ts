@@ -1,11 +1,12 @@
 import { Cause, Clock, Context, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
 import type { Address, PlaceInfo } from "../core/channel.ts";
-import type { Judge, JudgeItem } from "../core/judge.ts";
-import type { PlaceWake, PlaceWakeReason, ThreadStart, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
+import type { Judge } from "../core/judge.ts";
+import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments } from "./files.ts";
+import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent } from "./judge-input.ts";
 import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
@@ -69,9 +70,9 @@ interface Batch {
  * 1. the bot works on this place now → steer;
  * 2. an event @-mentions the bot, the place is a one-to-one DM, or an event answers the bot → wake;
  * 3. otherwise the judge decides; with no judge, every event wakes the bot.
- * A wake gives each event with its text, the start of its thread and its files. Their downloads start when the events
- * come; once the wake would go out, it waits for them at most FILE_WAIT_MS (see files.ts). The groups of a place are
- * decided one after the other, so their wakes come in order.
+ * A wake gives each event with its text, the first message of its thread, the message it answers and its files. Their
+ * downloads start when the events come; once the wake would go out, it waits for them at most FILE_WAIT_MS (see
+ * files.ts). The groups of a place are decided one after the other, so their wakes come in order.
  */
 export class Waker extends Context.Service<
   Waker,
@@ -176,17 +177,33 @@ export class Waker extends Context.Service<
 
       const askJudge = (judge: Judge, bot: WakeTarget, place: PlaceInfo, events: UndecidedEvent[], settings: WakerSettings) =>
         Effect.gen(function* () {
-          const earlier = yield* log.messagesBefore(place.address, events[0]!.at, settings.judgeContextMessages);
-          const latest: JudgeItem[] = [];
-          for (const event of events) latest.push(yield* describe(event, bot.name));
+          const latest: NewEvent[] = [];
+          for (const event of events) latest.push(yield* describe(event));
+          const first = latest[0]!;
+          const limit = settings.judgeContextMessages;
+          // What a person sees around the events: the place's last messages; for a new message in a thread, the thread's
+          // earlier ones; the first message of each thread shown; each message a reply answers.
+          const shown = [...(yield* log.messagesBefore(place.address, first.at, limit, first.kind === "message" ? first.message?.seq : undefined))];
+          for (const { thread, at, seq } of judgeInputThreads(latest)) shown.push(...(yield* log.threadBefore(thread, at, limit, seq)));
+          shown.push(...latest.flatMap((event) => (event.message ? [event.message] : [])));
+          // Twice: a message a reply answers can be in a thread of its own.
+          for (let round = 0; round < 2; round++) shown.push(...(yield* log.messages(judgeInputNeeds(shown, latest))));
+          const unique = [...new Map(shown.map((m) => [m.address, m])).values()];
+          const reactions = yield* log.reactions(unique.filter((m) => m.deleted_at === null).map((m) => m.address));
+          const people = new Map((yield* log.people(judgeInputMentions(unique))).map((person) => [person.address, person]));
+          const threadNames = yield* log.threadNames(judgeInputThreadList(unique, latest));
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
-          const input = {
-            name: bot.name,
-            responsibilities,
-            place: `${place.name ?? place.address} (${place.kind})`,
-            earlier: earlier.map((logged) => messageItem(logged, bot.name)),
-            latest,
-          };
+          const now = yield* Clock.currentTimeMillis;
+          const input = judgeInput({
+            bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
+            now,
+            place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
+            messages: unique,
+            events: latest,
+            reactions,
+            people,
+            threadNames,
+          });
           let lastError: unknown;
           for (const wait of [0, ...JUDGE_RETRY_MS]) {
             if (wait) yield* Effect.sleep(wait);
@@ -205,42 +222,40 @@ export class Waker extends Context.Service<
           Effect.withSpan("wake.judge"),
         );
 
-      /** The events as the wake gives them, with their saved files: their text and thread start as they are now. */
+      /**
+       * The events as the wake gives them, with their saved files: their text, the first message of their thread, the
+       * thread's name and the message a reply answers, as they are now.
+       */
       const withContent = (events: UndecidedEvent[], files: readonly (readonly WakeFile[])[]) =>
         Effect.gen(function* () {
           const addresses = new Set<string>();
-          for (const event of events) {
-            if (event.message) addresses.add(event.message);
-            if (event.thread && event.thread !== event.message) addresses.add(event.thread);
-          }
+          for (const event of events) if (event.message) addresses.add(event.message);
           const messages = new Map((yield* log.messages([...addresses])).map((logged) => [logged.address, logged]));
-          return events.map((event, index): WakeEvent => toWakeEvent(event, messages, files[index]!));
+          for (const event of events) {
+            if (event.thread && event.thread !== event.message) addresses.add(event.thread);
+            const answered = event.message ? messages.get(event.message)?.reply_to : null;
+            if (answered) addresses.add(answered);
+          }
+          for (const logged of yield* log.messages([...addresses].filter((address) => !messages.has(address)))) messages.set(logged.address, logged);
+          const threadNames = yield* log.threadNames([...new Set(events.flatMap((event) => (event.thread ? [event.thread] : [])))]);
+          return events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, files[index]!));
         });
 
-      /** An event as the judge sees it: what happened, with the current state of the message it is about. */
-      const describe = (event: UndecidedEvent, name: string): Effect.Effect<JudgeItem, LogError> =>
+      /** An event with the logged message it is, or is about, as it is now. */
+      const describe = (event: UndecidedEvent): Effect.Effect<NewEvent, LogError> =>
         Effect.gen(function* () {
-          const author = event.person_name ?? event.person ?? "unknown";
-          const time = new Date(event.at).toISOString();
           const logged = event.message ? yield* log.message(event.message) : undefined;
-          const state = logged?.deleted_at ? " (since deleted)" : "";
-          const thread = event.thread ? { thread: event.thread } : {};
-          switch (event.kind) {
-            case "message":
-              return { what: `new message${state}`, author, time, text: logged?.text ?? event.text ?? "", ...thread };
-            case "edit":
-              return { what: `edited a message${state}`, author, time, text: logged?.text ?? event.text ?? "", ...thread };
-            default: {
-              const about = logged ? ` on ${logged.from_me ? `${name}'s` : `${logged.person_name ?? "someone"}'s`} message${state}` : "";
-              return {
-                what: `${event.kind}${event.text && event.kind !== "update" ? ` ${event.text}` : ""}${about}`,
-                author,
-                time,
-                ...(logged ? { text: logged.text } : {}),
-                ...thread,
-              };
-            }
-          }
+          return {
+            kind: event.kind,
+            at: event.at,
+            person: event.person,
+            personName: event.person_name,
+            fromMe: event.from_me === 1,
+            text: event.text,
+            // A first message and its first reply in one group: the reply made it a thread's first after its event was logged.
+            thread: event.thread ?? logged?.thread ?? null,
+            ...(logged ? { message: logged } : {}),
+          };
         });
 
       /** A decision that failed, in the gateway's output. */
@@ -346,18 +361,24 @@ export class Waker extends Context.Service<
 
 const MESSAGE_KINDS = new Set(["message", "edit", "update"]);
 
-function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, LoggedMessage>, files: readonly WakeFile[]): WakeEvent {
+/** A message as the wake shows it beside an event: who wrote it and its text, as it is now. */
+function shownMessage(m: LoggedMessage): MessageShown {
+  return {
+    fromMe: m.from_me === 1,
+    text: m.text,
+    ...(m.person ? { person: { address: m.person, ...(m.person_name ? { name: m.person_name } : {}) } } : {}),
+    ...(m.deleted_at !== null ? { deleted: true } : {}),
+  };
+}
+
+function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, LoggedMessage>, threadNames: ReadonlyMap<string, string>, files: readonly WakeFile[]): WakeEvent {
   const logged = event.message ? messages.get(event.message) : undefined;
   const root = event.thread && event.thread !== event.message ? messages.get(event.thread) : undefined;
+  const answered = logged?.reply_to ? messages.get(logged.reply_to) : undefined;
+  const threadName = event.thread ? threadNames.get(event.thread) : undefined;
   // A message or an edit: the message's text as it is now. An update does not change the text. Other events: their own
   // text, such as a reaction's emoji.
   const text = event.kind === "message" || event.kind === "edit" ? (logged?.text ?? event.text) : event.kind === "update" ? null : event.text;
-  const threadStart: ThreadStart | undefined = root && {
-    fromMe: root.from_me === 1,
-    text: root.text,
-    ...(root.person ? { person: { address: root.person, ...(root.person_name ? { name: root.person_name } : {}) } } : {}),
-    ...(root.deleted_at !== null ? { deleted: true } : {}),
-  };
   return {
     id: event.id,
     kind: event.kind,
@@ -365,21 +386,13 @@ function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, Logged
     mentionsMe: event.mentions_me === 1,
     ...(event.message ? { message: event.message } : {}),
     ...(event.thread ? { thread: event.thread } : {}),
+    ...(threadName !== undefined ? { threadName } : {}),
     ...(event.person ? { person: { address: event.person, ...(event.person_name ? { name: event.person_name } : {}) } } : {}),
     ...(text ? { text } : {}),
     ...(event.kind === "message" && logged?.edited_at != null ? { edited: true } : {}),
     ...(MESSAGE_KINDS.has(event.kind) && logged?.deleted_at != null ? { deleted: true } : {}),
-    ...(threadStart ? { threadStart } : {}),
+    ...(root ? { threadStart: shownMessage(root) } : {}),
+    ...(logged?.reply_to ? { replyTo: { message: logged.reply_to, ...(answered ? shownMessage(answered) : {}) } } : {}),
     ...(files.length ? { files } : {}),
-  };
-}
-
-function messageItem(message: LoggedMessage, name: string): JudgeItem {
-  return {
-    what: message.deleted_at ? "message (since deleted)" : "message",
-    author: message.from_me ? `${name} (me)` : (message.person_name ?? message.person ?? "unknown"),
-    time: new Date(message.at).toISOString(),
-    text: message.text,
-    ...(message.thread ? { thread: message.thread } : {}),
   };
 }

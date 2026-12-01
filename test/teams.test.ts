@@ -345,6 +345,21 @@ describe("Teams: what each activity becomes", () => {
     expect(dm).toMatchObject({ place: { address: `teams:#${DM}`, kind: "dm", name: "Alice" }, text: "hi **there**" });
   });
 
+  it("a reply with a quote in a chat answers the quoted message, and the quote is not part of its text; a bot is a bot", async () => {
+    const { sockets, events, channel } = await connect();
+    const quote =
+      '<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1731800000005"><strong itemprop="mri" itemid="8:orgid:aad-bob">Bob</strong>' +
+      '<span itemprop="time" itemid="1731800000005"></span><p itemprop="preview">ship it?</p></blockquote>';
+    const chat = { id: CHAT, conversationType: "groupChat", tenantId: TENANT, name: "Release" };
+    await sockets.send(activity({ id: "1731800000006", text: "ship it?yes", attachments: [{ contentType: "text/html", content: `<div>${quote}<p>yes, today</p></div>` }], conversation: chat }));
+    await sockets.send(activity({ id: "1731800000007", text: "done", from: { id: "28:other-app", name: "CI" }, conversation: chat }));
+    const [reply, app] = await translated(channel, events);
+    expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
+    expect(reply!.thread).toBeUndefined();
+    expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
+    expect(app!.replyTo).toBeUndefined();
+  });
+
   it("edits, deletes, reactions on the bot's messages, joins, leaves, the app added, and changes to a team", async () => {
     const { sockets, events, channel } = await connect();
     await sockets.send(activity({ type: "messageUpdate", text: "hello again", channelData: { eventType: "editMessage", tenant: { id: TENANT } } }));
@@ -698,6 +713,25 @@ describe("Teams: backfill", () => {
       ["message", `teams:#${CHAT}/${since + 100}`, since + 100, `message ${since + 100}`],
       ["edit", `teams:#${CHAT}/${since + 100}`, since + 900, `message ${since + 100}`],
     ]);
+  });
+
+  it("a reply with a quote that the backfill reads answers the quoted message, as Graph gives the quote either way", async () => {
+    const since = 1731800000000;
+    const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHAT}`] });
+    const quote = `<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="${since + 1}"><strong itemprop="mri">Bob</strong><p itemprop="preview">ship it?</p></blockquote>`;
+    const reference = { id: String(since + 1), contentType: "messageReference", contentUrl: null, content: JSON.stringify({ messageId: String(since + 1), messagePreview: "ship it?" }) };
+    fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
+      value: [
+        graphMessage(since + 3, { body: { contentType: "html", content: `<p></p>\n<attachment id="${since + 1}"></attachment>\nyes, today<p></p>` }, attachments: [reference] }),
+        graphMessage(since + 2, { body: { contentType: "html", content: `<div>${quote}<p>yes</p></div>` } }),
+        graphMessage(since + 1, { from: { application: { id: "app-ci", displayName: "CI" } } }),
+      ],
+    }));
+    await channel.backfill(sink);
+    const [asked, quoted, referenced] = await translated(channel, events);
+    expect(asked).toMatchObject({ message: `teams:#${CHAT}/${since + 1}`, person: { address: "teams:@app-ci", name: "CI", bot: true } });
+    expect(quoted).toMatchObject({ message: `teams:#${CHAT}/${since + 2}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes", person: { bot: false } });
+    expect(referenced).toMatchObject({ message: `teams:#${CHAT}/${since + 3}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes, today" });
   });
 
   it("reads every page of a long backlog, so the next start does not begin past what was left", async () => {

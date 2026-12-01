@@ -17,14 +17,14 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
   return {
     async judge(input, trace) {
       const classifier = await requireModel(models, setting, (provider, id) => models.getModelOfType("classifier", provider, id));
-      const result = await models.classify(classifier, { state: judgeState(input), questions: judgeQuestions(input.name) }, trace ? { telemetry: trace } : {});
+      const result = await models.classify(classifier, judgeRequest(input), trace ? { telemetry: trace } : {});
       if (result.stopReason !== "stop") throw new Error(result.errorMessage ?? result.stopReason);
       return { related: probability(result.answers.related), respond: probability(result.answers.respond) };
     },
   };
 }
 
-const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. The user message is JSON: "state" has the team member, what they are responsible for, the place, earlier messages and the new events; "questions" has two yes-or-no questions about the new events.
+const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. The user message is JSON: "state" has the team member, what they are responsible for, the time now, the place, its conversation as people see it (messages in time order, the new ones marked) and the new events; "questions" has two yes-or-no questions about the new events.
 For each question, give the probability from 0 to 1 that the answer is yes. Answer with only this JSON: {"related": <probability>, "respond": <probability>}`;
 
 function chatJudge(models: Models, mainModel: () => string): Judge {
@@ -34,7 +34,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
       // A short judgment: the lowest thinking level the model has.
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
-      const content = JSON.stringify({ state: judgeState(input), questions: judgeQuestions(input.name) }, null, 1);
+      const content = JSON.stringify(judgeRequest(input), null, 1);
       const reply = await models.completeSimple(
         model,
         { systemPrompt: CHAT_JUDGE_PROMPT, messages: [{ role: "user", content, timestamp: Date.now() }] },
@@ -48,13 +48,36 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
   };
 }
 
+/** What the judge is given: the state and the two questions. Both kinds of judge get the same. */
+export function judgeRequest(input: JudgeInput): { state: JsonObject; questions: Record<keyof JudgeAnswer, ClassifierQuestion> } {
+  return { state: judgeState(input), questions: judgeQuestions(input.name) };
+}
+
 function judgeState(input: JudgeInput): JsonObject {
   return {
     team_member: input.name,
     what_this_team_member_is_responsible_for: input.responsibilities,
-    place: input.place,
-    earlier_messages: input.earlier.map((item) => ({ ...item })),
-    new_events: input.latest.map((item) => ({ ...item })),
+    now: input.now,
+    place: { ...input.place },
+    conversation: input.conversation.map((m) => ({
+      id: m.id,
+      ...(m.new ? { new: true } : {}),
+      ...(m.deleted ? { deleted: true } : {}),
+      time: m.time,
+      ...(m.author !== undefined ? { author: m.author } : {}),
+      ...(m.authorIs !== undefined ? { author_is: m.authorIs } : {}),
+      ...(m.in !== undefined ? { in: m.in } : {}),
+      ...(m.thread !== undefined ? { thread: m.thread } : {}),
+      ...(m.threadName !== undefined ? { thread_name: m.threadName } : {}),
+      ...(m.alsoIn !== undefined ? { also_in: m.alsoIn } : {}),
+      ...(m.replyTo !== undefined ? { reply_to: m.replyTo } : {}),
+      ...(m.text !== undefined ? { text: m.text } : {}),
+      ...(m.mentions ? { mentions: [...m.mentions] } : {}),
+      ...(m.files ? { files: m.files.map((file) => ({ ...file })) } : {}),
+      ...(m.reactions ? { reactions: Object.fromEntries(Object.entries(m.reactions).map(([emoji, who]) => [emoji, [...who]])) } : {}),
+      ...(m.edited ? { edited: true } : {}),
+    })),
+    new_events: input.events.map(({ threadName, ...event }) => ({ ...event, ...(threadName !== undefined ? { thread_name: threadName } : {}) })),
   };
 }
 
@@ -67,8 +90,11 @@ function judgeQuestions(name: string): Record<keyof JudgeAnswer, ClassifierQuest
     },
     respond: {
       type: "bool",
-      instructions: `Does ${name} need to respond to the new events?`,
-      criteria: { true: `${name} should respond`, false: `${name} does not need to respond` },
+      instructions: `Does ${name} need to respond to the new events? A message that replies to another team member is for that team member to answer, unless it also asks ${name}.`,
+      criteria: {
+        true: `${name} should respond: the events are addressed to ${name} or reply to ${name}, or no one else is the one to answer`,
+        false: `${name} does not need to respond: the events reply to someone else, or need no answer`,
+      },
     },
   };
 }

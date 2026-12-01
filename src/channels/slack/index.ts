@@ -6,7 +6,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import type { SlackEvent } from "@chat-adapter/slack";
 import { LogLevel, WebClient } from "@slack/web-api";
-import { Chat, convertEmojiPlaceholders, defaultEmojiResolver, type Message, stringifyMarkdown } from "chat";
+import { Chat, convertEmojiPlaceholders, defaultEmojiResolver, type Message } from "chat";
 import type {
   Address,
   ChannelAdapter,
@@ -23,7 +23,7 @@ import type {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
-import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "./sdk.ts";
+import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
 // Addresses (only this file parses them):
 //   place    <id>:#<channel ID>               slack:#C0123
@@ -68,6 +68,8 @@ const OPENING_PREFIX = "pots-form:";
 
 type SlackMessage = SlackEvent & {
   subtype?: string;
+  /** A huddle's card (subtype huddle_thread). */
+  room?: { created_by?: string; date_start?: number; date_end?: number; has_ended?: boolean; participant_history?: string[]; participants?: string[] };
   edited?: { user?: string; ts?: string };
   bot_profile?: { user_id?: string; name?: string };
   metadata?: { event_type?: string; event_payload?: { send_id?: string } };
@@ -161,7 +163,7 @@ class SlackChannel implements ChannelAdapter {
   }
 
   get me(): PersonInfo | undefined {
-    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName } : undefined;
+    return this.#botUserId ? { address: this.person(this.#botUserId), name: this.#env.botName, bot: true } : undefined;
   }
 
   get #client() {
@@ -403,8 +405,13 @@ class SlackChannel implements ChannelAdapter {
         const before = event.previous_message;
         if (!inner.ts) return [];
         const author = authorOf(inner);
+        // A huddle's card in words changes when people join or it ends, also when Slack's text and edit time stay.
+        const huddle = await this.#huddleText(inner);
+        const huddleChanged = huddle !== undefined && huddle !== (before ? await this.#huddleText({ ...before, channel }) : undefined);
+        const textChanged = inner.text !== before?.text || inner.edited?.ts !== before?.edited?.ts;
         const common = {
-          at: tsToMs(inner.edited?.ts ?? event.event_ts ?? event.ts),
+          // A card that changed with no new edit time changed when the event came.
+          at: tsToMs((textChanged ? inner.edited?.ts : undefined) ?? event.event_ts ?? event.ts),
           place: await this.#placeInfo(channel),
           message: this.message(channel, inner.ts),
           ...(inner.thread_ts ? { thread: this.message(channel, inner.thread_ts) } : {}),
@@ -414,11 +421,11 @@ class SlackChannel implements ChannelAdapter {
         const person = author ? { person: await this.#personInfo(author, inner) } : {};
         // A thread's first message, deleted while it has replies, stays as a tombstone.
         if (inner.subtype === "tombstone") return [{ kind: "delete", ...common, ...person }];
-        const edited = inner.text !== before?.text || inner.edited?.ts !== before?.edited?.ts;
         // Not an edit: Slack changed the message (a link preview, the reply count). Nobody did it, so no person.
-        if (!edited) return [{ kind: "update", ...common, ...files(inner) }];
+        if (!textChanged && !huddleChanged) return [{ kind: "update", ...common, ...files(inner) }];
         const translated = await this.#sdk!.translate(inner);
-        return [{ kind: "edit", ...common, ...person, text: markdownOf(translated), mentionsMe: translated.isMention === true, mentions: this.#mentions(inner), ...files(inner) }];
+        const text = huddle ?? markdownOf(translated);
+        return [{ kind: "edit", ...common, ...person, text, mentionsMe: translated.isMention === true, mentions: this.#mentions(inner), ...files(inner) }];
       }
       case "message_deleted": {
         const before = event.previous_message;
@@ -476,10 +483,12 @@ class SlackChannel implements ChannelAdapter {
       place: await this.#placeInfo(channel),
       message: this.message(channel, ts),
       ...(thread ? { thread, threadRoot: thread } : {}),
+      // A reply sent with "Also send to channel".
+      ...(thread && message.subtype === "thread_broadcast" ? { alsoInPlace: true } : {}),
       ...(author ? { person: await this.#personInfo(author, message) } : {}),
       fromMe: author === this.#botUserId,
       mentionsMe: translated.isMention === true,
-      text: markdownOf(translated),
+      text: (await this.#huddleText(message)) ?? markdownOf(translated),
       mentions: this.#mentions(message),
       ...files(message),
       ...(sendId ? { sendId } : {}),
@@ -660,10 +669,31 @@ class SlackChannel implements ChannelAdapter {
     if (user === this.#botUserId) return this.me!;
     if (/^[UW]/.test(user)) {
       const info = await this.#sdk!.getUser(user);
-      if (info) return { address: this.person(user), name: info.userName, realName: info.fullName };
+      if (info) return { address: this.person(user), name: info.userName, realName: info.fullName, bot: info.isBot };
     }
     const name = message?.username ?? message?.bot_profile?.name;
-    return { address: this.person(user), ...(name ? { name } : {}) };
+    // A message posted by an app or a webhook, without a user of its own.
+    const bot = message?.bot_id !== undefined || message?.bot_profile !== undefined ? { bot: true } : {};
+    return { address: this.person(user), ...(name ? { name } : {}), ...bot };
+  }
+
+  /**
+   * A huddle's card in words, as Slack shows it: who started it, who was in it, and how long it lasted once it ended.
+   * Slack gives the card no text of its own. Undefined for a message that is not a huddle's card.
+   */
+  async #huddleText(message: SlackMessage): Promise<string | undefined> {
+    const room = message.subtype === "huddle_thread" ? message.room : undefined;
+    if (!room) return undefined;
+    const name = async (user: string) => (await this.#personInfo(user)).name ?? user;
+    const starter = room.created_by ? await name(room.created_by) : undefined;
+    const people = await Promise.all((room.participant_history?.length ? room.participant_history : (room.participants ?? [])).map(name));
+    const lines = [`A huddle${starter ? ` started by ${starter}` : ""}.`];
+    if (people.length) lines.push(`In it: ${people.join(", ")}.`);
+    if (room.has_ended && room.date_start && room.date_end) {
+      const minutes = Math.max(1, Math.round((room.date_end - room.date_start) / 60));
+      lines.push(`It ended after ${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}.`);
+    }
+    return lines.join(" ");
   }
 
   async #placeInfo(channel: string): Promise<PlaceInfo> {
@@ -672,12 +702,14 @@ class SlackChannel implements ChannelAdapter {
     let info: PlaceInfo;
     try {
       const result = (await this.#client.conversations.info({ channel })).channel as
-        | { name?: string; user?: string; is_im?: boolean; is_mpim?: boolean; purpose?: { value?: string } }
+        | { name?: string; user?: string; is_im?: boolean; is_mpim?: boolean; purpose?: { value?: string }; topic?: { value?: string } }
         | undefined;
       const kind = result?.is_im ? "dm" : result?.is_mpim ? "group" : "channel";
       let name = result?.name;
       if (result?.is_im && result.user) name = (await this.#personInfo(result.user)).name ?? result.user;
-      info = { address: this.place(channel), kind, ...(name ? { name } : {}) };
+      // The channel's description in Slack, or else its topic.
+      const description = kind === "dm" ? undefined : result?.purpose?.value || result?.topic?.value || "";
+      info = { address: this.place(channel), kind, ...(name ? { name } : {}), ...(description !== undefined ? { description } : {}) };
     } catch (error) {
       this.#env.log("place lookup failed", { channel, error: String(error) });
       info = { address: this.place(channel), kind: channel.startsWith("D") ? "dm" : "channel" };
@@ -1026,7 +1058,7 @@ function reactionName(emoji: string): string {
  * emphasis stay. The SDK's plain text drops them.
  */
 function markdownOf(message: Message<unknown>): string {
-  return stringifyMarkdown(message.formatted).trimEnd();
+  return markdownOfAst(message.formatted).trimEnd();
 }
 
 /** Why Slack would not take this Markdown whole: its length as Slack gets it, with mentions and emoji in Slack's form. */

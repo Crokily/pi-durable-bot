@@ -10,6 +10,7 @@ import { Waker } from "../src/gateway/waker.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import type { Happening } from "../src/core/channel.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
+import { localTime } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
 
 // The waker on Effect's TestClock: the debounce and the judge's retries happen at exact times, without waiting.
@@ -523,7 +524,7 @@ describe("the judge", () => {
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
         // The judge sees what the bot is responsible for and the new message.
         assert.strictEqual(judge.asked[0]!.input.responsibilities, "pricing");
-        assert.strictEqual(judge.asked[0]!.input.latest[0]!.text, "the pricing page is wrong");
+        assert.strictEqual(judge.asked[0]!.input.conversation.find((message) => message.new)?.text, "the pricing page is wrong");
       }),
     );
   });
@@ -560,6 +561,94 @@ describe("the judge", () => {
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { error: "Error: cannot read responsibilities.md" });
       }),
     ));
+});
+
+describe("what the judge sees", () => {
+  /** A happening in #general at a time, by a person, with more fields. */
+  const said = (id: string, at: number, person: string, text: string, fields: Partial<Happening> = {}): Happening => ({
+    kind: "message",
+    at,
+    place: { address: "mem:#general", name: "general", kind: "channel", description: "Releases" },
+    message: `mem:#general/${id}`,
+    person: { address: `mem:@${person}`, name: person, bot: person === "helper" },
+    fromMe: person === "bot",
+    text,
+    ...fields,
+  });
+
+  it.effect("the place's last messages, an old thread's first and earlier messages, a message a reply answers, reactions, and no deleted message", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const inThread = { thread: "mem:#general/root", threadRoot: "mem:#general/root" };
+        yield* logHappening(said("root", 1_000, "alice", "the release plan"));
+        yield* logHappening(said("r1", 2_000, "helper", "looks good", inThread));
+        yield* logHappening(said("old", 3_000, "carol", "an old question"));
+        // 20 more messages push those out of the place's last 20; one of them is deleted.
+        for (let i = 0; i < 20; i++) yield* logHappening(said(`c${i}`, 10_000 + i * 1_000, "dave", `chat ${i}`));
+        yield* logHappening({ kind: "delete", at: 40_000, place: said("c19", 0, "dave", "").place!, message: "mem:#general/c19", fromMe: false });
+        yield* logHappening({ ...said("root", 41_000, "carol", ":+1:"), kind: "reaction_added" });
+        yield* advance(50_000);
+        yield* waker.add(yield* logHappening(said("new", 50_000, "carol", "is it still on?", inThread)));
+        yield* waker.add(yield* logHappening(said("answer", 51_000, "bob", "yes", { replyTo: "mem:#general/old" })));
+        yield* advance(3_000);
+
+        const input = asked[0]!;
+        assert.deepStrictEqual(input.place, { name: "general", kind: "channel", description: "Releases" });
+        assert.strictEqual(input.now, localTime(53_000));
+        const texts = input.conversation.map((m) => `${m.id} ${m.new ? "new " : ""}${m.text}`);
+        // The thread's first message and its earlier reply, the answered message, the place's last messages without the deleted one.
+        assert.deepStrictEqual(texts, [
+          "m1 the release plan",
+          "m2 looks good",
+          "m3 an old question",
+          ...Array.from({ length: 19 }, (_, i) => `m${i + 4} chat ${i}`),
+          "m23 new is it still on?",
+          "m24 new yes",
+        ]);
+        assert.deepStrictEqual(input.conversation[0], { id: "m1", time: localTime(1_000), author: "alice", authorIs: "person", in: "channel", text: "the release plan", reactions: { ":+1:": ["carol"] } });
+        assert.deepStrictEqual(input.conversation[1], { id: "m2", time: localTime(2_000), author: "helper", authorIs: "bot", thread: "m1", text: "looks good" });
+        assert.deepStrictEqual(input.conversation.at(-1), { id: "m24", new: true, time: localTime(51_000), author: "bob", authorIs: "person", in: "channel", replyTo: "m3", text: "yes" });
+        assert.deepStrictEqual(input.events, [
+          { what: "message", message: "m23", author: "carol", time: localTime(50_000) },
+          { what: "message", message: "m24", author: "bob", time: localTime(51_000) },
+        ]);
+        // The wake gives the thread's first message and the message a reply answers.
+        const [inTheThread, reply] = recorder.wakes[0]!.wake.events;
+        assert.deepStrictEqual(inTheThread!.threadStart, { fromMe: false, text: "the release plan", person: { address: "mem:@alice", name: "alice" } });
+        assert.deepStrictEqual(reply!.replyTo, { message: "mem:#general/old", fromMe: false, text: "an old question", person: { address: "mem:@carol", name: "carol" } });
+        const text = renderPlaceWake(recorder.wakes[0]!.wake, { used: 1000, window: 200_000, compactAt: 180_000 });
+        assert.include(text, "  First message of the thread, by alice (mem:@alice): the release plan");
+        assert.include(text, "  Reply to carol (mem:@carol), message mem:#general/old: an old question");
+      }),
+    );
+  });
+
+  it.effect("a thread with a name and no first message in the log: the wake names it, and the judge gives it an id of its own", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const topic = { thread: "mem:#general/topic", threadRoot: "mem:#general/topic", threadName: "Deploys" };
+        yield* logHappening({ kind: "system", at: 1_000, place: said("x", 0, "alice", "").place!, thread: "mem:#general/topic", threadName: "Deploys", fromMe: false, text: 'created the topic "Deploys"' });
+        yield* advance(5_000);
+        yield* waker.add(yield* logHappening(said("t1", 5_000, "alice", "deploy failed", topic)));
+        yield* advance(3_000);
+        assert.deepStrictEqual(asked[0]!.conversation, [{ id: "m1", new: true, time: localTime(5_000), author: "alice", authorIs: "person", thread: "t1", threadName: "Deploys", text: "deploy failed" }]);
+        const [event] = recorder.wakes[0]!.wake.events;
+        assert.strictEqual(event!.threadName, "Deploys");
+        assert.strictEqual(event!.threadStart, undefined);
+        assert.match(renderPlaceWake(recorder.wakes[0]!.wake, { used: 1000, window: 200_000, compactAt: 180_000 }), /thread mem:#general\/topic "Deploys"/);
+        // A notice in the topic, which is no message: the judge still sees which topic.
+        yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
+        yield* advance(20_000);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", thread: "t1", threadName: "Deploys", author: "alice", time: localTime(20_000), text: "closed the topic" }]);
+      }),
+    );
+  });
 });
 
 describe("stop", () => {

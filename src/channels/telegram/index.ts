@@ -26,8 +26,9 @@ import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 //   place    <id>:#<chat ID>                telegram:#-1001234567890  (a group, a channel, or the private chat with a person)
 //   message  <id>:#<chat ID>/<message ID>   telegram:#-1001234567890/42
 //   person   <id>:@<user ID>                telegram:@123456789       (a chat that posts as itself, such as a channel: its chat ID)
-// A thread is its first message: in a forum topic, the message that started the topic; outside topics, the message that
-// a reply answers. A private chat has the ID of the person in it.
+// A thread is a forum topic, by the address of the service message that created it, which is logged as a notice, not as
+// a message. Outside topics there are no threads: a reply is a message in the chat that answers another one (replyTo).
+// A private chat has the ID of the person in it.
 
 /** A message as this file reads it: the SDK's type, with the service fields used here. */
 type TgMessage = TelegramMessage & {
@@ -110,6 +111,14 @@ const REMEMBER = 50_000;
 /** Bot API parameters that take a file, and the field of an InputMedia that does. */
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
 
+/**
+ * A forum topic's name, where a message gives it: the service message that created the topic or renamed it, or one in
+ * the topic that answers nothing, which Telegram gives as a reply to the topic's first message.
+ */
+function topicName(m: TgMessage): string | undefined {
+  return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
+}
+
 /** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with TELEGRAM_BOT_TOKEN`);
@@ -142,7 +151,7 @@ class TelegramChannel implements ChannelAdapter {
 
   get me(): PersonInfo | undefined {
     const bot = this.#bot;
-    return bot ? { address: this.person(String(bot.id)), name: bot.username ?? bot.first_name, realName: bot.first_name } : undefined;
+    return bot ? { address: this.person(String(bot.id)), name: bot.username ?? bot.first_name, realName: bot.first_name, bot: true } : undefined;
   }
 
   async start(sink: ChannelSink): Promise<void> {
@@ -298,6 +307,7 @@ class TelegramChannel implements ChannelAdapter {
    * takes no more messages. Telegram says so with a service message in each chat.
    */
   #notice(m: TgMessage): string | undefined {
+    if (m.forum_topic_created) return `created the topic "${m.forum_topic_created.name}"`;
     if (m.migrate_to_chat_id !== undefined) return `became a supergroup with a new address: ${this.place(String(m.migrate_to_chat_id))}`;
     if (m.migrate_from_chat_id !== undefined) return `was the group ${this.place(String(m.migrate_from_chat_id))}`;
     if (m.pinned_message) return "pinned a message";
@@ -328,12 +338,13 @@ class TelegramChannel implements ChannelAdapter {
     const chat = String(m.chat.id);
     this.#learnTopics(m);
     const thread = this.#threadOf(m);
+    const threadName = thread ? topicName(m) : undefined;
     return {
       kind: "system",
       at: m.date * 1000,
       place: this.#place(m.chat),
       message: this.message(chat, m.pinned_message?.message_id ?? m.message_id),
-      ...(thread ? { thread } : {}),
+      ...(thread ? { thread, ...(threadName !== undefined ? { threadName } : {}) } : {}),
       // A service message on behalf of a chat (a channel, an anonymous admin, an upgraded group) names no person.
       ...(m.from && !m.sender_chat ? { person: this.#person(m.from) } : {}),
       fromMe: m.from?.id === this.#bot!.id && !m.sender_chat,
@@ -347,6 +358,8 @@ class TelegramChannel implements ChannelAdapter {
     this.#learnTopics(m);
     const parsed = this.#sdk!.translate(m);
     const thread = this.#threadOf(m);
+    const threadName = thread ? topicName(m) : undefined;
+    const answered = this.#answered(m);
     // A message on behalf of a chat (a channel post, an anonymous admin) has that chat as its sender.
     const author = m.sender_chat ? this.#chatAsPerson(m.sender_chat) : m.from ? this.#person(m.from) : undefined;
     return {
@@ -354,12 +367,12 @@ class TelegramChannel implements ChannelAdapter {
       at: (kind === "edit" ? (m.edit_date ?? m.date) : m.date) * 1000,
       place: this.#place(m.chat),
       message: this.message(chat, m.message_id),
-      ...(thread ? { thread, threadRoot: thread } : {}),
+      ...(thread ? { thread, threadRoot: thread, ...(threadName !== undefined ? { threadName } : {}) } : {}),
+      ...(answered !== undefined ? { replyTo: this.message(chat, answered) } : {}),
       ...(author ? { person: author } : {}),
       fromMe: sendId !== undefined || m.from?.id === this.#bot!.id,
       mentionsMe: parsed.isMention === true,
-      // A topic's first message is the service message that created it; its text is the topic's name.
-      text: m.forum_topic_created?.name ?? parsed.text,
+      text: parsed.text,
       mentions: this.#mentions(m),
       ...files(m),
       ...(sendId ? { sendId } : {}),
@@ -368,18 +381,23 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * The thread of a message. In a forum topic, it is the topic, as its first message. This holds also for a reply to
-   * another message in the topic: Telegram shows each topic as its own conversation, and a message has one thread in
-   * the log; what the reply answers is in its raw (reply_to_message). Outside topics, a reply's thread is the message it
-   * answers, so the wake shows what it answers. Telegram's replies form chains, not threads: the thread of a reply to a
-   * reply is the message it answers, not the first message of the chain.
+   * The thread of a message: its forum topic, by the topic's first message, a conversation of its own in Telegram. This
+   * holds also for a reply to another message in the topic. Outside topics there is none: a reply there is a message
+   * of the chat that shows what it answers, not a thread (#answered).
    */
   #threadOf(m: TgMessage): Address | undefined {
-    const chat = String(m.chat.id);
-    if (m.is_topic_message && m.message_thread_id) return this.message(chat, m.message_thread_id);
-    // Telegram gives reply_to_message only for a reply in the same chat.
-    if (m.reply_to_message) return this.message(chat, m.reply_to_message.message_id);
+    if (m.is_topic_message && m.message_thread_id) return this.message(String(m.chat.id), m.message_thread_id);
     return undefined;
+  }
+
+  /**
+   * The message a reply answers, in the same chat (reply_to_message; a reply to another chat is external_reply). In a
+   * forum topic, Telegram gives a message that answers nothing the topic's first message there: that is no reply.
+   */
+  #answered(m: TgMessage): number | undefined {
+    const answered = m.reply_to_message;
+    if (!answered || (m.is_topic_message && answered.message_id === m.message_thread_id)) return undefined;
+    return answered.message_id;
   }
 
   /** Remember the forum topic of a message and of the message it answers, for replies to them. */
@@ -482,7 +500,7 @@ class TelegramChannel implements ChannelAdapter {
     if (user.username) remember(this.#usernames, user.username.toLowerCase(), String(user.id));
     const full = fullName(user);
     const name = user.username ?? full;
-    return { address: this.person(String(user.id)), ...(name ? { name } : {}), ...(full && full !== name ? { realName: full } : {}) };
+    return { address: this.person(String(user.id)), ...(name ? { name } : {}), ...(full && full !== name ? { realName: full } : {}), bot: user.is_bot };
   }
 
   #chatAsPerson(chat: TelegramChat): PersonInfo {

@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS gw_messages (
   edited_at INTEGER,
   deleted_at INTEGER,
   send_id TEXT,
-  raw TEXT
+  raw TEXT,
+  reply_to TEXT,
+  also_in_place INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS gw_messages_place ON gw_messages (place, at);
 CREATE INDEX IF NOT EXISTS gw_messages_thread ON gw_messages (thread, at);
@@ -66,7 +68,8 @@ CREATE TABLE IF NOT EXISTS gw_places (
   channel TEXT NOT NULL,
   name TEXT,
   kind TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  description TEXT
 );
 
 CREATE TABLE IF NOT EXISTS gw_people (
@@ -74,6 +77,14 @@ CREATE TABLE IF NOT EXISTS gw_people (
   channel TEXT NOT NULL,
   name TEXT,
   real_name TEXT,
+  updated_at INTEGER NOT NULL,
+  bot INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS gw_threads (
+  address TEXT PRIMARY KEY,
+  channel TEXT NOT NULL,
+  name TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
@@ -99,17 +110,26 @@ CREATE TABLE IF NOT EXISTS gw_state (
 );
 `;
 
+/** Columns added to tables after their first version: a log from before gets them when it opens. */
+const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
+  ["gw_messages", "reply_to", "TEXT"],
+  ["gw_messages", "also_in_place", "INTEGER NOT NULL DEFAULT 0"],
+  ["gw_places", "description", "TEXT"],
+  ["gw_people", "bot", "INTEGER"],
+];
+
 /** What the agent is told about these tables. Keep in sync with SCHEMA. */
 export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (place, thread, message, person, to_address) hold the address strings you pass to send, react and pb.
 - gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
   Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), or another word the channel uses.
   text: the message text for message and edit, the emoji for reactions, what happened for system, interaction, form and form_opened. from_me = 1: done by you (for update: a change to your own message). raw: the platform's data (JSON), for details and for call.
   wake: how the gateway handled the event: self (yours, no notice), log (only logged), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
-- gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw)
-  One row per message with its current text. thread: the thread the message is in; a message that starts a thread has its own address there.
+- gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place)
+  One row per message with its current text. thread: the thread the message is in; the first message of a thread has its own address there. reply_to: the message it answers, where the platform marks a reply (Discord, Telegram, Teams chats). also_in_place = 1: a reply in a thread that the place shows too (Slack's "Also send to channel").
   deleted_at is set for deleted messages; the text stays. mentions and files are JSON.
-- gw_places(address, channel, name, kind): kind is channel, dm (one-to-one) or group.
-- gw_people(address, channel, name, real_name)
+- gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one) or group. description: what the place is for, as the platform shows it.
+- gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
+- gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
 - gw_outbox(send_id, to_address, text, state, message, created_at, sent_at): what you sent with send.
 - gw_inbox(channel, event_id, received_at, raw, state, error): the raw events as received.
 - gw_forms(name, form, updated_at): the forms stored with pots form add; form is the platform's JSON.
@@ -134,6 +154,7 @@ export interface UndecidedEvent {
   text: string | null;
   /** The files of the message the event is about, as JSON, from gw_messages. */
   files: string | null;
+  place_description: string | null;
 }
 
 export interface LoggedMessage {
@@ -142,12 +163,43 @@ export interface LoggedMessage {
   thread: string | null;
   person: string | null;
   person_name: string | null;
+  /** 1: the person is a bot or an app; 0: a person; null: the platform did not say. */
+  person_bot: number | null;
   from_me: number;
   text: string;
   at: number;
   edited_at: number | null;
   deleted_at: number | null;
+  /** The message this one answers, where the platform marks it. */
+  reply_to: string | null;
+  /** 1: a message in a thread that the place shows too. */
+  also_in_place: number;
+  /** People mentioned, as JSON. */
+  mentions: string | null;
+  /** Files, as JSON. */
+  files: string | null;
+  /** The log's order: of two messages at the same time, the one it logged first has the lower seq (rowid). */
+  seq: number;
 }
+
+/** A reaction a message has now: an emoji and who put it there. */
+export interface LoggedReaction {
+  message: string;
+  emoji: string;
+  person: string | null;
+  person_name: string | null;
+  from_me: number;
+}
+
+/** A person as the log knows them. */
+export interface LoggedPerson {
+  address: string;
+  name: string | null;
+  bot: number | null;
+}
+
+const MESSAGE_SELECT = `SELECT m.address, m.place, m.thread, m.person, p.name AS person_name, p.bot AS person_bot, m.from_me, m.text, m.at, m.edited_at,
+  m.deleted_at, m.reply_to, m.also_in_place, m.mentions, m.files, m.rowid AS seq FROM gw_messages m LEFT JOIN gw_people p ON p.address = m.person`;
 
 export interface InboxRow {
   channel: string;
@@ -198,11 +250,23 @@ export class MessageLog extends Context.Service<
     threads(place: Address): Effect.Effect<Address[], LogError>;
     /** The places of a channel account that the log knows. */
     places(channel: string): Effect.Effect<Address[], LogError>;
-    /** Messages in a place before an event, oldest first. */
-    messagesBefore(place: Address, at: number, limit: number): Effect.Effect<LoggedMessage[], LogError>;
+    /**
+     * The last messages in a place before an event that are not deleted, oldest first. seq: the seq of the event's
+     * message; those at the same time that the log has from before it count as before it (platforms such as Telegram
+     * give times in seconds).
+     */
+    messagesBefore(place: Address, at: number, limit: number, seq?: number): Effect.Effect<LoggedMessage[], LogError>;
+    /** The last messages in a thread before an event that are not deleted, without its first message, oldest first. */
+    threadBefore(thread: Address, at: number, limit: number, seq?: number): Effect.Effect<LoggedMessage[], LogError>;
     message(address: Address): Effect.Effect<LoggedMessage | undefined, LogError>;
     /** The messages with these addresses that the log has. */
     messages(addresses: readonly Address[]): Effect.Effect<LoggedMessage[], LogError>;
+    /** The reactions these messages have now, in the order they were added. */
+    reactions(messages: readonly Address[]): Effect.Effect<LoggedReaction[], LogError>;
+    /** The people with these addresses that the log knows. */
+    people(addresses: readonly Address[]): Effect.Effect<LoggedPerson[], LogError>;
+    /** The names of these threads, for those that have one. */
+    threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     // Outbox
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
     outboxStart(sendId: string, to: Address, text: string): Effect.Effect<void, LogError>;
@@ -218,6 +282,16 @@ export class MessageLog extends Context.Service<
       MessageLog,
       Effect.gen(function* () {
         yield* db(() => sql.exec(SCHEMA));
+        // A log from before a column was added gets it. In a transaction: it holds the write lock from the check on, so
+        // two processes that open the same log do not both add it.
+        yield* db(() =>
+          sql.transaction(async (tx) => {
+            for (const [table, column, definition] of ADDED_COLUMNS) {
+              const columns = new Set((await tx.all<{ name: string }>(`PRAGMA table_info(${table})`)).map((each) => each.name));
+              if (!columns.has(column)) await tx.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+            }
+          }),
+        );
         return MessageLog.of(makeLog(sql));
       }),
     );
@@ -312,38 +386,76 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     places: (channel) =>
       db(async () => (await sql.all<{ address: string }>("SELECT address FROM gw_places WHERE channel = ? ORDER BY address", channel)).map((row) => row.address)),
 
-    messagesBefore: (place, at, limit) =>
+    messagesBefore: (place, at, limit, seq) =>
       db(async () => {
         const rows = await sql.all<LoggedMessage>(
-          `SELECT m.address, m.place, m.thread, m.person, p.name AS person_name, m.from_me, m.text, m.at, m.edited_at, m.deleted_at
-           FROM gw_messages m LEFT JOIN gw_people p ON p.address = m.person
-           WHERE m.place = ? AND m.at < ? ORDER BY m.at DESC LIMIT ?`,
+          `${MESSAGE_SELECT}
+           WHERE m.place = ? AND m.deleted_at IS NULL AND m.at <= ? AND (m.at < ? OR m.rowid < ?) ORDER BY m.at DESC, m.rowid DESC LIMIT ?`,
           place,
           at,
+          at,
+          seq ?? 0,
           limit,
         );
         return rows.reverse();
       }),
 
-    message: (address) =>
-      db(() =>
-        sql.get<LoggedMessage>(
-          `SELECT m.address, m.place, m.thread, m.person, p.name AS person_name, m.from_me, m.text, m.at, m.edited_at, m.deleted_at
-           FROM gw_messages m LEFT JOIN gw_people p ON p.address = m.person WHERE m.address = ?`,
-          address,
-        ),
-      ),
+    threadBefore: (thread, at, limit, seq) =>
+      db(async () => {
+        const rows = await sql.all<LoggedMessage>(
+          `${MESSAGE_SELECT}
+           WHERE m.thread = ? AND m.address != ? AND m.deleted_at IS NULL AND m.at <= ? AND (m.at < ? OR m.rowid < ?)
+           ORDER BY m.at DESC, m.rowid DESC LIMIT ?`,
+          thread,
+          thread,
+          at,
+          at,
+          seq ?? 0,
+          limit,
+        );
+        return rows.reverse();
+      }),
+
+    message: (address) => db(() => sql.get<LoggedMessage>(`${MESSAGE_SELECT} WHERE m.address = ?`, address)),
 
     messages: (addresses) =>
       addresses.length === 0
         ? Effect.succeed([])
-        : db(() =>
-            sql.all<LoggedMessage>(
-              `SELECT m.address, m.place, m.thread, m.person, p.name AS person_name, m.from_me, m.text, m.at, m.edited_at, m.deleted_at
-               FROM gw_messages m LEFT JOIN gw_people p ON p.address = m.person WHERE m.address IN (SELECT value FROM json_each(?))`,
-              JSON.stringify(addresses),
-            ),
-          ),
+        : db(() => sql.all<LoggedMessage>(`${MESSAGE_SELECT} WHERE m.address IN (SELECT value FROM json_each(?))`, JSON.stringify(addresses))),
+
+    reactions: (messages) =>
+      messages.length === 0
+        ? Effect.succeed([])
+        : db(async () => {
+            const rows = await sql.all<LoggedReaction & { kind: string }>(
+              `SELECT e.message, e.text AS emoji, e.person, p.name AS person_name, e.from_me, e.kind
+               FROM gw_events e LEFT JOIN gw_people p ON p.address = e.person
+               WHERE e.message IN (SELECT value FROM json_each(?)) AND e.kind IN ('reaction_added', 'reaction_removed') AND e.text IS NOT NULL
+               ORDER BY e.at, e.id`,
+              JSON.stringify(messages),
+            );
+            // The last word on each emoji of each person counts: added, or removed.
+            const now = new Map<string, LoggedReaction>();
+            for (const { kind, ...reaction } of rows) {
+              const key = JSON.stringify([reaction.message, reaction.emoji, reaction.from_me ? "" : reaction.person]);
+              now.delete(key);
+              if (kind === "reaction_added") now.set(key, reaction);
+            }
+            return [...now.values()];
+          }),
+
+    people: (addresses) =>
+      addresses.length === 0
+        ? Effect.succeed([])
+        : db(() => sql.all<LoggedPerson>("SELECT address, name, bot FROM gw_people WHERE address IN (SELECT value FROM json_each(?))", JSON.stringify(addresses))),
+
+    threadNames: (threads) =>
+      threads.length === 0
+        ? Effect.succeed(new Map())
+        : db(async () => {
+            const rows = await sql.all<{ address: string; name: string }>("SELECT address, name FROM gw_threads WHERE address IN (SELECT value FROM json_each(?))", JSON.stringify(threads));
+            return new Map(rows.map((row) => [row.address, row.name]));
+          }),
 
     outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, state, message, created_at FROM gw_outbox WHERE send_id = ?", sendId)),
 
@@ -365,7 +477,7 @@ const decide = (sql: SqlExecutor, ids: readonly number[], wake: string) =>
   sql.run("UPDATE gw_events SET wake = ? WHERE id IN (SELECT value FROM json_each(?))", wake, JSON.stringify(ids));
 
 const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.at, e.place, pl.name AS place_name, pl.kind AS place_kind, e.thread, e.message,
-  e.person, pe.name AS person_name, e.from_me, e.mentions_me, e.text, m.files
+  e.person, pe.name AS person_name, e.from_me, e.mentions_me, e.text, m.files, pl.description AS place_description
   FROM gw_events e LEFT JOIN gw_places pl ON pl.address = e.place LEFT JOIN gw_people pe ON pe.address = e.person
   LEFT JOIN gw_messages m ON m.address = e.message`;
 
@@ -376,6 +488,16 @@ const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.at, e.place, pl.name
 async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Happening, now: number): Promise<number | undefined> {
   if (h.place) await putPlace(tx, channel, h.place, now);
   if (h.person) await putPerson(tx, channel, h.person, now);
+  if (h.thread && h.threadName) {
+    await tx.run(
+      `INSERT INTO gw_threads (address, channel, name, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (address) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+      h.thread,
+      channel,
+      h.threadName,
+      now,
+    );
+  }
   const raw = h.raw === undefined ? null : JSON.stringify(h.raw);
   let thread = h.thread ?? null;
 
@@ -384,10 +506,13 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
     if (known) {
       // The same message again. Fill in what the first copy did not have.
       await tx.run(
-        "UPDATE gw_messages SET thread = coalesce(thread, ?), send_id = coalesce(send_id, ?), person = coalesce(person, ?) WHERE address = ?",
+        `UPDATE gw_messages SET thread = coalesce(thread, ?), send_id = coalesce(send_id, ?), person = coalesce(person, ?), reply_to = coalesce(reply_to, ?),
+         also_in_place = max(also_in_place, ?) WHERE address = ?`,
         thread,
         h.sendId ?? null,
         h.person?.address ?? null,
+        h.replyTo ?? null,
+        h.alsoInPlace ? 1 : 0,
         h.message,
       );
       return undefined;
@@ -457,8 +582,8 @@ function insertMessage(
   row: { thread: string | null; raw: string | null; editedAt: number | null; sendId: string | null },
 ): Promise<void> {
   return tx.run(
-    `INSERT INTO gw_messages (address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, send_id, raw)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO gw_messages (address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, send_id, raw, reply_to, also_in_place)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     address,
     channel,
     h.place?.address ?? null,
@@ -473,32 +598,40 @@ function insertMessage(
     row.editedAt,
     row.sendId,
     row.raw,
+    h.replyTo ?? null,
+    h.alsoInPlace ? 1 : 0,
   );
 }
 
 /** A list as JSON, or NULL when it is empty. */
 const jsonList = (items: readonly unknown[] | undefined) => (items?.length ? JSON.stringify(items) : null);
 
+/** A place as the adapter gives it. A description it gives replaces the one before; an empty one removes it. */
 async function putPlace(tx: SqlExecutor, channel: string, place: PlaceInfo, now: number): Promise<void> {
   await tx.run(
-    `INSERT INTO gw_places (address, channel, name, kind, updated_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (address) DO UPDATE SET name = coalesce(excluded.name, name), kind = excluded.kind, updated_at = excluded.updated_at`,
+    `INSERT INTO gw_places (address, channel, name, kind, updated_at, description) VALUES (?, ?, ?, ?, ?, nullif(?, ''))
+     ON CONFLICT (address) DO UPDATE SET name = coalesce(excluded.name, name), kind = excluded.kind, updated_at = excluded.updated_at,
+       description = CASE WHEN ? THEN excluded.description ELSE description END`,
     place.address,
     channel,
     place.name ?? null,
     place.kind,
     now,
+    place.description ?? null,
+    place.description !== undefined ? 1 : 0,
   );
 }
 
 async function putPerson(tx: SqlExecutor, channel: string, person: PersonInfo, now: number): Promise<void> {
   await tx.run(
-    `INSERT INTO gw_people (address, channel, name, real_name, updated_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (address) DO UPDATE SET name = coalesce(excluded.name, name), real_name = coalesce(excluded.real_name, real_name), updated_at = excluded.updated_at`,
+    `INSERT INTO gw_people (address, channel, name, real_name, updated_at, bot) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (address) DO UPDATE SET name = coalesce(excluded.name, name), real_name = coalesce(excluded.real_name, real_name), updated_at = excluded.updated_at,
+       bot = coalesce(excluded.bot, bot)`,
     person.address,
     channel,
     person.name ?? null,
     person.realName ?? null,
     now,
+    person.bot === undefined ? null : person.bot ? 1 : 0,
   );
 }

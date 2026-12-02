@@ -1,12 +1,12 @@
 import { Cause, Clock, Context, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
 import type { Address, PlaceInfo } from "../core/channel.ts";
-import type { Judge } from "../core/judge.ts";
+import { type Judge, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments } from "./files.ts";
-import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent } from "./judge-input.ts";
+import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent, withFewerMessages } from "./judge-input.ts";
 import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
@@ -22,7 +22,7 @@ export interface WakerSettings {
   readonly judgeContextMessages: number;
 }
 
-/** When the judge fails, it is asked again after these waits. */
+/** When the judge fails in a way that may pass, it is asked again after these waits. */
 const JUDGE_RETRY_MS = [2_000, 8_000] as const;
 
 /**
@@ -194,7 +194,7 @@ export class Waker extends Context.Service<
           const threadNames = yield* log.threadNames(judgeInputThreadList(unique, latest));
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
           const now = yield* Clock.currentTimeMillis;
-          const input = judgeInput({
+          let input = judgeInput({
             bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
             now,
             place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
@@ -204,18 +204,29 @@ export class Waker extends Context.Service<
             people,
             threadNames,
           });
-          let lastError: unknown;
-          for (const wait of [0, ...JUDGE_RETRY_MS]) {
-            if (wait) yield* Effect.sleep(wait);
+          const all = input.conversation.length;
+          const waits: number[] = [...JUDGE_RETRY_MS];
+          for (;;) {
             const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
-            const result = yield* Effect.result(Effect.tryPromise({ try: () => judge.judge(input, span && telemetry.view(span)), catch: (cause) => cause }));
+            const judged = input;
+            const result = yield* Effect.result(Effect.tryPromise({ try: () => judge.judge(judged, span && telemetry.view(span)), catch: (cause) => cause }));
             if (Result.isSuccess(result)) {
-              yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond });
+              const leftOut = all - input.conversation.length;
+              yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond, ...(leftOut ? { left_out: leftOut } : {}) });
               return result.success;
             }
-            lastError = result.failure;
+            const failure = result.failure;
+            // Too long for the judge's model: asked again at once with fewer messages, as many as it takes.
+            const fewer = failure instanceof JudgeRefused && failure.tooLong ? withFewerMessages(input) : undefined;
+            if (fewer) {
+              config.print("judge input too long", { place: place.address, messages: input.conversation.length, now: fewer.conversation.length });
+              input = fewer;
+              continue;
+            }
+            const wait = failure instanceof JudgeRefused ? undefined : waits.shift();
+            if (wait === undefined) return yield* Effect.fail(new JudgeError({ message: String(failure), cause: failure }));
+            yield* Effect.sleep(wait);
           }
-          return yield* Effect.fail(new JudgeError({ message: String(lastError), cause: lastError }));
         }).pipe(
           // Anything that goes wrong on the way is the judge failing: the events still go to the bot.
           Effect.catchDefect((defect) => Effect.fail(new JudgeError({ message: String(defect), cause: defect }))),

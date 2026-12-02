@@ -16,6 +16,7 @@ import {
   judgeInputThreadList,
   judgeInputThreads,
   type NewEvent,
+  withFewerMessages,
 } from "../src/gateway/judge-input.ts";
 import { type LoggedMessage, type LoggedPerson, type LoggedReaction, MessageLog } from "../src/gateway/log.ts";
 
@@ -121,6 +122,24 @@ describe("the judge's input", () => {
       ],
       events: [{ what: "message", message: "m6", author: "Colin", time: t(6) }],
     });
+  });
+
+  it("leaves out the oldest messages for a judge whose model takes less, a quarter of the size or more each time, and keeps the new ones and the messages they are in or answer", () => {
+    const answer = logged("p:#dev/7", "carol", 7, "agreed", { replyTo: "p:#dev/2" });
+    const ids = (judged: ReturnType<typeof input> | undefined) => judged?.conversation.map((m) => m.id);
+    const full = input([mine, ask, draft, yes, add, reply], [event(answer)]);
+    assert.deepStrictEqual(ids(full), ["m1", "m2", "m3", "m4", "m5", "m6", "m7"]);
+    // m7 answers m2, which is in m1's thread: both stay while m7 does. m3 stays while m6 in its thread does.
+    const first = withFewerMessages(full);
+    assert.deepStrictEqual(ids(first), ["m1", "m2", "m3", "m6", "m7"]);
+    // With m6 gone, m3 can go too.
+    const second = withFewerMessages(first!);
+    assert.deepStrictEqual(ids(second), ["m1", "m2", "m7"]);
+    // What is left is the new message and what it needs: nothing more can go.
+    assert.strictEqual(withFewerMessages(second!), undefined);
+    // The ids and everything else stay as they were.
+    assert.deepStrictEqual(second!.conversation, [full.conversation[0], full.conversation[1], full.conversation[6]]);
+    assert.deepStrictEqual(second!.events, full.events);
   });
 
   it("is given to both judges with these names, and the place's description when it has one", () => {

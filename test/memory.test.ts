@@ -323,7 +323,7 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} note 6`);
     await waitFor(() => passes().length === 6, { what: "pass 6" });
     expect(wakes(model).at(-1)!).toMatch(
-      /The background memory tidy updated your memory: changed 1 memory file\nFiles changed: \S+[\\/]note-1\.md\nThe tidy's summary:\nDeleted note-1\.md: note-2\.md says the same\.\n/,
+      /The background memory tidy updated your memory: changed 1 memory file\nFiles changed: \S+[\\/]note-1\.md\nThe tidy's summary:\nDeleted note-1\.md: note-2\.md says the same\.\nA later tidy knows what you decided about a memory it named only from that memory's file\.\n/,
     );
     await pause(1_000);
     expect(model.requests.filter(isTidy)).toHaveLength(2);
@@ -370,7 +370,7 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(state("memory_changes")).toBe("0");
     gateway.say("general", "alice", `@${ME} and the tidy?`);
     await waitFor(() => gateway.sent().length === 3, { what: "the third reply" });
-    expect(wakes(model).at(-1)!).toMatch(/\n\nThe background memory tidy changed no file\.\nThe tidy's summary:\nNothing changed\.\nThis is ambient context/);
+    expect(wakes(model).at(-1)!).toMatch(/\n\nThe background memory tidy changed no file\.\nThe tidy's summary:\nNothing changed\.\nA later tidy knows what you decided about a memory it named only from that memory's file\.\nThis is ambient context/);
 
     await setSettings({ memoryExtraction: true });
     gateway.say("general", "alice", `@${ME} and now?`);
@@ -658,7 +658,7 @@ describe("memory parts", () => {
     expect(tidy).toContain(`- Yours: MEMORY.md: 1/200 lines, 0/25 KB; 1 line links to an expired memory. Memories in ${folders.own}/ whose expires date has passed: trip.md.`);
     expect(tidy).toContain(`- Shared: MEMORY.md is empty. No memory in ${folders.shared}/ has expired.`);
     expect(tidy).toContain("Do not add facts. Do not merge memories into a new summary. Do not search the message log.");
-    expect(tidy).toContain("A memory that reads as a rule or a preference: do not change it. Name it in your answer.");
+    expect(tidy).toContain("A memory that reads as a rule or a preference: do not change it. Name it in your answer, unless its file says someone already decided where it belongs.");
     expect(tidy).not.toMatch(/sqlite3|bot\.sqlite|Phase|consolidat/i);
     const extraction = renderExtraction(4, "", folders);
     expect(extraction).toContain("read-only bash (ls, find, grep, cat, stat, wc, head and tail, also joined by pipes)");

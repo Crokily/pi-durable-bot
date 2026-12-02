@@ -140,6 +140,11 @@ describe("the judge's input", () => {
     // The ids and everything else stay as they were.
     assert.deepStrictEqual(second!.conversation, [full.conversation[0], full.conversation[1], full.conversation[6]]);
     assert.deepStrictEqual(second!.events, full.events);
+    // An event about no message shown keeps the first message of the thread it is in.
+    const closed = event(undefined, "system", { at: 8 * 60_000, person: "p:@colin", personName: "Colin", text: "closed the thread", thread: "p:#dev/3" });
+    let fewer: ReturnType<typeof input> | undefined = input([mine, ask, draft, yes, add, reply], [event(answer), closed]);
+    for (let next = withFewerMessages(fewer); next; next = withFewerMessages(next)) fewer = next;
+    assert.deepStrictEqual(ids(fewer), ["m1", "m2", "m3", "m7"]);
   });
 
   it("is given to both judges with these names, and the place's description when it has one", () => {

@@ -166,13 +166,13 @@ export function judgeInput(args: {
 /**
  * The input with its oldest messages left out, for a judge whose model said the input is longer than it takes, as a
  * person sees the latest messages and scrolls up for earlier ones. At least a quarter of the conversation's size goes.
- * The new events' messages stay, and so does each message that a message that stays is in (the first message of its
- * thread) or answers. Undefined when no message can go.
+ * The new events' messages stay, and the first message of the thread an event about no message shown is in, and so does
+ * each message that a message that stays is in (the first message of its thread) or answers. Undefined when no message can go.
  */
 export function withFewerMessages(input: JudgeInput): JudgeInput | undefined {
   const size = (m: JudgeMessage) => JSON.stringify(m).length;
   const total = input.conversation.reduce((sum, m) => sum + size(m), 0);
-  const ofEvents = input.events.flatMap((event) => (event.message ? [event.message] : []));
+  const ofEvents = input.events.flatMap((event) => [event.message, event.thread].filter((id): id is string => id !== undefined));
   const kept = [...input.conversation];
   let removed = 0;
   while (removed < total / 4) {

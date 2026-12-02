@@ -2,6 +2,20 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.8.16 (2026-12-02)
+
+The wake judge still judges a place whose conversation is longer than its model takes. On Windows, a `pots` command run from cmd.exe or PowerShell works. The notice about Claude's extra usage is gone.
+
+### Changed
+- **The judge gets fewer messages when its input is too long for its model.** Before, the judge was asked again the same way after 2 and 8 seconds, failed each time, and the events went to the bot without a judgment. Now it is asked again at once with the oldest messages left out, at least a quarter of the conversation's size each time, until its model takes it. The new messages stay, and so does each message they are in or answer, and the first message of the thread an event is in. The wake's span in `pots trace` says how many messages were left out (`left_out`).
+- **A judgment that asking again cannot change is not asked again.** When the judge's service refuses the request with a client error other than a timeout (408), a conflict (409) or too many requests (429), the events go to the bot at once, as after any failed judgment. A timeout, too many requests, a server error and a network error are still asked again after 2 and 8 seconds.
+
+### Removed
+- **The notice about Claude's extra usage.** `pots init`, `pots login` and the login page no longer say, after a Claude subscription login, that a third-party program draws from Claude's extra usage, billed per token. Anthropic paused that change on 2026-06-15: third-party apps still draw from the subscription's limits.
+
+### Fixed
+- **Windows: `pots` from cmd.exe and PowerShell.** `POTS_HOME\bin` had only the `pots` script for Git Bash, so cmd.exe and PowerShell, such as the commands Antigravity runs for pi-agy, handed that file to Windows to open: a window on the person's screen asked which app should open it, and the command waited until someone answered. Pots now also writes `POTS_HOME\bin\pots.cmd`, which cmd.exe and PowerShell run. pi-agy 0.1.2 has the other fixes for Windows on its side.
+
 ## 0.8.15 (2026-12-02)
 
 A bot can think with the models of a Google AI Pro or Ultra subscription, Gemini 4 Neon among them, through Google's own Antigravity CLI: `pots login` sets it up.

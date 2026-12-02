@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import type { JudgeAnswer, JudgeInput } from "../src/core/judge.ts";
+import { type JudgeAnswer, type JudgeInput, JudgeRefused } from "../src/core/judge.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
@@ -540,6 +540,85 @@ describe("the judge", () => {
         assert.strictEqual(judge.asked.length, 3);
         assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { error: "Error: the judge is down" });
+      }),
+    );
+  });
+
+  it.effect("is not asked again when its model refused the request as it is", () => {
+    const asked: number[] = [];
+    let now = () => 0;
+    const judge = {
+      judge: async (): Promise<JudgeAnswer> => {
+        asked.push(now());
+        throw new JudgeRefused("System One API error (402): no credits", false);
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        (yield* Waker).setTarget(recorder.target());
+        yield* arrive("general", "something");
+        yield* advance(3_000);
+        assert.deepStrictEqual(asked, [3_000]);
+        assert.strictEqual(recorder.wakes[0]!.at, 3_000);
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { error: "Error: System One API error (402): no credits" });
+      }),
+    );
+  });
+
+  it.effect("is asked again at once with fewer messages when the input is too long for its model", () => {
+    const asked: { at: number; texts: (string | undefined)[] }[] = [];
+    let now = () => 0;
+    const judge = {
+      judge: async (input: JudgeInput): Promise<JudgeAnswer> => {
+        asked.push({ at: now(), texts: input.conversation.map((m) => m.text?.slice(0, 5)) });
+        if (input.conversation.length > 2) throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
+        return { related: 0.9, respond: 0.9 };
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        (yield* Waker).setTarget(recorder.target());
+        // Each earlier message is about a third of the conversation's size.
+        for (const word of ["one", "two", "three"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
+        yield* arrive("general", "four");
+        yield* advance(3_000);
+        // The oldest go first, a quarter of the size or more each time; the new message stays.
+        assert.deepStrictEqual(
+          asked.map((entry) => entry.texts),
+          [
+            ["one x", "two x", "three", "four"],
+            ["two x", "three", "four"],
+            ["three", "four"],
+          ],
+        );
+        assert.deepStrictEqual(
+          asked.map((entry) => entry.at),
+          [3_000, 3_000, 3_000],
+        );
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
+      }),
+    );
+  });
+
+  it.effect("gives the events to the bot when the input is too long for its model also with no earlier messages", () => {
+    let asked = 0;
+    const judge = {
+      judge: async (): Promise<JudgeAnswer> => {
+        asked++;
+        throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        yield* logHappening(message("general", "one"));
+        yield* arrive("general", "two");
+        yield* advance(3_000);
+        assert.strictEqual(asked, 2);
+        assert.strictEqual(recorder.wakes[0]!.at, 3_000);
+        assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
       }),
     );
   });

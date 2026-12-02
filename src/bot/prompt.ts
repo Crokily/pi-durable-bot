@@ -328,7 +328,7 @@ The task: make the memory correct and small. You only delete and correct:
 
 Do not add facts. Do not merge memories into a new summary. Do not search the message log.
 
-A memory that reads as a rule or a preference: do not change it. Name it in your answer. The main agent decides, because you cannot write AGENTS.md.
+A memory that reads as a rule or a preference: do not change it. Name it in your answer, unless its file says someone already decided where it belongs. The main agent decides, because you cannot write AGENTS.md.
 
 The shared memory: other bots write there too, and may rely on a memory you do not know. Delete or correct a shared memory only when it has expired, says the same as another shared memory, or a newer shared memory or AGENTS.md clearly contradicts it. Do not delete a shared memory because you do not recognize it or it is not about your work. When you are not sure, keep it: a stale shared memory costs little; deleting another bot's load-bearing note costs a lot. Do not move your own memories into the shared folder.
 
@@ -358,7 +358,7 @@ export function renderMemoryNote(note: MemoryNote, inContext: readonly string[])
     note.source === "tidy" && changed.length === 0 ? "The background memory tidy changed no file." : `${note.source === "tidy" ? "The background memory tidy" : "Background memory extraction"} updated your memory: ${summary}`,
   ];
   if (changed.length > 0) lines.push(`Files changed: ${changed.join(", ")}`);
-  if (note.summary) lines.push(`The tidy's summary:\n${note.summary}`);
+  if (note.summary) lines.push(`The tidy's summary:\n${note.summary}`, "A later tidy knows what you decided about a memory it named only from that memory's file.");
   if (inContext.length > 0) lines.push(`Your loaded copy of ${inContext.join(", ")} is now stale relative to disk — read it again if you need current contents.`);
   lines.push("This is ambient context — do not narrate it to people unless they ask or it is directly relevant to their request.");
   return lines.join("\n");

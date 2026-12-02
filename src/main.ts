@@ -28,13 +28,16 @@ function print(bot: string | undefined) {
 
 /**
  * Write the `pots` command that the bots' shells and scheduled jobs use: this node and this package, so it works where
- * PATH has neither (cron, Git Bash on Windows).
+ * PATH has neither (cron, Git Bash on Windows). On Windows also pots.cmd, for cmd.exe and PowerShell, such as the
+ * commands of an agent CLI behind a provider: they would hand the file without an extension to Windows to open, which
+ * asks on the screen which app should open it, and the command waits until someone answers.
  */
 function writePotsCommand(): string {
   mkdirSync(BIN_DIR, { recursive: true });
   const path = (file: string) => (process.platform === "win32" ? file.replaceAll("\\", "/") : file);
   const command = join(BIN_DIR, "pots");
   writeFileSync(command, `#!/bin/sh\nexec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
+  if (process.platform === "win32") writeFileSync(`${command}.cmd`, `@"${process.execPath}" "${potsEntry}" %*\r\n`);
   return command;
 }
 

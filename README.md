@@ -41,7 +41,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 | **Source code** | Open, MIT | Closed | Closed | Closed | Closed | Closed |
 | **Where it runs** | Your server, your VM, your office box | xAI's cloud | OpenAI's cloud | Anthropic's cloud | Anthropic's cloud | Meta's cloud |
 | **Model** | Any: your subscription login, 40+ providers, or a local model | Grok | OpenAI's | Claude | Claude | Meta's |
-| **Where you talk to it** | Slack, Discord, Telegram, Microsoft Teams (preview), and any channel with a [Chat SDK](https://chat-sdk.dev) adapter | Mac and iOS apps; Slack for team bots | ChatGPT, Slack, Teams | Its own app | Slack | Web, mobile app, WhatsApp |
+| **Where you talk to it** | Slack, Discord, Telegram, Microsoft Teams (preview), Feishu and Lark, and any channel with a [Chat SDK](https://chat-sdk.dev) adapter | Mac and iOS apps; Slack for team bots | ChatGPT, Slack, Teams | Its own app | Slack | Web, mobile app, WhatsApp |
 | **Your data** | Stays on your machine, in each bot's folder | Sent to xAI | Sent to OpenAI | Sent to Anthropic | Sent to Anthropic | Sent to Meta |
 | **Custom work** | Anything. Change the code, add tools, connect your own systems | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows |
 
@@ -49,7 +49,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 
 **Any model.** Log in once with a subscription you already pay for, use an API key from any of the 40+ providers [pi](https://github.com/earendil-works/pi) supports, point it at any OpenAI-compatible endpoint (vLLM, SGLang, a proxy), or run a local model with Ollama, LM Studio or llama.cpp. The bot uses pi's own model layer, so every model pi can use, the bot can use. With a local model for the agent and the judge, nothing leaves your machine. You are not locked to one model vendor.
 
-**Any channel.** The core speaks in five plain words: channel, place, thread, message, person. Platform details stay inside one adapter per platform. Slack, Discord and Telegram work today, and Microsoft Teams as a preview; email is one more adapter, not a rewrite. One bot can be in many channels and stays the same person everywhere.
+**Any channel.** The core speaks in five plain words: channel, place, thread, message, person. Platform details stay inside one adapter per platform. Slack, Discord, Telegram, Feishu and Lark work today, and Microsoft Teams as a preview; email is one more adapter, not a rewrite. One bot can be in many channels and stays the same person everywhere.
 
 **Your business.** Give it your own tools, data and workflows. It can run several bots on one machine, each with its own name, persona, responsibilities and memory. A bot can even edit its own definition, or create a new bot.
 
@@ -120,7 +120,7 @@ When it speaks, it speaks like a teammate: in the right channel or thread, in it
 
 Some things do not fit in a chat message. For a plan, a report or a dashboard, the bot writes a web page and sends a link. Each page gets its own layout and look, made for who reads it and what they do with it. The bot picks the best form for each piece of information (a chart, a calendar, a table to sort and search, a calculator, a map), uses the width of a computer and one column on a phone, and looks at the page before it sends it. A page can ask, too: people choose, comment, fill in, approve or reject on it, and each answer wakes the bot at once.
 
-- **Buttons and forms in the chat.** On Slack and Discord the bot sends the platform's own buttons, menus and forms; on Telegram, inline buttons; on Teams, Adaptive Cards. A click wakes it within a second, and a form opens at once.
+- **Buttons and forms in the chat.** On Slack and Discord the bot sends the platform's own buttons, menus and forms; on Telegram, inline buttons; on Teams, Adaptive Cards; on Feishu and Lark, cards with buttons and forms. A click wakes it within a second, and a form opens at once.
 - **A password page for secrets.** When the bot needs an API key from you, it sends a one-time link to a page of Pots' own. You type the key there. It goes into a file in the secrets folder, never into the chat, the log or a trace.
 - **A desktop page for the steps only you can do.** When a sign-in, a CAPTCHA or an approval needs you, the bot sends a one-time link. On your phone or computer you see its whole screen, do the step, and press Done; the bot is woken with your note and carries on. On a phone the picture fills the screen, and the bot's desktop takes your phone's shape when its VNC server can change size; you type into a field that sends each character as you go. Pots signs in to the VNC server on the bot's computer itself, so its password stays there, and nothing shows before you press Start. On Windows Pots brings its own, UltraVNC, which it downloads at the first link and checks against its SHA-256. While you have the screen, the bot's screen commands do not run.
 - **A login page for models.** When a model login expires, or you want another model or a judge, the bot sends a one-time link. On your phone or computer you sign in with your subscription (a device code or a copy code works from any device) or paste an API key, also TypeSafe's for Jev, as many as you need, then press Done. pi keeps the login on the bot's computer, for every bot there; the bot is told which provider and which models it can use now, never the login. When no bot can think, because its only login expired, `pots login --link` on that computer prints such a link.
@@ -285,7 +285,7 @@ flowchart LR
 
 - A mention or a DM wakes it at once, with the messages of that place that were waiting. Other messages that arrive close together are grouped: it waits 3 seconds after the last one (20 seconds at most) before it decides.
 - If it is already working in a place, itself or with a child, new messages there are handed to it as it works, so it can change course.
-- While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram and Teams the platform's typing. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
+- While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram and Teams the platform's typing; Feishu and Lark have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
 - The wake message says where, who, why and when, and gives each new message's text, the first message of its thread or the message it answers where the platform marks a reply, and its files. The gateway downloads files as soon as a message comes, into the bot's `files/tmp/`, so the wake gives their paths on the machine; it deletes them 30 days later, and the log keeps each file's name, type, size and URL, so the bot can download it again. A file over 10 MB is not downloaded, and a download that passes 10 MB, when the channel gave no size, stops and is deleted; the wake waits for the other downloads at most 10 seconds past the moment it would go out without them; for a file that is not saved, it gives the URL, and the bot downloads it itself if it needs it. Earlier messages and other details are in the log.
 
 ## How it works
@@ -297,6 +297,7 @@ flowchart LR
     D[Discord]
     TG[Telegram]
     MT[Teams]
+    FS[Feishu / Lark]
     T[Terminal]
   end
   subgraph Gateway[Gateway core, one per bot]
@@ -314,6 +315,7 @@ flowchart LR
   D --> I
   TG --> I
   MT --> I
+  FS --> I
   T --> I
   K --> A
   A --> O
@@ -321,6 +323,7 @@ flowchart LR
   O --> D
   O --> TG
   O --> MT
+  O --> FS
   O --> T
 ```
 
@@ -359,6 +362,7 @@ pi-durable-bot runs every day as a teammate in a real workspace. What works toda
 - [x] Discord adapter (Gateway WebSocket), with backfill after downtime
 - [x] Telegram adapter (long polling). Telegram's Bot API cannot read history or look up a sent message, so the bot gets what it missed only within 24 hours, and a crash at the moment of a send can send it twice
 - [x] Microsoft Teams adapter, a preview (Socket Mode, or HTTP at the public address), with backfill of channels and group chats through Microsoft Graph. Tested with fakes and Microsoft 365 Agents Playground, not yet in a real organisation: the live socket, the permissions people grant, the backfill, files, admin policies and rate limits are untested. A crash at the moment of a send can send it twice, as on Telegram
+- [x] Feishu and Lark adapter (the long connection of Feishu's SDK, so no public address), with backfill of groups, DMs and recent topics through the history API. Tested live in a Lark tenant (DMs, every message of a group, topics, edits, reactions, recalls, files, card buttons and forms, the bot added and removed, the backfill after a restart, the scan-to-create app); not yet in a Feishu (mainland) tenant, with many people, or at the free plan's monthly API limit. A send repeated within an hour after a crash does not post twice; after an hour it can
 - [x] Mention, DM, judge and timer wakes, grouping, and steering
 - [x] Code mode on its own machine, `pots` command line
 - [x] Turning the page with notes, compaction as a fallback

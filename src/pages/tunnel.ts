@@ -28,6 +28,8 @@ export interface TunnelOptions {
   readonly startTimeoutMs?: number;
   /** Resolves when a new address can be given out; by default once public DNS has its name. Tests give their own. */
   readonly ready?: (address: string) => Promise<void>;
+  /** The system it runs on; tests give another. */
+  readonly platform?: NodeJS.Platform;
 }
 
 export type TunnelState = "off" | "starting" | "ready" | "waiting";
@@ -183,7 +185,11 @@ export class QuickTunnel {
     this.#tail = [];
     stopLeftoverTunnel(this.#options.home, this.#options.print, this.#child?.pid);
     writeFileSync(this.#configFile, CONFIG);
-    const args = [...command.slice(1), "tunnel", "--no-autoupdate", "--config", this.#configFile, "--url", this.#options.target, "--metrics", "127.0.0.1:0"];
+    // On Windows, cloudflared's default QUIC opens a UDP socket on every address, and Windows Defender Firewall asks on
+    // the person's screen whether to let it in, again for each new copy of the program. HTTP/2 only connects out, as
+    // the metrics server listens on this computer only, so nothing asks.
+    const protocol = (this.#options.platform ?? process.platform) === "win32" ? ["--protocol", "http2"] : [];
+    const args = [...command.slice(1), "tunnel", "--no-autoupdate", "--config", this.#configFile, "--url", this.#options.target, "--metrics", "127.0.0.1:0", ...protocol];
     // The person's own tunnel settings in the environment (TUNNEL_TOKEN, TUNNEL_URL, …) are not for this one.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("TUNNEL_")));
     let child: ChildProcess;

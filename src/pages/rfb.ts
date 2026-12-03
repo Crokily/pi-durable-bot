@@ -383,7 +383,11 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
   );
   try {
     connection.write(Buffer.from([1]));
-    await readServerInit(connection);
+    const init = await readServerInit(connection);
+    // UltraVNC takes a client's keys only once it asked for the screen: one pixel, and its answer.
+    connection.write(setEncodings([0]));
+    connection.write(updateRequest(false));
+    await nextUpdate(connection, init.bytesPerPixel);
   } catch (error) {
     connection.socket.destroy();
     throw connectionProblem(error, target.port);

@@ -101,7 +101,8 @@ describe("the systemd service", () => {
 });
 
 describe("pots service restart", () => {
-  it.runIf(process.platform === "linux")("waits for the new gateway, then says which Pots runs, with which bots, and why a bot does not", { timeout: 120_000 }, async () => {
+  // Not where this user has a system service: the command would take that one, and its unit is not the test's.
+  it.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/pots.service"))("waits for the new gateway, then says which Pots runs, with which bots, and why a bot does not", { timeout: 120_000 }, async () => {
     const { TestGateway } = await import("./support/gateway.ts");
     const { startFakeModel } = await import("./support/fake-model.ts");
     const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -110,10 +111,10 @@ describe("pots service restart", () => {
     const bin = mkdtempSync(join(home, "bin-"));
     writeFileSync(
       join(bin, "systemctl"),
-      '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
+      '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\n[ "$*" = "--user restart pots.service" ] || exit 1\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
       { mode: 0o755 },
     );
-    writeFileSync(join(bin, "sudo"), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "sudo"), '#!/bin/sh\necho "sudo $*" >> "$(dirname "$0")/calls"\nexit 1\n', { mode: 0o755 });
     const model = await startFakeModel();
     const gateway = new TestGateway({ model });
     try {

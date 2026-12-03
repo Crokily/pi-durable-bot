@@ -76,6 +76,35 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
     expect(stderr).toContain("no pi extensions are loaded");
   });
 
+  it("adds an extension to settings.json, as pots login adds pi-agy, only once it brought a provider, and says why it did not", async () => {
+    const piDir = join(root, "pi-add");
+    mkdirSync(piDir, { recursive: true });
+    const home = join(root, "pots-add");
+    mkdirSync(join(home, "extensions"), { recursive: true });
+    providerExtension(join(home, "extensions", "good.ts"), "good-ext");
+    writeFileSync(join(home, "extensions", "none.ts"), "export default function () {}\n");
+    writeFileSync(join(home, "extensions", "broken.ts"), 'export default function () { throw new Error("broken on purpose"); }\n');
+    // In a process of its own, as pots login runs it, with this home and pi folder.
+    const script = `
+      const { addExtension, openModels } = await import(${JSON.stringify(new URL("../src/agent/models.ts", import.meta.url).href)});
+      const models = await openModels();
+      const results = [];
+      for (const source of ["./extensions/broken.ts", "./extensions/none.ts", "./extensions/good.ts"]) {
+        results.push(await addExtension(models, source).then((providers) => ({ providers }), (error) => ({ error: error.message })));
+      }
+      console.log(JSON.stringify(results));
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: root,
+      env: { ...process.env, POTS_HOME: home, PI_CODING_AGENT_DIR: piDir, TEST_EXTENSION_KEY: "key", NO_COLOR: "1" },
+    });
+    const [broken, none, good] = JSON.parse(stdout.trim().split("\n").at(-1)!) as { providers?: string[]; error?: string }[];
+    expect(broken!.error).toContain("broken on purpose");
+    expect(none).toEqual({ error: "it brought no model provider" });
+    expect(good).toEqual({ providers: ["good-ext"] });
+    expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))).toEqual({ extensions: ["./extensions/good.ts"] });
+  });
+
   it("loads an extension added to settings.json while the gateway runs, and a bot thinks with its provider", async () => {
     const model = await startFakeModel();
     const gateway = new TestGateway({ model });

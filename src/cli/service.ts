@@ -407,8 +407,10 @@ export const restarted = (before: BeforeRestart) =>
       }
       for (const id of bots) {
         if (running.has(id) || failed.has(id)) continue;
+        const left = deadline - Date.now();
+        if (left <= 0) break;
         // A bot that took the request and does not answer is asked again, until the time is up.
-        const status = Option.flatten(yield* Effect.option(control(id, "GET", "/status")).pipe(Effect.timeoutOption("2 seconds")));
+        const status = Option.flatten(yield* Effect.option(control(id, "GET", "/status")).pipe(Effect.timeoutOption(Math.min(2_000, left))));
         if (Option.isSome(status)) running.set(id, (status.value as { version?: string }).version);
         else {
           // The new gateway writes the bot.json.error of a bot it cannot start anew, even with the same reason.

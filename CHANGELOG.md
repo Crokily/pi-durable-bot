@@ -2,6 +2,25 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.8.19 (2026-12-04)
+
+Personal WeChat (微信) is a channel, through Tencent's own WeChat ClawBot: the person scans a QR code with WeChat, and talks with the bot in one chat. The desktop-page skill says how to drive a Wayland desktop.
+
+### Added
+- **Personal WeChat channel.** The channel type `wechat` connects a person's own WeChat through Tencent's WeChat ClawBot plugin (微信ClawBot) and its iLink bot API, the protocol of Tencent's openclaw-weixin; it is WeChat's own way, not a hook into the WeChat app. Messages come by long polling, so the computer needs no public address. The new `wechat-channel` skill says how to bind: the bot runs its `login.mjs`, which gives a link to a QR code; the person scans it with WeChat on their phone and confirms there (when the phone asks for digits, the bot asks the person and runs it again with `--pin`). The script writes the login to the bot's env file, readable only by this user, and shows a new code when one expires. When WeChat ends the login (ret -14), the person scans again, and the channel takes up the new login within seconds, with no restart.
+  - **What comes in.** The person's text, pictures, files, videos and voice messages (with WeChat's own transcript as text), a quote as the message it answers, and deletes. Files are downloaded only from WeChat's hosts and decrypted as they come; the log keeps each file's URL with its key. Each message is stored before the poll moves past it, so a message not stored comes again, and messages sent while the gateway was down come when it starts again.
+  - **What goes out.** Text as one message, which WeChat shows as Markdown (headings, bold, lists, tables, code blocks). The person sees the bot typing while it works. `call` reaches any method of the iLink bot API with the bot's login; for `sendmessage`, a local path as an item's `media` is encrypted and uploaded to WeChat's CDN first, so the bot sends pictures, files and videos, and the message is logged as its own.
+  - **What WeChat does not let a bot do.** One person and one chat: no groups, edits, deletes, reactions or history. WeChat takes the bot's messages only for a while after the person's last one, and only a few after each (8 in a test); a refused send fails with an error that says why and when the person last wrote. One message holds about 16 KB (16,000 bytes, about 5,300 Chinese characters); a longer text is refused, not cut. A send that WeChat answers with no message ID fails, as people report such messages never arrive. A crash at the moment of a send can send it again, with the same client ID.
+  - Tested live with a mainland WeChat account: the binding by a phone scan; text, Markdown, typing, pictures and files both ways, a quote, a 3,000-character message, messages sent while the gateway was down, and the limit on the bot's messages. Not yet tested: a voice message, a binding that asks for digits, and how long WeChat keeps messages for a bot that is down.
+- **Driving a Wayland desktop.** The desktop-page skill's part on driving a Linux desktop now starts with how to tell X11 from Wayland (`$WAYLAND_DISPLAY`), and has a new section for Wayland: `grim` for pictures and `wtype` for typing on wlroots-based compositors (Hyprland, Sway and others), KDE's and GNOME's own ways to take a picture, `ydotool` for the pointer, clicks and keys on all of them, with its daemon reachable only by the bot, `hyprctl`, `swaymsg` and `kdotool` for windows, and how a scaled desktop makes screenshot, layout and pointer coordinates disagree.
+
+### Changed
+- **The prompt names WeChat.** The channel types in the main agent's and children's prompt add "wechat (personal WeChat: one person's chat with you)", its limit of about 16 KB, and the `wechat-channel` skill. The README and docs/for-agents.md list personal WeChat among the channels.
+- **At the upgrade**, the prompts of the main agent and of children change, so each bot's prompt cache is written once more. No change to `bot.sqlite`, and no new dependency.
+
+### Fixed
+- **Two flaky tests.** Chrome gets 30 seconds to start on a loaded Windows runner, and the fake Discord answers a lookup of the guild's own channels, as Discord does.
+
 ## 0.8.18 (2026-12-04)
 
 Feishu and Lark (飞书) are a channel. A bot whose model fails now waits, tells the people who wait on it, and goes on where it stopped by itself. On Windows, `pots admin` runs administrator commands without Windows' prompt, Pots brings its own VNC server, and it unlocks the lock screen with the person's PIN. Every request carries Pots' notes on the models signed in, so a bot chooses a child's model by the work.

@@ -54,9 +54,12 @@ export function isAdministrator(): boolean {
   return /S-1-5-32-544\b/.test(whoamiGroups());
 }
 
+/** Windows' own programs by their full path: on a Git Bash PATH, GNU programs of the same name come first. */
+export const system32 = (program: string) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", program);
+
 function whoamiGroups(): string {
   try {
-    return execFileSync("whoami", ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    return execFileSync(system32("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   } catch {
     return "";
   }
@@ -89,7 +92,7 @@ export function writeAdminLauncher(bin = BIN_DIR, home = POTS_HOME): string {
   mkdirSync(bin, { recursive: true });
   const vbs = (text: string) => `"${text.replaceAll('"', '""')}"`;
   const file = adminLauncher(bin);
-  writeFileSync(
+  writeVbs(
     file,
     [
       `' Written by Pots. Task Scheduler's task "${ADMIN_TASK}" runs it, with the highest privileges, when pots admin asks.`,
@@ -154,11 +157,24 @@ export async function runThroughTask(argv: readonly string[] | null, options: Ru
       if (existsSync(`${base}.json`) && Date.now() > deadline) {
         throw new Error(`Windows' task "${ADMIN_TASK}" did not take the request within ${Math.round((options.pickupMs ?? PICKUP_MS) / 1000)} seconds`);
       }
+      // The task's process took it and ended without an exit code: whether the command ran, nobody can say.
+      const worker = Number(readText(`${base}.worker`));
+      if (worker > 0 && !processRunning(worker) && !existsSync(`${base}.exit`)) {
+        throw new Error(`the process of Windows' task "${ADMIN_TASK}" ended before the command did; it may have run in part`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   } finally {
     for (const tail of tails) await tail.close();
-    for (const end of [".json", ".taken", ".out", ".err", ".exit"]) rmSync(`${base}${end}`, { force: true });
+    for (const end of [".json", ".taken", ".worker", ".out", ".err", ".exit"]) rmSync(`${base}${end}`, { force: true });
+  }
+}
+
+function readText(file: string): string {
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
   }
 }
 
@@ -233,6 +249,7 @@ async function serveOne(base: string): Promise<void> {
     writeFileSync(`${base}.exit.part`, String(code));
     renameSync(`${base}.exit.part`, `${base}.exit`);
   };
+  writeFileSync(`${base}.worker`, String(process.pid));
   let request: AdminRequest;
   try {
     request = JSON.parse(readFileSync(`${base}.taken`, "utf8")) as AdminRequest;
@@ -240,6 +257,8 @@ async function serveOne(base: string): Promise<void> {
     writeFileSync(`${base}.err`, `pots admin: the request could not be read: ${String(error)}\n`);
     return finish(1);
   }
+  // Nobody waits for it any more: it does not run.
+  if (!processRunning(request.caller)) return finish(1);
   if (request.argv === null) {
     const elevated = isElevated();
     writeFileSync(`${base}.out`, elevated ? "elevated\n" : "not elevated\n");
@@ -268,6 +287,10 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
     else if (typeof err === "number") writeFileSync(err, text);
     else err(Buffer.from(text));
   };
+  if (!existsSync(request.cwd)) {
+    complain(`pots admin: the folder ${request.cwd} is not there\n`);
+    return Promise.resolve(1);
+  }
   return new Promise((resolve) => {
     let shell: string;
     try {
@@ -284,7 +307,7 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
     const env = { ...request.env, ...words, POTS_ADMIN_WORDS: String(argv.length), MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
     const spec = (sink: Sink) => (typeof sink === "function" ? "pipe" : sink);
     const child = spawn(shell, ["-c", EXEC_WORDS], {
-      cwd: existsSync(request.cwd) ? request.cwd : undefined,
+      cwd: request.cwd,
       env,
       stdio: ["ignore", spec(out), spec(err)],
       windowsHide: true,
@@ -342,24 +365,32 @@ function stopTree(pid: number | undefined): void {
 
 // ---- Setting it up ----
 
-/** This Windows user as whoami names it, such as box\ada: USERDOMAIN is not always the computer's name, as over SSH. */
-function windowsUser(): string {
-  try {
-    return execFileSync("whoami", { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return userInfo().username;
-  }
+/**
+ * Write a VBScript file as UTF-16 with a byte order mark: Windows Script Host reads a file without one in the system's
+ * code page, so a path with other characters, such as a Chinese user name, would break.
+ */
+export function writeVbs(file: string, text: string): void {
+  writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
 }
 
 /** A PowerShell string literal. */
 const ps = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
-/** The PowerShell that makes the task: it must run with administrator rights. */
-export function registrationScript(launcher: string, user: string): string {
+/**
+ * The PowerShell that makes the task. It runs as this user with administrator rights, so it names the user from its own
+ * token, and gives the folders the task reads from to this user, SYSTEM and administrators alone: another account that
+ * could write there could run commands as this user's administrator.
+ */
+export function registrationScript(launcher: string, folders: readonly string[]): string {
   return [
     "$ErrorActionPreference = 'Stop'",
+    "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent()",
+    ...folders.map(
+      (folder) =>
+        `icacls ${ps(folder)} /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) { throw ${ps(`icacls could not set who may change ${folder}`)} }`,
+    ),
     `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${ps(`"${launcher}"`)}`,
-    `$principal = New-ScheduledTaskPrincipal -UserId ${ps(user)} -LogonType Interactive -RunLevel Highest`,
+    "$principal = New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest",
     "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel",
     `Register-ScheduledTask -TaskName ${ps(ADMIN_TASK)} -Action $action -Principal $principal -Settings $settings -Description 'Runs administrator commands for Pots (pots admin), without a prompt each time.' -Force | Out-Null`,
   ].join("\n");
@@ -420,7 +451,9 @@ export async function setupAdmin(print: (line: string) => void, home = POTS_HOME
     }
   };
   if (adminTaskInstalled() && (await ready())) return { ok: true, already: true };
-  const result = runElevatedScript(registrationScript(launcher, windowsUser()), print);
+  const dir = adminDir(home);
+  mkdirSync(dir, { recursive: true });
+  const result = runElevatedScript(registrationScript(launcher, [dir, join(home, "bin")]), print);
   if (!result.ok) return result;
   if (!(await ready())) return { ok: false, reason: `Windows' task "${ADMIN_TASK}" was made, but it did not run a command as administrator` };
   return { ok: true, already: false };

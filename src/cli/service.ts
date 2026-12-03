@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Console, Context, Effect, Layer, Option } from "effect";
 import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
+import { writeVbs } from "../windows/admin.ts";
 import { botDir, control, listBots, userError } from "./control.ts";
 
 // The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
@@ -322,7 +323,7 @@ const windows: ServiceManager = {
       // Starts the gateway without a window and starts it again if it stops with an error. A VBScript string doubles its quotes.
       const vbs = (text: string) => `"${text.replaceAll('"', '""')}"`;
       const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
-      writeFileSync(
+      writeVbs(
         launcher,
         [
           "' Written by pots service install. Task Scheduler runs it at logon.",

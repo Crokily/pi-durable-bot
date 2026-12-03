@@ -39,7 +39,10 @@ function writePotsCommand(): string {
   mkdirSync(BIN_DIR, { recursive: true });
   const path = (file: string) => (process.platform === "win32" ? file.replaceAll("\\", "/") : file);
   const command = join(BIN_DIR, "pots");
-  writeFileSync(command, `#!/bin/sh\nexec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
+  // On Windows, Git Bash changes words that look like paths, such as /v, before a program of Windows gets them; pots admin
+  // passes its words on to a command, as they were typed.
+  const admin = process.platform === "win32" ? `[ "$1" = admin ] && export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'\n` : "";
+  writeFileSync(command, `#!/bin/sh\n${admin}exec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
   if (process.platform === "win32") writeFileSync(`${command}.cmd`, `@"${process.execPath}" "${potsEntry}" %*\r\n`);
   return command;
 }
@@ -186,7 +189,7 @@ export async function runGateway(): Promise<void> {
       await stopAllScopes(support);
     }
     await pages.stop().catch((error: unknown) => log("page server stop failed", { error: String(error) }));
-    windows?.lock.stop();
+    await windows?.lock.stop();
     await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
     clearTimeout(deadline);
     if (runningGateway() === process.pid) await unlink(PID_FILE).catch(() => {});
@@ -225,6 +228,7 @@ async function windowsParts(log: (message: string, data?: Record<string, unknown
     log("could not write the launcher of pots admin", { error: String(error) });
   }
   const vnc = new PotsVnc({ print: log });
+  void vnc.adoptLeftovers().catch((error: unknown) => log("could not look for what Pots' VNC server left", { error: String(error) }));
   return { vnc, lock: new WindowsLock({ vnc: () => vnc, leases: () => ScreenLeases.shared(), screen: "windows", print: log }) };
 }
 

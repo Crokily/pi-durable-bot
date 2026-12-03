@@ -16,8 +16,9 @@ export async function runAdmin(args: readonly string[]): Promise<void> {
     console.log(ADMIN_HELP);
     return;
   }
-  // The task's own process: run the requests waiting for it.
+  // The task's own process: run the requests waiting for it, only as administrator, as the task starts it.
   if (first === "--serve") {
+    if (process.platform !== "win32" || !isElevated()) return fail("pots admin --serve runs only in Windows' task, as administrator.");
     await serveRequests();
     return;
   }

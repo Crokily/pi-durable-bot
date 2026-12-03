@@ -565,10 +565,13 @@ export class BotDesktop {
     if (!live.vnc && !this.#options.vnc()) {
       const own = this.#options.ownVnc?.();
       if (own) {
-        live.vnc = own.acquire().catch((error: unknown) => {
+        const held: Promise<VncUse | undefined> = own.acquire().catch((error: unknown) => {
           this.#options.print("desktop page could not start Pots' VNC server", { link: `D${id}`, error: error instanceof Error ? error.message : String(error) });
+          // The next connection of the page tries again.
+          if (live.vnc === held) live.vnc = undefined;
           return undefined;
         });
+        live.vnc = held;
       }
     }
     if (live.lease) return;
@@ -663,6 +666,8 @@ export class BotDesktop {
     if (closed) return true;
     let vnc: Awaited<ReturnType<typeof connectVnc>>;
     try {
+      // Pots' own VNC server keeps running while the link is started; one it could not start, it starts again now.
+      if (!live.vnc) this.#hold(row.id);
       vnc = await this.#withTarget((target) => connectVnc(target, VNC_TIMEOUT_MS));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

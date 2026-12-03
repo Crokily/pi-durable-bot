@@ -8,7 +8,7 @@ import { inflateRawSync } from "node:zlib";
 import { BIN_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { readSecrets, writeSecrets } from "../core/env-file.ts";
 import { encodeVncPasswordFile, VNC_HOST, VncError, type VncTarget } from "../pages/rfb.ts";
-import { adminAvailable, runAsAdmin } from "./admin.ts";
+import { adminAvailable, runAsAdmin, system32 } from "./admin.ts";
 
 // Pots' own VNC server on Windows, for desktop pages and for unlocking the screen: UltraVNC (GPL-3), the official
 // release pinned to one version, checked against its published SHA-256 and the SHA-256 of each file Pots takes from it,
@@ -202,6 +202,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $service = '${VNC_SERVICE}'
 $dir = Join-Path $env:ProgramFiles 'Pots\\UltraVNC'
+function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed with exit code $LASTEXITCODE" } }
 $existing = Get-Service -Name $service -ErrorAction SilentlyContinue
 if ($existing -and $existing.Status -ne 'Stopped') { Stop-Service -Name $service -Force }
 Get-Process winvnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\\*" } | Stop-Process -Force
@@ -213,9 +214,13 @@ foreach ($pair in $Hashes.Split(',')) {
   if ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -ne $hash) { Remove-Item -Force -LiteralPath $target; throw "$name does not match its SHA-256" }
 }
 Set-Content -LiteralPath (Join-Path $dir 'ultravnc.portable') -Value '' -Encoding ASCII
+# The settings hold the password: only SYSTEM and administrators may read the file, before the password is in it.
 $ini = Join-Path $dir "$service.ini"
-Copy-Item -Force -LiteralPath $Settings -Destination $ini
-icacls $ini /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+if (-not (Test-Path -LiteralPath $ini)) { New-Item -ItemType File -Path $ini | Out-Null }
+icacls $ini /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null; Check 'icacls'
+$readers = (Get-Acl -LiteralPath $ini).Access | Where-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18', 'S-1-5-32-544') }
+if ($readers) { throw "$ini can still be read by others" }
+[System.IO.File]::WriteAllText($ini, [System.IO.File]::ReadAllText($Settings))
 $command = '"' + (Join-Path $dir 'winvnc.exe') + '" -service'
 if ($existing) {
   Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\$service" -Name ImagePath -Value $command
@@ -223,10 +228,11 @@ if ($existing) {
 } else {
   New-Service -Name $service -BinaryPathName $command -StartupType Manual -DisplayName 'Pots VNC (UltraVNC)' -Description 'The screen for Pots desktop pages and for unlocking it, on this computer only. Pots starts it while it is used.' | Out-Null
 }
-# pots admin runs this as the person's own user, elevated.
+# pots admin runs this as the person's own user, elevated: that user may start and stop the service.
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $sd = @(sc.exe sdshow $service | Where-Object { $_ -match '^D:' })[0]
-if ($sd -notmatch [regex]::Escape(";;;$sid)")) { sc.exe sdset $service ($sd -replace '^D:', "D:(A;;RPWPLCRC;;;$sid)") | Out-Null }
+if ($sd -notmatch [regex]::Escape(";;;$sid)")) { sc.exe sdset $service ($sd -replace '^D:', "D:(A;;RPWPLCRC;;;$sid)") | Out-Null; Check 'sc.exe sdset' }
+# UltraVNC also opens a UDP port on every address: the rule keeps both off the network, and Windows asks nobody.
 if (-not (Get-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue)) {
   New-NetFirewallRule -Name 'PotsVnc' -DisplayName 'Pots VNC (UltraVNC): this computer only' -Direction Inbound -Program (Join-Path $dir 'winvnc.exe') -Action Block -Profile Any | Out-Null
 }
@@ -236,15 +242,20 @@ if (-not (Get-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue)) {
 
 /** The PowerShell that removes the service, its files and its firewall rule, with administrator rights. */
 export function removalScript(): string {
-  return `$ErrorActionPreference = 'Continue'
+  return `$ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
-$service
+$service = '${VNC_SERVICE}'
 $dir = Join-Path $env:ProgramFiles 'Pots\\UltraVNC'
-if (Get-Service -Name $service -ErrorAction SilentlyContinue) { Stop-Service -Name $service -Force -ErrorAction SilentlyContinue; sc.exe delete $service | Out-Null }
+if (Get-Service -Name $service -ErrorAction SilentlyContinue) {
+  Stop-Service -Name $service -Force -ErrorAction SilentlyContinue
+  sc.exe delete $service | Out-Null
+  for ($i = 0; $i -lt 20 -and (Get-Service -Name $service -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+  if (Get-Service -Name $service -ErrorAction SilentlyContinue) { throw "the service $service is still there" }
+}
 Get-Process winvnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\\*" } | Stop-Process -Force
 Remove-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
-Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $dir) { Remove-Item -Recurse -Force -LiteralPath $dir }
 $parent = Split-Path $dir
 if ((Test-Path $parent) -and -not (Get-ChildItem $parent)) { Remove-Item -Force -LiteralPath $parent }
 'removed'
@@ -300,7 +311,7 @@ async function waitListening(port: number, ms: number, gone?: () => string | und
 /** sc.exe's answer; a failure's text, with its exit code, which is Windows' error number. */
 async function sc(args: readonly string[]): Promise<{ code: number; text: string }> {
   try {
-    const { stdout } = await execFileAsync("sc.exe", args, { windowsHide: true });
+    const { stdout } = await execFileAsync(system32("sc.exe"), args, { windowsHide: true });
     return { code: 0, text: stdout };
   } catch (error) {
     const failed = error as { code?: number; stdout?: string };
@@ -322,6 +333,8 @@ export class PotsVnc implements OwnVnc {
   #running: Promise<VncMode> | undefined;
   #stopTimer: ReturnType<typeof setTimeout> | undefined;
   #portable: ChildProcess | undefined;
+  /** Starts and stops, one after another. */
+  #lifecycle: Promise<unknown> = Promise.resolve();
 
   constructor(options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}) {
     this.#home = options.home ?? POTS_HOME;
@@ -329,6 +342,16 @@ export class PotsVnc implements OwnVnc {
     this.#secrets = options.secrets ?? SECRETS_DIR;
     this.#print = options.print ?? (() => {});
     process.once("exit", () => this.#portable?.kill());
+  }
+
+  get #dir(): string {
+    return join(this.#home, "vnc");
+  }
+
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#lifecycle.then(work);
+    this.#lifecycle = next.catch(() => {});
+    return next;
   }
 
   async acquire(options: { lockScreen?: boolean } = {}): Promise<VncUse> {
@@ -346,10 +369,13 @@ export class PotsVnc implements OwnVnc {
       }
     };
     try {
-      this.#running ??= this.#start().catch((error: unknown) => {
-        this.#running = undefined;
-        throw error;
-      });
+      if (!this.#running) {
+        const starting = this.#serial(() => this.#start());
+        this.#running = starting;
+        starting.catch(() => {
+          if (this.#running === starting) this.#running = undefined;
+        });
+      }
       const mode = await this.#running;
       if (options.lockScreen && mode !== "service") {
         throw new VncError("Pots' VNC server runs as this user, not as a Windows service, so it does not show the sign-in screen: that needs administrator rights (pots admin --check)");
@@ -358,6 +384,27 @@ export class PotsVnc implements OwnVnc {
     } catch (error) {
       release();
       throw error;
+    }
+  }
+
+  /**
+   * At the gateway's start: what a gateway that crashed left running is stopped, the service once nothing used it for a
+   * while, a server that ran as this user at once.
+   */
+  async adoptLeftovers(): Promise<void> {
+    if (process.platform !== "win32") return;
+    const pidFile = join(this.#dir, "portable.pid");
+    const pid = Number(readText(pidFile));
+    if (pid > 0) {
+      await execFileAsync(system32("taskkill.exe"), ["/F", "/T", "/FI", "IMAGENAME eq winvnc.exe", "/PID", String(pid)], { windowsHide: true }).catch(() => {});
+      rmSync(pidFile, { force: true });
+    }
+    if ((await serviceState()) === RUNNING && !this.#running && this.#users === 0) {
+      clearTimeout(this.#stopTimer);
+      this.#stopTimer = setTimeout(() => {
+        if (!this.#running && this.#users === 0) void this.#serial(() => stopService(this.#print));
+      }, VNC_GRACE_MS);
+      this.#stopTimer.unref();
     }
   }
 
@@ -399,27 +446,36 @@ export class PotsVnc implements OwnVnc {
     const port = await this.#choosePort();
     const settings = ultraVncSettings({ port, password: this.#password() });
     if (await this.#serviceReady(settings, files)) {
+      if ((await serviceState()) === STOP_PENDING) await waitState(STOPPED);
       const started = await sc(["start", VNC_SERVICE]);
       // 1056: it runs already.
       if (started.code !== 0 && started.code !== 1056) throw new VncError(`Windows did not start Pots' VNC service (${VNC_SERVICE}): ${started.text.trim()}`);
-      await waitListening(port, LISTEN_MS);
+      try {
+        await waitListening(port, LISTEN_MS);
+      } catch (error) {
+        await stopService(this.#print);
+        throw error;
+      }
       this.#print("VNC server started", { mode: "service", port });
       return "service";
     }
-    const dir = join(this.#home, "vnc");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const ini = join(dir, "ultravnc.ini");
+    mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+    const ini = join(this.#dir, "ultravnc.ini");
     writeFileSync(ini, settings, { mode: 0o600 });
-    if (!(await listening(port))) {
-      const child = spawn(join(files, "winvnc.exe"), ["-config", ini, "-run"], { cwd: files, stdio: "ignore", windowsHide: true });
-      this.#portable = child;
-      let exited: string | undefined;
-      child.once("exit", (code) => {
-        exited = `Pots' VNC server (UltraVNC) ended at once, with exit code ${code}`;
-        if (this.#portable === child) this.#portable = undefined;
-      });
-      child.once("error", (error) => (exited = `Pots' VNC server (UltraVNC) did not start: ${error.message}`));
+    const child = spawn(join(files, "winvnc.exe"), ["-config", ini, "-run"], { cwd: files, stdio: "ignore", windowsHide: true });
+    this.#portable = child;
+    if (child.pid !== undefined) writeFileSync(join(this.#dir, "portable.pid"), String(child.pid));
+    let exited: string | undefined;
+    child.once("exit", (code) => {
+      exited = `Pots' VNC server (UltraVNC) ended at once, with exit code ${code}`;
+      if (this.#portable === child) this.#portable = undefined;
+    });
+    child.once("error", (error) => (exited = `Pots' VNC server (UltraVNC) did not start: ${error.message}`));
+    try {
       await waitListening(port, LISTEN_MS, () => exited);
+    } catch (error) {
+      await this.#killPortable();
+      throw error;
     }
     this.#print("VNC server started", { mode: "portable", port });
     return "portable";
@@ -430,17 +486,16 @@ export class PotsVnc implements OwnVnc {
    * pots admin works, which it needs. False when it is not there and cannot be.
    */
   async #serviceReady(settings: string, files: string): Promise<boolean> {
-    const query = await sc(["query", VNC_SERVICE]);
-    const marker = join(this.#home, "vnc", "service.sha256");
+    const marker = join(this.#dir, "service.sha256");
     const wanted = sha256(Buffer.from(`${ULTRAVNC_VERSION}\n${settings}`));
-    const installed = query.code === 0 && existsSync(join(serviceDir(), "winvnc.exe")) && sha256(readFileSync(join(serviceDir(), "winvnc.exe"))) === ULTRAVNC.files["x64/winvnc.exe"];
+    const program = join(serviceDir(), "winvnc.exe");
+    const installed = (await serviceState()) !== undefined && existsSync(program) && sha256(readFileSync(program)) === ULTRAVNC.files["x64/winvnc.exe"];
     // The settings file can only be read by administrators; what Pots wrote into it is kept as a hash.
-    if (installed && existsSync(marker) && readFileSync(marker, "utf8").trim() === wanted) return true;
+    if (installed && readText(marker) === wanted) return true;
     if (!adminAvailable()) return false;
-    const dir = join(this.#home, "vnc");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const script = join(dir, "install-service.ps1");
-    const temp = join(dir, `${VNC_SERVICE}.${randomBytes(6).toString("hex")}.ini`);
+    mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
+    const script = join(this.#dir, "install-service.ps1");
+    const temp = join(this.#dir, `${VNC_SERVICE}.${randomBytes(6).toString("hex")}.ini`);
     writeFileSync(script, serviceScript());
     writeFileSync(temp, settings, { mode: 0o600 });
     const hashes = Object.entries(ULTRAVNC.files)
@@ -449,7 +504,7 @@ export class PotsVnc implements OwnVnc {
     let output = "";
     const collect = (chunk: Buffer) => (output += chunk.toString("utf8"));
     try {
-      const code = await runAsAdmin(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Source", files, "-Settings", temp, "-Hashes", hashes], {
+      const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Source", files, "-Settings", temp, "-Hashes", hashes], {
         out: collect,
         err: collect,
       });
@@ -473,28 +528,71 @@ export class PotsVnc implements OwnVnc {
     if (this.#users > 0 || !this.#running) return;
     const running = this.#running;
     this.#running = undefined;
-    const mode = await running.catch(() => undefined);
-    if (mode === "service") {
-      await sc(["stop", VNC_SERVICE]);
-      this.#print("VNC server stopped", { mode });
-    } else if (mode === "portable" && this.#portable?.pid !== undefined) {
-      await execFileAsync("taskkill", ["/F", "/T", "/PID", String(this.#portable.pid)], { windowsHide: true }).catch(() => {});
-      this.#portable = undefined;
-      this.#print("VNC server stopped", { mode });
-    }
+    await this.#serial(async () => {
+      const mode = await running.catch(() => undefined);
+      if (mode === "service") await stopService(this.#print);
+      else if (mode === "portable") await this.#killPortable();
+    });
+  }
+
+  async #killPortable(): Promise<void> {
+    const pid = this.#portable?.pid;
+    this.#portable = undefined;
+    if (pid !== undefined) await execFileAsync(system32("taskkill.exe"), ["/F", "/T", "/PID", String(pid)], { windowsHide: true }).catch(() => {});
+    rmSync(join(this.#dir, "portable.pid"), { force: true });
+    this.#print("VNC server stopped", { mode: "portable" });
+  }
+}
+
+const STOPPED = 1;
+const STOP_PENDING = 3;
+const RUNNING = 4;
+
+/** The service's state, as sc query gives it (1 stopped, 2 starting, 3 stopping, 4 running); undefined when there is no service. */
+async function serviceState(): Promise<number | undefined> {
+  const query = await sc(["query", VNC_SERVICE]);
+  if (query.code !== 0) return undefined;
+  const state = /STATE\s*:\s*(\d+)/.exec(query.text)?.[1];
+  return state === undefined ? undefined : Number(state);
+}
+
+async function waitState(wanted: number, ms = LISTEN_MS): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const state = await serviceState();
+    if (state === wanted || state === undefined) return state === wanted;
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/** Stop the service and wait until Windows says it stopped. */
+async function stopService(print: (message: string, data?: Record<string, unknown>) => void): Promise<void> {
+  const stopped = await sc(["stop", VNC_SERVICE]);
+  // 1062: it was not running.
+  if (stopped.code !== 0 && stopped.code !== 1062) print("could not stop Pots' VNC service", { error: stopped.text.trim() });
+  else if (await waitState(STOPPED)) print("VNC server stopped", { mode: "service" });
+  else print("Pots' VNC service did not stop in time", { service: VNC_SERVICE });
+}
+
+function readText(file: string): string {
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
   }
 }
 
 /** Remove the service, its files and its firewall rule, through pots admin; false when it could not. */
 export async function removeVncService(home = POTS_HOME): Promise<boolean> {
-  if ((await sc(["query", VNC_SERVICE])).code !== 0 && !existsSync(serviceDir())) return true;
+  if ((await serviceState()) === undefined && !existsSync(serviceDir())) return true;
   if (!adminAvailable()) return false;
   const dir = join(home, "vnc");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const script = join(dir, "remove-service.ps1");
   writeFileSync(script, removalScript());
   let output = "";
-  const code = await runAsAdmin(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
+  const code = await runAsAdmin([system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
     out: (chunk) => (output += chunk.toString("utf8")),
     err: () => {},
   }).catch(() => 1);

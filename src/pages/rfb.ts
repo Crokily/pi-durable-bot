@@ -372,13 +372,23 @@ export interface KeyPresser {
  * and up a moment apart, as a person types.
  */
 export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Promise<KeyPresser> {
+  const deadline = Date.now() + timeoutMs;
   const connection = await connectVnc(target, timeoutMs);
+  const timer = setTimeout(
+    () => {
+      connection.reader.fail(new VncError(`it did not answer within ${Math.round(timeoutMs / 1000)} seconds`));
+      connection.socket.destroy();
+    },
+    Math.max(1, deadline - Date.now()),
+  );
   try {
     connection.write(Buffer.from([1]));
     await readServerInit(connection);
   } catch (error) {
     connection.socket.destroy();
     throw connectionProblem(error, target.port);
+  } finally {
+    clearTimeout(timer);
   }
   // What the server sends from now on is not read.
   connection.handOver(() => {});

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +8,8 @@ import { deflateRawSync } from "node:zlib";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ScreenLeases } from "../src/agent/screen.ts";
 import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from "../src/pages/rfb.ts";
-import { adminDir, registrationScript, runThroughTask, serveRequests } from "../src/windows/admin.ts";
-import { type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
+import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests } from "../src/windows/admin.ts";
+import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
 import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
@@ -122,8 +122,8 @@ describe("pots admin's requests", () => {
     const missing = await run(["pots-no-such-command"]);
     expect(missing.code).toBe(127);
     expect(missing.err).toContain("pots-no-such-command");
-    // The test runs as a person, not as root or elevated.
-    expect(await run(null)).toEqual({ code: 1, out: "not elevated\n", err: "" });
+    // The task's process says whether it runs elevated: here, as the test does.
+    expect(await run(null)).toEqual(isElevated() ? { code: 0, out: "elevated\n", err: "" } : { code: 1, out: "not elevated\n", err: "" });
   });
 
   it("fail when the task does not take the request", async () => {
@@ -133,7 +133,7 @@ describe("pots admin's requests", () => {
     expect(readdirSync(adminDir(home))).toEqual([]);
   });
 
-  it("stop a command whose caller is gone, and clear what a killed caller left a day ago", async () => {
+  it("do not run a request whose caller is gone, and clear what a killed caller left a day ago", async () => {
     const dir = adminDir(home);
     mkdirSync(dir, { recursive: true });
     const gone = await new Promise<number>((resolve) => {
@@ -150,10 +150,29 @@ describe("pots admin's requests", () => {
     expect(existsSync(join(dir, "left.out"))).toBe(false);
   });
 
+  it("tell the caller when the task's process ended without an exit code", async () => {
+    const gone = await new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, ["-e", ""]);
+      child.on("exit", () => resolve(child.pid!));
+    });
+    // A task's process that takes the request and dies.
+    const start = async () => {
+      const dir = adminDir(home);
+      const name = readdirSync(dir).find((file) => file.endsWith(".json"))!;
+      const base = join(dir, name.slice(0, -".json".length));
+      renameSync(`${base}.json`, `${base}.taken`);
+      writeFileSync(`${base}.worker`, String(gone));
+    };
+    await expect(runThroughTask(["true"], { home, start, out: () => {}, err: () => {} })).rejects.toThrow(`the process of Windows' task "Pots admin" ended before the command did`);
+    expect(readdirSync(adminDir(home))).toEqual([]);
+  });
+
   it("make the task as this user with the highest privileges, run by the launcher, with no time limit and runs side by side", () => {
-    const script = registrationScript("C:\\Users\\ada\\.pots\\bin\\admin.vbs", "BOX\\ada");
+    const script = registrationScript("C:\\Users\\ada\\.pots\\bin\\admin.vbs", ["C:\\Users\\ada\\.pots\\admin", "C:\\Users\\ada\\.pots\\bin"]);
     expect(script).toContain(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"C:\\Users\\ada\\.pots\\bin\\admin.vbs"'`);
-    expect(script).toContain("New-ScheduledTaskPrincipal -UserId 'BOX\\ada' -LogonType Interactive -RunLevel Highest");
+    expect(script).toContain("New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest");
+    // Only this user, SYSTEM and administrators may change what the task runs.
+    expect(script).toContain(`icacls 'C:\\Users\\ada\\.pots\\bin' /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'`);
     expect(script).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel");
     expect(script).toContain("Register-ScheduledTask -TaskName 'Pots admin'");
   });
@@ -227,10 +246,12 @@ describe("UltraVNC", () => {
 
 describe("Windows' lock screen", () => {
   let secrets: string;
+  let lockState: string;
   let leases: ScreenLeases;
   let server: FakeVnc;
   beforeEach(async () => {
     secrets = temp();
+    lockState = temp();
     leases = new ScreenLeases(join(temp(), "leases.sqlite"));
     server = await FakeVnc.start({ password: "pw" });
   });
@@ -240,14 +261,19 @@ describe("Windows' lock screen", () => {
   });
 
   /** Windows, played by the test: locked until the right keys come, then Enter when wanted. */
-  function windows(options: { pin: string; needsEnter?: boolean }) {
-    const state = { locked: true, locks: 0, typed: "" };
+  function windows(options: { pin: string; needsEnter?: boolean; wrongServer?: string; lockFails?: number }) {
+    const state = { locked: true, locks: 0, typed: "", lockFails: options.lockFails ?? 0 };
     const system: LockSystem = {
       locked: async () => state.locked,
       lock: async () => {
         state.locks++;
+        if (state.lockFails > 0) {
+          state.lockFails--;
+          throw new Error("LockWorkStation failed");
+        }
         state.locked = true;
       },
+      wrongServer: async () => options.wrongServer,
       keys: async (target) => {
         const keys = await openKeyPresser(target);
         return {
@@ -292,7 +318,7 @@ describe("Windows' lock screen", () => {
   it("says that the screen is locked, and how Pots can unlock it, when there is no PIN", async () => {
     const { system } = windows({ pin: "1234" });
     const { uses, vnc } = own();
-    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, system });
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
     const unlock = await lock.beforeScreen();
     expect(unlock).toMatchObject({ locked: true, unlocked: false });
     expect(unlock.locked && unlock.note).toContain("Windows' screen is locked: its sign-in screen covers the desktop");
@@ -306,7 +332,7 @@ describe("Windows' lock screen", () => {
     writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
     const { state, system } = windows({ pin: "1234" });
     const { uses, vnc } = own();
-    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, system, relockCheckMs: 60_000 });
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000 });
     const taken = leases.take("windows", holder);
     expect(taken.ok).toBe(true);
     expect(await lock.beforeScreen()).toMatchObject({ locked: true, unlocked: true, note: expect.stringContaining("Pots unlocked it with the person's PIN") });
@@ -333,14 +359,14 @@ describe("Windows' lock screen", () => {
     writeFileSync(join(secrets, PIN_FILE), "PIN=a1b2c3\n");
     const long = windows({ pin: "a1b2c3", needsEnter: true });
     const { vnc } = own();
-    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, system: long.system });
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: long.system });
     expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
     expect(server.connections[0]!.keys.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...[..."a1b2c3"].map(keysym), KEYSYM.enter]);
     lock.stop();
 
     writeFileSync(join(secrets, PIN_FILE), "PIN=0000\n");
     const wrong = windows({ pin: "9999" });
-    const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, system: wrong.system });
+    const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
     const failed = await again.beforeScreen();
     expect(failed).toMatchObject({ locked: true, unlocked: false });
     expect(failed.locked && failed.note).toContain("but it stayed locked. Pots does not type it again until the file changes");
@@ -355,15 +381,87 @@ describe("Windows' lock screen", () => {
     again.stop();
   });
 
+  it("types no PIN into a VNC server that is not Pots' own for this session, or when someone unlocked meanwhile", async () => {
+    writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
+    const other = windows({ pin: "1234", wrongServer: "Pots' VNC service shows another session than this one" });
+    const { vnc } = own();
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: other.system });
+    const unlock = await lock.beforeScreen();
+    expect(unlock.locked && unlock.note).toContain("Pots did not unlock it: Pots' VNC service shows another session than this one");
+    expect(server.connections.flatMap((connection) => connection.keys)).toEqual([]);
+    // Not marked as tried: nothing was typed.
+    expect(existsSync(join(lockState, "pin-tried"))).toBe(false);
+
+    // Someone unlocked it between Pots' looks: Pots types nothing and has nothing to lock again.
+    const person = windows({ pin: "1234" });
+    const looks = person.system.locked;
+    let calls = 0;
+    person.system.locked = async () => (++calls >= 2 ? false : looks());
+    const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: person.system });
+    expect(await again.beforeScreen()).toEqual({ locked: false });
+    expect(server.connections.flatMap((connection) => connection.keys)).toEqual([]);
+    await again.checkRelock();
+    expect(person.state.locks).toBe(0);
+    lock.stop();
+    again.stop();
+  });
+
+  it("keeps a PIN it typed without seeing the screen unlock as tried, also for the next gateway, until the file changes", async () => {
+    writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
+    const wrong = windows({ pin: "9999" });
+    const { vnc } = own();
+    const first = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
+    expect(await first.beforeScreen()).toMatchObject({ unlocked: false });
+    const connections = server.connections.length;
+    // A new gateway does not type it again.
+    const second = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
+    const again = await second.beforeScreen();
+    expect(again.locked && again.note).toContain("did not unlock it before");
+    expect(server.connections).toHaveLength(connections);
+    first.stop();
+    second.stop();
+  });
+
+  it("tries to lock again until Windows is locked, and locks a screen it unlocked when the gateway stops", async () => {
+    writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
+    const flaky = windows({ pin: "1234", lockFails: 1 });
+    const { vnc } = own();
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: flaky.system, relockCheckMs: 60_000 });
+    expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+    await lock.checkRelock();
+    expect(flaky.state).toMatchObject({ locks: 1, locked: false });
+    await lock.checkRelock();
+    expect(flaky.state).toMatchObject({ locks: 2, locked: true });
+    await lock.checkRelock();
+    expect(flaky.state.locks).toBe(2);
+
+    // Unlocked again, held by an agent, and the gateway stops: nothing would lock it later, so Pots locks it now.
+    const taken = leases.take("windows", holder);
+    expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+    await lock.checkRelock();
+    expect(flaky.state.locked).toBe(false);
+    await lock.stop();
+    expect(flaky.state).toMatchObject({ locks: 3, locked: true });
+    if (taken.ok) taken.done();
+    leases.release(holder.bot, holder.conversation);
+  });
+
   it("does not type the PIN through a VNC server that runs as this user, which does not show the sign-in screen", async () => {
     writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
     const { system } = windows({ pin: "1234" });
     const { vnc } = own("portable");
-    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, system });
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
     const unlock = await lock.beforeScreen();
     expect(unlock.locked && unlock.note).toContain("Pots did not unlock it: Pots' VNC server runs as this user, not as a Windows service");
     expect(server.connections).toHaveLength(0);
     lock.stop();
+  });
+
+  it("finds the process that listens on a port of this computer in netstat's lines", () => {
+    const netstat = "\r\n活动连接\r\n\r\n  协议  本地地址          外部地址        状态           PID\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1268\r\n  TCP    127.0.0.1:5909         0.0.0.0:0              LISTENING       34480\r\n  TCP    127.0.0.1:5909         127.0.0.1:50122        ESTABLISHED     34480\r\n";
+    expect(listenerOf(netstat, 5909)).toBe(34480);
+    expect(listenerOf(netstat, 135)).toBeUndefined();
+    expect(listenerOf(netstat, 5910)).toBeUndefined();
   });
 
   it("reads tasklist's rows, and leaves out its note in any language", () => {

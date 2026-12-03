@@ -96,7 +96,7 @@ This is **code mode**: the agent gets a few general tools (`read`, `write`, `edi
 
 **Known secrets are masked in tool output.** When a secret Pots knows shows up in a tool's output, such as a token in a file the bot reads or a command prints, the model and the log get `[secret]` in its place, also in the output of a command that is still running and in a `codemode` script's calls. Pots knows only its own secrets: the values in the secrets folder and in the files `bot.json` names, such as the channels' tokens and the VNC password; pi's logins and settings are not read. A routine's output and stored errors are masked too. Values shorter than 8 characters, and names in them such as `*_URL`, `*_ID` or `*_NAME`, are not masked, so ordinary text is not hidden; the files are looked at at most once a second, and a tool call costs one regular expression over its output.
 
-**Windows.** `pots admin <command>` runs a command as administrator without Windows' prompt (UAC), through a scheduled task that runs with the highest privileges. Windows asks once, when Pots is installed, to make that task; `pots admin --setup` asks again. A gateway that already runs as administrator runs the command itself. When Windows has locked its screen, the screen tool's output says so. With the person's Windows PIN stored as a secret, Pots unlocks the screen before a screen command, by typing the PIN through its own VNC server, and locks it again once no agent and no person on a desktop page uses the screen. The PIN never reaches the bot.
+**Windows.** `pots admin <command>` runs a command as administrator without Windows' prompt (UAC), through a scheduled task that runs with the highest privileges. Windows asks once, when Pots is installed, to make that task, and `pots admin --setup` asks later when nobody said Yes then. A gateway that already runs as administrator runs the command itself. When Windows has locked its screen, the screen tool's output says so. With the person's Windows PIN stored as a secret, Pots unlocks the screen before a screen command, by typing the PIN on the sign-in screen of its own session through its own VNC server, and locks it again once no agent and no person on a desktop page uses the screen. Pots types the PIN itself; it is in no command line or log of Pots.
 
 One agent at a time per screen is enforced only on Linux, where plain `bash` has no `DISPLAY` or `WAYLAND_DISPLAY` and so cannot reach the screen. On macOS and Windows the screen does not depend on those variables, so `bash` can still use it; there the agents use the `screen` tool because the prompt tells them to.
 
@@ -167,7 +167,7 @@ npm install -g pi-durable-bot
 pots init
 ```
 
-On Windows, run them in cmd, or in PowerShell as `npm.cmd` and `pots.cmd`: PowerShell runs npm's scripts only after `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+On Windows, run them in cmd, or in PowerShell as `npm.cmd` and `pots.cmd`: PowerShell's default policy refuses the `.ps1` scripts that npm makes for them.
 
 `pots init` asks four things:
 

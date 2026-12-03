@@ -37,7 +37,7 @@ When it needs tokens the person copied, it asks for them in `pots chat` with hid
 
 - **The bot gets full control of the computer it runs on**, as the user who runs `pots init`. It runs commands, installs software and uses the screen, with no approval step. Tell your person this, recommend a computer or VM of its own, and go on only when they agree: `pots init --yes` accepts it for them.
 - **Set it up on the computer where the bot will live.** If your person reaches a server over SSH, the commands run there, not on their laptop.
-- **Requirements:** Node.js 24 or newer, on macOS, Linux or Windows. Windows also needs [Git for Windows](https://git-scm.com/download/win). On Windows, run the commands in cmd, or in PowerShell as `npm.cmd` and `pots.cmd`: PowerShell runs npm's scripts only after `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- **Requirements:** Node.js 24 or newer, on macOS, Linux or Windows. Windows also needs [Git for Windows](https://git-scm.com/download/win). On Windows, run the commands in cmd, or in PowerShell as `npm.cmd` and `pots.cmd`: PowerShell's default policy refuses the `.ps1` scripts that npm makes for them.
 
 ## Set it up
 

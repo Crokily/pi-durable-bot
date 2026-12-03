@@ -133,7 +133,8 @@ export class PageRequests {
     if (!handler) return text(response, 404, "Not found.");
     const body = await readBody(request, MAX_CHANNEL_BODY);
     if (!body) return text(response, 413, "Too large.");
-    const answer = await handler({ method: request.method ?? "GET", headers: request.headers, body });
+    const answer = await handler({ method: request.method ?? "GET", headers: request.headers, body, url: request.url ?? "/" });
+    if (answer.text !== undefined) return text(response, answer.status, answer.text);
     if (answer.body === undefined) {
       response.writeHead(answer.status, { "cache-control": "no-store" });
       response.end();

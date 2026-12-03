@@ -94,7 +94,7 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     agent = leases = close = model = undefined;
   });
 
-  async function setUp(): Promise<{ workspace: string; bot: string; results: () => string[] }> {
+  async function setUp(prepare?: () => Promise<string | undefined>): Promise<{ workspace: string; bot: string; results: () => string[] }> {
     const dir = mkdtempSync(join(tmpdir(), "pots-screen-"));
     dirs.push(dir);
     const workspace = join(dir, "workspace");
@@ -119,7 +119,7 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
         compaction: () => ({}),
         workspace,
         shellEnv: process.env,
-        screen: { current: () => ({ key: SCREEN, label: "the test screen", env: { POTS_TEST_SCREEN: "yes" } }), bot: dir, name: () => "Test", leases },
+        screen: { current: () => ({ key: SCREEN, label: "the test screen", env: { POTS_TEST_SCREEN: "yes" } }), bot: dir, name: () => "Test", leases, ...(prepare ? { before: prepare } : {}) },
         sections: [{ name: "identity", render: () => "You are a test bot." }],
         children: {
           max: () => 1,
@@ -152,6 +152,20 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     await waitFor(() => results().length === 1, { what: "the script's result" });
     expect(results()[0]).toContain("ran: on the screen");
     await waitFor(() => leases!.holder(SCREEN) === undefined, { what: "the lease to free" });
+  });
+
+  it("gives the agent a note of what the computer did first, such as unlocking Windows, before the command's output", async () => {
+    let held: unknown;
+    const { workspace, results } = await setUp(async () => {
+      held = leases!.holder(SCREEN);
+      return "Windows' screen was locked; Pots unlocked it.";
+    });
+    await agent!.submit({ id: "w1", text: "use the screen", steer: false });
+    await waitFor(() => results().length === 1, { what: "the script's result" });
+    expect(results()[0]).toContain("ran: Windows' screen was locked; Pots unlocked it.\n\non the screen");
+    // The agent held the screen when Pots unlocked it, so nobody locks it again under the command.
+    expect(held).toMatchObject({ agent: "the main agent", running: 1 });
+    expect(existsSync(join(workspace, "started"))).toBe(true);
   });
 
   it("does not run the command while another agent holds the screen", async () => {

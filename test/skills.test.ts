@@ -305,6 +305,15 @@ describe("the prompt", () => {
     expect(workSection(facts)).toContain("When you need them, ask once, first in your message, and go on with the rest.");
   });
 
+  it("says how to run a command as administrator: sudo, or on Windows pots admin, and that programs there can be in the user's folder", () => {
+    expect(workSection(facts)).toContain("sudo -n true tells you whether sudo works without a password");
+    expect(workSection(facts)).not.toContain("pots admin");
+    const windows = workSection({ ...facts, machine: { os: "Windows 10.0.26300 (x64)", hostname: "box", user: "ada", shell: "Git Bash" } });
+    expect(windows).toContain("pots admin <command> runs a command as administrator without Windows' prompt, and pots admin --check tells whether that works here");
+    expect(windows).toContain("Programs can be installed in the system's folders or in the user's own.");
+    expect(windows).not.toContain("sudo -n true");
+  });
+
   it("lists the page, desktop and form commands", () => {
     const work = workSection(facts);
     expect(work).toContain("pots page link <name> [--for <person address>]");

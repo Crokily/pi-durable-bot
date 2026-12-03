@@ -9,6 +9,7 @@ import { BotDesktop, DESKTOP_UNOPENED_MS, desktopTimes } from "../src/pages/desk
 import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
 import { readDesktopLayout, readVncPassword, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
+import type { OwnVnc } from "../src/windows/ultravnc.ts";
 import { FakeVnc } from "./support/vnc.ts";
 import { waitFor } from "./support/gateway.ts";
 
@@ -102,7 +103,7 @@ interface Fixture {
   failWakes: number;
 }
 
-async function fixture(server: FakeVnc | undefined, options: { screen?: string; leases?: ScreenLeases; dir?: string } = {}): Promise<Fixture> {
+async function fixture(server: FakeVnc | undefined, options: { screen?: string; leases?: ScreenLeases; dir?: string; own?: OwnVnc } = {}): Promise<Fixture> {
   const dir = options.dir ?? temp();
   const secrets = join(dir, "secrets");
   mkdirSync(secrets, { recursive: true });
@@ -120,6 +121,7 @@ async function fixture(server: FakeVnc | undefined, options: { screen?: string; 
     secretsDir: secrets,
     screen: () => ({ key: options.screen ?? "x11:local:91", label: "DISPLAY=:91", env: {} }),
     leases: () => leases,
+    ...(options.own ? { ownVnc: () => options.own } : {}),
     wake: async (note, requestId) => {
       if (state.failWakes > 0) {
         state.failWakes--;
@@ -166,6 +168,32 @@ describe("desktop links", () => {
     const link = await f.desktop.create({ text: "Sign in", input: "password", area: "440,300,400,260", minutes: 5, person: "slack:@U1" });
     expect(link).toEqual({ id: "D1", token: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/), expiresAt: f.now + DESKTOP_UNOPENED_MS });
     expect(await f.desktop.view(link.token)).toMatchObject({ id: "D1", state: "open", input: "password", area: [440, 300, 400, 260], minutes: 5, resizable: true, size: { width: 1280, height: 800 }, mine: false });
+  });
+
+  it("use Pots' own VNC server where bot.json has none, as on Windows, and keep it running while a link is started", async () => {
+    const uses = { acquired: 0, released: 0 };
+    const own: OwnVnc = {
+      acquire: async () => {
+        uses.acquired++;
+        return { target: { port: server.port, password: Buffer.from("pw") }, mode: "service", release: () => uses.released++ };
+      },
+    };
+    const g = await fixture(undefined, { own });
+    try {
+      const link = await g.desktop.create({ text: "Sign in" });
+      expect(await g.desktop.view(link.token)).toMatchObject({ state: "open", size: { width: 1280, height: 800 } });
+      expect(uses.acquired).toBeGreaterThan(0);
+      expect(uses.released).toBe(uses.acquired);
+      const started = await g.desktop.start(link.token, undefined);
+      if (!started.ok) throw new Error(started.error);
+      await waitFor(() => uses.acquired - uses.released === 1);
+      expect(await g.desktop.end(link.token, started.secret, "done", "")).toEqual({ ok: true, restored: false });
+      await waitFor(() => uses.acquired === uses.released);
+    } finally {
+      await g.desktop.stop();
+      await g.sql.close();
+      g.leases.close();
+    }
   });
 
   it("bind to the first browser that presses Start, which holds the screen until the link ends", async () => {

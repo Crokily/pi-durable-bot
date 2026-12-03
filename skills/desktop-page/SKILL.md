@@ -1,6 +1,6 @@
 ---
 name: desktop-page
-description: "The desktop page, a one-time link with which a person sees and controls your screen from their phone or computer, does one step, and hands it back to you. Use when a step needs a person on your screen, such as a code that comes to their phone, an identity check, a CAPTCHA you cannot pass, or a choice only they can make. Also how to set up the VNC server it needs, on Linux, macOS and Windows, how to set up a screen of your own on a Linux computer whose desktop other bots already use, and what to know when you drive a Linux desktop."
+description: "The desktop page, a one-time link with which a person sees and controls your screen from their phone or computer, does one step, and hands it back to you. Use when a step needs a person on your screen, such as a code that comes to their phone, an identity check, a CAPTCHA you cannot pass, or a choice only they can make. Also how to set up the VNC server it needs, on Linux, macOS and Windows, how to set up a screen of your own on a Linux computer whose desktop other bots already use, Windows' lock screen, and what to know when you drive a Linux or Windows desktop."
 ---
 
 # The desktop page
@@ -91,7 +91,7 @@ Then add to bot.json, next to `screen`:
 | Linux with a Wayland desktop | `wayvnc` for wlroots desktops (Sway, Hyprland), GNOME Remote Desktop's VNC backend, or TigerVNC's `w0vncserver` (1.16 and newer). |
 | Linux with no desktop | A virtual desktop: TigerVNC's `Xvnc :1 -geometry 1280x800 -localhost -rfbport 5901 -SecurityTypes VncAuth -PasswordFile ~/.vnc/passwd`, a window manager and the browser on `DISPLAY=:1`; then `"screen": {"DISPLAY": ":1"}` and `"vnc": {"port": 5901, …}` in bot.json. Xvnc can change its size for the person's screen. The packages need sudo (on Ubuntu, `tigervnc-standalone-server`). |
 | macOS | Screen Sharing, turned on by the person: System Settings, General, Sharing, Screen Sharing, the info button, "VNC viewers may control screen with password", and a password. It listens on port 5900. Take the password with `pots page secret --file vnc.env --keys VNC_PASSWORD`. |
-| Windows | A VNC server such as TightVNC, with a password. TightVNC refuses connections from the same computer until "Allow loopback connections" is on in its Access Control settings; "Allow only loopback connections" keeps it off the network. |
+| Windows | Pots' own: leave `vnc` out of bot.json. At the first link, Pots downloads UltraVNC 1.8.3.2 from uvnc.com and checks it against its SHA-256. When `pots admin` works, it is a Windows service that Pots starts only while it is used, and it shows Windows' sign-in screen and prompts too. Without administrator rights it runs as this user and shows only the desktop, and Windows may ask on the screen whether to let it through the firewall. Either way it listens on this computer only, with a password only Pots knows. Another VNC server works too, set in `vnc`: TightVNC refuses connections from the same computer until "Allow loopback connections" is on in its Access Control settings; "Allow only loopback connections" keeps it off the network. |
 
 What the desktop page cannot do: sound, file transfer, and copying from the desktop to a phone. Whether a phone's Chinese, Japanese or Korean characters arrive depends on the VNC server: TigerVNC's do.
 
@@ -148,6 +148,23 @@ WantedBy=<id>-xvnc.service
 ```
 
 Check it: a screenshot of `:2` shows the browser, `pots page desktop` makes a link, and after `systemctl --user restart <id>-xvnc` it all comes back.
+
+## Windows' lock screen
+
+- When Windows locks, after the person leaves it idle or with Windows key + L, its sign-in screen covers the desktop: screenshots show it, and your clicks and keys do not reach the apps. The screen tool's output says so.
+- With the person's Windows PIN in the secrets folder, in `windows-pin.env` (`PIN=…`), Pots unlocks it before your screen commands: it types the PIN on the sign-in screen through its VNC service, which needs `pots admin`. It locks the screen again once no agent and no person on a desktop page holds it. The PIN never reaches you, a command line or a log. Microsoft ties a PIN to its computer, so it is of no use anywhere else. A PIN that does not unlock it is not typed again until the file changes, since wrong PINs make Windows wait before it takes the next one.
+- Whether to store it is the person's choice: `pots page secret --file windows-pin.env --keys PIN`. Without it, they can unlock from a desktop page link, which shows the sign-in screen through Pots' VNC service. Or they can turn the lock off in Windows' settings; then anyone at the computer can use it.
+- While the screen is unlocked for you, anyone at the computer sees it and can use it.
+- After a restart, such as for Windows Update, Pots starts only once someone signs in.
+- When Windows turns the display off by its own timer, you can still work; some windows do not repaint until a key or a mouse move. A program that turns the display off itself (SC_MONITORPOWER) can put a laptop into Modern Standby, which cuts the network. On battery, or with the lid closed, a laptop may sleep.
+
+## When you drive a Windows desktop
+
+- A program that is not DPI-aware sees a scaled screen, in screenshots and in mouse coordinates: at 150%, a 2560×1440 monitor is 1707×960 to it. Make your scripts DPI-aware first (in PowerShell, user32's `SetProcessDpiAwarenessContext(-4)`) to work in real pixels.
+- With several monitors, coordinates can be negative: a monitor to the left of the main one starts at x = −2560, for example.
+- UI Automation, Windows' accessibility interface, finds a window's buttons and fields by name, reads them and clicks them. Where an app supports it well, it is fast and exact. Where it misses controls or names, use screenshots and the mouse.
+- PowerShell runs a script file only with `-ExecutionPolicy Bypass` (`powershell -NoProfile -ExecutionPolicy Bypass -File script.ps1`), unless the policy was changed. PowerShell can log the text of a script that uses Add-Type: keep secrets out of script text.
+- Windows' prompts (UAC) and the windows of programs that run as administrator take no input from programs that run as this user. `pots admin` runs a command as administrator without the prompt.
 
 ## When you drive a Linux desktop
 

@@ -7,6 +7,7 @@ import type { VncSetting } from "../bot/definition.ts";
 import { CLAIM_LINE, writeSecrets } from "../core/env-file.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
+import type { OwnVnc } from "../windows/ultravnc.ts";
 import { BotDesktop } from "./desktop.ts";
 import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem } from "./files.ts";
 import { BotLogins, type LoginOptions } from "./login.ts";
@@ -159,7 +160,13 @@ export interface BotPagesOptions {
   /** The wall clock; tests move it. */
   readonly clock?: () => number;
   /** For desktop pages: bot.json's vnc and screen, read at each use, and the screen leases (by default this process's). */
-  readonly desktop?: { readonly vnc: () => VncSetting | undefined; readonly screen: () => Screen | undefined; readonly leases?: () => ScreenLeases };
+  readonly desktop?: {
+    readonly vnc: () => VncSetting | undefined;
+    readonly screen: () => Screen | undefined;
+    readonly leases?: () => ScreenLeases;
+    /** Pots' own VNC server, for a bot.json without vnc: on Windows. */
+    readonly ownVnc?: () => OwnVnc | undefined;
+  };
   /** For login pages: pi's models of this process, and how a login is tried. Without it, no login link can be made. */
   readonly login?: Omit<LoginOptions, "sql" | "wake" | "print" | "clock">;
 }
@@ -216,6 +223,7 @@ export class BotPages {
       vnc: options.desktop?.vnc ?? (() => undefined),
       screen: options.desktop?.screen ?? (() => undefined),
       ...(options.desktop?.leases ? { leases: options.desktop.leases } : {}),
+      ...(options.desktop?.ownVnc ? { ownVnc: options.desktop.ownVnc } : {}),
       secretsDir: options.secretsDir,
       wake: options.wake,
       print: options.print,

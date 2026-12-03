@@ -200,7 +200,7 @@ async function main() {
       done();
       console.log(`Bound. The bot is ${answer.ilink_bot_id}; the person who scanned is ${answer.ilink_user_id ?? "not named"}. The login is in ${env}.`);
       if (before.WECHAT_BOT_ID && before.WECHAT_BOT_ID !== answer.ilink_bot_id) console.log(`It replaces the login of ${before.WECHAT_BOT_ID}.`);
-      console.log("A bot of any other program that this WeChat was bound to stops working now: WeChat binds one bot to a WeChat account at a time.");
+      console.log("People report that WeChat keeps one bound bot per WeChat account: a bot this WeChat was bound to before, by any program, stops working now.");
       return 0;
     }
   }

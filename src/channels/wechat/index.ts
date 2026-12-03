@@ -104,6 +104,8 @@ const TICKET_MS = 10 * 60_000;
  */
 const MAX_BYTES = 16_000;
 const ITEM = { text: 1, image: 2, voice: 3, file: 4, video: 5 } as const;
+/** Where WeChat's media are: its CDN, and the hosts of pictures that Hermes' client allows too. */
+const MEDIA_HOSTS = new Set(["novac2c.cdn.weixin.qq.com", "res.wx.qq.com", "mmbiz.qpic.cn", "mmbiz.qlogo.cn", "wx.qlogo.cn", "thirdwx.qlogo.cn"]);
 /** getuploadurl's media_type of an item type. */
 const UPLOAD_TYPE: Record<number, number> = { [ITEM.image]: 1, [ITEM.video]: 2, [ITEM.file]: 3 };
 /** The file name of a voice message, by encode_type. */
@@ -258,9 +260,12 @@ class WeChatChannel implements ChannelAdapter {
         await this.#post("msg/notifystart", {}, { timeoutMs: LIGHT_MS, signal }).catch(() => {});
       }
       let answer: Answer & { msgs?: WxMessage[]; get_updates_buf?: string; longpolling_timeout_ms?: number };
+      const asked = Date.now();
       try {
         answer = (await this.#post("getupdates", { get_updates_buf: this.#state.cursor }, { timeoutMs: timeout + 10_000, signal })) as typeof answer;
-        if (!answer || typeof answer !== "object" || (answer.msgs !== undefined && !Array.isArray(answer.msgs))) throw new Error(`WeChat getupdates: an answer that is not one (${JSON.stringify(answer).slice(0, 100)})`);
+        if (!answer || typeof answer !== "object" || Array.isArray(answer) || (answer.msgs !== undefined && !Array.isArray(answer.msgs))) {
+          throw new Error(`WeChat getupdates: an answer that is not one (${JSON.stringify(answer).slice(0, 100)})`);
+        }
       } catch (error) {
         if (signal.aborted) return;
         failures++;
@@ -294,9 +299,12 @@ class WeChatChannel implements ChannelAdapter {
           if (token && user && message.message_type !== 2) next.tokens[user] = { token, at: Date.now() };
         }
         if (answer.get_updates_buf) next.cursor = answer.get_updates_buf;
-        if (JSON.stringify(next) !== JSON.stringify(this.#state)) writeState(this.#stateFile, next);
+        const moved = JSON.stringify(next) !== JSON.stringify(this.#state);
+        if (moved) writeState(this.#stateFile, next);
         this.#state = next;
         failures = 0;
+        // A long poll that comes back at once with nothing new: a second before the next, so it cannot spin.
+        if (!moved && Date.now() - asked < 1_000) await pause(1_000);
       } catch (error) {
         if (signal.aborted) return;
         failures++;
@@ -365,6 +373,8 @@ class WeChatChannel implements ChannelAdapter {
       .join("\n");
     const quoted = items.find((item) => item.ref_msg)?.ref_msg;
     const answered = quoted?.svr_id || quoted?.message_item?.msg_id;
+    // A quote that names no message, only what it quotes, as older WeChat apps send it: what it quotes, before the text.
+    const inline = answered ? "" : [quoted?.title, quoted?.message_item?.text_item?.text].filter(Boolean).join(" | ");
     const list = items.flatMap((item) => this.#file(item));
     return [
       {
@@ -375,7 +385,7 @@ class WeChatChannel implements ChannelAdapter {
         ...(answered ? { replyTo: this.message(user, answered) } : {}),
         person: author,
         fromMe,
-        text,
+        text: inline ? `> ${inline.replace(/\n/g, "\n> ")}\n\n${text}` : text,
         ...(list.length ? { files: list } : {}),
         ...(raw.source === "sent" && raw.sendId ? { sendId: raw.sendId } : {}),
         raw: m,
@@ -470,6 +480,8 @@ class WeChatChannel implements ChannelAdapter {
       answer = await post(token);
       code = failure(answer);
     }
+    // -14 also without a context token: the bot's login ended, not the person's context.
+    if (loginEnded(answer) && !token) this.#pausedUntil = Date.now() + LOGIN_PAUSE_MS;
     if (code !== undefined) {
       const since = this.#state.tokens[user]?.at;
       const last = since ? ` The person's last message came ${ago(since)} ago.` : " No message from this person has come since the channel began.";
@@ -513,7 +525,9 @@ class WeChatChannel implements ChannelAdapter {
       const user = this.#userOf(at);
       const ticket = await this.#ticket(user, signal);
       if (!ticket || signal?.aborted) return;
-      await this.#post("sendtyping", { ilink_user_id: user, typing_ticket: ticket, status: 1 }, { timeoutMs: LIGHT_MS, ...(signal ? { signal } : {}) });
+      const answer = (await this.#post("sendtyping", { ilink_user_id: user, typing_ticket: ticket, status: 1 }, { timeoutMs: LIGHT_MS, ...(signal ? { signal } : {}) })) as Answer;
+      const code = failure(answer);
+      if (code !== undefined) throw new WeChatError("sendtyping", code, answer.errmsg);
     },
     stop: async (at) => {
       const user = this.#userOf(at);
@@ -625,7 +639,7 @@ class WeChatChannel implements ChannelAdapter {
     return pipeline(body, createDecipheriv("aes-128-ecb", Buffer.from(key, "hex"), null), () => {});
   }
 
-  /** WeChat's own hosts (its CDN, and qq.com, qpic.cn and qlogo.cn), or the CDN the channel was given. */
+  /** WeChat's media hosts, or the CDN the channel was given. */
   #trusted(url: string): boolean {
     let parsed: URL;
     try {
@@ -634,7 +648,7 @@ class WeChatChannel implements ChannelAdapter {
       return false;
     }
     if (parsed.origin === new URL(this.#cdn).origin) return true;
-    return parsed.protocol === "https:" && /(^|\.)(qq\.com|qpic\.cn|qlogo\.cn)$/.test(parsed.hostname);
+    return parsed.protocol === "https:" && parsed.port === "" && MEDIA_HOSTS.has(parsed.hostname);
   }
 
   // ---- HTTP ----
@@ -734,8 +748,8 @@ function readEnv(file: string): Record<string, string> {
  * Tencent's client, else its client_id or seq, else one made from what it holds.
  */
 function messageId(m: WxMessage): string {
-  const given = [m.message_id, ...(m.item_list ?? []).map((item) => item.msg_id), m.client_id, m.seq === undefined ? undefined : `seq-${m.seq}`]
-    .map((id) => (id === undefined ? "" : String(id).trim()))
+  const given = [m.message_id, ...(m.item_list ?? []).map((item) => item.msg_id), m.client_id, m.seq === undefined || m.seq === null ? undefined : `seq-${m.seq}`]
+    .map((id) => (id === undefined || id === null ? "" : String(id).trim()))
     .find(Boolean);
   if (given) return given;
   const { context_token: _token, ...rest } = m;

@@ -82,6 +82,8 @@ async function getQrCode(api, tokens) {
       "X-WECHAT-UIN": Buffer.from(String(randomBytes(4).readUInt32BE(0))).toString("base64"),
     },
     body: JSON.stringify({ local_token_list: tokens }),
+    // The body holds the bot's login: it goes nowhere else.
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
   const text = await response.text();
@@ -171,11 +173,15 @@ async function main() {
       if (!scanned) console.log("Scanned. Waiting for the person to confirm on the phone.");
       scanned = true;
     } else if (state === "scaned_but_redirect") {
-      if (answer.redirect_host) login.base = `https://${answer.redirect_host}`;
+      if (/^[a-z0-9.-]+\.qq\.com$/i.test(String(answer.redirect_host ?? ""))) login.base = `https://${answer.redirect_host}`;
       save();
     } else if (state === "expired" || state === "verify_code_blocked") {
       login.pin = undefined;
       if (state === "verify_code_blocked") console.log("Wrong digits too many times.");
+      if (!mine()) {
+        console.error("A newer run of login.mjs for this env file took over; this one stops.");
+        return 1;
+      }
       if (login.codes >= MAX_CODES) {
         done();
         console.error(`The QR code expired ${MAX_CODES} times; nothing was bound. Try again later.`);
@@ -195,7 +201,13 @@ async function main() {
         done();
         throw new Error("WeChat said confirmed but gave no bot token or bot ID; run login.mjs again.");
       }
-      const base = typeof answer.baseurl === "string" && /^https:\/\//.test(answer.baseurl) ? answer.baseurl.replace(/\/+$/, "") : api;
+      if (!mine()) {
+        console.error("A newer run of login.mjs for this env file took over; this one stops and writes nothing.");
+        return 1;
+      }
+      // The API host WeChat names for this bot, when it is WeChat's.
+      const named = typeof answer.baseurl === "string" ? answer.baseurl.replace(/\/+$/, "") : "";
+      const base = /^https:\/\/[a-z0-9.-]+\.qq\.com$/i.test(named) ? named : api;
       writeEnv(env, { WECHAT_TOKEN: answer.bot_token, WECHAT_BOT_ID: answer.ilink_bot_id, WECHAT_USER_ID: answer.ilink_user_id ?? "", WECHAT_BASE_URL: base });
       done();
       console.log(`Bound. The bot is ${answer.ilink_bot_id}; the person who scanned is ${answer.ilink_user_id ?? "not named"}. The login is in ${env}.`);

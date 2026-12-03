@@ -173,21 +173,27 @@ describe("WeChat channel: receiving", () => {
     const logs: string[] = [];
     const stored: string[] = [];
     channel = make();
-    wechat.script("getupdates", { ret: -14, errcode: -14, errmsg: "session timeout" });
+    wechat.push(textMessage("7532662779407740048", "before"));
     await channel.start(sink(async (id) => void stored.push(id), logs));
+    await vi.waitFor(() => expect(state().cursor).toBe("c1"));
+    expect(state().tokens[ALICE].token).toBe("ctx-7532662779407740048");
+    wechat.script("getupdates", { ret: -14, errcode: -14, errmsg: "session timeout" });
+    wechat.push(textMessage("7532662779407740049", "still the old bot"));
     await vi.waitFor(() => expect(logs.some((line) => line.startsWith("WeChat ended this bot's login"))).toBe(true));
+    expect(state().cursor).toBe("c2");
     // A send meanwhile says why, at once.
     await expect(channel.send(`wechat:#${ALICE}`, "hi", "s-1")).rejects.toThrow("WeChat ended this bot's login");
     wechat.takeToken("token-2");
     writeLogin("token-2", "b0b0b0b0b0b0@im.bot");
     utimesSync(env, new Date(), new Date(Date.now() + 5_000));
     wechat.push(textMessage("7532662779407740050", "back"));
-    await vi.waitFor(() => expect(stored).toEqual(["message:7532662779407740050"]), { timeout: 12_000 });
+    await vi.waitFor(() => expect(stored).toContain("message:7532662779407740050"), { timeout: 12_000 });
     expect(logs).toContain("a new WeChat login in the env file; using it");
     expect(channel.me?.address).toBe("wechat:@b0b0b0b0b0b0@im.bot");
     expect(wechat.calls("msg/notifystart").at(-1)!.headers.authorization).toBe("Bearer token-2");
-    // Another bot starts with no cursor.
+    // Another bot starts with no cursor and no context tokens of the old one.
     expect(wechat.calls("getupdates").find((request) => request.headers.authorization === "Bearer token-2")!.body.get_updates_buf).toBe("");
+    await vi.waitFor(() => expect(state()).toMatchObject({ bot: "b0b0b0b0b0b0@im.bot", tokens: { [ALICE]: { token: "ctx-7532662779407740050" } } }));
   });
 });
 
@@ -217,8 +223,9 @@ describe("WeChat channel: translate", () => {
 
   it("gives a message without a message ID the msg_id of its item, for its address and its event alike", async () => {
     const stored: { id: string; raw: unknown }[] = [];
-    const one = textMessage("", "first", { item_list: [{ type: 1, msg_id: "9001", text_item: { text: "first" } }], client_id: undefined });
-    const two = textMessage("", "second", { item_list: [{ type: 1, msg_id: "9002", text_item: { text: "second" } }], client_id: undefined });
+    // WeChat may write a missing ID as null.
+    const one = textMessage("", "first", { message_id: null, item_list: [{ type: 1, msg_id: "9001", text_item: { text: "first" } }], client_id: undefined });
+    const two = textMessage("", "second", { message_id: null, item_list: [{ type: 1, msg_id: "9002", text_item: { text: "second" } }], client_id: undefined });
     wechat.push(one, two);
     await channel.start(sink(async (id, raw) => void stored.push({ id, raw })));
     await vi.waitFor(() => expect(stored).toHaveLength(2));
@@ -253,6 +260,13 @@ describe("WeChat channel: translate", () => {
         { name: "video.mp4", type: "video/mp4", url: `https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=x#key=${key}`, size: 2_000_000 },
       ],
     });
+  });
+
+  it("gives a quote that names no message, as older WeChat apps send it, as a quote before the text", async () => {
+    await channel.start(sink());
+    const [happening] = await translate(textMessage("42", "", { item_list: [{ type: 1, text_item: { text: "is that right?" }, ref_msg: { title: "Meeting", message_item: { type: 1, text_item: { text: "Friday\n3 pm" } } } }] }));
+    expect(happening).toMatchObject({ text: "> Meeting | Friday\n> 3 pm\n\nis that right?" });
+    expect(happening).not.toHaveProperty("replyTo");
   });
 
   it("gives the bot's own message in the chat with the person, a deleted message as a delete, and nothing without a person", async () => {
@@ -379,6 +393,18 @@ describe("WeChat channel: sending", () => {
     ]);
   });
 
+  it("fails the typing that WeChat refuses, and holds every request once a send says the login ended", async () => {
+    await channel.start(sink());
+    wechat.script("sendtyping", { ret: -2, errmsg: "rate limited" });
+    await expect(channel.working!.show(`wechat:#${ALICE}`)).rejects.toThrow("WeChat sendtyping: ret -2 (rate limited)");
+    // No context token yet: a -14 is the bot's login.
+    wechat.script("sendmessage", { ret: -14, errcode: -14, errmsg: "session timeout" });
+    await expect(channel.send(`wechat:#${ALICE}`, "hi", "s-1")).rejects.toThrow("WeChat ended this bot's login");
+    const typing = wechat.calls("sendtyping").length;
+    await expect(channel.working!.show(`wechat:#${ALICE}`)).rejects.toThrow("WeChat ended this bot's login");
+    expect(wechat.calls("sendtyping")).toHaveLength(typing);
+  });
+
   it("has no reactions, and finds no sent message", async () => {
     await channel.start(sink());
     await expect(channel.react(`wechat:#${ALICE}/52`, "👍", false)).rejects.toThrow("WeChat's ClawBot chat has no reactions");
@@ -390,7 +416,10 @@ describe("WeChat channel: call", () => {
   it("uploads a local file of an item to the CDN, encrypted, sends it, and stores the message as the bot's own", async () => {
     const stored: { id: string; raw: unknown }[] = [];
     const places: string[] = [];
+    wechat.push(textMessage("71", "send me the chart"));
     await channel.start(sink(async (id, raw) => void stored.push({ id, raw }), [], (place) => places.push(place)));
+    await vi.waitFor(() => expect(stored).toHaveLength(1));
+    stored.length = 0;
     const path = join(dir, "chart.png");
     const plain = randomBytes(1000);
     writeFileSync(path, plain);
@@ -411,10 +440,11 @@ describe("WeChat channel: call", () => {
     expect(send!.body.msg.item_list).toEqual([
       { type: 2, image_item: { media: { encrypt_query_param: `dl-${upload!.body.filekey}`, aes_key: Buffer.from(key.toString("hex")).toString("base64"), encrypt_type: 1 }, mid_size: 1008 } },
     ]);
-    expect(send!.body.msg).toMatchObject({ from_user_id: "", message_type: 2, message_state: 2 });
+    expect(send!.body.msg).toMatchObject({ from_user_id: "", message_type: 2, message_state: 2, context_token: "ctx-71" });
     expect(places).toEqual([`wechat:#${ALICE}`]);
     expect(result.message_id).toBe("7532662779407740040");
-    expect(JSON.stringify(result)).not.toContain("context_token");
+    expect(JSON.stringify(result)).not.toContain("ctx-71");
+    expect(JSON.stringify(stored)).not.toContain("ctx-71");
     expect(stored.map((each) => each.id)).toEqual(["message:7532662779407740040"]);
     const [own] = await channel.translate(stored[0]!.raw);
     expect(own).toMatchObject({ fromMe: true, message: `wechat:#${ALICE}/7532662779407740040`, files: [{ name: "image", url: expect.stringContaining(`#key=${key.toString("hex")}`) }] });

@@ -468,11 +468,11 @@ export class BotPages {
     return this.#observe(page);
   }
 
-  /** Someone sent answers on a page: wake the bot, once per submission ID. */
-  async answer(link: OpenedLink, submission: string, version: string, answers: Record<string, unknown>): Promise<void> {
-    const note = `page answer: someone used link ${link.id} (made for ${madeFor(link.madeFor)}) on page ${link.page} (version ${version}): ${JSON.stringify(answers)}`;
+  /** Someone sent answers on a page, all of them or a part with more to come: wake the bot, once per submission ID. */
+  async answer(link: OpenedLink, submission: string, version: string, answers: Record<string, unknown>, partial = false): Promise<void> {
+    const note = `page answer${partial ? " (partial: some answers now, more may follow)" : ""}: someone used link ${link.id} (made for ${madeFor(link.madeFor)}) on page ${link.page} (version ${version}): ${JSON.stringify(answers)}`;
     await this.#options.wake(note, `page:${link.id}:${submission}`);
-    this.#options.print("page answer", { link: link.id, page: link.page });
+    this.#options.print("page answer", { link: link.id, page: link.page, ...(partial ? { partial } : {}) });
   }
 
   /** A password link, for its page: undefined when there is none or it was revoked. A GET never uses it up. */

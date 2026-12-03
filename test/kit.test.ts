@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 const source = readFileSync(new URL("../kit/pots.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../kit/pots.css", import.meta.url), "utf8");
 const ui = readFileSync(new URL("../kit/pots-ui.js", import.meta.url), "utf8");
-// The one thing the kit keeps in the browser: the reader's light or dark choice, under its one key.
+// What the kit keeps in the browser in the clear: the reader's light or dark choice, under its one key.
 const withoutTheme = (js: string) => js.replace(/localStorage\.(getItem|removeItem)\(KEY\)|localStorage\.setItem\(KEY, v\)/g, "");
 
 /** The kit is plain JavaScript, with no types. */
@@ -25,7 +25,7 @@ const kit = loadKit();
 
 interface Call {
   url: string;
-  body: { submission: string; version: string; answers: unknown };
+  body: { submission: string; version: string; partial?: boolean; answers: unknown };
 }
 
 /** A fake Pots: each try takes the next of the given results, a status or "throw" (no connection). */
@@ -119,6 +119,42 @@ describe("the page kit", () => {
     }
     expect(sleeps).toEqual([1000, 2000, 4000, 8000]);
     expect(states.filter((state) => state !== "sending")).toEqual(["retrying", "retrying", "retrying", "retrying", "done"]);
+  });
+
+  it("marks a part of the answers as partial, with the same submission ID on every try", async () => {
+    const { io, calls } = fakeIo(["throw", 200]);
+    expect((await kit.deliver("/p/tok/", answers, io, { partial: true })).ok).toBe(true);
+    expect(calls.map((call) => call.body)).toEqual([
+      { submission: "id-1", version: "v3", partial: true, answers },
+      { submission: "id-1", version: "v3", partial: true, answers },
+    ]);
+  });
+
+  it("tells a question with an answer from one without: a choice with an empty value or text of spaces is none", () => {
+    const choice = (value: string) => ({ value, label: value || "Choose…" });
+    for (const answer of [null, "", "  \n", [], choice(""), { name: "", via: null, more: [] }, undefined])
+      expect(kit.answered({ question: "Q", answer }), JSON.stringify(answer)).toBe(false);
+    for (const answer of ["x", choice("eu"), [choice("eu")], { name: "", email: "ada@example.com" }, { via: choice("mail") }])
+      expect(kit.answered({ question: "Q", answer }), JSON.stringify(answer)).toBe(true);
+    expect(kit.answered({ question: "Q", answer: null, comment: "Looks good" })).toBe(true);
+  });
+
+  it("sends in a part the questions filled or changed since the last send, and an answer taken back", () => {
+    const now = {
+      target: { question: "Where?", answer: { value: "prod", label: "Production" } },
+      notify: { question: "Who?", answer: [{ value: "support", label: "Support" }] },
+      window: { question: "When?", answer: "" },
+      notes: { question: "Anything else?", answer: "", comment: "Call me" },
+    };
+    expect(kit.unsent(now, {}).ids).toEqual(["target", "notify", "notes"]);
+    // Only what the person filled: a box the page checked for them waits for the full send.
+    expect(kit.unsent(now, {}, { target: true, notes: true })).toEqual({ answers: { target: now.target, notes: now.notes }, ids: ["target", "notes"] });
+    // What Pots has, as the person left it, is not sent again; a new question text alone is no change.
+    const sent = { target: kit.fingerprint({ question: "Where first?", answer: { value: "prod", label: "Production" } }), notes: kit.fingerprint(now.notes) };
+    expect(kit.unsent(now, sent, { target: true, notes: true }).ids).toEqual([]);
+    // A changed answer goes again; one emptied after it was sent goes as it is now.
+    const changed = { ...now, target: { question: "Where?", answer: { value: "test", label: "Test" } }, notes: { question: "Anything else?", answer: "" } };
+    expect(kit.unsent(changed, sent, { target: true }).answers).toEqual({ target: changed.target, notes: { question: "Anything else?", answer: "" } });
   });
 
   it("waits at most 30 seconds between tries, and keeps trying", async () => {
@@ -219,10 +255,15 @@ describe("the page kit", () => {
     expect(calls).toEqual([]);
   });
 
-  it("keeps nothing in the browser but the light or dark choice, and writes no HTML from text", () => {
+  it("keeps in the browser only the light or dark choice and each form's draft, sealed, and writes no HTML from text", () => {
     expect(source).toContain('KEY = "pots-theme"');
+    // Drafts are kept through storage(), and the one write of a draft is the value sealDraft encrypted (AES-GCM).
+    const rest = withoutTheme(source).replace("return window.localStorage || null;", "");
     for (const word of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"])
-      expect(withoutTheme(source), word).not.toContain(word);
+      expect(rest, word).not.toContain(word);
+    expect(source.match(/storage\(\)\.setItem\(/g)).toHaveLength(1);
+    expect(source).toMatch(/sealDraft\(place, draft\)\.then\(function \(record\) \{[^]*?storage\(\)\.setItem\(place\.item, record\)/);
+    expect(source).toContain('crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, place.key,');
     expect(source).toContain("textContent");
   });
 

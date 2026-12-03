@@ -58,7 +58,7 @@ pots page list                                    # your pages, their links, whe
 
 Pots serves two scripts for pages, both optional:
 
-- `pots.js`: sends a form's answers to Pots (see Answer pages), shows data from JSON files as text, reloads a page that changed, and adds a light and dark switch.
+- `pots.js`: sends a form's answers to Pots, all at once or part by part, and keeps what the person filled until then (see Answer pages); shows data from JSON files as text, reloads a page that changed, and adds a light and dark switch.
 - `pots-ui.js`: tabs, sorting and filtering, and the same switch. Offline, and it works under the private-page CSP (see Content-Security-Policy). [Its first lines](../../kit/pots-ui.js) say how to use it and what to style.
 
 There is no shared stylesheet. Write each page's HTML and CSS yourself, for its content, and draw charts yourself, with inline SVG or CSS. Earlier pages may link `pots.css`, a shared look that Pots used to offer; it is still served, so they keep working.
@@ -106,7 +106,7 @@ When a form in the table above needs a part, write it: a calendar, a checklist, 
 - Write the full content in the HTML first, so the page reads well without your script, for example in a phone's reader mode or when the script fails. The script adds the interaction.
 - Put the script in a file of the page, such as `cost.js`, loaded with `defer`. Then the page works under the private-page CSP.
 - A library (maps, formulas, diagrams, a chart library) loads under the private-page CSP only from the page itself: download it into the page's folder and load it from there.
-- Set text with `textContent`, never `innerHTML`, and keep nothing in `localStorage` (see One browser origin).
+- Set text with `textContent`, never `innerHTML`, and keep nothing private in the browser's storage (see One browser origin).
 - Test it with the mouse, a finger and the keyboard.
 
 ### Look at it before you send it
@@ -199,9 +199,10 @@ All are normal form elements inside `<form data-pots>`; `pots.js` reads them whe
 - The question's text, which comes back with the answer, is `data-pots-text="…"` when you set it, else its first `data-pots-label` element, `legend` or heading, else the label's own text. A choice's label is the text of its `<label>`.
 - `required` works as in any form: the browser asks for the field before it sends. Do not put a required field in a closed `<details>`.
 - `data-pots-done="…"` on the form is the text shown after the answers are sent. `<p data-pots-status></p>` places the status line; without it, it goes after the submit button. Its `data-state` is `sending`, `retrying`, `done` or `failed`.
-- After a successful send the form is disabled and says so; reloading the page gives an empty form, and sending again is a new answer.
+- pots.js keeps what the person fills in, in their browser, so leaving or reloading the page loses nothing. A form of two or more questions also gets a bar, `.pots-partial`, that stays in view while they scroll and sends the questions they filled or changed since their last send, as a partial answer; the form stays open, and each question whose answer you have gets `data-pots-sent`. The submit button still sends everything. The bar and the mark have a plain look: style, place or hide them in your CSS.
+- After the full send the form is disabled and says so, and what the browser kept of it is deleted; reloading the page gives an empty form, and sending again is a new answer.
 
-How pots.js sends: it takes the page's version that Pots sent with the HTML file, in the response header `Server-Timing: pots-version;desc="<version>"`. When the browser does not give it, it reads the version from `__pots/info` of the link, once, on load; if that fails, it never sends the answers with a version read later, which could be a newer page's, but asks the person to reload the page, with their answers still on screen. On submit it posts `{"submission": "<ID>", "version": "<the version the person saw>", "answers": {…}}` to `__pots/submit`, with one submission ID for every try of the same submit. If the network fails, or Pots answers with a server error, it shows "trying again" and tries again, with longer waits up to 30 seconds, and at once when the phone is back online. Pots wakes you once per submission ID, also when only its reply got lost. A revoked link gets "This link no longer works". Answers are at most 64 KB.
+How pots.js sends: it takes the page's version that Pots sent with the HTML file, in the response header `Server-Timing: pots-version;desc="<version>"`. When the browser does not give it, it reads the version from `__pots/info` of the link, once, on load; if that fails, it never sends the answers with a version read later, which could be a newer page's, but asks the person to reload the page, with their answers still on screen. On submit it posts `{"submission": "<ID>", "version": "<the version the person saw>", "answers": {…}}` to `__pots/submit` (with `"partial": true` for a part), with one submission ID for every try of the same submit. If the network fails, or Pots answers with a server error, it shows "trying again" and tries again, with longer waits up to 30 seconds, and at once when the phone is back online. Pots wakes you once per submission ID, also when only its reply got lost. A revoked link gets "This link no longer works". Answers are at most 64 KB.
 
 ### More of pots.js
 
@@ -214,11 +215,11 @@ How pots.js sends: it takes the page's version that Pots sent with the HTML file
   </div>
   ```
   With `comments.json` = `{"updated": "10:02", "items": [{"who": "Alice", "text": "Looks good"}]}`, the first child of a `data-pots-list` repeats for each item. pots.js sets only `textContent`, never `innerHTML`. If you write such text into HTML yourself, escape `&`, `<`, `>` and `"`.
-- `window.PotsKit.submit(answers)` sends answers your own script built, with the same version, submission ID and retries; it resolves `{ok: true}` or `{ok: false, status, message}`. `PotsKit.collect(form)` gives a kit form's answers without sending them. The kit's source is [../../kit/pots.js](../../kit/pots.js) and [../../kit/pots-ui.js](../../kit/pots-ui.js).
+- `window.PotsKit.submit(answers)` sends answers your own script built, with the same version, submission ID and retries (`PotsKit.submit(answers, {partial: true})` for a part); it resolves `{ok: true}` or `{ok: false, status, message}`. `PotsKit.collect(form)` gives a kit form's answers without sending them. The kit's source is [../../kit/pots.js](../../kit/pots.js) and [../../kit/pots-ui.js](../../kit/pots-ui.js).
 
 ### Answers without pots.js
 
-To send answers without pots.js, post JSON to `__pots/submit` under the link's base (`/p/<token>/__pots/submit`): `{"submission": "<a random ID you make once and send again on every retry>", "version": "<the version of the page on screen: the pots-version Server-Timing entry of the page's load, in performance.getEntriesByType(\"navigation\")[0].serverTiming, or else GET __pots/info as soon as the page loads>", "answers": {…}}`, at most 64 KB. Pots answers `200 {"ok": true}`, also for a repeat of a submission ID, which does not wake you again; `400` for a bad body; `404` for a revoked or unknown link. Give each answer its question's text, as the kit does, so that you can judge an answer to an older version.
+To send answers without pots.js, post JSON to `__pots/submit` under the link's base (`/p/<token>/__pots/submit`): `{"submission": "<a random ID you make once and send again on every retry>", "version": "<the version of the page on screen: the pots-version Server-Timing entry of the page's load, in performance.getEntriesByType(\"navigation\")[0].serverTiming, or else GET __pots/info as soon as the page loads>", "answers": {…}}`, and `"partial": true` when more may follow, at most 64 KB. Pots answers `200 {"ok": true}`, also for a repeat of a submission ID, which does not wake you again; `400` for a bad body; `404` for a revoked or unknown link. Give each answer its question's text, as the kit does, so that you can judge an answer to an older version.
 
 ## How answers come back
 
@@ -227,6 +228,8 @@ A submission wakes you at once, as a timed wake with this note:
 ```
 page answer: someone used link <link ID> (made for <person address | anyone>) on page <name> (version <version>): <answers as JSON>
 ```
+
+A part of the answers starts `page answer (partial: some answers now, more may follow):`.
 
 The answers of the example page look like this:
 
@@ -239,6 +242,7 @@ The answers of the example page look like this:
 ```
 
 - The version is the page as the person saw it. The version changes whenever any file of the page changes; `curl -s <link URL>__pots/info` gives the version now. When they differ, the person answered an older page: the question texts show what they saw, and you judge whether the answer still counts.
+- A partial answer has the questions the person filled or changed since their last send, and they may send more. The answer without "(partial…)" is the whole form, also what they sent before.
 - An answer through a link made for Alice was sent by someone who had that link. Usually that is Alice; when it matters, ask her.
 - Answers are in your log like other wakes. Tell the people what you did with them, in the chat where you sent the link.
 
@@ -329,7 +333,7 @@ Pots puts no browser restrictions on your pages, so they can use any outside scr
 
 ## One browser origin
 
-All pages of this computer, of every bot, are under one address, so the browser treats them as one site. A script on one page can read what another page keeps in the browser. So never keep private data in `localStorage`, `sessionStorage`, IndexedDB or cookies; the kit keeps only the reader's light or dark choice there.
+All pages of this computer, of every bot, are under one address, so the browser treats them as one site. A script on one page can read what another page keeps in the browser. So never keep private data in `localStorage`, `sessionStorage`, IndexedDB or cookies. The kit keeps the reader's light or dark choice there, and each form's draft encrypted with a key made from the page's link, which other pages do not know.
 
 ## Website projects
 

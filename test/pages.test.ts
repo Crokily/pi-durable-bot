@@ -228,12 +228,17 @@ describe("pages", { timeout: 120_000 }, () => {
     const note = `page answer: someone used link L1 (made for test:@alice) on page demo (version ${version}): {"step3":"change","comment":"try it on staging first"}`;
     await waitFor(() => wakes(model).filter((wake) => wake.includes(note)).length === 2, { what: "the two page answers' wakes" });
     expect(wakes(model).find((wake) => wake.includes(note))).toContain(`\nNote: ${note}\n`);
+    // A part of the answers, with more to come, says so.
+    expect((await submit({ submission: "sub-3", version, partial: true, answers: { step3: "change" } })).status).toBe(200);
+    const partial = `page answer (partial: some answers now, more may follow): someone used link L1 (made for test:@alice) on page demo (version ${version}): {"step3":"change"}`;
+    await waitFor(() => wakes(model).some((wake) => wake.includes(`\nNote: ${partial}\n`)), { what: "the partial answer's wake" });
 
     for (const [body, error] of [
       ["{not json", "the body is not JSON"],
       [{ version, answers: {} }, '"submission" must be an ID of 1 to 128 characters, the same on a retry'],
       [{ submission: "x", answers: {} }, '"version" must be the version from __pots/info that the person saw'],
       [{ submission: "x", version, answers: [1] }, '"answers" must be a JSON object'],
+      [{ submission: "x", version, partial: "yes", answers: {} }, '"partial" must be true or false'],
       [{ submission: "x", version, answers: { text: "x".repeat(70_000) } }, "the body is over 64 KB"],
     ] as const) {
       const refused = await submit(body);

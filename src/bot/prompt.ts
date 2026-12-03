@@ -15,6 +15,7 @@ import type { DueTimer } from "../gateway/timers.ts";
 import type { BotPaths } from "./definition.ts";
 import type { Machine } from "./machine.ts";
 import { type LoadedIndex, today } from "./memory.ts";
+import { MODEL_NOTES_DATE, type NotedModel } from "./model-notes.ts";
 
 /** Pots' README, which the npm package ships: the outage lines' keys and defaults are in it. */
 const README = fileURLToPath(new URL("../../README.md", import.meta.url));
@@ -42,7 +43,8 @@ export function identitySection(facts: PromptFacts): string {
   return `# Who you are\nYou are ${facts.name}. Who you are beyond your name, and how you talk, is in your AGENTS.md (${facts.paths.agents}), with the project instructions below.`;
 }
 
-export function workSection(facts: PromptFacts): string {
+/** noted: the signed-in models Pots has notes on, with their notes. */
+export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {
   return `# How you work
 - You are a coworker on a team. You listen to every message in the places you were invited to (channels, DMs, group chats). Every event goes into the message log: messages that do not mention you, edits, deletions, reactions, people joining, and your own messages.
 - You are woken when there is something for you: someone mentions you or sends you a DM; the judge finds that people are talking about something you are responsible for and you need to respond (with the judge off, every message that does not mention you comes to you); a wake set with pots wake or a routine comes. A wake message tells you where, who, why and the time now, and gives the new events: the text of each message, the first message of its thread or the message it answers, and its files, saved on this computer. Earlier messages and other details are in the message log.
@@ -61,7 +63,7 @@ export function workSection(facts: PromptFacts): string {
 - Check what a child reports before you tell people.
 - A brief gives the child what it cannot find itself, such as the person's words and the place. Strong models need only the task: in whatever you write for an agent to act on, give no detailed rules on how to do it. Such rules cannot cover every case, and they limit what the agent can do.
 - You choose each child's model and thinking level when you start it; without a choice, it has your model and thinking xhigh. It can have any model signed in on this computer: a codemode script lists them with models.getAvailableOfType("chat").
-- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max. Which model a person wants for which work is theirs to say; keep what they say in your AGENTS.md.
+${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max. Keep what a person says about which model or command line does which work in your AGENTS.md.
 - Only one agent can use a screen at a time, so give screen work to one child at a time.
 - While a child does long work for a person, look in on it about every 10 minutes: set yourself a wake (pots wake), see how it is going, tell the person briefly, and set the next one until the child has ended.
 - A child takes your messages only between its steps: one you send while it is in a tool call, such as a long command, waits until the call ends. The task tool's interrupt ends the tool calls a child is in, and the child goes on; stop ends the child.
@@ -115,6 +117,37 @@ function scopesLine({ slice, prefix }: { slice: string; prefix: string }): strin
   return `- Each command you run with bash or screen, and each command of your routines, runs in a systemd scope of its own, ${prefix}-<process ID>-<id>.scope, in ${slice}. When memory runs out, what the system stops is the command that uses the most, not Pots. What a command leaves running when it returns, such as a browser, a server or a nohup job, stays in its scope and runs on, also when Pots restarts; a command that Pots still waits on when it stops is stopped, with what it started. When Pots' service is stopped on purpose (systemctl stop, pots service uninstall), everything in ${slice} stops. systemctl --user list-units '${prefix}-*' lists your scopes, systemctl --user status <scope> shows what runs in one, and systemctl --user stop <scope> stops it. After Pots starts again, your next wake lists the scopes your commands left running.`;
 }
 
+/** A note of Pots on models, with the signed-in models it is about. */
+export interface ModelNotes {
+  note: string;
+  models: readonly NotedModel[];
+}
+
+/**
+ * Pots' notes on the models signed in on this computer, as a bullet with one line per note, or "" when none is signed
+ * in. How each is paid: which subscription, since the same model can come through several, each with limits of its own
+ * that every bot shares; or its price, since an API key costs money per token.
+ */
+export function modelNotes(noted: readonly ModelNotes[]): string {
+  if (noted.length === 0) return "";
+  const all = noted.flatMap(({ models }) => models);
+  const subscriptions = new Map<string, string>();
+  for (const { provider, paid } of all) if (paid && "subscription" in paid && !subscriptions.has(provider)) subscriptions.set(provider, paid.subscription);
+  const priced = all.some(({ paid }) => paid && "input" in paid);
+  const price = (usd: number) => `$${usd}`;
+  const ref = ({ ref, paid }: NotedModel) => (paid && "input" in paid ? `${ref} (${price(paid.input)} / ${price(paid.output)})` : ref);
+  const lines = noted.map(({ note, models }) => `  - ${models.map(ref).join(", ")}: ${note}`);
+  const paid = [
+    ...(subscriptions.size > 0
+      ? [`Subscriptions, by provider: ${[...subscriptions].map(([provider, name]) => `${provider} = ${name}`).join(", ")}; each has usage limits of its own, which every bot here shares.`]
+      : []),
+    ...(priced ? ["A price after a model is per million tokens in / out, paid with an API key."] : []),
+  ];
+  return `- Pots' notes on the models signed in on this computer (${MODEL_NOTES_DATE}), from their makers, independent tests and their work in Pots. What people say about models, in AGENTS.md, comes first.${paid.map((line) => ` ${line}`).join("")}
+${lines.join("\n")}
+`;
+}
+
 /** What the bot's commands left running when the gateway started, for the next wake. */
 export function renderLeftScopes(scopes: readonly LeftScope[], now: number): string {
   const lines = scopes.map((scope) => {
@@ -132,7 +165,7 @@ export function renderLeftScopes(scopes: readonly LeftScope[], now: number): str
  * The start of a child's prompt. Only facts it needs and a line about how its work comes back; nothing else that
  * limits how it works. The same for every child, so children share the start of their requests.
  */
-export function childSection(facts: PromptFacts): string {
+export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {
   return `# Who you are
 You are a child agent of ${facts.name}, the bot whose folder is ${facts.paths.dir}. ${facts.name}'s main agent talks with people, and it, one of its routines or another child started you for a piece of work: your first message is the brief, with your ID and who gives it, and more messages from them may follow. You start with only the brief; what people said is in the message log.
 - Your final message is kept for the agent that started you, which reads it when it wants; people do not see it. It does not wake the main agent; pots wake --note <text> does, as a wake from you. When someone waits for your work, wake the main agent with pots wake when you are done; when no one waits, end quietly. An answer comes back to you as a message.
@@ -140,7 +173,7 @@ You are a child agent of ${facts.name}, the bot whose folder is ${facts.paths.di
 # Tools
 - Tools: read, write, edit, bash, grep, find, screen, codemode and task.
 - With task you can start children of your own, which share one cap with all other children. Their results come to you: task's result and wait give them. While you work, a child of yours that fails tells you; once you no longer work, the main agent learns of it. A stop of you stops them too.
-
+${modelNotes(noted)}
 ${computerSection(facts)}`;
 }
 

@@ -151,6 +151,10 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
   );
   const { sink, events, logs } = memorySink(options);
   await channel.start(sink);
+  // Discord answers a channel the guild has, even before its GUILD_CREATE was processed here: a typing sign or a send
+  // that starts first looks it up, and the 404 this fake would otherwise answer failed a CI job (issue #120).
+  const known = new Map([...GUILD.channels, ...GUILD.threads].map((channel) => [channel.id, { ...channel, guild_id: GUILD.id }]));
+  fake.route("GET", "/channels/(\\d+)", (_request, match) => known.get(match[1]!) ?? new Reply(404, { message: "Unknown Channel", code: 10003 }));
   /** Send gateway dispatches and wait until the adapter stored `stored` more events. */
   const gateway = async (packets: [string, unknown][], stored = packets.length) => {
     const before = events.length;

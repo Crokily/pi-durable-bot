@@ -34,8 +34,9 @@ export async function fakeWhatsApp() {
     if (call.method === "GET" && pathname === `/v25.0/${PHONE_ID}`) return { json: { id: PHONE_ID, display_phone_number: "+55 11 99999-9999", verified_name: "Pots" } };
     if (call.method === "POST" && pathname === `/v25.0/${PHONE_ID}/messages`) {
       if (call.body.type === "text") return { json: { messaging_product: "whatsapp", contacts: [{ input: call.body.to, wa_id: call.body.to }], messages: [{ id: `wamid.out.${nextMessage++}` }] } };
-      if (call.body.type === "reaction") return { json: { success: true } };
+      if (call.body.type === "reaction") return { json: { messaging_product: "whatsapp", messages: [{ id: `wamid.reaction.${nextMessage++}` }] } };
       if (call.body.status === "read") return { json: { success: true } };
+      if (typeof call.body.type === "string") return { json: { messaging_product: "whatsapp", messages: [{ id: `wamid.out.${nextMessage++}` }] } };
       return { status: 400, json: { error: { message: "Unsupported message type", code: 100 } } };
     }
     const media = /^\/v25\.0\/([^/?]+)$/.exec(pathname)?.[1];

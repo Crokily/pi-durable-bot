@@ -53,16 +53,16 @@ WhatsApp has no history a bot can read: `backfill` does nothing. A message that 
 
 The files of a message are saved for you, and the wake gives their paths. The log keeps each file as `whatsapp-file:<media ID>`, without the token. Pots downloads them from WhatsApp's own hosts only, over HTTPS, with the token.
 
-To send a file, WhatsApp needs a public HTTPS address for it, or a media ID. With an address, such as a page's link (the pages skill): `call whatsapp messages {"to": "5511999999999", "type": "document", "document": {"link": "https://…/report.pdf", "filename": "report.pdf"}}`; an image is `{"type": "image", "image": {"link": "…", "caption": "…"}}`. A media ID comes from uploading the bytes with a multipart `POST /<phone number ID>/media`, which `call` does not do: it sends JSON only.
+To send a file, WhatsApp needs a public HTTPS address for it, or a media ID. With an address, such as a page's link (the pages skill): `call whatsapp messages {"messaging_product": "whatsapp", "to": "5511999999999", "type": "document", "document": {"link": "https://…/report.pdf", "filename": "report.pdf"}}`; an image is `{"type": "image", "image": {"link": "…", "caption": "…"}}`. A media ID comes from uploading the bytes with a multipart `POST /<phone number ID>/media`, which `call` does not do: it sends JSON only.
 
 ## Reactions and buttons
 
 React with `react`, a message address and an emoji: WhatsApp keeps one reaction per person per message, and an empty emoji takes it away. Names such as `:eyes:` are not resolved here; use the emoji itself.
 
 WhatsApp takes at most three reply buttons on a message, and they are sent with `call` as an interactive message:
-`call whatsapp messages {"to": "5511999999999", "type": "interactive", "interactive": {"type": "button", "body": {"text": "Where should we deploy?"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "deploy:test", "title": "Test"}}, {"type": "reply", "reply": {"id": "deploy:prod", "title": "Production"}}]}}}`
+`call whatsapp messages {"messaging_product": "whatsapp", "to": "5511999999999", "type": "interactive", "interactive": {"type": "button", "body": {"text": "Where should we deploy?"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "deploy:test", "title": "Test"}}, {"type": "reply", "reply": {"id": "deploy:prod", "title": "Production"}}]}}}`
 A press comes back as an `interaction` event with the button's title, and wakes you at once. Button titles are at most 20 characters. WhatsApp shows no forms: ask one question, or write a page (the pages skill).
 
 ## call
 
-`call` reaches the Graph API with the token kept in the adapter. A method is a path under the number (`messages`, `media`), or a path from the API's version (`/123456789012345/message_templates?fields=name`), and its params are the JSON body. Write `GET <path>` as the method for an endpoint that needs a GET. The API reference is Meta's: https://developers.facebook.com/docs/whatsapp/cloud-api.
+`call` reaches the Graph API with the token kept in the adapter. A method is a path under the number (`messages`, `media`), or a path from the API's version (`/123456789012345/message_templates?fields=name`), and its params are the JSON body. A `messages` body always carries `"messaging_product": "whatsapp"`. Write `GET <path>` as the method for an endpoint that needs a GET. The API reference is Meta's: https://developers.facebook.com/documentation/business-messaging/whatsapp/

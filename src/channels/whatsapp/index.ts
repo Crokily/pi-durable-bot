@@ -281,7 +281,16 @@ class WhatsAppChannel implements ChannelAdapter {
       const emoji = message.reaction.emoji ?? "";
       const reacted = message.reaction.message_id;
       if (!reacted) return [];
-      return [{ ...base, kind: emoji ? "reaction_added" : "reaction_removed", message: this.message(phoneNumberId, wa, reacted), text: emoji }];
+      const address = this.message(phoneNumberId, wa, reacted);
+      const previous = await this.#previousReaction(address, message, wa);
+      const happenings: Happening[] = [];
+      // WhatsApp keeps one reaction per person and message: a new emoji replaces the old one and the webhook sends no
+      // removal for it, and an empty emoji takes it away. The log keeps one reaction per emoji, so the old one is taken
+      // away here, as a removal its reducer can match.
+      if (previous !== undefined && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
+      if (emoji) happenings.push({ ...base, kind: "reaction_added", message: address, text: emoji });
+      else if (previous === undefined) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
+      return happenings;
     }
     if (message.type === "system") return [{ ...base, kind: "system", message: this.message(phoneNumberId, wa, message.id), text: message.system?.body ?? "[system message]" }];
     if (message.type === "location" && message.location) {
@@ -307,6 +316,21 @@ class WhatsAppChannel implements ChannelAdapter {
       return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), ...(media.caption ? { text: media.caption } : {}), files: [file] }];
     }
     return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), text: message.text?.body || `[${message.type} message]` }];
+  }
+
+  /**
+   * The emoji this person last kept on a message, from the raws the log has (newest first); undefined when they had
+   * none, or had already taken it away. A reaction the log has not kept yet is the one being translated, and is skipped.
+   */
+  async #previousReaction(message: Address, current: WaMessage, wa: string): Promise<string | undefined> {
+    for (const raw of (await this.#sink?.logged(message)) ?? []) {
+      if (!raw || typeof raw !== "object" || !("message" in raw)) continue;
+      const prior = (raw as { message: WaMessage }).message;
+      if (prior.type !== "reaction" || prior.reaction?.message_id !== current.reaction?.message_id) continue;
+      if (prior.from !== wa || prior.id === current.id) continue;
+      return prior.reaction?.emoji || undefined;
+    }
+    return undefined;
   }
 
   /** Why WhatsApp would refuse this text, before the outbox records the send: over 4096 characters it is refused, never cut. */
@@ -373,8 +397,9 @@ class WhatsAppChannel implements ChannelAdapter {
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
     const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
     const id = answer?.messages?.[0]?.id;
-    // A reaction or a read mark answers with no message ID: only a message is stored.
-    if (phone && to && id) {
+    // A reaction and a read mark answer with a message ID too, but they post nothing: only a message is stored.
+    const kind = typeof params.type === "string" ? params.type : undefined;
+    if (phone && to && id && kind !== "reaction" && params.status === undefined) {
       const sent = { id, to: this.message(phone, to, id), text: sentText(params), at: Date.now() };
       await this.#sink?.receive(`call:${id}`, { sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, error: String(error) }));
     }

@@ -83,35 +83,35 @@ function make(http: ChannelHttp = fakeHttp().http): ChannelAdapter {
   return createChannel({ id: "whatsapp", type: "whatsapp", secrets: join(dir, "whatsapp.env") }, { botDir: dir, botName: "Pots", http, log: () => {} }, graph.url);
 }
 
+/** A fresh page server and the channel it serves, started with this sink. */
+async function started(store: ReturnType<typeof sink> = sink()) {
+  const page = fakeHttp();
+  channel = make(page.http);
+  await channel.start(store);
+  return { page, store };
+}
+
 const place = `whatsapp:#${PHONE_ID}/${WA}`;
 const message = (id: string) => `whatsapp:#${PHONE_ID}/${WA}/${id}`;
 const person = `whatsapp:@${WA}`;
 
 describe("the webhook", () => {
   it("answers Meta's challenge with the verify token, and refuses another", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    await channel.start(sink());
+    const { page } = await started();
     expect(await page.get(`hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=12345`)).toEqual({ status: 200, text: "12345" });
     expect((await page.get("hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=12345")).status).toBe(403);
     expect(await page.get("")).toMatchObject({ status: 403 });
   });
 
   it("refuses a delivery signed with another secret, and stores nothing", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    const store = sink();
-    await channel.start(store);
+    const { page, store } = await started();
     const answer = await page.post(webhook([textMessage("hello")]), "not-the-app-secret");
     expect(answer.status).toBe(401);
     expect(store.stored).toEqual([]);
   });
 
   it("checks the signature on the raw bytes, as Meta sent them, also with unicode escaped or not", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    const store = sink();
-    await channel.start(store);
+    const { page, store } = await started();
     const escaped = JSON.stringify(webhook([textMessage("café", { id: "wamid.in.esc" })])).replace("é", "\\u00e9");
     expect((await page.postRaw(escaped)).status).toBe(200);
     expect((await page.postRaw(JSON.stringify(webhook([textMessage("café 🎉", { id: "wamid.in.utf8" })])))).status).toBe(200);
@@ -126,10 +126,7 @@ describe("the webhook", () => {
   });
 
   it("stores a send WhatsApp could not deliver, and not the ones it delivered", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    const store = sink();
-    await channel.start(store);
+    const { page, store } = await started();
     const status = (id: string, value: string, errors?: unknown[]) => ({ id, status: value, timestamp: "1793080400", recipient_id: WA, ...(errors ? { errors } : {}) });
     const payload = webhook([]);
     payload.entry[0]!.changes[0]!.value = {
@@ -144,10 +141,7 @@ describe("the webhook", () => {
   });
 
   it("stores a message before it answers, and Meta's delivery again is stored again for the inbox to drop", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    const store = sink();
-    await channel.start(store);
+    const { page, store } = await started();
     expect((await page.post(webhook([textMessage("hello")]))).status).toBe(200);
     expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa:wamid.in.1"]);
     expect((await page.post(webhook([textMessage("hello")]))).status).toBe(200);
@@ -156,18 +150,13 @@ describe("the webhook", () => {
   });
 
   it("leaves a delivery for another number of the same Meta app to that number's channel", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    const store = sink();
-    await channel.start(store);
+    const { page, store } = await started();
     expect((await page.post(webhook([textMessage("hello")], "999999999999999"))).status).toBe(200);
     expect(store.stored).toEqual([]);
     expect(store.logs.some((line) => line.includes("another number"))).toBe(true);
   });
 
   it("fails the request when the store fails, so Meta sends the event again", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
     let fail = true;
     const store = sink(async () => {
       if (fail) {
@@ -175,7 +164,7 @@ describe("the webhook", () => {
         throw new Error("disk is full");
       }
     });
-    await channel.start(store);
+    const { page } = await started(store);
     await expect(page.post(webhook([textMessage("hello")]))).rejects.toThrow("disk is full");
     expect((await page.post(webhook([textMessage("hello")]))).status).toBe(200);
     expect(store.stored).toHaveLength(1);
@@ -184,9 +173,7 @@ describe("the webhook", () => {
 
 describe("what the bot sees", () => {
   beforeEach(async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    await channel.start(sink());
+    await started();
   });
 
   it("makes a text message a happening in the person's DM", async () => {
@@ -212,6 +199,17 @@ describe("what the bot sees", () => {
     expect(added).toMatchObject({ kind: "reaction_added", message: message("wamid.in.1"), text: "👍", place: { address: place, kind: "dm" } });
     const [removed] = await channel.translate({ ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID });
     expect(removed).toMatchObject({ kind: "reaction_removed", text: "" });
+  });
+
+  it("takes the old reaction away when a person replaces it or clears it", async () => {
+    const store = sink();
+    const prior = { message: { id: "wamid.in.0", from: WA, timestamp: "1793080300", type: "reaction", reaction: { message_id: "wamid.in.1", emoji: "👍" } }, contact: { wa_id: WA }, phoneNumberId: PHONE_ID };
+    store.logged = async () => [prior];
+    await started(store);
+    const replaced = await channel.translate({ ...reactionMessage("wamid.in.1", "👎"), phoneNumberId: PHONE_ID });
+    expect(replaced.map((h) => [h.kind, h.text])).toEqual([["reaction_removed", "👍"], ["reaction_added", "👎"]]);
+    const cleared = await channel.translate({ ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID });
+    expect(cleared.map((h) => [h.kind, h.text])).toEqual([["reaction_removed", "👍"]]);
   });
 
   it("gives an image as a file with its caption, fetched by the adapter later", async () => {
@@ -262,10 +260,7 @@ describe("what the bot sees", () => {
 describe("sending", () => {
   let store: ReturnType<typeof sink>;
   beforeEach(async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    store = sink();
-    await channel.start(store);
+    ({ store } = await started());
   });
 
   it("posts a text to the person's number, and the outbox stores the bot's own message", async () => {
@@ -363,9 +358,7 @@ describe("starting", () => {
   });
 
   it("is the number itself, with the name Meta verified", async () => {
-    const page = fakeHttp();
-    channel = make(page.http);
-    await channel.start(sink());
+    const { page } = await started();
     expect(channel.me).toEqual({ address: person, name: "Pots", realName: "Pots", bot: true });
     expect(page.served()).toBe(true);
   });

@@ -178,6 +178,7 @@ export function contextSection(facts: PromptFacts): string {
 - You have one long-lived conversation. Events from all channels go into it.
 - Each wake tells you how many tokens the context uses, how large the window is, and at what point pi compacts it automatically. You can also check at any time with pots context.
 - Automatic compaction turns the old conversation into a summary written by pi, and details are lost. You decide when to turn the page. To turn the page: first write what you will need into ${facts.paths.notes}, then run pots turn-page --note "<a message to yourself in the new context>". The first message of the new context is that message and the full notes. After you turn the page you cannot see the old conversation; the message log stays.
+- A good time to turn the page is around 400k tokens, or sooner when the window is smaller. Anthropic's Claude Code now compacts its 1M-token models near 400k, and OpenAI's Codex compacts at 90% of a 272k or 500k window. Every request sends the whole context: most of it is read from the provider's prompt cache, which is cheap per token but adds up as the context grows, and once the cache expires after a pause (an hour for your conversation on Claude), the next request writes all of it again, at about 40 times the read price on Claude. Models also attend less well to a very long context.
 - Turning the page takes effect when the current round of tool calls ends, and that round ends with it.
 
 # Timed wakes and routines

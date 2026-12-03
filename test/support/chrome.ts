@@ -45,6 +45,8 @@ export interface PageOptions {
 export interface Page {
   /** Evaluates an expression, awaits it, and returns its value; an exception or a timeout fails. */
   eval<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
+  /** Loads the page again, as a person's reload does, and waits until it has loaded. */
+  reload(): Promise<void>;
   /** Types a key in the focused element. */
   key(key: string, code: string, keyCode: number): Promise<void>;
   close(): Promise<void>;
@@ -53,15 +55,36 @@ export interface Page {
 export interface Chrome {
   /** Serves the HTML at /p/<n>/ and opens it; the kit is at ../../__pots/kit/. */
   open(html: string, options?: PageOptions): Promise<Page>;
+  /** Opens a page served before, by its address: another tab of the same link. */
+  openUrl(url: string, options?: PageOptions): Promise<Page>;
   /** The address of the web server, for other browsers. */
   serve(html: string): string;
+  /**
+   * What pages posted to their __pots/submit, as Pots would take it, in order: the link's path and the body. Each
+   * page's __pots/info gives version "v1"; a submission is answered with the status that answerWith set, 200 at first.
+   */
+  submitted: { path: string; body: { submission: string; version: string; partial?: boolean; answers: Record<string, any> } }[];
+  answerWith(status: number): void;
   stop(): Promise<void>;
 }
 
 export async function startChrome(path: string): Promise<Chrome> {
   const pages = new Map<string, string>();
+  const submitted: Chrome["submitted"] = [];
+  let status = 200;
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
+    const own = url.pathname.match(/^(\/p\/\d+\/)__pots\/(info|submit)$/);
+    if (own && pages.has(own[1]!)) {
+      if (own[2] === "info") return void res.writeHead(200, { "content-type": "application/json" }).end('{"version":"v1"}');
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        submitted.push({ path: own[1]!, body: JSON.parse(body) });
+        res.writeHead(status, { "content-type": "application/json" }).end(status === 200 ? '{"ok":true}' : '{"ok":false}');
+      });
+      return;
+    }
     const kit = url.pathname.match(/^\/__pots\/kit\/([\w.-]+)$/);
     const body = kit ? readFileSync(new URL(kit[1], kitDir)) : pages.get(url.pathname);
     if (body === undefined) return void res.writeHead(404).end();
@@ -115,6 +138,10 @@ export async function startChrome(path: string): Promise<Chrome> {
     });
 
   async function open(html: string, options: PageOptions = {}): Promise<Page> {
+    return openUrl(serve(html), options);
+  }
+
+  async function openUrl(url: string, options: PageOptions = {}): Promise<Page> {
     const { targetId } = await send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
     const s = (method: string, params: object = {}) => send(method, params, sessionId);
@@ -123,22 +150,29 @@ export async function startChrome(path: string): Promise<Chrome> {
     await s("Emulation.setDeviceMetricsOverride", { width: options.width ?? 1024, height: options.height ?? 800, deviceScaleFactor: 1, mobile: false });
     if (options.media) await s("Emulation.setEmulatedMedia", { features: Object.entries(options.media).map(([name, value]) => ({ name, value })) });
     if (options.before) await s("Page.addScriptToEvaluateOnNewDocument", { source: options.before });
-    const loaded = new Promise<void>((resolve) => {
-      const l = (msg: any) => {
-        if (msg.sessionId === sessionId && msg.method === "Page.loadEventFired") {
-          listeners.delete(l);
-          resolve();
-        }
-      };
-      listeners.add(l);
-    });
-    await s("Page.navigate", { url: serve(html) });
-    await loaded;
+    const loaded = () =>
+      new Promise<void>((resolve) => {
+        const l = (msg: any) => {
+          if (msg.sessionId === sessionId && msg.method === "Page.loadEventFired") {
+            listeners.delete(l);
+            resolve();
+          }
+        };
+        listeners.add(l);
+      });
+    const first = loaded();
+    await s("Page.navigate", { url });
+    await first;
     return {
       async eval<T>(expression: string, timeoutMs = 5000): Promise<T> {
         const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs });
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         return r.result.value as T;
+      },
+      async reload() {
+        const again = loaded();
+        await s("Page.reload");
+        await again;
       },
       async key(key: string, code: string, keyCode: number) {
         for (const type of ["keyDown", "keyUp"]) await s("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode });
@@ -149,7 +183,12 @@ export async function startChrome(path: string): Promise<Chrome> {
 
   return {
     open,
+    openUrl,
     serve,
+    submitted,
+    answerWith: (next: number) => {
+      status = next;
+    },
     async stop() {
       // As a person closes it, so its helper processes end before the profile is removed.
       const exited = new Promise((resolve) => (browser.exitCode !== null ? resolve(undefined) : browser.once("exit", resolve)));

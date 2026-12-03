@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Chrome, chromeEnv, chromePath, kitPage, startChrome } from "./support/chrome.ts";
 
-// The page kit's moving parts (kit/pots-ui.js) and its layout (kit/pots.css) in headless Chrome, and the pages skill's
-// screenshot script. Skipped where no Chrome or Chromium is installed.
+// The page kit's moving parts (kit/pots-ui.js), its layout (kit/pots.css) and pots.js's answer forms in headless Chrome,
+// and the pages skill's screenshot script. Skipped where no Chrome or Chromium is installed.
 
 const path = chromePath();
 
@@ -336,11 +336,236 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // A page without pots.css gets no switch.
-    page = await chrome.open('<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><p>Hi</p></body></html>');
+    // A page with one look gets no switch, and keeps its colour scheme also when the reader chose dark on another page:
+    // dark on a page that set only dark text would hide it.
+    page = await chrome.open('<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><p>Hi</p></body></html>', {
+      media: { "prefers-color-scheme": "light" },
+      before: `localStorage.setItem("pots-theme", "dark")`,
+    });
     try {
-      expect(await page.eval(`document.querySelectorAll(".pots-theme").length`)).toBe(0);
+      expect(await page.eval(`({ buttons: document.querySelectorAll(".pots-theme").length, scheme: document.documentElement.style.colorScheme, computed: getComputedStyle(document.documentElement).colorScheme })`)).toEqual({
+        buttons: 0, scheme: "", computed: "normal",
+      });
     } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+  });
+
+  it("gives a page with CSS of its own and both looks the switch, with its own icons and a plain look the page can change", async () => {
+    const own = (head: string) =>
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>:root { color-scheme: light dark; } body { margin: 0; background: light-dark(#fafaf7, #101010); color: light-dark(#222, #eee); } ${head}</style>` +
+      `<script src="../../__pots/kit/pots.js" defer></script></head><body><p>Hi</p></body></html>`;
+    const state = `(() => { const b = document.querySelector(".pots-theme"), s = b && getComputedStyle(b);
+      return { bg: getComputedStyle(document.body).backgroundColor, scheme: document.documentElement.style.colorScheme, buttons: document.querySelectorAll(".pots-theme").length,
+        icon: b?.querySelector("svg circle") ? "sun" : b?.querySelector("svg path") ? "moon" : null, kitIcon: b?.getAttribute("data-icon") ?? null,
+        position: s?.position, top: s?.top, width: s?.width, colour: s?.color }; })()`;
+    let page = await chrome.open(own(""), { media: { "prefers-color-scheme": "light" } });
+    try {
+      await page.eval("localStorage.clear()");
+      expect(await page.eval(state)).toEqual({ bg: "rgb(250, 250, 247)", scheme: "", buttons: 1, icon: "moon", kitIcon: null, position: "absolute", top: "8px", width: "32px", colour: "rgb(34, 34, 34)" });
+      // The choice sets color-scheme on <html>, so the page's light-dark() colours follow it.
+      expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(16, 16, 16)", scheme: "dark", icon: "sun", colour: "rgb(238, 238, 238)" });
+      expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(250, 250, 247)", scheme: "", icon: "moon" });
+    } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+    // The page's own rule for the switch wins over its plain look; pots-ui.js alone makes the same switch.
+    page = await chrome.open(own(".pots-theme { top: 40px; width: 44px; }").replace("pots.js", "pots-ui.js"));
+    try {
+      expect(await page.eval(state)).toMatchObject({ buttons: 1, icon: "moon", position: "absolute", top: "40px", width: "44px" });
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20_000 }, () => {
+  let chrome: Chrome;
+  beforeAll(async () => {
+    chrome = await startChrome(path!);
+  }, 30_000);
+  afterAll(async () => {
+    await chrome?.stop();
+  });
+
+  /** A page with CSS of its own and pots.js, and a form of four questions. */
+  const formPage = ({ lang = "en", css = "", between = "", script = "" } = {}) =>
+    `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; } fieldset, section, label { display: block; margin: 0 0 16px; } ${css}</style>
+<script src="../../__pots/kit/pots.js" defer></script></head><body><main><h1>Plan</h1>
+<form data-pots data-pots-done="Thanks">
+  <fieldset data-pots-question="target"><legend>Where first?</legend>
+    <label><input type="radio" name="target" value="test" required> Test</label>
+    <label><input type="radio" name="target" value="prod"> Production</label></fieldset>${between}
+  <fieldset data-pots-question="notify"><legend>Who?</legend>
+    <label><input type="checkbox" name="notify" value="support" checked> Support</label>
+    <label><input type="checkbox" name="notify" value="sales"> Sales</label></fieldset>${between}
+  <section data-pots-question="step"><h2>Migrate</h2>
+    <select name="when"><option value="">Choose…</option><option value="now">Now</option><option value="later">Later</option></select>
+    <details><summary>Comment</summary><textarea name="step-comment" data-pots-comment></textarea></details></section>
+  <label data-pots-question="pin">PIN <input type="password" name="pin"></label>
+  <button type="submit">Send</button>
+</form>${script}</main></body></html>`;
+  /** Sets a field's value as typing does. */
+  const set = (selector: string, value: string) =>
+    `(() => { const f = document.querySelector(${JSON.stringify(selector)}); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event("input", { bubbles: true })); f.dispatchEvent(new Event("change", { bubbles: true })); })()`;
+  /** Waits in the page until the expression is true, at most 3 seconds. */
+  const until = (expression: string) =>
+    `(async () => { for (let i = 0; i < 60; i++) { if (${expression}) return true; await new Promise((r) => setTimeout(r, 50)); } throw new Error("never: " + ${JSON.stringify(expression)}); })()`;
+  const drafts = `Object.keys(localStorage).filter((k) => k.startsWith("pots-draft:"))`;
+  const bar = `(() => { const b = document.querySelector(".pots-partial"), r = b.getBoundingClientRect(), s = getComputedStyle(b);
+    return { shown: !b.hidden && r.height > 0, text: b.querySelector(".pots-partial-status").textContent, disabled: b.querySelector("button").disabled,
+      inView: r.top >= 0 && r.bottom <= innerHeight, nearBottom: innerHeight - r.bottom < 60, position: s.position,
+      sent: [...document.querySelectorAll("[data-pots-sent]")].map((q) => q.getAttribute("data-pots-question") + " " + q.getAttribute("data-pots-sent")) }; })()`;
+
+  it("keeps what a person filled per link, encrypted, puts it back after a reload, and deletes it when all is sent", async () => {
+    // A script of the page's own hears the draft come back as it hears typing.
+    const html = formPage({ script: `<script>window.heard = 0; document.addEventListener("change", () => window.heard++);</script>` });
+    let page = await chrome.open(html, { width: 390 });
+    const url = await page.eval<string>("location.href");
+    try {
+      await page.eval("localStorage.clear()");
+      await page.eval(`document.querySelector('input[value="prod"]').click(); document.querySelector('input[value="support"]').click()`);
+      await page.eval(set('select[name="when"]', "later"));
+      await page.eval(set('textarea[name="step-comment"]', "Try it on test first"));
+      await page.eval(set('input[name="pin"]', "4711"));
+      await page.eval(until(`${drafts}.length === 1 && localStorage.getItem(${drafts}[0]).length > 100`));
+      // Other pages of the host share the browser's storage: they see a name and a sealed value, not the answers or the link.
+      const kept = await page.eval<{ name: string; value: string }>(`({ name: ${drafts}[0], value: localStorage.getItem(${drafts}[0]) })`);
+      expect(kept.name).toMatch(/^pots-draft:[0-9a-f]{32}$/);
+      expect(Object.keys(JSON.parse(kept.value)).sort()).toEqual(["at", "data", "iv"]);
+      for (const text of ["prod", "later", "Try it", "4711", new URL(url).pathname]) expect(kept.value, text).not.toContain(text);
+
+      await page.reload();
+      await page.eval(until(`document.querySelector('input[value="prod"]').checked`));
+      expect(
+        await page.eval(`({ support: document.querySelector('input[value="support"]').checked, when: document.querySelector('select').value,
+          comment: document.querySelector("textarea").value, open: document.querySelector("details").open, pin: document.querySelector('input[name="pin"]').value, heard: window.heard > 0 })`),
+      ).toEqual({ support: false, when: "later", comment: "Try it on test first", open: true, pin: "", heard: true });
+    } finally {
+      await page.close();
+    }
+
+    // Another tab of the same link has the draft; another link to the same page has its own.
+    page = await chrome.openUrl(url, { width: 390 });
+    const other = await chrome.open(html, { width: 390 });
+    try {
+      await page.eval(until(`document.querySelector('input[value="prod"]').checked`));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await other.eval(`document.querySelector('input[value="prod"]').checked || document.querySelector("textarea").value`)).toBe("");
+      // All of it sent: the draft goes, and a reload gives the form as the page wrote it.
+      const before = chrome.submitted.length;
+      await page.eval(`document.querySelector('button[type="submit"]').click()`);
+      await page.eval(until(`document.querySelector("form").getAttribute("data-pots-state") === "done"`));
+      const sent = chrome.submitted.slice(before);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body.partial).toBeUndefined();
+      expect(sent[0]!.body.answers.step).toEqual({ question: "Migrate", answer: { value: "later", label: "Later" }, comment: "Try it on test first" });
+      expect(await page.eval(drafts)).toEqual([]);
+      await page.reload();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await page.eval(`document.querySelector('input[value="prod"]').checked || document.querySelector("textarea").value`)).toBe("");
+    } finally {
+      await page.close();
+      await other.close();
+    }
+  });
+
+  it("sends what is filled from a bar that stays in view as a partial answer, marks what Pots has, and sends a changed answer again", async () => {
+    const page = await chrome.open(formPage({ between: '<div style="height: 900px">Read this first.</div>' }), { width: 390, height: 700 });
+    try {
+      await page.eval("localStorage.clear()");
+      // Nothing filled: no bar yet.
+      expect(await page.eval(bar)).toMatchObject({ shown: false });
+      await page.eval(`document.querySelector('input[value="test"]').click()`);
+      await page.eval(until(`!document.querySelector(".pots-partial").hidden`));
+      expect(await page.eval(bar)).toEqual({ shown: true, text: "1/4 filled", disabled: false, inView: true, nearBottom: true, position: "sticky", sent: [] });
+      // Further down the form, it is still at the bottom of the screen.
+      await page.eval("scrollTo(0, 1200)");
+      expect(await page.eval(bar)).toMatchObject({ inView: true, nearBottom: true });
+
+      let before = chrome.submitted.length;
+      await page.eval(`document.querySelector(".pots-partial button").click()`);
+      await page.eval(until(`document.querySelector("[data-pots-sent]")`));
+      expect(chrome.submitted.slice(before).map((each) => each.body)).toEqual([
+        { submission: expect.stringMatching(/^[0-9a-f]{32}$/), version: "v1", partial: true, answers: { target: { question: "Where first?", answer: { value: "test", label: "Test" } } } },
+      ]);
+      expect(await page.eval(bar)).toMatchObject({ text: "1/4 filled · 1 sent", disabled: true, sent: ["target ✓ Sent"] });
+
+      // A changed answer is not what Pots has: its mark goes, and the next send takes it with the new ones.
+      await page.eval(`document.querySelector('input[value="prod"]').click()`);
+      await page.eval(set("textarea", "Check the backup"));
+      await page.eval(until(`!document.querySelector(".pots-partial button").disabled`));
+      expect(await page.eval(bar)).toMatchObject({ text: "2/4 filled", sent: [] });
+      before = chrome.submitted.length;
+      await page.eval(`document.querySelector(".pots-partial button").click()`);
+      await page.eval(until(`document.querySelectorAll("[data-pots-sent]").length === 2`));
+      expect(Object.keys(chrome.submitted[before]!.body.answers)).toEqual(["target", "step"]);
+
+      // What was sent is part of the draft.
+      await page.reload();
+      await page.eval(until(`document.querySelectorAll("[data-pots-sent]").length === 2`));
+      expect(await page.eval(bar)).toMatchObject({ text: "2/4 filled · 2 sent", disabled: true });
+
+      // A send Pots refused says so in the bar, and can be tried again.
+      chrome.answerWith(400);
+      await page.eval(`document.querySelector('input[value="sales"]').click()`);
+      await page.eval(until(`!document.querySelector(".pots-partial button").disabled`));
+      await page.eval(`document.querySelector(".pots-partial button").click()`);
+      await page.eval(until(`document.querySelector(".pots-partial-status").textContent === "Not sent (400)"`));
+      expect(await page.eval(bar)).toMatchObject({ disabled: false, sent: ["target ✓ Sent", "step ✓ Sent"] });
+      chrome.answerWith(200);
+
+      // The full send takes everything, and the bar and the marks go.
+      before = chrome.submitted.length;
+      await page.eval(`document.querySelector('button[type="submit"]').click()`);
+      await page.eval(until(`document.querySelector("form").getAttribute("data-pots-state") === "done"`));
+      expect(Object.keys(chrome.submitted[before]!.body.answers)).toEqual(["target", "notify", "step", "pin"]);
+      expect(chrome.submitted[before]!.body.partial).toBeUndefined();
+      expect(await page.eval(bar)).toMatchObject({ shown: false, sent: [] });
+    } finally {
+      chrome.answerWith(200);
+      await page.close();
+    }
+  });
+
+  it("gives the bar a plain look and words of the page's language that the page can change, and fixes it to the screen where sticky would not follow", async () => {
+    let page = await chrome.open(formPage({ lang: "zh-CN", css: ".pots-partial { bottom: 40px; }" }), { width: 390 });
+    try {
+      await page.eval(`document.querySelector('input[value="test"]').click()`);
+      await page.eval(until(`!document.querySelector(".pots-partial").hidden`));
+      expect(await page.eval(`(() => { const b = document.querySelector(".pots-partial"); return [b.textContent, getComputedStyle(b).bottom, getComputedStyle(b).position]; })()`)).toEqual([
+        "已填 1/4先发已填的",
+        "40px",
+        "sticky",
+      ]);
+    } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+    // overflow-x: hidden on both html and body makes the body a box that clips and does not scroll: sticky stays put.
+    page = await chrome.open(formPage({ css: "html, body { overflow-x: hidden; }", between: '<div style="height: 900px"></div>' }), { width: 390, height: 700 });
+    try {
+      await page.eval(`document.querySelector('input[value="test"]').click()`);
+      await page.eval(until(`!document.querySelector(".pots-partial").hidden`));
+      expect(await page.eval(bar)).toMatchObject({ shown: true, position: "fixed", inView: true, nearBottom: true });
+      // Past the end of the form, it goes.
+      await page.eval(`document.body.insertAdjacentHTML("beforeend", '<div style="height: 1500px"></div>'); document.querySelector('button[type="submit"]').scrollIntoView({ block: "start" })`);
+      await page.eval(until(`document.querySelector(".pots-partial").hidden`));
+    } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+    // One question has no part to send first.
+    page = await chrome.open(`<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><form data-pots><label data-pots-question="a">A <input name="a"></label><button>Send</button></form></body></html>`);
+    try {
+      await page.eval(set('input[name="a"]', "x"));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await page.eval(`document.querySelectorAll(".pots-partial").length`)).toBe(0);
+    } finally {
+      await page.eval("localStorage.clear()");
       await page.close();
     }
   });

@@ -1,5 +1,7 @@
 /*
- * Pots page kit: the stylesheet. Link it from a page as ../../__pots/kit/pots.css.
+ * Pots page kit: the stylesheet that pages linked as ../../__pots/kit/pots.css while the pages skill offered one shared
+ * look. The skill no longer does: each page now has its own layout and CSS for its content. This file stays, and is
+ * still kept up, for the pages that link it.
  * Reading first, calm and plain: Inter for Latin text and the system's font for Chinese, Japanese and Korean, text in
  * near-black greys, hairlines instead of boxes, and one accent colour for what the reader acts on or looks for:
  * links, key numbers, the selected and the recommended choice, focus. Status colours mean a status only.
@@ -2122,4 +2124,88 @@ pre code {
   :is(main, .pots-page) > .pots-toc + section {
     margin-top: 40px;
   }
+}
+
+/* ---- More room, and text in blocks at the body size ----
+   Measured on 28 pages that bots sent with this stylesheet: more than half of their text was under 15px (tables,
+   notes, cards), table rows had a line height of 1.6 also in Chinese, and a section heading without a <section>
+   around it had about 20px above it. Pages already sent load this file, so they change too. */
+/* Chinese, Japanese and Korean text: more space between lines, also in tables, flows and terms, which had 1.6. */
+body:lang(zh),
+body:lang(ja),
+body:lang(ko) {
+  line-height: 1.9;
+}
+:lang(zh) :is(table, .pots-node, .pots-terms dd) {
+  line-height: 1.85;
+}
+/* Space between paragraphs, list items, table rows and inside notes. */
+:lang(zh) :is(p, ul, ol, dl, blockquote, pre, figure) {
+  margin-bottom: 1.25em;
+}
+li + li {
+  margin-top: 0.6em;
+}
+.pots-points > li {
+  padding-top: 18px;
+  padding-bottom: 18px;
+}
+.pots-points > li::before {
+  top: 18px;
+}
+ul.pots-points > li:not([data-icon])::before {
+  top: calc(18px + 0.5lh - 3px);
+}
+.pots-steps > li {
+  padding-bottom: 24px;
+}
+th,
+td {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+.pots-note {
+  padding-top: 18px;
+  padding-bottom: 18px;
+  margin: 32px 0;
+}
+.pots-note::before {
+  top: calc(18px + var(--pots-mid) - 9px);
+}
+.pots-note > :is(b, strong):first-child {
+  margin-bottom: 6px;
+}
+.pots-kv > :is(dt, dd) {
+  padding: 12px 0;
+}
+/* A new section has space above its heading also when the page does not put it in a <section>. */
+:is(main, .pots-page) > h2,
+:is(main, .pots-page) > form > h2 {
+  margin-top: 56px;
+}
+@media (min-width: 720px) {
+  :is(main, .pots-page) > h2,
+  :is(main, .pots-page) > form > h2 {
+    margin-top: 80px;
+  }
+}
+:is(main, .pots-page) > h2 + :is(p, ul, ol) {
+  margin-top: 0;
+}
+h3 {
+  margin-top: 40px;
+}
+/* Text in tables, notes, cards and flows at the body size; it was 15px. */
+table {
+  font-size: 1rem;
+}
+.pots-card p,
+.pots-note,
+.pots-node {
+  font-size: 1rem;
+}
+.pots-terms dd,
+.pots-stat > span,
+.pots-stat > small {
+  font-size: 0.9375rem;
 }

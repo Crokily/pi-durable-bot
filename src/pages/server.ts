@@ -15,7 +15,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 // The page server's routes, on 127.0.0.1 only; people reach it through the public address:
 //   GET  /p/<token>/<path>            a file of the link's page folder; a folder gives its index.html
 //   GET  /p/<token>/__pots/info       {"page", "version"}
-//   POST /p/<token>/__pots/submit     a page's answers: wakes the bot, once per submission ID
+//   POST /p/<token>/__pots/submit     a page's answers, all or a part: wakes the bot, once per submission ID
 //   GET  /__pots/kit/<file>           the kit shipped with Pots, also at /p/<token>/__pots/kit/<file> for relative links
 //   GET|POST /s/<token>               the password page, Pots' own, and its form
 //   GET  /d/<token>/                  the desktop page, Pots' own; its script and noVNC are in the kit (kit/desktop/)
@@ -385,9 +385,9 @@ export class PageRequests {
     }
     const problem = answerProblem(value);
     if (problem) return json(response, 400, { ok: false, error: problem });
-    const { submission, version, answers } = value as { submission: string; version: string; answers: Record<string, unknown> };
+    const { submission, version, answers, partial } = value as { submission: string; version: string; answers: Record<string, unknown>; partial?: boolean };
     try {
-      await bot.answer(link, submission, version, answers);
+      await bot.answer(link, submission, version, answers, partial === true);
     } catch (error) {
       this.#host.print("page answer failed", { link: link.id, error: error instanceof Error ? error.message : String(error) });
       return json(response, 500, { ok: false, error: "the answer could not be kept; send it again" });
@@ -455,6 +455,7 @@ function answerProblem(value: unknown): string | undefined {
   if (!line(body.submission, 128) || body.submission === "") return '"submission" must be an ID of 1 to 128 characters, the same on a retry';
   if (!line(body.version, 64)) return '"version" must be the version from __pots/info that the person saw';
   if (typeof body.answers !== "object" || body.answers === null || Array.isArray(body.answers)) return '"answers" must be a JSON object';
+  if (body.partial !== undefined && typeof body.partial !== "boolean") return '"partial" must be true or false';
   return undefined;
 }
 

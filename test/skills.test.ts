@@ -206,8 +206,6 @@ describe("the skills that come with Pots", () => {
 
 describe("the pages skill", () => {
   const text = readFileSync(join(repo, "skills", "pages", "SKILL.md"), "utf8");
-  const css = readFileSync(join(repo, "kit", "pots.css"), "utf8");
-  const ui = readFileSync(join(repo, "kit", "pots-ui.js"), "utf8");
   const display = text.slice(text.indexOf("## Display pages"), text.indexOf("## Answer pages"));
 
   it("starts from the goal: get information across better than plain text, in a better form only when it fits", () => {
@@ -232,20 +230,23 @@ describe("the pages skill", () => {
     expect(display).toContain("On a computer, put text next to its chart");
   });
 
-  it("has an example display page that loads the kit, keeps its script in a file and uses only what the kit has", () => {
-    const html = /```html\r?\n([\s\S]*?)```/.exec(display)![1]!;
-    const script = /```js\r?\n([\s\S]*?)```/.exec(display)![1]!;
-    expect(html).toContain('<link rel="stylesheet" href="../../__pots/kit/pots.css">');
-    expect(html).toContain('<script src="../../__pots/kit/pots-ui.js" defer></script>');
-    expect(html).toContain('<script src="cost.js" defer></script>');
-    expect(html).toContain('http-equiv="Content-Security-Policy"');
-    expect(html).not.toMatch(/<script>|<script(?![^>]*\bsrc=)[^>]*>|\son[a-z]+=/);
-    for (const name of new Set([...html.matchAll(/class="([^"]+)"/g)].flatMap((match) => match[1]!.split(" ")))) expect(css, name).toContain(`.${name}`);
-    for (const attribute of new Set([...html.matchAll(/\b(data-pots-[a-z]+|data-tab|data-marks)=/g)].map((match) => match[1]!))) expect(ui, attribute).toContain(attribute);
-    for (const id of [...script.matchAll(/getElementById\("([^"]+)"\)/g)].map((match) => match[1]!)) expect(html, id).toContain(`id="${id}"`);
-    expect(script).toContain("textContent");
-    expect(script).not.toContain("innerHTML");
+  it("leaves each page its own layout and look: no shared stylesheet, no set opening, and no page as a template", () => {
+    const kit = text.slice(text.indexOf("## The kit"), text.indexOf("## Display pages"));
+    expect(kit).toContain("There is no shared stylesheet. Write each page's HTML and CSS yourself, for its content");
+    expect(display).toContain("decide who reads this page and what they do with it");
+    expect(display).toContain("There is no set opening, and an earlier page is not a template for the next one.");
+    // The classes of the old shared look are gone from the skill; the stylesheet stays only for pages that link it.
+    expect(text).not.toMatch(/(?<!data-)pots-(eyebrow|meta|stats?|toc|cols|grid|card|note|steps|points|wide|approve|comment)\b/);
+    expect(text).not.toContain('href="../../__pots/kit/pots.css"');
     expect(text).not.toMatch(/meal|Coly/i);
+  });
+
+  it("has an answer page example with its own stylesheet, whose answers pots.js sends", () => {
+    const html = /```html\r?\n([\s\S]*?)```/.exec(text.slice(text.indexOf("## Answer pages")))![1]!;
+    expect(html).toContain('<link rel="stylesheet" href="page.css">');
+    expect(html).toContain('<script src="../../__pots/kit/pots.js" defer></script>');
+    expect(html).toContain("<form data-pots ");
+    expect(html).not.toContain('class="');
   });
 
   it("says how to take screenshots as a phone, as a computer and in dark mode, with its script that sets the width", () => {
@@ -264,7 +265,7 @@ describe("the pages skill", () => {
 
   it("names every kit file it tells to link, and each is in the kit", () => {
     const files = new Set([...text.matchAll(/__pots\/kit\/([\w.-]+\.(?:css|js))/g)].map((match) => match[1]!));
-    expect([...files].sort()).toEqual(["pots-ui.js", "pots.css", "pots.js"]);
+    expect([...files].sort()).toEqual(["pots.js"]);
     for (const file of files) expect(existsSync(join(repo, "kit", file)), file).toBe(true);
   });
 });

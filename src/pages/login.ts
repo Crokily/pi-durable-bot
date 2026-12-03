@@ -154,7 +154,16 @@ export type Outcome =
       readonly judgeProblem?: string;
       readonly models: number;
     }
-  | { readonly ok: false; readonly provider: string; readonly name: string; readonly way: AuthType; readonly cancelled: boolean; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly provider: string;
+      readonly name: string;
+      readonly way: AuthType;
+      readonly cancelled: boolean;
+      /** A sign-in to the same provider that began later, on another link, took its place while it waited for the person. */
+      readonly superseded?: boolean;
+      readonly error: string;
+    };
 
 /** The link as its page sees it. Only the browser that pressed Start sees the login. */
 export interface LoginState {
@@ -223,8 +232,10 @@ interface Running {
   /** The stored login the person confirmed to replace on the page (Choice.stored), if any. */
   readonly confirmed?: string;
   readonly abort: AbortController;
-  /** Why the login was stopped: the person cancelled it, or the link ended. */
-  stopped?: "cancelled" | "ended";
+  /** Why the login was stopped: the person cancelled it, the link ended, or a newer sign-in took its place. */
+  stopped?: "cancelled" | "ended" | "superseded";
+  /** The person answered pi's last question, or pi withdrew it itself, as when its callback came: pi is finishing. */
+  finishing?: boolean;
   events: Shown[];
   question?: Question & { resolve(value: string): void; reject(error: Error): void };
 }
@@ -284,6 +295,36 @@ async function turn(models: object, provider: string, signal: AbortSignal, waiti
     }
   }
   return end;
+}
+
+/**
+ * Pots' sign-ins of each provider that have not ended, oldest first, for all bots that share pi's models in this process.
+ * The newest one wins: when it begins, each older one that is not finishing stops, and an older one that comes to wait
+ * for its person again while a newer one waits behind it stops then. So a sign-in someone started and left on one link
+ * does not hold up a new one on another link until its link ends.
+ */
+const signIns = new WeakMap<object, Map<string, Running[]>>();
+
+function signInsOf(models: object, provider: string): Running[] {
+  let byProvider = signIns.get(models);
+  if (!byProvider) signIns.set(models, (byProvider = new Map()));
+  let list = byProvider.get(provider);
+  if (!list) byProvider.set(provider, (list = []));
+  return list;
+}
+
+function supersede(login: Running): void {
+  if (login.stopped) return;
+  login.stopped = "superseded";
+  login.abort.abort(new Error(`A newer sign-in to ${login.name} took its place.`));
+}
+
+/** The login waits for its person: a newer sign-in to the same provider that waits behind it takes its place. */
+function waitsForPerson(models: object, login: Running): void {
+  login.finishing = false;
+  const list = signIns.get(models)?.get(login.provider) ?? [];
+  const at = list.indexOf(login);
+  if (at >= 0 && at < list.length - 1) supersede(login);
 }
 
 /** A way's ID, to compare loosely: pi writes device_code, device-code, copy_code. */
@@ -557,6 +598,7 @@ export class BotLogins {
     if ((open.type === "secret" || open.type === "manual_code") && answer === "") return { ok: false, status: 400, error: "It cannot be empty." };
     if (/[\u0000-\u001f\u007f]/.test(answer)) return { ok: false, status: 400, error: "It has a line break or another control character; paste it again." };
     own.live.login!.question = undefined;
+    own.live.login!.finishing = true;
     this.#bump(own.live);
     open.resolve(answer);
     return { ok: true };
@@ -636,11 +678,13 @@ export class BotLogins {
    */
   #ask(live: Live, login: Running, shown: Question, signals: readonly AbortSignal[], literal = false): Promise<string> {
     return new Promise<string>((resolve, reject) => {
+      waitsForPerson(this.#models(), login);
       const aborted = signals.find((signal) => signal.aborted);
       if (aborted) return reject(abortError(aborted));
       const withdraw = (signal: AbortSignal) => () => {
         if (login.question?.id !== shown.id) return;
         login.question = undefined;
+        if (signal !== login.abort.signal) login.finishing = true;
         this.#bump(live);
         reject(abortError(signal));
       };
@@ -672,6 +716,8 @@ export class BotLogins {
         // One line of progress at a time: the newest.
         login.events = [...login.events.filter((item) => !(shown.type === "progress" && item.type === "progress")), shown].slice(-20);
         this.#bump(live);
+        // A sign-in page or a device code: pi waits for the person.
+        if (shown.type === "auth_url" || shown.type === "device_code") waitsForPerson(this.#models(), login);
       },
     };
   }
@@ -699,6 +745,9 @@ export class BotLogins {
     let committed = false;
     let failure: Extract<Outcome, { ok: false }> | undefined;
     let end: (() => void) | undefined;
+    const contenders = signInsOf(models, login.provider);
+    for (const older of contenders) if (!older.finishing) supersede(older);
+    contenders.push(login);
     try {
       end = await turn(models, login.provider, login.abort.signal, () => {
         login.events = [...login.events, { type: "progress", message: `Waiting for another sign-in to ${login.name} to end…` }];
@@ -717,10 +766,13 @@ export class BotLogins {
       committed = true;
       saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
     } catch (error) {
-      const reason = login.stopped === "cancelled" ? "Cancelled." : error instanceof Error ? error.message : String(error);
-      failure = { ok: false, provider: login.provider, name: login.name, way: login.way, cancelled: login.stopped === "cancelled", error: clip(reason) };
+      const superseded = login.stopped === "superseded";
+      const reason =
+        login.stopped === "cancelled" ? "Cancelled." : superseded ? `A sign-in to ${login.name} that began later, on another link, took its place.` : error instanceof Error ? error.message : String(error);
+      failure = { ok: false, provider: login.provider, name: login.name, way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), error: clip(reason) };
     } finally {
       end?.();
+      contenders.splice(contenders.indexOf(login), 1);
     }
     login.question?.reject(new Error("The sign-in ended."));
     login.question = undefined;
@@ -728,8 +780,8 @@ export class BotLogins {
       if (this.#stopped) return;
       if (live.login === login) live.login = undefined;
       if (login.stopped !== "ended") live.outcomes = [...live.outcomes, failure!].slice(-10);
-      await this.#sql.run(`UPDATE bot_login_links SET running = NULL${failure!.cancelled || login.stopped === "ended" ? "" : ", failed = failed + 1"} WHERE id = ?`, row.id);
-      this.#options.print("login page did not sign in", { link: linkId(row), provider: login.provider, way, ...(failure!.cancelled ? { cancelled: true } : {}) });
+      await this.#sql.run(`UPDATE bot_login_links SET running = NULL${failure!.cancelled || failure!.superseded || login.stopped === "ended" ? "" : ", failed = failed + 1"} WHERE id = ?`, row.id);
+      this.#options.print("login page did not sign in", { link: linkId(row), provider: login.provider, way, ...(failure!.cancelled ? { cancelled: true } : {}), ...(failure!.superseded ? { superseded: true } : {}) });
       this.#bump(live);
       return;
     }

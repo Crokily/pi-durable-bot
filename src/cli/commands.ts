@@ -105,10 +105,12 @@ const serviceUninstall = Command.make("uninstall", {}, () =>
 const serviceRestart = Command.make("restart", {}, () =>
   Effect.gen(function* () {
     const service = yield* ServiceLayer.Service;
+    const before = ServiceLayer.beforeRestart();
     yield* service.restart();
+    yield* Console.log(yield* ServiceLayer.restarted(before));
   }),
 ).pipe(
-  Command.withDescription("Restart the background gateway."),
+  Command.withDescription("Restart the background gateway, and say what runs once it is up."),
 );
 
 const serviceLogs = Command.make(

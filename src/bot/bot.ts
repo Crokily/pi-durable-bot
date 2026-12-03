@@ -1080,6 +1080,7 @@ export class Bot implements WakeTarget {
       "GET /page/server": async () => this.#env.pages.status(),
       "GET /status": async () => ({
         id: this.id,
+        version: VERSION,
         name: this.#definition.name,
         model: this.#definition.model,
         judge: this.#definition.judge,

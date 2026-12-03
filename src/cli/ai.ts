@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { Api, AuthEvent, AuthInteraction, AuthPrompt, AuthType, Model, Models } from "@earendil-works/pi-ai";
 import { type Context, Console, Effect, Redacted, Terminal } from "effect";
 import { Prompt } from "effect/cli";
+import { runningGateway } from "../core/home.ts";
 import { userError } from "./control.ts";
 
 // Step 2 of pots init, and pots login: give the bot an AI. Logins, keys and endpoints are pi's own (~/.pi/agent, or
@@ -69,7 +70,8 @@ const setUpWay = (models: Models, way: "oauth" | "api_key" | "local") =>
         yield* Console.log(`Adding pi-agy (${PI_AGY.source}) to Pots' extensions…`);
         const added = yield* Effect.tryPromise({ try: () => addExtension(models, PI_AGY.source), catch: (error) => userError(`pi-agy could not be added: ${error instanceof Error ? error.message : String(error)}`) });
         if (!added.includes(PI_AGY.provider)) return { failed: `pi-agy was added to settings.json, but it brought no "${PI_AGY.provider}" provider.` };
-        yield* Console.log("Added. Restart the gateway after this (pots service restart) so the bots can use it.");
+        // A gateway that runs loads it from settings.json by itself; one that starts later loads it at its start.
+        yield* Console.log(runningGateway() === undefined ? "Added." : "Added. The running gateway loads it within a few seconds.");
         providerId = PI_AGY.provider;
       }
       const error = yield* tryLogin(models, providerId, way);

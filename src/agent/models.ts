@@ -51,12 +51,41 @@ async function registerExtensionProviders(models: ModelRuntime): Promise<void> {
     console.error(`${error instanceof Error ? error.message : String(error)}; no pi extensions are loaded`);
     return;
   }
-  extensionProviders = await loadExtensionProviders(models, sources);
+  for (const source of sources) loadedSources.add(source);
+  extensionProviders = (await loadExtensionProviders(models, sources)).providers;
 }
 
-/** Load pi extensions and register their providers. Returns the IDs of the providers they brought. */
-async function loadExtensionProviders(models: ModelRuntime, sources: readonly string[]): Promise<string[]> {
-  if (sources.length === 0) return [];
+/** The extension sources this process has loaded, or tried to: each once, so a broken one is not tried again until a restart. */
+const loadedSources = new Set<string>();
+
+/**
+ * Load the extensions added to POTS_HOME/settings.json's "extensions" since this process loaded them, such as pi-agy
+ * after `pots login`, so the gateway can use their providers without a restart. Returns each added source with the
+ * providers it brought, or why it could not be loaded; throws when settings.json cannot be read. An extension taken out
+ * of the list, or changed, stays as it was loaded until the process restarts.
+ */
+export async function loadAddedExtensions(models: Models): Promise<{ source: string; providers: string[]; error?: string }[]> {
+  const added = (readSettings().extensions ?? []).filter((source) => !loadedSources.has(source));
+  const loaded: { source: string; providers: string[]; error?: string }[] = [];
+  for (const source of added) {
+    loadedSources.add(source);
+    try {
+      const { providers, problems } = await loadExtensionProviders(models as unknown as ModelRuntime, [source]);
+      extensionProviders = [...new Set([...extensionProviders, ...providers])];
+      loaded.push({ source, providers, ...(providers.length === 0 && problems.length > 0 ? { error: problems.join("; ") } : {}) });
+    } catch (error) {
+      loaded.push({ source, providers: [], error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return loaded;
+}
+
+/**
+ * Load pi extensions and register their providers. Returns the IDs of the providers they brought, and what pi said
+ * went wrong, such as a package that could not be installed: pi skips such an extension and goes on.
+ */
+async function loadExtensionProviders(models: ModelRuntime, sources: readonly string[]): Promise<{ providers: string[]; problems: string[] }> {
+  if (sources.length === 0) return { providers: [], problems: [] };
   const { DefaultResourceLoader: Loader, getAgentDir, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   // POTS_HOME as the working directory, so relative paths are relative to it.
   const loader = new Loader({
@@ -71,12 +100,15 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
     noContextFiles: true,
   });
   await loader.reload();
-  const { runtime } = loader.getExtensions();
+  const { runtime, errors, warnings } = loader.getExtensions();
   for (const { name, config } of runtime.pendingProviderRegistrations) tryRegister(() => models.registerProvider(name, config));
   for (const { provider } of runtime.pendingNativeProviderRegistrations) tryRegister(() => models.registerNativeProvider(provider));
   for (const { definition } of runtime.pendingVirtualModelRegistrations) tryRegister(() => models.registerVirtualModel(definition));
   await models.refresh({ allowNetwork: false });
-  return [...runtime.pendingProviderRegistrations.map(({ name }) => name), ...runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider.id)];
+  return {
+    providers: [...runtime.pendingProviderRegistrations.map(({ name }) => name), ...runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider.id)],
+    problems: [...errors.map(({ error }) => error), ...(warnings ?? []).map(({ warning }) => warning)],
+  };
 }
 
 /**
@@ -87,15 +119,20 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
 export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:@pots/pi-agy" } as const;
 
 /**
- * Add a pi extension to settings.json, for every bot of this computer, and load its providers into these models now.
- * Returns the IDs of the providers it brought. The gateway loads it at its next start.
+ * Load a pi extension's providers into these models now, then add it to settings.json, for every bot of this computer.
+ * Returns the IDs of the providers it brought. A running gateway loads it from the list within seconds; by then this
+ * load has installed its package, so the gateway does not install it a second time at once. One that brings no provider,
+ * such as a package that could not be installed, is not added, and the error says what pi said.
  */
 export async function addExtension(models: Models, source: string): Promise<string[]> {
+  readSettings();
+  const { providers, problems } = await loadExtensionProviders(models as unknown as ModelRuntime, [source]);
+  if (providers.length === 0) throw new Error(problems.length > 0 ? problems.join("; ") : "it brought no model provider");
+  loadedSources.add(source);
+  extensionProviders = [...new Set([...extensionProviders, ...providers])];
   const extensions = readSettings().extensions ?? [];
   if (!extensions.includes(source)) await writeSetting("extensions", [...extensions, source]);
-  const ids = await loadExtensionProviders(models as unknown as ModelRuntime, [source]);
-  extensionProviders = [...new Set([...extensionProviders, ...ids])];
-  return ids;
+  return providers;
 }
 
 /** The providers the pi extensions of settings.json brought, at the last openModels. */

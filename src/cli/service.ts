@@ -1,12 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
+import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
-import { userError } from "./control.ts";
+import { botDir, control, listBots, userError } from "./control.ts";
 
 // The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
 // and its browser. macOS: a LaunchAgent. Linux: a systemd user unit with lingering, or a system unit with --system for
@@ -360,6 +361,93 @@ const windows: ServiceManager = {
     }),
   logs: (options) => tailFile(LOG_FILE, options),
 };
+
+/** How long pots service restart waits for the new gateway and its bots. */
+const RESTART_WAIT_MS = 90_000;
+
+/** The gateway before a restart, to tell the new one from it: its process ID, and each bot's bot.json.error as it was. */
+export interface BeforeRestart {
+  readonly pid: number | undefined;
+  readonly errors: ReadonlyMap<string, string>;
+}
+
+export function beforeRestart(): BeforeRestart {
+  const errors = new Map<string, string>();
+  for (const id of listBots()) {
+    const { mark } = errorFile(id);
+    if (mark !== undefined) errors.set(id, mark);
+  }
+  return { pid: runningGateway(), errors };
+}
+
+/**
+ * After a restart: wait until a gateway other than the one before runs and each bot answers or fails to start, at most
+ * RESTART_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
+ */
+export const restarted = (before: BeforeRestart) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + RESTART_WAIT_MS;
+    const logs = "pots service logs";
+    let pid = runningGateway();
+    while (pid === undefined || pid === before.pid) {
+      if (Date.now() > deadline) return yield* Effect.fail(userError(`the gateway of ${POTS_HOME} did not start again within ${RESTART_WAIT_MS / 1000} seconds; see ${logs}`));
+      yield* Effect.sleep("500 millis");
+      pid = runningGateway();
+    }
+    const bots = listBots();
+    let running = new Map<string, string | undefined>();
+    let failed = new Map<string, string>();
+    for (;;) {
+      // A gateway that ended while it started, and was started again by the service: what the first one said is gone.
+      const now = runningGateway();
+      if (now !== undefined && now !== pid) {
+        pid = now;
+        running = new Map();
+        failed = new Map();
+      }
+      for (const id of bots) {
+        if (running.has(id) || failed.has(id)) continue;
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        // A bot that took the request and does not answer is asked again, until the time is up.
+        const status = Option.flatten(yield* Effect.option(control(id, "GET", "/status")).pipe(Effect.timeoutOption(Math.min(2_000, left))));
+        if (Option.isSome(status)) running.set(id, (status.value as { version?: string }).version);
+        else {
+          // The new gateway writes the bot.json.error of a bot it cannot start anew, even with the same reason.
+          const error = errorFile(id);
+          if (error.mark !== undefined && error.mark !== before.errors.get(id)) failed.set(id, error.reason);
+        }
+      }
+      if (running.size + failed.size === bots.length || Date.now() > deadline) break;
+      yield* Effect.sleep("500 millis");
+    }
+    const version = [...running.values()].find(Boolean);
+    const runs = `Restarted: ${version ? `Pots ${version}` : "the gateway"} runs as process ${pid}`;
+    if (bots.length === 0) return `${runs}, with no bots yet. pots init makes one.`;
+    const named = [...running.keys()];
+    const lines = [`${runs} with ${named.length === bots.length ? "" : `${named.length} of `}${bots.length} bot${bots.length === 1 ? "" : "s"}${named.length > 0 ? `: ${named.join(", ")}` : ""}.`];
+    for (const id of bots) {
+      if (running.has(id)) continue;
+      lines.push(`${id} is not running: ${failed.get(id) ?? `it did not answer within ${RESTART_WAIT_MS / 1000} seconds`}.`);
+    }
+    if (named.length < bots.length) lines.push(`See ${logs}.`);
+    return lines.join("\n");
+  });
+
+/**
+ * A bot's bot.json.error: a mark that changes each time the gateway writes it (it writes a new file and renames it over
+ * the old one), and its first line with where it is. No mark when there is none.
+ */
+function errorFile(id: string): { mark?: string; reason: string } {
+  const file = botPaths(botDir(id)).definitionError;
+  try {
+    const stat = statSync(file);
+    const first = readFileSync(file, "utf8").trim().split("\n")[0] ?? "";
+    return { mark: `${stat.ino}:${stat.mtimeMs}:${stat.size}`, reason: `${first.replace(/\.$/, "")} (${file})` };
+  } catch {
+    return { reason: "" };
+  }
+}
 
 /** The service manager of this platform. */
 export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchd : process.platform === "win32" ? windows : systemdManager());

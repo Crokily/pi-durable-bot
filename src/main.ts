@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
+import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
 import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/scopes.ts";
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
@@ -12,7 +12,8 @@ import { PageHost } from "./pages/host.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
 
 // The gateway: runs every bot folder in ~/.pots/bots. A folder with a bot.json is a bot. Checks the folders every few
-// seconds, so a new folder starts a bot, a removed one stops it, and a changed bot.json applies while running.
+// seconds, so a new folder starts a bot, a removed one stops it, and a changed bot.json applies while running. A pi
+// extension added to settings.json in the meantime is loaded first, so a bot can use its provider at once.
 
 const SCAN_MS = 5_000;
 /** A bot that failed to start or to apply bot.json is tried again after this long (for example while the network is not up yet). */
@@ -68,7 +69,36 @@ export async function runGateway(): Promise<void> {
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
 
+  /** The last reason settings.json could not be read for its extensions, so it is printed once. */
+  let settingsError: string | undefined;
+
+  /** Load the pi extensions added to settings.json since the start, and list the models their providers learn now. */
+  async function loadExtensions(): Promise<void> {
+    let loaded: Awaited<ReturnType<typeof loadAddedExtensions>>;
+    try {
+      loaded = await loadAddedExtensions(models);
+      settingsError = undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (settingsError !== message) log("settings.json could not be read; no pi extension added to it is loaded", { error: message });
+      settingsError = message;
+      return;
+    }
+    for (const { source, providers, error } of loaded) {
+      if (error !== undefined) log("a pi extension added to settings.json could not be loaded", { source, error });
+      else log(providers.length > 0 ? "pi extension loaded" : "pi extension loaded, with no provider", { source, providers });
+      if (providers.length === 0) continue;
+      void models.refresh({ providers }).then(
+        (result) => {
+          for (const [provider, error] of result.errors) log("a pi extension's provider could not list its models", { provider, error: error.message });
+        },
+        (error: unknown) => log("the models of a pi extension could not be refreshed", { source, error: String(error) }),
+      );
+    }
+  }
+
   async function scan(): Promise<void> {
+    await loadExtensions();
     const ids = existsSync(BOTS_DIR)
       ? readdirSync(BOTS_DIR, { withFileTypes: true })
           .filter((entry) => entry.isDirectory() && BOT_ID.test(entry.name) && existsSync(join(BOTS_DIR, entry.name, "bot.json")))

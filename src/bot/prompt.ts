@@ -1,5 +1,7 @@
 import { basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CacheUse, ContextStatus } from "../agent/agent.ts";
+import type { Failing } from "../agent/availability.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
@@ -13,6 +15,9 @@ import type { DueTimer } from "../gateway/timers.ts";
 import type { BotPaths } from "./definition.ts";
 import type { Machine } from "./machine.ts";
 import { type LoadedIndex, today } from "./memory.ts";
+
+/** Pots' README, which the npm package ships: the outage lines' keys and defaults are in it. */
+const README = fileURLToPath(new URL("../../README.md", import.meta.url));
 
 // Everything the agent is told. Facts and mechanisms only; the judgment is the agent's. The sections are the start of
 // every request, so they hold only facts that stay the same; what changes is in the wake.
@@ -160,7 +165,7 @@ export function folderSection(facts: PromptFacts, child = false): string {
     ? ""
     : ` When the person has to give you secrets, such as tokens they copied, ask in the terminal channel with call <its channel id> ask-secret {"text": "…", "file": "<app>-${facts.id}.env", "keys": ["<TOKEN_NAME>", …]}: pots chat asks for each key without showing it and writes it to that file in ${facts.secretsDir}, and you get a message that names the keys it wrote. You never see the values, so they stay out of your log. In a chat app, never ask for a secret in a message: send a password page (pots page secret).`;
   return `# Your folder: ${paths.dir}
-- bot.json: your definition: name, model, thinking, judge, channels (channel accounts), screen (the environment of your screen, which the screen tool runs with), vnc (the VNC server that shows your screen, for desktop pages), settings (settings.maxChildren: how many children may work at once; settings.autoMemory: false turns your memory off; settings.memoryExtraction: true turns on a pass after each of your runs that saves to memory what the run showed, off by default; settings.memoryTidy: false turns off the tidy, which at most once a day, after 5 memory changes, deletes expired and duplicate memories, shortens long index lines and corrects contradictions, on by default). model is "provider/modelId". judge decides which messages that do not mention you wake you: "off" (all of them; the default), a classifier "provider/modelId" such as typesafe/jev-latest, or "main" (your own model judges, which is slower). Models and logins are pi's: ~/.pi/agent/auth.json, and ~/.pi/agent/models.json for OpenAI-compatible and local endpoints. Changes take effect within a few seconds. If it has an error, the error goes into bot.json.error and the old definition stays in use.
+- bot.json: your definition: name, model, thinking, judge, channels (channel accounts), screen (the environment of your screen, which the screen tool runs with), vnc (the VNC server that shows your screen, for desktop pages), outage (the lines Pots posts for you where people wait while your model cannot answer: English unless you set them, such as in your people's language; the keys and their defaults are under "When the model cannot answer" in ${README}), settings (settings.maxChildren: how many children may work at once; settings.autoMemory: false turns your memory off; settings.memoryExtraction: true turns on a pass after each of your runs that saves to memory what the run showed, off by default; settings.memoryTidy: false turns off the tidy, which at most once a day, after 5 memory changes, deletes expired and duplicate memories, shortens long index lines and corrects contradictions, on by default). model is "provider/modelId". judge decides which messages that do not mention you wake you: "off" (all of them; the default), a classifier "provider/modelId" such as typesafe/jev-latest, or "main" (your own model judges, which is slower). Models and logins are pi's: ~/.pi/agent/auth.json, and ~/.pi/agent/models.json for OpenAI-compatible and local endpoints. Changes take effect within a few seconds. If it has an error, the error goes into bot.json.error and the old definition stays in use.
 - AGENTS.md: your personality, how you talk, and anything else you want to know at every request: facts, and what people asked of you, in their own words. Context files are found as pi finds them: AGENTS.md (or AGENTS.override.md, CLAUDE.md) in ~/.pi/agent and in your working directory and every folder above it, so one in ${facts.botsDir} is for every bot there. They are read before each request, so changes take effect at once.
 - Skills, as in pi: a skill is a folder with a SKILL.md. They are found in ~/.pi/agent/skills, ~/.agents/skills, .pi/skills in your working directory, .agents/skills in it and the folders above, and pi's settings and packages, the same ones the pi command line uses. The ones found are listed below with where they are. You can write or install your own; new ones show at the next request.
 - A CLI on this computer is managed when it has a skill. When you find a CLI that has no skill, suggest to the person that you bring it under management: collect its docs and write one skill for it in ~/.agents/skills/<name>/SKILL.md, which says when to use the CLI, how to use it, and how to check its sign-in. pi finds skills in that folder, so every bot and every pi terminal sees them. When a CLI is removed, remove its skill too.
@@ -538,6 +543,53 @@ export function renderChildFailure(failure: ChildFailure, status: ContextStatus,
     `Child: ${child.id} "${child.title}"${child.place ? `, for ${child.place}` : ""}${child.routine ? `, started by routine ${child.routine}` : ""}${child.parent ? `, started by your child ${child.parent}, which no longer works` : ""}, started ${formatTime(child.startedAt)}${ran}`,
   ];
   if (failure.last) lines.push(`Last, it ${failure.last}`);
+  lines.push(renderContext(status));
+  return lines.join("\n");
+}
+
+/** A line Pots posted for the bot while its model could not answer. */
+export interface PostedLine {
+  place: string;
+  /** The place's name, when the log has it. */
+  name: string | null;
+  text: string;
+  /** "sent", or "sending" when the chat app has not taken it. */
+  state: string;
+  at: number;
+}
+
+const FAILED_BECAUSE: Record<Failing["cause"], string> = {
+  limit: "its usage limit was reached",
+  overloaded: "its provider was overloaded or failing",
+  network: "its provider could not be reached over the network",
+  slow: "its provider did not answer in time",
+  other: "it did not answer",
+};
+
+const clipError = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text).replace(/\s+/g, " ");
+
+/**
+ * The note the main agent reads with the first request its model answers after it failed for a while: from when to
+ * when, why, whether runs ended, and what Pots posted for it. Facts only: what to do is the agent's.
+ */
+export function renderModelBack(failing: Failing, posted: readonly PostedLine[], now: number, status: ContextStatus): string {
+  const requests = `${failing.failures} request${failing.failures === 1 ? "" : "s"} failed`;
+  const until = failing.until === undefined ? "" : `, until ${formatTime(failing.until)}`;
+  const lines = [
+    "[wake] your model answers again",
+    `Now: ${formatTime(now)}`,
+    `Your model's requests failed from ${formatTime(failing.since)} to ${formatTime(failing.last)}: ${FAILED_BECAUSE[failing.cause]}${until}. ${requests}; the last error: ${clipError(failing.error)}`,
+  ];
+  if (failing.ended.length === 0) lines.push("Your work waited, and goes on where it stopped.");
+  else {
+    const ends = failing.ended.map((end) => `${formatTime(end.at)} (${clipError(end.error)})`);
+    lines.push(`${failing.ended.length === 1 ? "A run" : `${failing.ended.length} runs`} ended without an answer: ${ends.join("; ")}. Their wakes are earlier in this conversation, with no answer.`);
+  }
+  if (posted.length === 0) lines.push("Pots posted nothing for you.");
+  for (const line of posted) {
+    const place = line.name ? `${line.name} (${line.place})` : line.place;
+    lines.push(`Pots posted for you in ${place} at ${formatTime(line.at)}: "${line.text}"${line.state === "sent" ? "" : " (not delivered: the chat app did not take it)"}`);
+  }
   lines.push(renderContext(status));
   return lines.join("\n");
 }

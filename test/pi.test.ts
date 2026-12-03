@@ -127,7 +127,7 @@ describe("pi's grep and find", { timeout: 90_000 }, () => {
 
 describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
   /** A request without its answer cap, to compare a warm with the request it repeats. */
-  const body = ({ maxTokens: _, ...rest }: FakeRequest) => rest;
+  const body = ({ maxTokens: _, at: _at, ...rest }: FakeRequest) => rest;
   const warms = () => model.requests.filter((request) => request.maxTokens === 1);
 
   it("sends the main agent's last request again before its cache entry expires, not a memory pass's, until pi's setting turns it off", async () => {

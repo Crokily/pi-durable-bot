@@ -4,6 +4,7 @@ import {
   AssistantEntry,
   type Conversation,
   type ConversationId,
+  type Cursor,
   configure,
   defineDoc,
   defineExtension,
@@ -454,11 +455,17 @@ function textOf(message: AssistantMessage | undefined): string {
 
 /** What a child did last, from the newest step in its conversation: the tools it called, or the start of its text. */
 export async function lastStep(conversation: Pick<Conversation, "entries"> | undefined, context: Context): Promise<string | undefined> {
-  const page = await conversation?.entries({}, 20, undefined, context);
-  // Not a failed or aborted request's entry: its tool calls never ran.
-  const message = page?.items
-    .flatMap((entry) => (AssistantEntry.is(entry) ? [entry.model?.[0] as AssistantMessage | undefined] : []))
-    .find((each) => each && each.content.length > 0 && each.stopReason !== "error" && each.stopReason !== "aborted");
+  // Not a failed or aborted request's entry: its tool calls never ran. A model that failed for long left many of those.
+  let message: AssistantMessage | undefined;
+  let cursor: Cursor | undefined;
+  for (let pages = 0; conversation && !message && pages < 20; pages++) {
+    const page = await conversation.entries({}, 50, cursor, context);
+    message = page.items
+      .flatMap((entry) => (AssistantEntry.is(entry) ? [entry.model?.[0] as AssistantMessage | undefined] : []))
+      .find((each) => each && each.content.length > 0 && each.stopReason !== "error" && each.stopReason !== "aborted");
+    if (page.next === undefined) break;
+    cursor = page.next;
+  }
   if (!message) return undefined;
   const calls = message.content.flatMap((part) => (part.type === "toolCall" ? [`${part.name}${commandOf(part.arguments as JsonObject) ? `: ${commandOf(part.arguments as JsonObject)}` : ""}`] : []));
   if (calls.length > 0) return `called ${calls.join("; ")}`;

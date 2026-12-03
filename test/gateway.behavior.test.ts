@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { formatClock } from "../src/core/time.ts";
 
 // The gateway seen from outside, with a real `pots start` process: people write on the test platform, the bot is
 // woken through a fake model, and what it sends appears on the platform. Only external behavior is checked, so these
@@ -470,44 +471,59 @@ describe("routines", { timeout: 60_000 }, () => {
 });
 
 describe("when the model cannot be used", { timeout: 60_000 }, () => {
-  it("says so in each place that woke the bot, once until it works again", async () => {
+  const LOGIN_LINE = "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.";
+  const failedRuns = () => gateway.output.filter((line) => line.message === "agent run failed").length;
+  // The runs that failed were the test's own.
+  const forget = () => gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "agent run failed"));
+  /** A new login in pi's auth.json, as pots login writes it. */
+  const signIn = () => writeFileSync(join(gateway.home, "pi", "auth.json"), JSON.stringify({ fake: { type: "api_key", key: `fake-${Date.now()}` } }));
+  /** The notes the agent read when its model answered again, as the journal keeps them. */
+  const notes = () => gateway.query<{ text: string }>("SELECT json_extract(record, '$.model[0].content') AS text FROM pi_entries WHERE json_extract(record, '$.kind') = 'bot.model-back' ORDER BY id").map((row) => row.text);
+
+  it("says in each place that woke the bot what a person must do when its login is refused, once until it speaks again there", async () => {
     let down = true;
     model = await startFakeModel((request) => (down ? { fail: { status: 401, message: "the login expired" } } : coworker(request)));
     gateway = new TestGateway({ model });
     await gateway.start();
     const count = (message: string) => gateway.output.filter((line) => line.message === message).length;
-    const failedRuns = () => count("agent run failed");
 
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 1, { what: "the notice" });
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]).toMatchObject({ place: "dm-alice" });
-    // Not why, which only this computer shows: a reason can name the model's configuration.
-    expect(gateway.sent()[0]!.text).toBe("I could not work on this: my model did not answer. The reason is in pots status on the computer I run on.");
+    // Not the error, which only this computer shows: it can name the model's configuration.
+    expect(gateway.sent()[0]!.text).toBe(LOGIN_LINE);
 
     // Another place is told too; a place already told is not told again.
     gateway.say("general", "bob", `@${ME} hello?`);
-    await waitFor(() => gateway.sent().length === 2, { what: "the notice in the other place" });
+    await waitFor(() => gateway.sent().length === 2, { what: "the line in the other place" });
     expect(gateway.sent()[1]).toMatchObject({ place: "general" });
     gateway.say("dm-alice", "alice", "hello?");
     await waitFor(() => failedRuns() === 3, { what: "the third failed run" });
     await pause(1_000);
     expect(gateway.sent()).toHaveLength(2);
+    // A message that does not address the bot gets no line.
+    gateway.say("random", "carol", "lunch?");
+    await waitFor(() => failedRuns() === 4, { what: "the fourth failed run" });
+    await pause(1_000);
+    expect(gateway.sent()).toHaveLength(2);
 
-    // Once a run works, a later failure is told again.
+    // Once a run works, the agent reads with its first request what happened, and a later failure is told again.
     down = false;
     const idle = count("agent idle");
     gateway.say("dm-alice", "alice", "now?");
     await waitFor(() => gateway.sent().length === 3 && count("agent idle") > idle, { what: "the reply, and the end of its run" });
-    expect(gateway.sent()[2]!.text).toBe("ack: [wake] DM");
+    const note = wakes(model).at(-1)!;
+    expect(note).toMatch(/^\[wake\] your model answers again\nNow: .+\nYour model's requests failed from .+ to .+: it did not answer\. 4 requests failed; the last error: .*the login expired.*\n4 runs ended without an answer: .+\. Their wakes are earlier in this conversation, with no answer\.\n/);
+    expect(note).toContain(`Pots posted for you in dm-alice (test:#dm-alice) at `);
+    expect(note).toContain(`: "${LOGIN_LINE}"`);
+    expect(notes()).toEqual([note]);
     down = true;
     gateway.say("dm-alice", "alice", "and now?");
-    await waitFor(() => gateway.sent().length === 4, { what: "the second notice" });
-    expect(gateway.sent()[3]!.text).toMatch(/^I could not work on this: /);
-    await waitFor(() => failedRuns() === 4, { what: "the fourth failed run in the output" });
+    await waitFor(() => gateway.sent().length === 4, { what: "the second line" });
+    expect(gateway.sent()[3]!.text).toBe(LOGIN_LINE);
+    await waitFor(() => failedRuns() === 5, { what: "the fifth failed run in the output" });
     expect(gateway.pots("status")).toMatch(/last failed run .*the login expired/);
-
-    // These failures were the test's own.
-    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "agent run failed"));
+    forget();
   });
 
   it("also says so for a run that starts right after the failed one", async () => {
@@ -519,11 +535,208 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => model.requests.length === 1, { what: "the first model request" });
     // Queued while the first run waits for the model; it runs as soon as that run ends, with no idle between.
     gateway.say("general", "bob", `@${ME} hello?`);
-    await waitFor(() => gateway.sent().length === 2, { what: "both notices" });
+    await waitFor(() => gateway.sent().length === 2, { what: "both lines" });
     expect(gateway.sent().map((record) => record.place).sort()).toEqual(["dm-alice", "general"]);
-    // The output can come after the notice it led to, as on Windows.
-    await waitFor(() => gateway.output.filter((line) => line.message === "agent run failed").length === 2, { what: "both failed runs in the output" });
+    // The output can come after the line it led to, as on Windows.
+    await waitFor(() => failedRuns() === 2, { what: "both failed runs in the output" });
+    forget();
+  });
 
-    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "agent run failed"));
+  it("goes on by itself after a new login when its login was refused", async () => {
+    let down = true;
+    model = await startFakeModel((request) => (down ? { fail: { status: 401, message: "the login expired" } } : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1 && failedRuns() === 1, { what: "the line" });
+    await pause(1_000);
+    expect(agentRequests(model)).toHaveLength(1);
+
+    down = false;
+    signIn();
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the new login" });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+\(401: .*the login expired.*\)\. Their wakes are earlier in this conversation, with no answer\.\n/);
+    // The request goes on from the wake that got no answer.
+    const worked = agentRequests(model).findLast((request) => request.messages.at(-1)?.content.startsWith("[wake] your model answers again"))!;
+    expect(worked.messages.at(-2)!.content).toMatch(/^\[wake\] DM\n/);
+    forget();
+  });
+
+  // A minute is 1.2 seconds, and the tries come after 40 ms, 80 ms, 160 ms … 5.12 s, then every 6 seconds.
+  const SCALE = 0.02;
+  const MINUTE = 60_000 * SCALE;
+  const STUCK_LINE = "I am stuck: my model's provider is overloaded or failing. I will carry on by myself when it answers again.";
+
+  it("waits for its model, tells the place once after a minute, and goes on where it stopped once the model answers, also after a kill", async () => {
+    let down = true;
+    model = await startFakeModel((request) => (down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 10_000 });
+    expect(gateway.sent()[0]).toMatchObject({ place: "dm-alice", text: STUCK_LINE });
+    expect(gateway.sent()[0]!.at - agentRequests(model)[0]!.at).toBeGreaterThanOrEqual(MINUTE - 50);
+    expect(gateway.pots("status")).toMatch(/waiting for its model since .+ \(my model's provider is overloaded or failing\), (next try .+|trying now); last error: .*temporarily unavailable/);
+
+    // A message that comes meanwhile waits behind the run, and gets no line of its own: the place was told.
+    gateway.say("dm-alice", "alice", "hello??");
+    await pause(2 * MINUTE);
+    expect(gateway.sent()).toHaveLength(1);
+    // Killed in the middle of the wait: it waits on after the start, and tells no one twice.
+    await gateway.kill();
+    await gateway.start();
+    await pause(3 * MINUTE);
+    expect(gateway.sent()).toHaveLength(1);
+    const before = agentRequests(model).length;
+    await pause(MINUTE * 6);
+    const gaps = agentRequests(model)
+      .slice(before - 1)
+      .map((request, index, list) => (index === 0 ? 0 : request.at - list[index - 1]!.at))
+      .slice(1);
+    // At most 5 minutes between tries.
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(5 * MINUTE + 1_000);
+
+    down = false;
+    await waitFor(() => gateway.sent().length === 3, { what: "the answers", timeout: 15_000 });
+    // The agent read the note with the request that worked, right after the wake it had, and the journal keeps it there.
+    const worked = agentRequests(model).findLast((request) => request.messages.at(-1)?.content.startsWith("[wake] your model answers again"))!;
+    const note = worked.messages.at(-1)!.content;
+    expect(worked.messages.at(-2)!.content).toMatch(/^\[wake\] DM\n/);
+    expect(note).toMatch(/^\[wake\] your model answers again\nNow: .+\nYour model's requests failed from .+ to .+: its provider was overloaded or failing\. \d+ requests failed; the last error: .*temporarily unavailable.*\nYour work waited, and goes on where it stopped\.\nPots posted for you in dm-alice \(test:#dm-alice\) at .+: "I am stuck: /);
+    expect(notes()).toEqual([note]);
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+    // The message that waited comes after the first answer's tool round, and the note stays where the model read it.
+    const next = agentRequests(model).find((request) => wakeLine(request.messages.at(-1)?.content ?? "") === "[new events] new events in the place you are working on")!;
+    expect(next.messages.findIndex((message) => message.content === note)).toBe(worked.messages.length - 1);
+    expect(gateway.sent()[2]!.text).toBe("ack: [new events] new events in the place you are working on");
+    expect(failedRuns()).toBe(0);
+  });
+
+  it("sees the end of a run it took up after a restart: the line, and going on by itself after a new login", async () => {
+    let reply: FakeReply | undefined = { fail: { status: 503, message: "The service is temporarily unavailable" } };
+    model = await startFakeModel((request) => reply ?? coworker(request));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stuck line", timeout: 10_000 });
+    await gateway.kill();
+    reply = { fail: { status: 401, message: "the login expired" } };
+    await gateway.start();
+    await waitFor(() => gateway.sent().length === 2, { what: "the login line after the start", timeout: 10_000 });
+    expect(gateway.sent()[1]!.text).toBe(LOGIN_LINE);
+    reply = undefined;
+    signIn();
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer after the new login", timeout: 10_000 });
+    expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
+    forget();
+  });
+
+  it("keeps one note when it dies right after keeping it, before the answer", async () => {
+    let down = true;
+    model = await startFakeModel((request) => (down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 10_000 });
+
+    gateway.crashAfterNextModelBack();
+    down = false;
+    await gateway.exited();
+    await gateway.start();
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the start" });
+    expect(notes()).toHaveLength(1);
+    // The request after the start reads the kept note in its context, and gets no second one.
+    const last = agentRequests(model).at(-1)!;
+    expect(last.messages.filter((message) => message.content.startsWith("[wake] your model answers again"))).toHaveLength(1);
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+  });
+
+  it("sends nothing to a model before the time its provider named, says when it goes on, and goes on just after it", async () => {
+    let reset = 0;
+    model = await startFakeModel((request) => {
+      // The limit ends a few seconds after the first request.
+      reset ||= Math.ceil((Date.now() + 4_000) / 1000);
+      if (Date.now() >= reset * 1000) return coworker(request);
+      const headers = {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-reset": String(reset),
+        "anthropic-ratelimit-unified-representative-claim": "five_hour",
+      };
+      return { fail: { status: 429, message: "This request would exceed your account's rate limit. Please try again later.", headers } };
+    });
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "hello");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
+    // At once: the provider named a time more than a minute away.
+    expect(gateway.sent()[0]!.text).toBe(`I am stuck: my model's usage limit is reached. I will carry on by myself at about ${formatClock(reset * 1000)}.`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 15_000 });
+    // One request went out before the time, the next one just after it.
+    const requests = agentRequests(model);
+    expect(requests[0]!.at).toBeLessThan(reset * 1000);
+    expect(requests[1]!.at).toBeGreaterThanOrEqual(reset * 1000);
+    expect(requests[1]!.at).toBeLessThan(reset * 1000 + 2_500);
+    expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: no request before /);
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+  });
+
+  it("stops after 24 hours without an answer when no time is known, says so, and goes on by itself once its model answers", async () => {
+    // A minute is 6 ms: the 24 hours are 8.64 seconds.
+    let down = true;
+    model = await startFakeModel((request) => (down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 2, { what: "the lines", timeout: 30_000 });
+    expect(gateway.sent()[0]!.text).toBe(STUCK_LINE);
+    expect(gateway.sent()[1]!.text).toBe(
+      "I stopped trying: my model has not answered for 24 hours. I will carry on by myself when it answers again. The reason is in pots status on the computer I run on.",
+    );
+    expect(failedRuns()).toBe(1);
+    // From the first failed request, as the journal has its start.
+    const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
+    expect(gateway.sent()[1]!.at - since).toBeGreaterThanOrEqual(8_640);
+    expect(gateway.pots("status")).toMatch(/last failed run .*Pots stopped trying: the model has not answered for 24 hours/);
+
+    // A new login brings it back, here: as an answer of its model would.
+    down = false;
+    signIn();
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 10_000 });
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: the model has not answered for 24 hours\.\)\. /);
+    forget();
+  });
+
+  it("stops after 3 requests that went out and got no answer in time, says so, and does not try again by itself", async () => {
+    let down = true;
+    model = await startFakeModel(async (request) => {
+      if (!down) return coworker(request);
+      // Out for more than a minute: the provider may have worked on it.
+      await pause(MINUTE + 300);
+      return { fail: { status: 504, message: "upstream request timeout" } };
+    });
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 2, { what: "the lines", timeout: 15_000 });
+    expect(gateway.sent()[0]!.text).toBe("I am stuck: my model's provider does not answer in time. I will carry on by myself when it answers again.");
+    expect(gateway.sent()[1]!.text).toBe(
+      "I stopped trying: my model did not answer my last 3 requests in time, and each of them may cost money. I will try again when a new message or task comes.",
+    );
+    expect(agentRequests(model)).toHaveLength(3);
+    down = false;
+    signIn();
+    await pause(3 * MINUTE);
+    expect(agentRequests(model)).toHaveLength(3);
+
+    // A new message makes one try, which works.
+    gateway.say("dm-alice", "alice", "and now?");
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer" });
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: 3 requests since the model last answered went out and got no answer in time, and each may have cost money\.\)\. /);
+    forget();
   });
 });

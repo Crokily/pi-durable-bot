@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 // with TypeSafe's System One API, for pi's provider "typesafe" pointed at it in models.json.
 
 export interface FakeRequest {
+  /** When it came (Unix ms). */
+  readonly at: number;
   /** The model the request names, without its provider. */
   readonly model: string;
   /** The system prompt: every system message, joined. */
@@ -31,8 +33,8 @@ export type FakeReply =
   | { readonly call: { readonly name: string; readonly arguments: Record<string, unknown> }; readonly finish?: string }
   /** Several tool calls in one answer, in this order, as a model that calls tools in parallel. */
   | { readonly calls: readonly { readonly name: string; readonly arguments: Record<string, unknown> }[] }
-  /** An HTTP error, such as 401 for a login that expired. */
-  | { readonly fail: { readonly status: number; readonly message: string } };
+  /** An HTTP error, such as 401 for a login that expired; headers, such as the usage limit that a 429 is for. */
+  | { readonly fail: { readonly status: number; readonly message: string; readonly headers?: Record<string, string> } };
 
 export interface FakeModel {
   /** The base URL, for models.json. */
@@ -47,7 +49,7 @@ export interface FakeModel {
  * which may wait; by default a pass answers "Nothing to save." and a tidy "Nothing changed.".
  */
 export async function startFakeModel(
-  script: (request: FakeRequest) => FakeReply = coworker,
+  script: (request: FakeRequest) => FakeReply | Promise<FakeReply> = coworker,
   options: { delayMs?: number; memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply> } = {},
 ): Promise<FakeModel> {
   const requests: FakeRequest[] = [];
@@ -69,11 +71,11 @@ export async function startFakeModel(
       const request = { ...toRequest(body), ...(typeof session === "string" ? { session } : {}), ...app };
       requests.push(request);
       if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
-      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request) : script(request);
+      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request) : await script(request);
       // A gateway that died while it waited for this answer.
       if (res.destroyed) return;
       if ("fail" in reply) {
-        res.writeHead(reply.fail.status, { "content-type": "application/json" });
+        res.writeHead(reply.fail.status, { "content-type": "application/json", ...reply.fail.headers });
         res.end(JSON.stringify({ error: { message: reply.fail.message, type: "invalid_request_error" } }));
         return;
       }
@@ -212,6 +214,7 @@ function toRequest(body: { model: string; messages: OpenAiMessage[]; tools?: { f
   const isSystem = (message: OpenAiMessage | undefined) => message?.role === "system" || message?.role === "developer";
   const system = body.messages.filter(isSystem).map((message) => text(message.content)).join("\n");
   return {
+    at: Date.now(),
     model: body.model,
     system,
     prompt: isSystem(body.messages[0]) ? text(body.messages[0]!.content) : "",

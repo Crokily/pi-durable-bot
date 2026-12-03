@@ -470,8 +470,8 @@ describe("children", { timeout: 90_000 }, () => {
     // The child's request asked for its long command; the command runs, and the request is sent again every 2 seconds.
     const warms = () => model.requests.filter((request) => isChild(request) && request.maxTokens === 1);
     await waitFor(() => warms().length >= 2, { timeout: 20_000, what: "two warms of the child" });
-    const { maxTokens: _, ...first } = model.requests.find((request) => isChild(request) && request.maxTokens !== 1)!;
-    for (const { maxTokens: _cap, ...warm } of warms()) expect(warm).toEqual(first);
+    const { maxTokens: _, at: _at, ...first } = model.requests.find((request) => isChild(request) && request.maxTokens !== 1)!;
+    for (const { maxTokens: _cap, at: _when, ...warm } of warms()) expect(warm).toEqual(first);
     gateway.say("general", "alice", `@${ME} stop the research`);
     await waitFor(() => /^c1 "research": stopped/m.test(gateway.pots("children")), { what: "the stop" });
     const stopped = warms().length;

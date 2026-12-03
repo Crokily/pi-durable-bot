@@ -207,6 +207,8 @@ export class FeishuChannel implements ChannelAdapter {
   /** When the last event came, in Unix ms, and when the connection dropped: where the backfill after a reconnect starts. */
   #lastEventAt = 0;
   #droppedAt?: number;
+  /** Where the backfill that waits for its turn after a reconnect starts. */
+  #pendingSince?: number;
   /** Where the backfill starts in each known place, by chat ID, in Unix ms: read before the connection opens. */
   #starts = new Map<string, number>();
   /** Lookups of people's names under way, so one person is asked once at a time. */
@@ -290,7 +292,19 @@ export class FeishuChannel implements ChannelAdapter {
         const since = (this.#droppedAt ?? Date.now()) - 60_000;
         this.#droppedAt = undefined;
         sink.log("long connection reconnected");
-        this.#refilling = this.#refilling.then(() => this.#backfill(sink, () => since)).catch((error) => sink.log("backfill failed", { error: String(error) }));
+        // One backfill waits at most: reconnects that come while it waits join it, from the earliest drop.
+        if (this.#pendingSince !== undefined) {
+          this.#pendingSince = Math.min(this.#pendingSince, since);
+          return;
+        }
+        this.#pendingSince = since;
+        this.#refilling = this.#refilling
+          .then(() => {
+            const from = this.#pendingSince ?? since;
+            this.#pendingSince = undefined;
+            return this.#backfill(sink, () => from);
+          })
+          .catch((error) => sink.log("backfill failed", { error: String(error) }));
       },
     });
     this.#ws = ws;
@@ -795,12 +809,15 @@ export class FeishuChannel implements ChannelAdapter {
       recovering[chat] = from(chat);
     };
     try {
-      // DMs: the chat list has groups only. The places the log knows first, so a failing chat list loses none of them.
-      // Groups come from the chat list below; a group the bot left is not read, as each read costs a request.
+      // Every place the log knows is kept first, so a failing chat list loses none of them. DMs are read from here (the
+      // chat list has groups only); groups only when the chat list has them: a group the bot left is not read, as each
+      // read costs a request.
       for (const place of await sink.places()) {
         const chat = this.#chatOf(place);
-        const kind = chat ? this.#state.chats[chat]?.kind : undefined;
-        if (chat && (kind === "p2p" || kind === undefined)) keep(chat);
+        if (!chat) continue;
+        recovering[chat] = from(chat);
+        const kind = this.#state.chats[chat]?.kind;
+        if (kind === "p2p" || kind === undefined) keep(chat);
       }
       const known = [...Object.keys(recovering)].filter((chat) => !chats.has(chat));
       this.#flushState();
@@ -815,10 +832,12 @@ export class FeishuChannel implements ChannelAdapter {
           const known = (this.#state.chats[chat.chat_id] ??= {});
           if (chat.name !== undefined) known.name = chat.name;
           if (chat.description !== undefined) known.description = chat.description;
-          if (chat.chat_mode) known.kind = chat.chat_mode;
+          // The chat list has groups only.
+          known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
         }
         this.#flushState();
-        if (!page.has_more || !page.page_token) break;
+        if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more chats but gave no page token");
+        if (!page.has_more) break;
         pageToken = page.page_token;
       }
       // A group left unfinished that is no longer in the chat list: the bot is not in it any more.
@@ -909,7 +928,8 @@ export class FeishuChannel implements ChannelAdapter {
     // card_msg_content_type: a card as it was sent (its JSON), with its buttons, not Feishu's short form of it.
     const params = Object.fromEntries(Object.entries({ ...query, page_size: PAGE_SIZE, card_msg_content_type: "user_card_content" }).filter(([, value]) => value !== undefined)) as Record<string, string | number>;
     const page = (await this.#api("GET", "/im/v1/messages", params, { signal })) as { items?: ApiMessage[]; has_more?: boolean; page_token?: string };
-    return { items: page.items ?? [], hasMore: page.has_more === true && !!page.page_token, ...(page.page_token ? { pageToken: page.page_token } : {}) };
+    if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more messages but gave no page token");
+    return { items: page.items ?? [], hasMore: page.has_more === true, ...(page.page_token ? { pageToken: page.page_token } : {}) };
   }
 
   /**
@@ -1004,16 +1024,21 @@ export class FeishuChannel implements ChannelAdapter {
         // Not added by this channel since its state began: the list of this emoji's reactions, for the bot's own, a
         // page of 50 per request, at most 5.
         const mine = new Set([this.#appId, this.#bot?.openId]);
-        for (let page = 0, token: string | undefined; !id && page < 5; page++) {
+        let token: string | undefined;
+        for (let page = 0; !id && page < 5; page++) {
           const listed = (await this.#api("GET", path, { reaction_type: type, page_size: 50, ...(token ? { page_token: token } : {}) })) as {
             items?: { reaction_id: string; operator?: { operator_id?: string; operator_type?: string } }[];
             has_more?: boolean;
             page_token?: string;
           };
           id = listed.items?.find((item) => item.operator?.operator_type === "app" && mine.has(item.operator.operator_id))?.reaction_id;
-          if (!listed.has_more || !listed.page_token) break;
+          if (!listed.has_more || !listed.page_token) {
+            token = undefined;
+            break;
+          }
           token = listed.page_token;
         }
+        if (!id && token) throw new Error(`the message has more than 250 ${type} reactions, and yours is not among the first 250: it was not removed`);
         if (!id) return;
       }
       await this.#api("DELETE", `${path}/${encodeURIComponent(id)}`).catch((error: unknown) => {
@@ -1151,7 +1176,8 @@ export class FeishuChannel implements ChannelAdapter {
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
     const what = `${method} ${path}`;
     for (let attempt = 1; ; attempt++) {
-      const token = await this.#tenantToken();
+      options.signal?.throwIfAborted();
+      const token = await abortable(this.#tenantToken(), options.signal);
       let response: Response;
       try {
         response = await fetch(url, {
@@ -1200,7 +1226,14 @@ export class FeishuChannel implements ChannelAdapter {
   /** A JSON request: its data, or with whole, the whole answer (code, msg, data, and fields outside data). */
   async #api(method: string, path: string, query: Record<string, string | number> = {}, options: { body?: unknown; form?: FormData; signal?: AbortSignal; whole?: boolean } = {}): Promise<unknown> {
     const response = await this.#request(method, path, query, options);
-    const data = (await response.json().catch(() => ({}))) as { data?: unknown };
+    // An answer cut off on its way is no answer: it fails, and nothing reads it as an empty one.
+    const text = await response.text();
+    let data: { data?: unknown };
+    try {
+      data = text ? (JSON.parse(text) as { data?: unknown }) : {};
+    } catch {
+      throw new Error(`Feishu ${method} ${path}: the answer is not whole JSON (${text.length} bytes)`);
+    }
     return options.whole ? data : (data.data ?? {});
   }
 }
@@ -1517,6 +1550,17 @@ function files(m: Message): { files?: FileInfo[] } {
     }
   }
   return list.length ? { files: list } : {};
+}
+
+/** The work's result, or the signal's reason as soon as it aborts. The work goes on for whoever else waits for it. */
+function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 /** The event ID of a message's edit: the message and the time of the edit. The same from history and from call. */

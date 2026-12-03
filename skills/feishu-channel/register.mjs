@@ -7,7 +7,7 @@
 //   node register.mjs --env <path> [--name <app name>] [--desc <text>]
 // The flow starts at Feishu's site and moves to Lark's by itself for a Lark tenant (a flow started at Lark's site gives
 // a link that does not work). It never prints the secret.
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { registerApp } from "@larksuiteoapi/node-sdk";
@@ -54,11 +54,18 @@ function options(args) {
   return out;
 }
 
-/** KEY=value lines in a new file that only this user reads. */
+/** KEY=value lines in a new file that only this user reads; an existing file is never replaced. */
 function writeEnv(file, values) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  // "wx": only a new file, so a second run at the same time cannot replace the first one's app.
-  writeFileSync(file, `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600, flag: "wx" });
+  // Written whole to a file of its own, then linked to its name: a link fails when the name is taken, so a second run
+  // at the same time cannot replace the first one's app, and a crash leaves no empty file there.
+  const part = `${file}.${process.pid}.part`;
+  try {
+    writeFileSync(part, `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600 });
+    linkSync(part, file);
+  } finally {
+    rmSync(part, { force: true });
+  }
 }
 
 async function main() {

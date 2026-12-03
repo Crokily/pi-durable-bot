@@ -775,6 +775,16 @@ describe("Feishu channel: backfill and state", () => {
     expect(fake.requested("GET", "/im/v1/messages")[before]!.query.get("start_time")).toBe(String(Math.floor((TIME + 1000) / 1000)));
     await second.stop();
     expect(JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")).recovering).toEqual({});
+
+    // An answer cut off on its way, or a chat list that fails, is no empty answer: the starts stay.
+    fake.route("GET", "/im/v1/messages", () => new Bytes(new TextEncoder().encode('{"code":0,"data":{"items":[{"mess'), "application/json"));
+    const third = await connect({ fake, dir, lastAlive: TIME + 90_000, places: [place], newest: { [place]: `${place}/om_h3` }, logged: { [`${place}/om_h3`]: [{ message_id: "om_h3", create_time: String(TIME + 3000) }] } });
+    await third.channel.backfill(third.sink);
+    expect(third.logs.some((line) => line.startsWith("backfill skipped a place") && line.includes("not whole JSON"))).toBe(true);
+    fake.route("GET", "/im/v1/chats", () => new Reply(500, { code: 1, msg: "system busy" }));
+    await expect(third.channel.backfill(third.sink)).rejects.toThrow(/system busy/);
+    await third.stop();
+    expect(JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")).recovering).toEqual({ [GROUP]: TIME + 3000 });
   });
 
   it("keeps what it learned in channels/<id>.json, readable only by this user, and uses it after a restart", async () => {

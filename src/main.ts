@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Availability } from "./agent/availability.ts";
 import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
 import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/scopes.ts";
 import { Bot } from "./bot/bot.ts";
@@ -55,7 +56,12 @@ export async function runGateway(): Promise<void> {
   writeFileSync(PID_FILE, `${process.pid}\n`);
   const potsCommand = writePotsCommand();
   const log = print(undefined);
-  const models = await openModels();
+  // One watch on every model request of the process: a wait time a provider names holds for every bot, child and judge,
+  // and a new login in pi's auth.json ends it.
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+  const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
+  availability.start();
+  const models = availability.wrap(await openModels());
   // In the background: the bots start with the models pi has stored, and a pi extension's provider adds those it learns now.
   void refreshExtensionModels(models).then(
     (errors) => {
@@ -148,7 +154,7 @@ export async function runGateway(): Promise<void> {
             id,
             paths.dir,
             read.definition,
-            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, ...(windows ? { windows } : {}) },
+            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, availability, ...(windows ? { windows } : {}) },
             print(id),
           );
           running.set(id, { bot, text: read.text });
@@ -184,6 +190,7 @@ export async function runGateway(): Promise<void> {
     const onPurpose = signal === "SIGTERM" ? stoppingOnPurpose(support) : Promise.resolve(false);
     await scanning;
     await Promise.allSettled([...running.values()].map((entry) => entry.bot.stop()));
+    availability.close();
     if (support && (await onPurpose)) {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });
       await stopAllScopes(support);

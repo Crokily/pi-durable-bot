@@ -50,10 +50,22 @@ const status = Command.make("status", {}, () =>
     for (const id of listBots()) {
       const line = yield* control(id, "GET", "/status").pipe(
         Effect.map((result) => {
-          const bot = result as { name: string; model: string; busy: boolean; children?: number; channels: { id: string }[]; lastError?: { at: number; error: string } };
+          const bot = result as {
+            name: string;
+            model: string;
+            busy: boolean;
+            children?: number;
+            channels: { id: string }[];
+            lastError?: { at: number; error: string };
+            waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
+          };
           const error = bot.lastError ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}: ${bot.lastError.error}` : "";
+          const wait = bot.waiting;
+          const waiting = wait
+            ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
+            : "";
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${bot.channels.map((channel) => channel.id).join(", ") || "none"}${error}`;
+          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${bot.channels.map((channel) => channel.id).join(", ") || "none"}${waiting}${error}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );

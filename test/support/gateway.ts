@@ -257,6 +257,11 @@ export class TestGateway {
     writeFileSync(join(this.botDir, "crash-before-memory-pass"), "");
   }
 
+  /** Make the gateway die right after the note that the model answers again is kept, before the answer is. */
+  crashAfterNextModelBack(): void {
+    writeFileSync(join(this.botDir, "crash-after-model-back"), "");
+  }
+
   /** Make the gateway die right after the next stop marks a child stopped, before the child's work ends. */
   crashAfterNextChildStop(): void {
     writeFileSync(join(this.botDir, "crash-after-child-stop"), "");

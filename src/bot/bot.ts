@@ -8,6 +8,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase } from "../agent/agent.ts";
+import { type Availability, type Failing, MAX_GAP_MS, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, describeChild, failureRequestId } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
 import { createCodemode } from "../agent/codemode.ts";
@@ -16,13 +17,14 @@ import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
 import { Mcp } from "../agent/mcp.ts";
-import { piLoginHelpers } from "../agent/models.ts";
+import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel } from "../channels/load.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
+import { carriesOn, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
 import { VERSION } from "../core/version.ts";
 import type { Judge } from "../core/judge.ts";
@@ -52,6 +54,7 @@ import {
   LOOK,
   logSection,
   memorySection,
+  type PostedLine,
   type PromptFacts,
   renderCacheUse,
   renderChildFailure,
@@ -61,6 +64,7 @@ import {
   renderHandoff,
   renderLeftScopes,
   renderMemoryNote,
+  renderModelBack,
   renderPlaceWake,
   renderTimerWake,
   workSection,
@@ -74,7 +78,8 @@ CREATE TABLE IF NOT EXISTS bot_wakes (
   place TEXT,
   text TEXT NOT NULL,
   submission TEXT,
-  at_address TEXT
+  at_address TEXT,
+  waited INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS bot_state (
   key TEXT PRIMARY KEY,
@@ -93,6 +98,7 @@ CREATE TABLE IF NOT EXISTS bot_working (
 /** Columns added to tables of an earlier version. */
 const ADDED_COLUMNS = [
   { table: "bot_wakes", column: "at_address", type: "TEXT" },
+  { table: "bot_wakes", column: "waited", type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "bot_working", column: "event_at", type: "INTEGER NOT NULL DEFAULT 0" },
 ] as const;
 
@@ -126,6 +132,8 @@ export interface BotEnvironment {
   pages: PageHost;
   /** On Windows: Pots' own VNC server and the lock screen, which every bot shares. */
   windows?: { vnc: OwnVnc; lock: WindowsLock };
+  /** Pots' watch on the model requests of every bot of the process. */
+  availability?: Availability;
 }
 
 /** What the agent is told about the computer it runs on. Checked once per process, from when the gateway loads. */
@@ -133,8 +141,6 @@ const MACHINE = describeMachine();
 /** In place of pi's sections when there is nothing to list, so that the sections after them stay where they are. */
 const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none found.";
 const NO_SKILLS = "Skills: none found.";
-/** What the bot says where it was woken when its model fails. */
-const FAILURE_NOTICE = "I could not work on this: my model did not answer. The reason is in pots status on the computer I run on.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
 const WORKING_RESPOND = 0.8;
 
@@ -192,12 +198,20 @@ export class Bot implements WakeTarget {
   readonly #submissionAt = new Map<string, Address>();
   /** How the last failed run ended, for pots status and pots chat. */
   #lastError: { at: number; error: string } | undefined;
-  /**
-   * The notices that the agent could not work, by place, until a run works again or the gateway restarts. Without its
-   * model, the agent cannot say so itself; the people who woke it would see only silence. A notice that could not be
-   * sent is sent again, with the same send ID, after the next failed run there.
-   */
-  readonly #failureNotices = new Map<Address, { sendId: string; state: "sending" | "sent" | "unsent" }>();
+  /** A run ended without an answer in a way the bot goes on from by itself, once its model answers or a login changes. */
+  #mayCarryOn = false;
+  /** When the bot last went on by itself: not again within a few minutes, however often a model of its provider answers. */
+  #carriedOnAt = 0;
+  /** A try to go on by itself, held until those few minutes pass. */
+  #carryOnLater: NodeJS.Timeout | undefined;
+  /** A model answered or a login changed while the bot worked: looked at again when that run ends without an answer. */
+  #carryOnAfter = false;
+  /** Per place, the line being posted there, so the next one sees it. */
+  readonly #lineQueue = new Map<Address, Promise<void>>();
+  /** The lines that the agent is stuck, one look at a time. */
+  #stuckLook: Promise<void> = Promise.resolve();
+  /** Stop listening to the availability. */
+  #unlisten: (() => void)[] = [];
   /** Places the agent sent or reacted to in its current busy period. */
   readonly #touched = new Set<Address>();
   /** The typing people see where the agent works. */
@@ -250,7 +264,8 @@ export class Bot implements WakeTarget {
       print: (message, data) => this.#print(message, data),
     });
     this.#typingRun = this.#agent.runInputs ?? [];
-    let working: readonly string[] = [];
+    // The run the last process left unfinished, so its end is seen too.
+    let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
       if (!inputs) this.#touched.clear();
       this.#print(inputs ? "agent working" : "agent idle", inputs ? { inputs } : {});
@@ -262,13 +277,18 @@ export class Bot implements WakeTarget {
       if (!ran) return;
       void this.#agent.runError(ran).then((error) => {
         if (!error) {
-          this.#failureNotices.clear();
+          this.#mayCarryOn = false;
+          this.#carryOnAfter = false;
           return;
         }
         this.#lastError = { at: Date.now(), error };
         this.#print("agent run failed", { error });
-        this.#tellFailure(ran);
+        return this.#tellEnded(ran, error);
       });
+    });
+    // The model failed and the run waits to ask it again: a line where people wait, once it has waited long enough.
+    this.#agent.onRetryChange((retry) => {
+      if (retry) this.#tellStuck();
     });
   }
 
@@ -437,6 +457,8 @@ export class Bot implements WakeTarget {
       database: sql,
       secrets,
       models: env.models,
+      ...(env.availability ? { availability: env.availability } : {}),
+      modelBack: (failing, now) => self().#modelBack(failing, now),
       ...(env.cacheWarming ? { cacheWarming: env.cacheWarming } : {}),
       model: definition.model,
       thinking: definition.thinking,
@@ -571,6 +593,9 @@ export class Bot implements WakeTarget {
     };
     // Right before a memory pass forks the main conversation. The next start must make the pass.
     agent.crashTests.beforeMemoryPass = () => crashTest(paths.crashBeforeMemoryPass, "crash test: dying before the memory pass", "bot")(id);
+    // Right after the note about the model's failures is kept, before the answer that came with it. The next start must
+    // ask the model again with that note, and keep no second one.
+    agent.crashTests.afterModelBack = () => crashTest(paths.crashAfterModelBack, "crash test: dying after the note that the model answers again", "bot")(id);
     for (const row of await sql.all<{ submission: string; place: string; where: string | null }>(
       "SELECT submission, place, at_address AS \"where\" FROM bot_wakes WHERE submission IS NOT NULL AND place IS NOT NULL ORDER BY at DESC LIMIT 1000",
     )) {
@@ -585,6 +610,21 @@ export class Bot implements WakeTarget {
       await agent.resume();
       // The run the last process left unfinished goes on: where people waited, and the bot did not send since, they see it typing again.
       bot.#restoreTyping();
+      // A run that waits for its model since before the restart: a line its chat app did not take is posted again. A run
+      // that ended so that the bot goes on by itself goes on once its model answers or a login changes.
+      if (agent.retry) bot.#tellStuck();
+      // A run that ended without an answer just before the last process stopped: its line, which went out once, if at all.
+      const failure = await agent.runFailure();
+      if (failure?.reason === "model_error" && !agent.runInputs && (await agent.owesAnswer())) {
+        bot.#lastError = { at: Date.now(), error: failure.detail ?? "the model request failed" };
+        await bot.#tellEnded(failure.inputs, failure.detail ?? "");
+      }
+      if (env.availability) {
+        bot.#unlisten.push(
+          env.availability.onWorks((provider) => void bot!.#carryOn(provider)),
+          env.availability.onLoginsChanged(() => void bot!.#carryOn()),
+        );
+      }
       await timers.start();
       if (existsSync(paths.firstWake)) {
         await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"));
@@ -612,6 +652,8 @@ export class Bot implements WakeTarget {
    */
   async stop(): Promise<void> {
     this.#env.pages.unregister(this.id);
+    for (const unlisten of this.#unlisten.splice(0)) unlisten();
+    clearTimeout(this.#carryOnLater);
     // Also a wake that is still on its way shows nothing any more.
     this.#working.close();
     // The commands that the routines and the agent interrupt as they stop are those the bot was waiting on.
@@ -706,8 +748,17 @@ export class Bot implements WakeTarget {
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, wake.reason === "steer", caller, at);
-    // A steer goes into the run at its next step, which can be long in coming: it shows at once.
-    if (event) await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, wake.reason === "steer");
+    if (event) {
+      // People wait on the bot for this wake: while its model cannot answer, Pots tells them so.
+      await this.#sql
+        .run("UPDATE bot_wakes SET waited = 1 WHERE id = ?", wake.id)
+        .catch((error: unknown) => this.#print("could not keep that people wait on a wake", { error: String(error) }));
+      // A steer goes into the run at its next step, which can be long in coming: it shows at once, unless the run waits
+      // for its model, which is told instead.
+      const waiting = this.#agent.retry !== undefined;
+      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, wake.reason === "steer" && !waiting);
+      if (waiting) this.#tellStuck();
+    }
     return delivered;
   }
 
@@ -783,28 +834,156 @@ export class Bot implements WakeTarget {
     return { submission, run: trace };
   }
 
+  // ---- When the model cannot answer ----
+
+  /** bot.json's lines over the defaults. */
+  #lines(): OutageLines {
+    return outageLines(this.#definition.outage);
+  }
+
+  /** The places where people wait on the bot for these wakes. */
+  async #waitedPlaces(submissions: readonly string[]): Promise<Address[]> {
+    if (submissions.length === 0) return [];
+    const rows = await this.#sql.all<{ place: string }>(
+      "SELECT DISTINCT place FROM bot_wakes WHERE waited = 1 AND place IS NOT NULL AND submission IN (SELECT value FROM json_each(?))",
+      JSON.stringify(submissions),
+    );
+    return rows.map((row) => row.place);
+  }
+
+  /** Tell, in a look of its own after the ones before it, the places that wait that the agent is stuck. */
+  #tellStuck(): void {
+    this.#stuckLook = this.#stuckLook.then(() => this.#stuck()).catch((error: unknown) => this.#print("could not tell that the model cannot answer", { error: String(error) }));
+  }
+
   /**
-   * Say in each place that woke this run, once until a run works again, that the agent could not work. Not why: the
-   * reason can name the model's configuration, such as the command that gives its key, and the place can be shared.
-   * pots status and pots chat show it on this computer.
+   * The run waits for its model: once it has failed a minute or more, or its provider named a time a minute or more
+   * away, one line in each place where people wait on a wake the run has or that waits behind it. Without its model,
+   * the agent cannot say so itself; people would see only silence. The line says why in plain words, never the error,
+   * which can name the model's configuration in a place others share.
    */
-  #tellFailure(inputs: readonly string[]): void {
-    const places = new Set(inputs.map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
+  async #stuck(): Promise<void> {
+    if (!this.#agent.retry) return;
+    const failing = await this.#agent.failing();
+    if (!failing) return;
+    const now = Date.now();
+    const until = failing.until !== undefined && failing.until - now >= NOTICE_MS ? failing.until : undefined;
+    if (now - failing.since < NOTICE_MS && until === undefined) return;
+    const places = await this.#waitedPlaces(await this.#agent.waitingInputs());
+    const text = waitingLine(this.#lines(), failing.cause, until, now);
+    // Still the same failing: the model may have answered meanwhile.
+    if (!this.#agent.retry || (await this.#agent.failing())?.since !== failing.since) return;
     for (const place of places) {
-      if ((this.#failureNotices.get(place)?.state ?? "unsent") !== "unsent") continue;
-      const notice = { sendId: this.#failureNotices.get(place)?.sendId ?? `failed:${inputs[0]}:${place}`, state: "sending" as const };
-      this.#failureNotices.set(place, notice);
-      const settle = (state: "sent" | "unsent") => {
-        if (this.#failureNotices.get(place)?.sendId === notice.sendId) this.#failureNotices.set(place, { ...notice, state });
-      };
-      this.#gateway.send(notice.sendId, place, FAILURE_NOTICE, inputs).then(
-        () => settle("sent"),
-        (cause: unknown) => {
-          settle("unsent");
-          this.#print("could not say that the run failed", { place, error: String(cause) });
-        },
-      );
+      // The line says it, or one before it did: no typing there until the model answers.
+      this.#stopTyping(place);
+      void this.#postLine(`stuck:${failing.since}:${place}`, place, text);
     }
+  }
+
+  /** A run ended without an answer: one line in each place where people waited on its wakes, saying how it goes on. */
+  async #tellEnded(inputs: readonly string[], error: string): Promise<void> {
+    const ended = endedBy(error);
+    const again = this.#carryOnAfter;
+    this.#carryOnAfter = false;
+    if (carriesOn(ended)) {
+      this.#mayCarryOn = true;
+      if (again) void this.#carryOn();
+    }
+    const text = this.#lines()[ended];
+    for (const place of await this.#waitedPlaces(inputs)) void this.#postLine(`ended:${inputs[0]}:${place}`, place, text, inputs);
+  }
+
+  /**
+   * Post a line for the bot, once per send ID, also across crashes; a line the chat app did not take goes again with
+   * the same ID. Not when the bot's last word in the place is such a line already: the same one, or a stuck one.
+   */
+  #postLine(sendId: string, place: Address, text: string, wakes: readonly string[] = []): Promise<void> {
+    // One at a time per place: a line on its way is seen by the next.
+    const posted = (this.#lineQueue.get(place) ?? Promise.resolve()).then(() => this.#postLineNow(sendId, place, text, wakes));
+    this.#lineQueue.set(place, posted);
+    void posted.then(() => {
+      if (this.#lineQueue.get(place) === posted) this.#lineQueue.delete(place);
+    });
+    return posted;
+  }
+
+  async #postLineNow(sendId: string, place: Address, text: string, wakes: readonly string[]): Promise<void> {
+    try {
+      const before = await this.#sql.get<{ send_id: string; text: string; state: string; message: string | null; at: number }>(
+        "SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at FROM gw_outbox WHERE to_address = ? AND (send_id LIKE 'stuck:%' OR send_id LIKE 'ended:%') ORDER BY created_at DESC LIMIT 1",
+        place,
+      );
+      let id = sendId;
+      if (before && before.send_id !== sendId && (before.text === text || (before.send_id.startsWith("stuck:") && sendId.startsWith("stuck:")))) {
+        const spoke = await this.#sql.get("SELECT 1 AS spoke FROM gw_messages WHERE place = ? AND from_me = 1 AND deleted_at IS NULL AND at > ? AND address IS NOT ?", place, before.at, before.message);
+        if (!spoke) {
+          if (before.state === "sent") return;
+          // The same line, which the chat app has not taken yet: it goes again, as itself.
+          if (before.text !== text) return;
+          id = before.send_id;
+        }
+      }
+      await this.#gateway.send(id, place, text, wakes);
+    } catch (error) {
+      this.#print("could not post that the model cannot answer", { place, error: String(error) });
+    }
+  }
+
+  /**
+   * Go on by itself where a run stopped: after 24 hours without an answer, or for a login or usage a person had to fix,
+   * once a model of its provider answers (provider) or pi's logins change. At most once in a few minutes.
+   */
+  async #carryOn(provider?: string): Promise<void> {
+    if (provider !== undefined && provider !== modelRef(this.#definition.model).provider) return;
+    if (this.#agent.runInputs) {
+      // Such as a run that goes on with the old login: its end looks again.
+      this.#carryOnAfter = true;
+      return;
+    }
+    if (!this.#mayCarryOn) return;
+    const wait = this.#carriedOnAt + MAX_GAP_MS - Date.now();
+    if (wait > 0) {
+      // Not lost: one try once the few minutes pass, which looks again at how things are then.
+      this.#carryOnLater ??= setTimeout(() => {
+        this.#carryOnLater = undefined;
+        void this.#carryOn();
+      }, wait);
+      this.#carryOnLater.unref();
+      return;
+    }
+    this.#carriedOnAt = Date.now();
+    try {
+      const failure = await this.#agent.runFailure();
+      if (failure?.reason !== "model_error" || !carriesOn(endedBy(failure.detail ?? "")) || !(await this.#agent.owesAnswer())) {
+        this.#mayCarryOn = false;
+        return;
+      }
+      if (await this.#agent.carryOn(`carry-on:${failure.task}`)) this.#print("carrying on where the run stopped", { ...(provider ? { provider } : { logins: "changed" }) });
+    } catch (error) {
+      this.#print("could not carry on where the run stopped", { error: String(error) });
+    }
+  }
+
+  /**
+   * For pots status, while the main agent's last request failed: since when, why, until when its provider asked to
+   * wait, the next try (none while one is out), and the last error.
+   */
+  async #waiting(): Promise<{ waiting?: { since: number; cause: string; until?: number; next?: number; error: string } }> {
+    const failing = await this.#agent.failing().catch(() => undefined);
+    if (!failing) return {};
+    const until = failing.until !== undefined && failing.until > Date.now() ? failing.until : undefined;
+    const next = this.#agent.retry?.at;
+    return { waiting: { since: failing.since, cause: this.#lines()[failing.cause], ...(until === undefined ? {} : { until }), ...(next === undefined ? {} : { next }), error: failing.error } };
+  }
+
+  /** The note for the agent when its model answers again; undefined when the failing was too short to tell. */
+  async #modelBack(failing: Failing, now: number): Promise<string | undefined> {
+    const posted = await this.#sql.all<PostedLine>(
+      "SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE (o.send_id LIKE 'stuck:%' OR o.send_id LIKE 'ended:%') AND o.created_at >= ? ORDER BY o.created_at",
+      failing.since,
+    );
+    if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0) return undefined;
+    return renderModelBack(failing, posted, now, await this.#agent.contextStatus());
   }
 
   // ---- Actions, for the agent's tools and the command line ----
@@ -978,6 +1157,21 @@ export class Bot implements WakeTarget {
     if (any) this.#showNewest(place);
   }
 
+  /**
+   * No typing in the place for what the run waits on there: Pots said for the bot that it cannot work. What waits behind
+   * the run shows when a run takes it.
+   */
+  #stopTyping(place: Address): void {
+    let any = false;
+    for (const [submission, typing] of this.#typing) {
+      if (typing.place !== place || !typing.shown) continue;
+      any = true;
+      this.#typing.delete(submission);
+      this.#sql.run("DELETE FROM bot_working WHERE submission = ?", submission).catch(() => {});
+    }
+    if (any) this.#working.stop(place);
+  }
+
   async turnPage(note: string): Promise<{ notesChars: number }> {
     const notes = await readFile(this.paths.notes, "utf8").catch(() => "");
     await this.#agent.turnPage(renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren())));
@@ -1102,6 +1296,7 @@ export class Bot implements WakeTarget {
         model: this.#definition.model,
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
+        ...(this.#agent.runInputs ? await this.#waiting() : {}),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),

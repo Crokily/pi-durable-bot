@@ -6,6 +6,7 @@ import type { Compaction, Thinking } from "../agent/agent.ts";
 import type { JudgeSetting } from "../agent/judge.ts";
 import { Effect, Schema } from "effect";
 import type { ChannelConfig } from "../core/channel.ts";
+import { OUTAGE_LINES, type OutageKey } from "../core/outage.ts";
 
 /** bot.json: who the bot is and where it is. The agent may edit it; changes apply while running. */
 export interface BotDefinition {
@@ -23,6 +24,11 @@ export interface BotDefinition {
   screen?: Record<string, string>;
   /** The VNC server that shows the bot's screen on this computer, for desktop pages. The bot writes it when it sets one up. */
   vnc?: VncSetting;
+  /**
+   * What Pots posts for the bot where people wait on it while its model cannot answer, by key (OUTAGE_LINES), in the
+   * language of the bot's people. A key it does not set keeps the English default.
+   */
+  outage?: Partial<Record<OutageKey, string>>;
   settings: BotSettings;
 }
 
@@ -97,6 +103,7 @@ export function botPaths(dir: string) {
     holdAfterChildStop: join(dir, "hold-after-child-stop"),
     holdChildStart: join(dir, "hold-child-start"),
     crashBeforeMemoryPass: join(dir, "crash-before-memory-pass"),
+    crashAfterModelBack: join(dir, "crash-after-model-back"),
     /** A note from pots init: the bot is woken with it at its first start, then the file is removed. */
     firstWake: join(dir, "first-wake.md"),
   };
@@ -141,6 +148,7 @@ const Definition = Schema.Struct({
       passwordFile: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty())),
     }),
   ),
+  outage: Schema.optionalKey(Schema.Record(Schema.String, Schema.String.check(Schema.isNonEmpty()))),
   settings: Schema.Struct({
     debounceMs: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.debounceMs))),
     debounceMaxMs: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.debounceMaxMs))),
@@ -179,6 +187,8 @@ function problem(raw: unknown, issue: { message: string; path?: readonly (Proper
       return `"vnc" must be {"port": <the port of the VNC server on this computer>, "passwordFile": "<a file in the secrets folder>"}, such as {"port": 5900, "passwordFile": "vnc.env"}`;
     case "thinking":
       return `"thinking" must be off, minimal, low, medium, high, xhigh or max`;
+    case "outage":
+      return `"outage" must be an object of texts, each one a line Pots posts for you while your model cannot answer: ${Object.keys(OUTAGE_LINES).join(", ")}`;
     case "channels":
       if (path.length === 1) return `"channels" must be a list`;
       if (path[2] === "type") return `channel ${String(channel?.id)} needs a "type"`;
@@ -213,6 +223,8 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
   if (result instanceof Promise) throw new Error(`${file}: could not be checked`);
   if (result.issues) throw new Error(`${file}: ${problem(raw, result.issues[0]!)}`);
   const decoded = result.value;
+  const unknown = Object.keys(decoded.outage ?? {}).find((key) => !Object.hasOwn(OUTAGE_LINES, key));
+  if (unknown !== undefined) throw new Error(`${file}: ${problem(raw, { message: `unknown line ${unknown}`, path: ["outage"] })}`);
   const ids = new Set<string>();
   for (const channel of decoded.channels) {
     if (ids.has(channel.id)) throw new Error(`${file}: channel id ${channel.id} is used twice`);
@@ -230,6 +242,7 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       channels: decoded.channels.map((channel) => ({ ...channel })),
       ...(decoded.screen === undefined ? {} : { screen: { ...decoded.screen } }),
       ...(decoded.vnc === undefined ? {} : { vnc: { port: decoded.vnc.port, ...(decoded.vnc.passwordFile === undefined ? {} : { passwordFile: decoded.vnc.passwordFile }) } }),
+      ...(decoded.outage === undefined ? {} : { outage: { ...decoded.outage } as Partial<Record<OutageKey, string>> }),
       settings: { ...decoded.settings, compaction: { ...decoded.settings.compaction } },
     },
   };

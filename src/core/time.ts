@@ -17,6 +17,12 @@ export function formatTime(ms: number): string {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.weekday} (${parts.timeZoneName})`;
 }
 
+/**
+ * Pots' own waits after a model request failed, and the gaps between its tries, are this much of their length: 1, but
+ * less in tests (POTS_TEST_TIME_SCALE=0.01 makes a minute 0.6 seconds).
+ */
+export const TIME_SCALE = Number(process.env.POTS_TEST_TIME_SCALE) || 1;
+
 /** "2026-11-25 22:16:41 +11:00": the machine's local time, to the second, with its offset from UTC. */
 export function localTime(ms: number): string {
   const date = new Date(ms);
@@ -25,4 +31,15 @@ export function localTime(ms: number): string {
   const sign = offset < 0 ? "-" : "+";
   const zone = `${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())} ${zone}`;
+}
+
+/**
+ * A time people read in a line: "15:00 (GMT+11)" on the day of `now`, else "2026-12-05 10:00 (GMT+11)", in the
+ * machine's time zone, with no words of a language.
+ */
+export function formatClock(ms: number, now = Date.now()): string {
+  const parts = Object.fromEntries(TIME_FORMAT.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+  const today = Object.fromEntries(TIME_FORMAT.formatToParts(new Date(now)).map((part) => [part.type, part.value]));
+  const day = parts.year === today.year && parts.month === today.month && parts.day === today.day ? "" : `${parts.year}-${parts.month}-${parts.day} `;
+  return `${day}${parts.hour}:${parts.minute} (${parts.timeZoneName})`;
 }

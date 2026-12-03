@@ -7,8 +7,10 @@ import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/p
 import {
   configure,
   type Conversation,
+  ConversationBusy,
   type ConversationDocToken,
   type ConversationId,
+  type Cursor,
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
   defineExtension,
@@ -64,6 +66,8 @@ import {
   lastStep,
 } from "./children.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
+import { TIME_SCALE } from "../core/time.ts";
+import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, readFailing } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -142,6 +146,16 @@ export interface AgentOptions {
   secrets?: KnownSecrets;
   /** pi's model layer, from openModels(). */
   models: Models;
+  /**
+   * Pots' watch on the model requests of every bot in the process: wait times providers name, and the limits of a run
+   * that waits for its model. Without it, one of the agent's own.
+   */
+  availability?: Availability;
+  /**
+   * The main conversation's model failed and is about to be asked again: the note the agent reads with that request,
+   * and keeps after it when the model answers; undefined for none. now: the time the note says.
+   */
+  modelBack?: (failing: Failing, now: number) => Promise<string | undefined>;
   /** pi's setting cacheWarming, read at each use: the prompt cache warming of the main agent and its children. Without it, none. */
   cacheWarming?: () => CacheWarmingMode;
   /** "provider/modelId". */
@@ -284,6 +298,9 @@ export class Agent {
   #model: ModelRef;
   #runInputs: readonly string[] | undefined;
   readonly #runListeners = new Set<(inputs: readonly string[] | undefined) => void>();
+  /** The main conversation's wait for its model to be asked again, as its live document has it. */
+  #retry: { at: number; error: string } | undefined;
+  readonly #retryListeners = new Set<(retry: { at: number; error: string } | undefined) => void>();
   #disposeView?: () => void;
   #children: readonly ChildInfo[] = [];
   #disposeChildren?: () => void;
@@ -300,7 +317,8 @@ export class Agent {
   /**
    * Crash tests: called right after a stop marked a child stopped, before its work ended; before a child's reporter
    * keeps how the child ended, which it may hold up until its reporter is aborted; just before and just after a child's
-   * failure is handed to the main agent; and right before a memory pass forks the main conversation.
+   * failure is handed to the main agent; right before a memory pass forks the main conversation; and right after the
+   * note about the model's failures is kept, before the answer that came with it.
    */
   readonly crashTests: {
     afterStopMark?: (child: string) => void;
@@ -310,6 +328,7 @@ export class Agent {
     afterChildFailure?: (reporter: string) => void;
     beforeChildKeep?: (child: string, signal: AbortSignal) => Promise<void>;
     beforeMemoryPass?: () => void;
+    afterModelBack?: () => void;
   } = {};
 
   private constructor(options: AgentOptions, harness: Harness, root: Conversation, outputs: Map<string, number | undefined>) {
@@ -557,8 +576,13 @@ export class Agent {
     // environment, a child's with POTS_CHILD, the masking of known secrets and their files. A memory pass's fork, and
     // every conversation under a host's tool policy, keeps Pots' own tools, whose rules apply only to them.
     const environments = new ToolEnvironments();
+    // A request knows from its conversation's journal how long its model has failed, so a run that waits keeps its
+    // limits across tries, runs and restarts. When the main conversation's model failed long enough to tell, the agent
+    // reads a note about it with the request, and the note is kept in the journal before the answer the model gives.
+    const availability = options.availability ?? new Availability();
+    const notes = new WeakMap<AbortSignal, { text: string; at: number }>();
     const requestHooks = hook(GenerationTask, {
-      beforeRequest: (_request, api) => {
+      beforeRequest: async (request, api, hookContext) => {
         const signal = (api as { signal?: AbortSignal }).signal;
         const conversation = String(api.conversationId);
         retentions.request(conversation, signal);
@@ -571,9 +595,30 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        return undefined;
+        const failing = await readFailing((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext));
+        availability.request(signal, failing);
+        if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const now = Date.now();
+        const text = await options.modelBack(failing, now).catch((error: unknown) => {
+          options.log("could not write the note about the model's failures", { error: String(error) });
+          return undefined;
+        });
+        if (text === undefined) return undefined;
+        notes.set(signal, { text, at: now });
+        return { messages: [...request.messages, { role: "user", content: text, timestamp: now }] };
       },
-      afterResponse: (message, api) => warming?.response(String(api.conversationId), message),
+      afterResponse: async (message, api) => {
+        warming?.response(String(api.conversationId), message);
+        const signal = (api as { signal?: AbortSignal }).signal;
+        const note = signal ? notes.get(signal) : undefined;
+        // A deferred response is not the answer yet: its poll gives it.
+        if (!note || message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "deferred") return;
+        notes.delete(signal!);
+        // Before pi-durable keeps the answer, so the journal has the note where the model read it. A crash before this
+        // commit makes the next try with a note of its own; after it, the next try reads this one in its context.
+        await self().#root.commit((tx) => tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_BACK_ENTRY, model: [{ role: "user", content: note.text, timestamp: note.at }] }), context);
+        self().crashTests.afterModelBack?.();
+      },
     });
     const processor = await (images ??= createNodePhotonImages());
     const read = createReadTool({ images: processor });
@@ -696,7 +741,7 @@ export class Agent {
       storage,
       {
         // The retention first, so a warm repeats the request with it, and pi times the warm by that entry's lifetime.
-        models: environments.wrap(retentions.wrap(warming ? warming.wrap(models) : models)),
+        models: environments.wrap(retentions.wrap(warming ? warming.wrap(availability.wrap(models)) : availability.wrap(models))),
         // pi-durable names pi to providers unless told otherwise.
         identity: POTS_IDENTITY,
         registry,
@@ -709,7 +754,15 @@ export class Agent {
           steeringMode: "all",
           followUpMode: "all",
           afterFailedRun: "continue",
-          retry: { maxRetries: 4 },
+          // A model that fails is asked again until it answers: 2, 4, 8 … 256 seconds apart, then every 5 minutes, and
+          // 1 second after a wait time a provider named, when that comes sooner. The availability ends a run's waiting
+          // where it must stop. Read at each failure.
+          get retry() {
+            const now = Date.now();
+            const next = availability.nextEnd(now);
+            const gap = next === undefined ? MAX_GAP_MS : Math.min(MAX_GAP_MS, Math.max(1_000 * TIME_SCALE, next - now + 1_000));
+            return { enabled: true, maxRetries: Number.MAX_SAFE_INTEGER, baseDelayMs: FIRST_GAP_MS, maxAgentDelayMs: Math.round(gap) };
+          },
           // The fallback when the agent does not turn the page itself.
           get compaction() {
             const main = agent ? agent.#model : modelRef(options.model);
@@ -788,6 +841,20 @@ export class Agent {
 
   async #watchRun(): Promise<void> {
     const update = (live: Readonly<LiveState>) => {
+      const retry = live.generation?.retry;
+      if (retry?.at !== this.#retry?.at || retry?.error !== this.#retry?.error) {
+        this.#retry = retry ? { at: retry.at, error: retry.error } : undefined;
+        const now = this.#retry;
+        queueMicrotask(() => {
+          for (const listener of this.#retryListeners) {
+            try {
+              listener(now);
+            } catch (error) {
+              this.#options.log("a retry change failed", { error: String(error) });
+            }
+          }
+        });
+      }
       const inputs = live.run?.inputs.map(String);
       const changed = (inputs === undefined) !== (this.#runInputs === undefined) || inputs?.join() !== this.#runInputs?.join();
       // A run ended (pi-durable can end one and start the next in one commit): the main agent's screen lease ends with
@@ -1151,6 +1218,55 @@ export class Agent {
   /** The submissions the current run works on, or undefined while idle. */
   get runInputs(): readonly string[] | undefined {
     return this.#runInputs;
+  }
+
+  /** When the main conversation asks its failed model again, and its last error; undefined while it does not wait. */
+  get retry(): { at: number; error: string } | undefined {
+    return this.#retry;
+  }
+
+  /** The main conversation's model failed and waits to be asked again, or no longer waits. */
+  onRetryChange(listener: (retry: { at: number; error: string } | undefined) => void): void {
+    this.#retryListeners.add(listener);
+  }
+
+  /** Whether the main conversation's context ends in what the model has not answered: a wake, or tool results. */
+  async owesAnswer(): Promise<boolean> {
+    const last = (await this.#root.context(context)).messages.at(-1);
+    return last !== undefined && last.role !== "assistant";
+  }
+
+  /** The submissions the main conversation's run works on and those queued behind it, which wait for its model too. */
+  async waitingInputs(): Promise<string[]> {
+    const inbox = await this.#harness.snapshot(InboxDoc, ROOT_CONVERSATION_ID, context);
+    return [...(this.#runInputs ?? []), ...(inbox?.items ?? []).flatMap((item) => (item.mode === "write" ? [] : [String(item.id)]))];
+  }
+
+  /** The main conversation's failed model requests since its model last answered; undefined when its last request worked. */
+  failing(): Promise<Failing | undefined> {
+    return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context));
+  }
+
+  /** Why the main conversation's last run ended without an answer, until a run starts again. */
+  async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[] } | undefined> {
+    const failure = (await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.runFailure;
+    if (!failure) return undefined;
+    return { task: String(failure.taskId), reason: failure.reason, ...(failure.detail === undefined ? {} : { detail: failure.detail }), inputs: failure.inputs.map(String) };
+  }
+
+  /**
+   * Go on where a run that ended without an answer stopped: a run on the context as it is, so the model answers the
+   * wakes that got none. The same request ID goes on once. False while the main conversation works.
+   */
+  async carryOn(requestId: string): Promise<boolean> {
+    this.#options.mcp?.reload();
+    try {
+      await this.#root.submit({ type: "continue", requestId }, context);
+      return true;
+    } catch (error) {
+      if (error instanceof ConversationBusy) return false;
+      throw error;
+    }
   }
 
   onRunChange(listener: (inputs: readonly string[] | undefined) => void): void {

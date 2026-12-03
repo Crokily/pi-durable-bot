@@ -336,10 +336,45 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // A page without pots.css gets no switch.
-    page = await chrome.open('<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><p>Hi</p></body></html>');
+    // A page with one look gets no switch, and keeps its colour scheme also when the reader chose dark on another page:
+    // dark on a page that set only dark text would hide it.
+    page = await chrome.open('<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><p>Hi</p></body></html>', {
+      media: { "prefers-color-scheme": "light" },
+      before: `localStorage.setItem("pots-theme", "dark")`,
+    });
     try {
-      expect(await page.eval(`document.querySelectorAll(".pots-theme").length`)).toBe(0);
+      expect(await page.eval(`({ buttons: document.querySelectorAll(".pots-theme").length, scheme: document.documentElement.style.colorScheme, computed: getComputedStyle(document.documentElement).colorScheme })`)).toEqual({
+        buttons: 0, scheme: "", computed: "normal",
+      });
+    } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+  });
+
+  it("gives a page with CSS of its own and both looks the switch, with its own icons and a plain look the page can change", async () => {
+    const own = (head: string) =>
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>:root { color-scheme: light dark; } body { margin: 0; background: light-dark(#fafaf7, #101010); color: light-dark(#222, #eee); } ${head}</style>` +
+      `<script src="../../__pots/kit/pots.js" defer></script></head><body><p>Hi</p></body></html>`;
+    const state = `(() => { const b = document.querySelector(".pots-theme"), s = b && getComputedStyle(b);
+      return { bg: getComputedStyle(document.body).backgroundColor, scheme: document.documentElement.style.colorScheme, buttons: document.querySelectorAll(".pots-theme").length,
+        icon: b?.querySelector("svg circle") ? "sun" : b?.querySelector("svg path") ? "moon" : null, kitIcon: b?.getAttribute("data-icon") ?? null,
+        position: s?.position, top: s?.top, width: s?.width, colour: s?.color }; })()`;
+    let page = await chrome.open(own(""), { media: { "prefers-color-scheme": "light" } });
+    try {
+      await page.eval("localStorage.clear()");
+      expect(await page.eval(state)).toEqual({ bg: "rgb(250, 250, 247)", scheme: "", buttons: 1, icon: "moon", kitIcon: null, position: "absolute", top: "8px", width: "32px", colour: "rgb(34, 34, 34)" });
+      // The choice sets color-scheme on <html>, so the page's light-dark() colours follow it.
+      expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(16, 16, 16)", scheme: "dark", icon: "sun", colour: "rgb(238, 238, 238)" });
+      expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(250, 250, 247)", scheme: "", icon: "moon" });
+    } finally {
+      await page.eval("localStorage.clear()");
+      await page.close();
+    }
+    // The page's own rule for the switch wins over its plain look; pots-ui.js alone makes the same switch.
+    page = await chrome.open(own(".pots-theme { top: 40px; width: 44px; }").replace("pots.js", "pots-ui.js"));
+    try {
+      expect(await page.eval(state)).toMatchObject({ buttons: 1, icon: "moon", position: "absolute", top: "40px", width: "44px" });
     } finally {
       await page.close();
     }

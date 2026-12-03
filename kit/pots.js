@@ -1,10 +1,9 @@
 /*
  * Pots page kit: sends the answers of a page's forms to Pots, shows data from JSON files as text, reloads a page
- * that opts in when it changes, and gives the page a light / dark switch. No build step, no dependencies, and nothing
- * kept in the browser but the reader's light or dark choice: every page of a Pots host shares one browser origin, so
- * storage would be shared with every other page.
+ * that opts in when it changes, and gives a page that has a light and a dark look a switch between them. No build
+ * step, no dependencies, no look of its own beyond the switch, and nothing kept in the browser but the reader's light
+ * or dark choice: every page of a Pots host shares one browser origin, so storage would be shared with every other page.
  *
- *   <link rel="stylesheet" href="../../__pots/kit/pots.css">
  *   <script src="../../__pots/kit/pots.js" defer></script>
  *
  * The pages skill (skills/pages/SKILL.md) explains the attributes. In short:
@@ -13,7 +12,8 @@
  *   data-pots-text="…"                  the question's text, when its legend, heading or label is not the text
  *   data-pots-comment                   a text field that is a comment on its question, not its answer
  *   data-pots-status                    where the form shows how sending goes (made after the submit button if absent)
- *   <body data-pots-refresh="5">        check every 5 seconds whether the page changed, and reload it
+ *   <body data-pots-refresh="5">        check every 5 seconds whether the page changed, and reload it (a .pots-banner
+ *                                       with a Reload button instead, when the person has started to fill a form)
  *   data-pots-source="data.json"        fill the elements inside from that JSON file, as text:
  *     data-pots-fill="a.b"              this element's text is that value
  *     data-pots-list="items"            repeat this element's first child for each item of that list
@@ -610,7 +610,9 @@
 
   // Light or dark: the reader's choice, from a switch at the page's top corner. It is kept in the browser for every
   // page of this host, as it is not private; a choice that is the system's own is forgotten, so the page follows the
-  // system again. pots-ui.js has the same switch; the first of the two makes it.
+  // system again. A page gets the switch when it has a light and a dark look: pots.css, or CSS of its own with
+  // color-scheme: light dark. The choice sets data-pots-theme and color-scheme on <html>, so the page's light-dark()
+  // colours follow it. pots-ui.js has the same switch; the first of the two makes it.
   function themeSwitch() {
     if (root.PotsTheme) return;
     var html = document.documentElement, KEY = "pots-theme", button = null;
@@ -624,14 +626,34 @@
       }
     };
     var shown = function () { return read() || (system.matches ? "dark" : "light"); };
+    var kitLook = function () { return !!getComputedStyle(html).getPropertyValue("--pots-bg"); };
+    // A colour scheme the page set in <html style>, kept when the reader's choice goes.
+    var own = html.style.colorScheme;
+    // Whether the page itself has both looks, apart from the reader's choice. A page with only one keeps its colour
+    // scheme: dark on a page that set only dark text would hide the text.
+    var both = function () {
+      if (kitLook()) return true;
+      var attribute = html.getAttribute("data-pots-theme"), inline = html.style.colorScheme;
+      html.removeAttribute("data-pots-theme");
+      html.style.colorScheme = own;
+      var scheme = getComputedStyle(html).colorScheme || "";
+      if (attribute) html.setAttribute("data-pots-theme", attribute);
+      html.style.colorScheme = inline;
+      return /\blight\b/.test(scheme) && /\bdark\b/.test(scheme);
+    };
     var apply = function () {
       var v = read();
       if (v) html.setAttribute("data-pots-theme", v);
       else html.removeAttribute("data-pots-theme");
+      html.style.colorScheme = v && both() ? v : own;
       if (!button) return;
       var dark = shown() === "dark";
-      button.setAttribute("data-icon", dark ? "sun" : "moon");
       button.setAttribute("aria-pressed", String(dark));
+      if (!button.ownIcons) button.setAttribute("data-icon", dark ? "sun" : "moon");
+      else if (button.firstChild !== button.ownIcons[dark ? 1 : 0]) {
+        while (button.firstChild) button.removeChild(button.firstChild);
+        button.appendChild(button.ownIcons[dark ? 1 : 0]);
+      }
     };
     var set = function (v) {
       try {
@@ -644,15 +666,20 @@
     root.PotsTheme = {
       get: shown,
       set: set,
-      // The button, once the body is there, and only on a page that uses pots.css.
+      // The button, once the body is there, and only on a page that has both looks. On a page without pots.css it
+      // draws its own icons and has a plain look that the page's own CSS for .pots-theme overrides.
       button: function () {
-        if (button || !document.body || !getComputedStyle(html).getPropertyValue("--pots-bg")) return;
+        if (button || !document.body || !both()) return;
         var zh = /^zh/i.test(html.lang || "");
         button = document.createElement("button");
         button.className = "pots-theme";
         button.type = "button";
         button.setAttribute("aria-label", zh ? "深色模式" : "Dark mode");
         button.title = zh ? "切换浅色或深色" : "Switch light or dark";
+        if (!kitLook()) {
+          button.ownIcons = [themeIcon("moon"), themeIcon("sun")];
+          themeLook();
+        }
         button.addEventListener("click", function () { set(shown() === "dark" ? "light" : "dark"); });
         document.body.insertBefore(button, document.body.firstChild);
         apply();
@@ -660,6 +687,44 @@
     };
     if (system.addEventListener) system.addEventListener("change", apply);
     window.addEventListener("storage", function (event) { if (event.key === KEY) apply(); });
+  }
+
+  /** The switch's icon on a page without pots.css: the kit's moon or sun, drawn with the button's text colour. */
+  function themeIcon(name) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    var attributes = { viewBox: "0 0 24 24", width: "18", height: "18", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+    for (var key in attributes) svg.setAttribute(key, attributes[key]);
+    var shapes = name === "sun"
+      ? [["circle", { cx: "12", cy: "12", r: "4" }], ["path", { d: "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" }]]
+      : [["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }]];
+    shapes.forEach(function (shape) {
+      var element = document.createElementNS(ns, shape[0]);
+      for (var attribute in shape[1]) element.setAttribute(attribute, shape[1][attribute]);
+      svg.appendChild(element);
+    });
+    return svg;
+  }
+
+  /**
+   * The switch's plain look on a page without pots.css: at the top corner, in the page's text colour. Every rule is in
+   * :where(), so any rule of the page's own for .pots-theme, or for its buttons, wins.
+   */
+  function themeLook() {
+    var rules =
+      ":where(.pots-theme){position:absolute;top:8px;inset-inline-end:8px;z-index:10;display:grid;place-items:center;" +
+      "width:32px;height:32px;margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;" +
+      "opacity:.6;cursor:pointer}:where(.pots-theme:hover,.pots-theme:focus-visible){opacity:1}" +
+      "@media print{:where(.pots-theme){display:none}}";
+    try {
+      var sheet = new CSSStyleSheet();
+      sheet.replaceSync(rules);
+      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
+    } catch (e) {
+      var style = document.createElement("style");
+      style.textContent = rules;
+      document.head.appendChild(style);
+    }
   }
 
   function start() {

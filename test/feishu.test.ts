@@ -279,6 +279,18 @@ describe("Feishu channel: receiving", () => {
     expect(h!.files).toEqual([{ name: "image.png", url: "feishu-file:om_p1/img_1?type=image" }]);
   });
 
+  it("gives a text someone edited, which Feishu gives as HTML, as plain lines, and the bot's md without its hard-break spaces", async () => {
+    const { channel } = await connect();
+    const history = (fields: Record<string, unknown>) => channel.translate({ source: "history", message: apiMessage(fields) });
+    const [edited] = await history({ message_id: "om_e1", updated: true, body: { content: JSON.stringify({ text: "<p>first &amp; only</p><p>second &lt;line&gt;</p>" }) } });
+    expect(edited!.text).toBe("first & only\nsecond <line>");
+    const [typed] = await history({ message_id: "om_e2", body: { content: JSON.stringify({ text: "a <p> b" }) } });
+    expect(typed!.text).toBe("a <p> b");
+    const post = { title: "", content: [[{ tag: "text", text: "line one" }]], content_v2: [[{ tag: "md", text: "line one  \nline two" }]] };
+    const [own] = await history({ message_id: "om_e3", msg_type: "post", body: { content: JSON.stringify(post) } });
+    expect(own!.text).toBe("line one\nline two");
+  });
+
   it("gives images, files, audio and video as files that fetchFile downloads, and a card as short text", async () => {
     const { one, channel, fake } = await connect();
     const [image] = await one(received({ message_id: "om_i1", message_type: "image", content: JSON.stringify({ image_key: "img_v3_1" }) }));
@@ -495,6 +507,17 @@ describe("Feishu channel: sending", () => {
     await until(() => events.length === 2);
     const [edit] = await channel.translate(events[1]!.raw);
     expect(edit).toMatchObject({ kind: "edit", fromMe: true, message: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Deploy?**\nTest, chosen by Bob" });
+
+    // A reply is a new message, not an edit of the message it answers. Feishu answers a card with a short form of it
+    // (as it does live): the card the bot sent is stored, with its buttons.
+    const buttons = JSON.stringify({ schema: "2.0", header: { title: { tag: "plain_text", content: "Ship it?" } }, body: { elements: [{ tag: "button", text: { tag: "plain_text", content: "Yes" } }] } });
+    fake.route("POST", "/im/v1/messages/(om_\\w+)/reply", (_request, match) =>
+      apiMessage({ message_id: "om_reply1", chat_id: GROUP, msg_type: "interactive", root_id: match[1], parent_id: match[1], thread_id: "omt_1", body: { content: JSON.stringify({ title: "Ship it?", elements: [[{ tag: "img", image_key: "img_x" }, { tag: "text", text: " " }]] }) }, sender: { id: fake.appId, id_type: "app_id", sender_type: "app" }, create_time: String(TIME + 9), update_time: String(TIME + 9) }),
+    );
+    await channel.call(`POST /open-apis/im/v1/messages/${answer.data.message_id}/reply`, { msg_type: "interactive", content: buttons, reply_in_thread: true });
+    await until(() => events.length === 3);
+    const [reply] = await channel.translate(events[2]!.raw);
+    expect(reply).toMatchObject({ kind: "message", fromMe: true, message: `feishu:#${GROUP}/om_reply1`, thread: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Ship it?**\nYes" });
     await expect(channel.call("SEND message", {})).rejects.toThrow(/call takes/);
   });
 
@@ -507,6 +530,16 @@ describe("Feishu channel: sending", () => {
     expect(String(error)).toMatch(/HTTP 400, code 230002: Bot\/User can NOT be out of the chat\. \(receive_id: not in chat; troubleshooter: https:\/\/open\.feishu\.cn\/search\?q=230002\)/);
     expect(String(error)).not.toContain(fake.token);
     expect(String(error)).not.toContain(fake.appSecret);
+    // A missing scope, as Feishu answers it: the msg names the scopes, and a help link adds them in the console.
+    fake.route("POST", "/im/v1/messages", () =>
+      new Reply(400, {
+        code: 99991672,
+        msg: "Access denied. One of the following scopes is required: [im:chat, im:chat.members:write_only]",
+        error: { permission_violations: [{ type: "action_scope_required", subject: "im:chat" }], helps: [{ url: "https://open.larksuite.com/app/cli_x/auth?q=im:chat", description: "Learn more" }] },
+      }),
+    );
+    const scope = await channel.send(`feishu:#${GROUP}`, "hello", "s2").catch((caught: Error) => caught);
+    expect(String(scope)).toMatch(/code 99991672: Access denied\. One of the following scopes is required: \[im:chat, im:chat\.members:write_only\] \(help: https:\/\/open\.larksuite\.com\/app\/cli_x\/auth\?q=im:chat\)/);
   });
 
   it("does not try a quota error again, and waits once for a short rate limit", async () => {
@@ -595,6 +628,8 @@ describe("Feishu channel: backfill and state", () => {
     expect(events.map((event) => event.id)).toEqual(["message:om_h1", "message:om_h2", "message:om_h3", "message:om_t2", "message:om_t3"]);
     expect(fake.requested("GET", "/im/v1/messages")[0]!.query.get("start_time")).toBe(String(Math.floor((TIME + 1000) / 1000)));
     expect(fake.requested("GET", "/im/v1/messages")[0]!.query.get("sort_type")).toBe("ByCreateTimeAsc");
+    // Cards as they were sent, with their buttons, not Feishu's short form.
+    expect(fake.requested("GET", "/im/v1/messages")[0]!.query.get("card_msg_content_type")).toBe("user_card_content");
     const threadRequest = fake.requested("GET", "/im/v1/messages").find((request) => request.query.get("container_id_type") === "thread")!;
     expect(threadRequest.query.get("sort_type")).toBe("ByCreateTimeDesc");
     expect(threadRequest.query.get("start_time")).toBeNull();
@@ -603,17 +638,25 @@ describe("Feishu channel: backfill and state", () => {
     expect(threadReply).toMatchObject({ kind: "message", thread: `feishu:#${GROUP}/om_h2`, text: "from history", person: { name: "Alice" } });
   });
 
-  it("reads the threads the log knows in a place, at most 20", async () => {
+  it("reads the threads the log knows in a place, at most 20, and none quiet for a week before the downtime", async () => {
     const fake = await fakeFeishu();
     history(fake);
     const threads = Array.from({ length: 25 }, (_, i) => `feishu:#${GROUP}/om_root${i}`);
-    const logged = Object.fromEntries(threads.map((thread, i) => [thread, [{ message_id: `om_root${i}`, thread_id: i === 0 ? "omt_h" : `omt_${i}` }]]));
+    const logged = Object.fromEntries(threads.map((thread, i) => [thread, [{ message_id: `om_root${i}`, thread_id: i === 0 ? "omt_h" : `omt_${i}`, create_time: String(TIME - i * 1000) }]]));
     const { channel, sink } = await connect({ fake, lastAlive: TIME + 10_000, places: [`feishu:#${GROUP}`], threads: { [`feishu:#${GROUP}`]: threads }, logged });
     await channel.backfill(sink);
     const listed = fake.requested("GET", "/im/v1/messages").filter((request) => request.query.get("container_id_type") === "thread").map((request) => request.query.get("container_id"));
     expect(new Set(listed).size).toBe(20);
     expect(listed).toContain("omt_h");
     expect(listed).not.toContain("omt_24");
+
+    // The log's threads come newest first; a week before where the backfill starts, they stop being read.
+    const quiet = Object.fromEntries(threads.map((thread, i) => [thread, [{ message_id: `om_root${i}`, thread_id: `omt_q${i}`, create_time: String(i < 3 ? TIME : TIME - 8 * 24 * 60 * 60_000) }]]));
+    const again = await connect({ fake, lastAlive: TIME + 10_000, places: [`feishu:#${GROUP}`], threads: { [`feishu:#${GROUP}`]: threads }, logged: quiet });
+    const before = fake.requested("GET", "/im/v1/messages").length;
+    await again.channel.backfill(again.sink);
+    const read = fake.requested("GET", "/im/v1/messages").slice(before).filter((request) => request.query.get("container_id_type") === "thread").map((request) => request.query.get("container_id"));
+    expect(new Set(read)).toEqual(new Set(["omt_q0", "omt_q1", "omt_q2"]));
   });
 
   it("stops at once on a quota error", async () => {

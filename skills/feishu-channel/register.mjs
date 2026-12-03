@@ -4,9 +4,9 @@
 // scans it as a QR code), and confirms an app that already has the scopes, events and callback the channel needs.
 // Then it writes FEISHU_APP_ID and FEISHU_APP_SECRET to the env file, readable only by this user, and prints the app ID
 // and whether the tenant is Feishu or Lark, which sets "domain" in bot.json.
-//   node register.mjs --env <path> [--name <app name>] [--desc <text>] [--lark]
-// --lark starts at Lark's accounts site; without it the flow starts at Feishu's and moves to Lark's by itself for a
-// Lark tenant. It never prints the secret.
+//   node register.mjs --env <path> [--name <app name>] [--desc <text>]
+// The flow starts at Feishu's site and moves to Lark's by itself for a Lark tenant (a flow started at Lark's site gives
+// a link that does not work). It never prints the secret.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -41,14 +41,13 @@ const EVENTS = [
 ];
 const CALLBACKS = ["card.action.trigger"];
 
-const usage = "usage: node register.mjs --env <path of the env file to write> [--name <app name>] [--desc <text>] [--lark]";
+const usage = "usage: node register.mjs --env <path of the env file to write> [--name <app name>] [--desc <text>]";
 
 function options(args) {
-  const out = { lark: false };
+  const out = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === "--lark") out.lark = true;
-    else if (arg === "--help" || arg === "-h") out.help = true;
+    if (arg === "--help" || arg === "-h") out.help = true;
     else if (["--env", "--name", "--desc"].includes(arg) && args[i + 1] !== undefined) out[arg.slice(2)] = args[++i];
     else throw new Error(`unknown argument ${arg}\n${usage}`);
   }
@@ -78,13 +77,12 @@ async function main() {
   const env = resolve(given.env.startsWith("~/") ? `${homedir()}/${given.env.slice(2)}` : given.env);
   if (existsSync(env)) throw new Error(`${env} is there already; give a new file, or delete it first if it is yours and its app is gone`);
   const result = await registerApp({
-    ...(given.lark ? { domain: "accounts.larksuite.com" } : {}),
     source: "pots",
     createOnly: true,
     appPreset: { ...(given.name ? { name: given.name } : {}), ...(given.desc ? { desc: given.desc } : {}) },
     addons: { scopes: { tenant: SCOPES }, events: { items: { tenant: EVENTS } }, callbacks: { items: CALLBACKS } },
     onQRCodeReady: ({ url, expireIn }) => {
-      console.log(`Open this link in the Feishu or Lark app, or scan it as a QR code, within ${Math.round(expireIn / 60)} minutes:`);
+      console.log(`Open this link in a browser or in the Feishu or Lark app (or scan it as a QR code), sign in, and press Create, within ${Math.round(expireIn / 60)} minutes:`);
       console.log(url);
     },
     onStatusChange: ({ status }) => {
@@ -96,6 +94,7 @@ async function main() {
   console.log(`App ${result.client_id} made. Its ID and secret are in ${env}.`);
   console.log(lark ? 'Tenant: Lark. Use "domain": "lark" in bot.json.' : 'Tenant: Feishu. "domain" can stay out of bot.json (it is "feishu").');
   if (result.user_info?.open_id) console.log(`The person who made it: open ID ${result.user_info.open_id}`);
+  console.log("The app works once a tenant admin approves its first version (in the admin console under Workplace > App review, or from the notice in the app). Then only its creator can use it; the admin adds other people to its availability range.");
 }
 
 main().catch((error) => {

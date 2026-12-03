@@ -116,6 +116,8 @@ const REMEMBER_REACTIONS = 5_000;
 const NAME_RETRY_MS = 24 * 60 * 60_000;
 /** At most this many known threads per place are read again by a backfill: one request each at least. */
 const BACKFILL_THREADS = 20;
+/** A known thread whose last message is this much older than where the backfill starts is not read again. */
+const QUIET_THREAD_MS = 7 * 24 * 60 * 60_000;
 const PAGE_SIZE = 50;
 /** Token errors: invalid or expired tenant_access_token. The token is got again once. */
 const TOKEN_CODES = new Set([99991661, 99991663, 99991668]);
@@ -813,7 +815,8 @@ export class FeishuChannel implements ChannelAdapter {
 
   /**
    * One chat from `since` on, all pages, oldest first. Then its threads: those whose first message the listing gave,
-   * and at most BACKFILL_THREADS threads the log knows there, the most recent first. A thread is read from its newest
+   * and at most BACKFILL_THREADS threads the log knows there that were active in the week before, the most recent
+   * first. A thread is read from its newest
    * message back to `since`, since Feishu takes no time range for threads. Older threads that got replies are missed.
    */
   async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<number> {
@@ -828,15 +831,15 @@ export class FeishuChannel implements ChannelAdapter {
       if (!page.hasMore) break;
       pageToken = page.pageToken;
     }
+    // The log gives a place's threads by their last message, newest first: a thread quiet for a week before `since`
+    // is not read, nor any after it, as each one read costs a request.
     const place = this.place(chat);
     for (const thread of (await sink.threads(place)).slice(0, BACKFILL_THREADS)) {
-      for (const raw of await sink.logged(thread).catch(() => [])) {
-        const id = messageOfRaw(raw)?.thread_id;
-        if (id) {
-          threads.add(id);
-          break;
-        }
-      }
+      const logged = (await sink.logged(thread).catch(() => [])).map(messageOfRaw);
+      const last = Math.max(0, ...logged.map((message) => Number(message?.create_time) || 0));
+      if (last && last < since - QUIET_THREAD_MS) break;
+      const id = logged.find((message) => message?.thread_id)?.thread_id;
+      if (id) threads.add(id);
     }
     for (const thread of threads) {
       const found: ApiMessage[] = [];
@@ -860,7 +863,8 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   async #listMessages(query: Record<string, string | number | undefined>, signal: AbortSignal): Promise<{ items: ApiMessage[]; hasMore: boolean; pageToken?: string }> {
-    const params = Object.fromEntries(Object.entries({ ...query, page_size: PAGE_SIZE }).filter(([, value]) => value !== undefined)) as Record<string, string | number>;
+    // card_msg_content_type: a card as it was sent (its JSON), with its buttons, not Feishu's short form of it.
+    const params = Object.fromEntries(Object.entries({ ...query, page_size: PAGE_SIZE, card_msg_content_type: "user_card_content" }).filter(([, value]) => value !== undefined)) as Record<string, string | number>;
     const page = (await this.#api("GET", "/im/v1/messages", params, { signal })) as { items?: ApiMessage[]; has_more?: boolean; page_token?: string };
     return { items: page.items ?? [], hasMore: page.has_more === true && !!page.page_token, ...(page.page_token ? { pageToken: page.page_token } : {}) };
   }
@@ -1002,7 +1006,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       result = await this.#api(verb, path, query, upload ? { form: upload, whole: true } : { body: params, whole: true });
       if (messagePath && (verb === "POST" ? !messagePath[1] || messagePath[2] : messagePath[1] && !messagePath[2])) {
-        await this.#storeOwn(verb, messagePath[1], params, (result as { data?: unknown }).data);
+        // A reply is a new message; PUT and PATCH edit the message in the path.
+        await this.#storeOwn(verb, verb === "POST" ? undefined : messagePath[1], params, (result as { data?: unknown }).data);
       }
     }
     return result;
@@ -1020,6 +1025,8 @@ export class FeishuChannel implements ChannelAdapter {
     }
     if (!message?.message_id || !message.chat_id) return;
     if (edited) message = { ...message, updated: true };
+    // Feishu answers a card with a short form of it, without its buttons: the card the bot sent says more.
+    if (message.msg_type === "interactive" && typeof params.content === "string") message = { ...message, body: { content: params.content } };
     const chat: string = message.chat_id!;
     this.#rememberMessage(message.message_id, chat);
     const eventId = `call:${message.message_id}:${message.update_time ?? message.create_time ?? Date.now()}${verb === "PATCH" ? `:${createHash("sha256").update(JSON.stringify(params)).digest("hex").slice(0, 12)}` : ""}`;
@@ -1094,10 +1101,16 @@ export class FeishuChannel implements ChannelAdapter {
       const data = (await response
         .clone()
         .json()
-        .catch(() => ({}))) as { code?: number; msg?: string; error?: { troubleshooter?: string; field_violations?: { field?: string; description?: string }[]; log_id?: string } };
+        .catch(() => ({}))) as {
+        code?: number;
+        msg?: string;
+        error?: { troubleshooter?: string; field_violations?: { field?: string; description?: string }[]; helps?: { url?: string }[]; log_id?: string };
+      };
       if (response.ok && (data.code === 0 || data.code === undefined)) return response;
       const hints = [
         ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
+        // A missing scope comes with a link to the console's page that adds it.
+        ...(data.error?.helps ?? []).flatMap((each) => (each.url ? [`help: ${each.url}`] : [])),
         ...(data.error?.troubleshooter ? [`troubleshooter: ${data.error.troubleshooter}`] : []),
       ];
       const reset = Number(response.headers.get("x-ogw-ratelimit-reset") ?? response.headers.get("retry-after"));
@@ -1235,7 +1248,7 @@ function messageOfRaw(value: unknown): { message_id: string; thread_id?: string;
 function messageText(type: string, c: any, people: (id: string) => string | undefined): string {
   switch (type) {
     case "text":
-      return String(c.text ?? "");
+      return plainText(String(c.text ?? ""));
     case "post":
       return postText(c, people);
     case "image":
@@ -1279,6 +1292,20 @@ function messageText(type: string, c: any, people: (id: string) => string | unde
   }
 }
 
+/**
+ * A text message's text. A message someone edited comes back from Feishu as HTML paragraphs (<p>…</p>): those become
+ * lines of plain text. Other text is as written.
+ */
+function plainText(text: string): string {
+  if (!/^\s*<p>[\s\S]*<\/p>\s*$/.test(text)) return text;
+  return text
+    .trim()
+    .replace(/<br\s*\/?>/g, "\n")
+    .replace(/<\/p>\s*<p>/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(lt|gt|quot|#39|nbsp|amp);/g, (_whole, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " ", amp: "&" })[name]!);
+}
+
 /** A post (rich text) as Markdown-like text: its title, then its paragraphs. */
 function postText(c: any, people: (id: string) => string | undefined): string {
   const post = postOf(c);
@@ -1311,7 +1338,8 @@ function postText(c: any, people: (id: string) => string | undefined): string {
             case "hr":
               return "\n---\n";
             case "md":
-              return element.text ?? "";
+              // The bot's own md keeps its line breaks as hard breaks (two spaces at the end of a line).
+              return (element.text ?? "").replace(/ {2}(?=\r?\n)/g, "");
             default:
               return element?.text ?? "";
           }

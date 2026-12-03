@@ -11,31 +11,34 @@ Feishu (open.feishu.cn) and Lark (open.larksuite.com) are one platform with one 
 
 Written for a bot that connects itself; a person can follow it too. The bot gets its events over Feishu's long connection, so the computer needs no public address.
 
-1. The app is made in the person's own tenant, so the person confirms it. With [register.mjs](register.mjs), next to this file, Feishu makes the app with the scopes, events and callback below already set:
+1. The app is made in the person's own tenant, so the person creates it. With [register.mjs](register.mjs), next to this file, Feishu makes the app with the bot feature, the long connection, and the scopes, events and callback below already set:
    ```sh
    node <this skill's folder>/register.mjs --env ~/.pots/secrets/feishu-<your bot ID>.env --name "<your name>"
    ```
-   It prints a link. Give it to the person: they open it in the Feishu or Lark app (or scan it as a QR code from a computer screen) and confirm. Add `--lark` when you know the tenant is Lark. The script waits, then writes `FEISHU_APP_ID` and `FEISHU_APP_SECRET` to the env file, readable only by this user, and says whether the tenant is Feishu or Lark. Your bot ID is the name of your folder; never use an env file that is not yours.
-2. If the script cannot be used, the person makes the app in the developer console (https://open.feishu.cn/app, or https://open.larksuite.com/app for Lark): a custom app (企业自建应用) with the Bot feature, these scopes, these events and this callback. Ask for the App ID and App Secret with ask-secret in the terminal channel:
+   It prints a link. Give it to the person: they open it in a browser or in the Feishu or Lark app (or scan it as a QR code), sign in, and press Create. A Lark account signs in through "切换至Lark登录" (switch to Lark) on that page, or goes there by itself. The script then writes `FEISHU_APP_ID` and `FEISHU_APP_SECRET` to the env file, readable only by this user, and says whether the tenant is Feishu or Lark. Your bot ID is the name of your folder; never use an env file that is not yours.
+2. The app works once a tenant admin approves its first version. On the person's own tenant, they are the admin: they approve it in the admin console (Workplace → App review, 工作台 → 应用审核) or from the notice in the Feishu or Lark app. Then only the person who made it can talk to you; the admin adds other people to the app's availability range (可用范围).
+3. If the script cannot be used, the person makes the app in the developer console (https://open.feishu.cn/app, or https://open.larksuite.com/app for Lark): a custom app (企业自建应用) with the Bot feature, these scopes, these events and this callback. Ask for the App ID and App Secret with ask-secret in the terminal channel:
    `call <terminal channel id> ask-secret {"text": "…", "file": "feishu-<your bot ID>.env", "keys": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]}`.
    - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `contact:user.base:readonly`.
    - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`.
    - Callback: `card.action.trigger`.
-   - Under Events & Callbacks, the subscription mode for events and for callbacks is **long connection** (使用长连接接收). The console saves this only while the bot is connected, so add the channel (step 3) first.
-   - Each change to scopes or events goes into a new version, which a tenant admin approves. On the person's own tenant, they are the admin.
-3. Add the channel to `channels` in your `bot.json`. For a Lark tenant add `"domain": "lark"`; for Feishu leave it out:
+   - Under Events & Callbacks, the subscription mode for events and for callbacks is **long connection** (使用长连接接收). The console saves this only while the bot is connected, so add the channel (step 4) first.
+   - Each change to scopes or events goes into a new version, which a tenant admin approves.
+4. Add the channel to `channels` in your `bot.json`. For a Lark tenant add `"domain": "lark"`; for Feishu leave it out:
    ```json
    { "id": "feishu", "type": "feishu", "secrets": "~/.pots/secrets/feishu-<your bot ID>.env", "domain": "lark" }
    ```
    It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`.
-4. People add you to their groups (group settings → Bots → Add). You can write to a person only when they are in the app's availability range (可用范围), which the admin sets.
+5. People add you to their groups: as a member when they make the group, or later with Add members, or in the group's settings under Bots. You get every message in a group you are in.
+
+A call that needs a scope the app does not have fails with the scope's name and a link to the console page that adds it. Adding a scope makes a new version for the admin to approve.
 
 Do not put the secret in a chat message, a log or any other file.
 
 ## Sending
 
 - Send to a place (a group or a DM) to post in it, and to a person to post in a DM with them.
-- Send to a message to reply to it. A reply to a message in a topic (话题) stays in the topic; a reply to another message quotes it.
+- Send to a message to reply to it. A reply to a message in a topic (话题) stays in the topic; a reply to another message quotes it. To start a topic under a message, reply with `call`: `POST /open-apis/im/v1/messages/om_…/reply` with `"reply_in_thread": true`.
 - Your Markdown goes as a rich text post (`md`), which shows headings, lists, code, links and tables. Each line break stays a line break.
 - `<feishu:@ou_…>` in your text mentions that person.
 
@@ -86,10 +89,11 @@ To send a file, upload it with `call`, then post its key:
 
 - A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
 - People see no typing: Feishu has no way to show it.
+- A click on a card while you are not running is lost; messages from that time come when you start again.
 - Feishu sends no event when a person edits a message. History gives the current text.
 - A reaction is one of Feishu's emoji types, such as `THUMBSUP`, `OK`, `DONE`, `HEART` or `CheckMark` ([list](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce)). `:thumbsup:` and 👍 work too.
 - Files up to 30 MB upload, images up to 10 MB. Stickers and folders cannot be downloaded.
 - On Feishu's free plan, a tenant has a monthly number of OpenAPI calls (10,000, as Feishu last said), reset on the 1st. Each send, reaction, download, history page and other `call` counts; the long connection and contact lookups do not. When they are used up, Feishu answers with code 99991403 until the 1st: say so to the person, and do not try again.
 - Lark's free plan has at most 20 people, Feishu's 100.
-- After a downtime, Pots reads the history of each group and DM, and of at most the 20 most recent topics it knows in each; replies in older topics are missed.
+- After a downtime, Pots reads the history of each group and DM, and of at most the 20 most recent topics it knows in each that were active in the week before; replies in other topics are missed.
 - If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within an hour does not post twice. After an hour it can.

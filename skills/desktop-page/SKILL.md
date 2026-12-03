@@ -168,5 +168,20 @@ Check it: a screenshot of `:2` shows the browser, `pots page desktop` makes a li
 
 ## When you drive a Linux desktop
 
+A Linux desktop has either an X server behind it or a Wayland compositor. The sign is `echo "$WAYLAND_DISPLAY"` in the `screen` tool: a value means Wayland, and then the X tools below see only XWayland's windows, not the screen.
+
+### An X11 desktop
+
 - An input method, such as fcitx5 or IBus, can change or drop text that `xdotool type` sends. Paste instead: put the text on the clipboard (`printf '%s' "$text" | xclip -selection clipboard`) and press Ctrl+V. Or turn the input method off while you type, with `fcitx5-remote -c`, and on again after, with `fcitx5-remote -o`. After you paste a secret, put something else on the clipboard.
 - `gnome-screenshot` can give a picture 10 to 30 seconds old. Take the picture from the X server itself, for example with Python's PIL, `ImageGrab.grab(xdisplay=":2")`, or with `xwd -root -display :2`, converted to PNG. When a browser's window is slow to draw, a small mouse move makes it draw before the picture.
+
+### A Wayland desktop
+
+A Wayland session has no X server behind it: `xdotool` and `wmctrl` see only XWayland's windows, not the screen, the real pointer or a native Wayland window, and a browser that runs natively is one of those. `grim`, `wtype` and `ydotool` (with its daemon `ydotoold`) reach it instead; on Arch, `pacman -S grim wtype ydotool slurp`.
+
+- Picture: `grim /tmp/screen.png` writes the whole screen at the desktop's real pixels, and `grim -g "$(slurp)"` the part the person picks. `grim` needs `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` in the environment, which the `screen` tool gives it when `screen` in bot.json sets them.
+- Typing: `wtype "text"` sends keys through the virtual keyboard protocol into the focused window, Wayland and XWayland alike, with the compositor's keyboard layout.
+- Mouse and clicks: `ydotool` is the only one of these that moves the real pointer. Run its daemon as a system service that every local user can reach, `/usr/bin/ydotoold -p /tmp/.ydotool_socket -P 0666`, and then `ydotool mousemove -a -x <x> -y <y>`, `ydotool click 0xC0` (left; `0xC1` right, `0xC2` middle) and `ydotool key ctrl+shift+t`. A relative move whose numbers are negative needs `--` before them: `ydotool mousemove -- -20 0`.
+- Windows: `hyprctl clients -j` on Hyprland, `swaymsg -t get_tree` on Sway, and `hyprctl dispatch focuswindow address:<0x…>` focuses one.
+- On a scaled desktop the coordinates disagree: Hyprland's `scale` of 1.6 on a 1920×1200 laptop gives a screenshot of 1920×1200 and a layout of 1200×750, and `ydotool`'s absolute coordinates are not the layout's either (there, an x of 1200 takes 600). Read the pointer with `hyprctl cursorpos`, move, read it again and correct: two or three moves land on the pixel, and one formula from the scale does not.
+- Without `ydotool`, a Wayland desktop takes no clicks from you: hand the step to the person with `pots page desktop`, or run the session on X11.

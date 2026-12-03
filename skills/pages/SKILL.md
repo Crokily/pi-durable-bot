@@ -97,7 +97,7 @@ All that follows serves this goal: plain words make the text fast to read, the r
 
 **The look.** A page is an information page that the reader reads and answers, not a landing page. Give it the look that fits its content, and keep it calm: a plain background, near-black text, thin lines rather than boxes, and one muted accent colour for what the reader acts on or looks for. Bright, common colours (bright blue, purple, violet) look cheap. Text must be easy to read: body text about 16–17 px, also in tables and notes; Chinese text with a line height of about 1.8–1.9 and at most about 40 characters to a line; clear space between paragraphs and above each section.
 
-- **Light and dark.** Give each page both: `color-scheme: light dark`, and each colour as `light-dark(<light>, <dark>)`, never `@media (prefers-color-scheme: dark)`. Then the switch that `pots.js` or `pots-ui.js` adds follows the page: a `button.pots-theme` at the top corner, with a plain look of its own that your CSS can change.
+- **Light and dark.** Give each page both: `color-scheme: light dark`, and each colour as `light-dark(<light>, <dark>)`, never `@media (prefers-color-scheme: dark)`. Then the switch that `pots.js` or `pots-ui.js` adds follows the page: a 32-pixel `button.pots-theme` over the top corner of the page, with a plain look of its own. Keep that corner free, or place and style the button in your CSS.
 
 ### Your own components
 

@@ -98,8 +98,11 @@ const NOT_TAKEN = -2;
 const LOGIN_PAUSE_MS = 60 * 60_000;
 /** A typing ticket is asked for again after this long. */
 const TICKET_MS = 10 * 60_000;
-/** The longest text one message takes, in characters. */
-const MAX_TEXT = 4000;
+/**
+ * The longest text one message takes, in bytes of UTF-8: WeChat refused 16,408 bytes and took 16,318 (2026-12-04),
+ * with ret -2, as it refuses a message after the reply window.
+ */
+const MAX_BYTES = 16_000;
 const ITEM = { text: 1, image: 2, voice: 3, file: 4, video: 5 } as const;
 /** getuploadurl's media_type of an item type. */
 const UPLOAD_TYPE: Record<number, number> = { [ITEM.image]: 1, [ITEM.video]: 2, [ITEM.file]: 3 };
@@ -393,7 +396,8 @@ class WeChatChannel implements ChannelAdapter {
     };
     if (item.type === ITEM.image && item.image_item) {
       const image = item.image_item;
-      return of(image.media, /^[0-9a-f]{32}$/i.test(image.aeskey ?? "") ? image.aeskey!.toLowerCase() : undefined, "image.jpg", "image/jpeg", image.mid_size);
+      // WeChat keeps a picture's own format (PNG, JPEG…), and does not say which.
+      return of(image.media, /^[0-9a-f]{32}$/i.test(image.aeskey ?? "") ? image.aeskey!.toLowerCase() : undefined, "image", undefined, image.mid_size);
     }
     if (item.type === ITEM.file && item.file_item) {
       const file = item.file_item;
@@ -410,8 +414,10 @@ class WeChatChannel implements ChannelAdapter {
   // ---- Send ----
 
   checkText(_to: Address, text: string): string | undefined {
-    const length = Array.from(text).length;
-    return length > MAX_TEXT ? `WeChat takes at most ${MAX_TEXT} characters in one message; this one has ${length}. Send it in parts.` : undefined;
+    const bytes = Buffer.byteLength(text, "utf8");
+    return bytes > MAX_BYTES
+      ? `WeChat takes about 16 KB of text in one message (${MAX_BYTES} bytes in UTF-8, about 5,300 Chinese characters); this one has ${bytes} bytes. Send it in parts.`
+      : undefined;
   }
 
   /**
@@ -469,7 +475,7 @@ class WeChatChannel implements ChannelAdapter {
       const last = since ? ` The person's last message came ${ago(since)} ago.` : " No message from this person has come since the channel began.";
       const why =
         code === NOT_TAKEN
-          ? `. WeChat takes the bot's messages to a person only for a while after their last message, and only a few after each (reports say from minutes to 24 hours, and about 10); a message from them opens it again.${last}`
+          ? `. WeChat takes the bot's messages to a person only for a while after their last message (reports say from minutes to 24 hours), and only a few after each (8 in a test); a message from them opens it again.${last}`
           : loginEnded(answer)
             ? `. ${loginEndedText(this.#secrets)}`
             : "";
@@ -485,7 +491,10 @@ class WeChatChannel implements ChannelAdapter {
     return { ...sent, message_id: String(answer.message_id), create_time_ms: Date.now() };
   }
 
-  /** No message can be looked up again: WeChat has no history. A message a crash cut off from its record can go twice. */
+  /**
+   * No message can be looked up again: WeChat has no history. A message a crash cut off from its record goes again with
+   * the same client_id, which WeChat for Windows showed once (2026-12-04).
+   */
   async findSent(): Promise<SentMessage | undefined> {
     return undefined;
   }

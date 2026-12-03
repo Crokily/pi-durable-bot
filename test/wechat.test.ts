@@ -248,7 +248,7 @@ describe("WeChat channel: translate", () => {
       text: "what is this?\n明天下午三点开会",
       files: [
         { name: "voice.silk", type: "audio/silk", url: `${wechat.cdn}/download?encrypted_query_param=v-1#key=${key}` },
-        { name: "image.jpg", type: "image/jpeg", url: `${wechat.cdn}/download?encrypted_query_param=i%2F1%2B2#key=${key}`, size: 52_000 },
+        { name: "image", url: `${wechat.cdn}/download?encrypted_query_param=i%2F1%2B2#key=${key}`, size: 52_000 },
         { name: "合同.pdf", url: `${wechat.cdn}/download?encrypted_query_param=f-1#key=${key}`, size: 123456 },
         { name: "video.mp4", type: "video/mp4", url: `https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=x#key=${key}`, size: 2_000_000 },
       ],
@@ -350,14 +350,17 @@ describe("WeChat channel: sending", () => {
     expect(error).not.toContain(TOKEN);
   });
 
-  it("fails a send that WeChat answers with no message ID, and refuses a text over 4000 characters, never cut", async () => {
+  it("fails a send that WeChat answers with no message ID, and refuses a text over 16,000 bytes, never cut", async () => {
     await channel.start(sink());
     wechat.script("sendmessage", { ret: 0 });
     await expect(channel.send(`wechat:#${ALICE}`, "lost?", "s-1")).rejects.toThrow("WeChat answered the send with no message ID (only ret 0)");
-    const long = "字".repeat(4001);
-    expect(channel.checkText!(`wechat:#${ALICE}`, long)).toBe("WeChat takes at most 4000 characters in one message; this one has 4001. Send it in parts.");
-    expect(channel.checkText!(`wechat:#${ALICE}`, "字".repeat(4000))).toBeUndefined();
-    await expect(channel.send(`wechat:#${ALICE}`, long, "s-2")).rejects.toThrow("at most 4000 characters");
+    const long = "字".repeat(5334);
+    expect(channel.checkText!(`wechat:#${ALICE}`, long)).toBe(
+      "WeChat takes about 16 KB of text in one message (16000 bytes in UTF-8, about 5,300 Chinese characters); this one has 16002 bytes. Send it in parts.",
+    );
+    expect(channel.checkText!(`wechat:#${ALICE}`, "字".repeat(5333))).toBeUndefined();
+    expect(channel.checkText!(`wechat:#${ALICE}`, "a".repeat(16_000))).toBeUndefined();
+    await expect(channel.send(`wechat:#${ALICE}`, long, "s-2")).rejects.toThrow("about 16 KB of text");
     expect(wechat.calls("sendmessage")).toHaveLength(1);
   });
 
@@ -414,7 +417,7 @@ describe("WeChat channel: call", () => {
     expect(JSON.stringify(result)).not.toContain("context_token");
     expect(stored.map((each) => each.id)).toEqual(["message:7532662779407740040"]);
     const [own] = await channel.translate(stored[0]!.raw);
-    expect(own).toMatchObject({ fromMe: true, message: `wechat:#${ALICE}/7532662779407740040`, files: [{ name: "image.jpg", url: expect.stringContaining(`#key=${key.toString("hex")}`) }] });
+    expect(own).toMatchObject({ fromMe: true, message: `wechat:#${ALICE}/7532662779407740040`, files: [{ name: "image", url: expect.stringContaining(`#key=${key.toString("hex")}`) }] });
   });
 
   it("gives a file item its name and size, passes other methods on, and keeps getupdates for itself", async () => {

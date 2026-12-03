@@ -9,7 +9,7 @@ Tencent's WeChat ClawBot plugin (微信ClawBot) connects a person's own WeChat t
 
 What it is:
 - The person who scans the QR code talks with you in one chat in their WeChat, "微信ClawBot". Only they can. You cannot be added to groups, and no group messages come.
-- One WeChat account has one bound bot at a time: a new binding, by Pots or any other program, ends the one before, whose login then fails with ret -14 (people report this; Tencent does not say).
+- The person's WeChat has one such chat, and the bot bound last answers there; the chat keeps its history across bindings. People report that a new binding, by Pots or any other program, ends the one before, whose login then fails with ret -14.
 - It needs WeChat 8.0.70 or later on iOS, 8.0.69 or later on Android. In WeChat, the binding shows under Me → Settings → Plugins → 微信ClawBot.
 - Tencent's terms for it let Tencent limit or stop third-party AI services at any time.
 
@@ -33,19 +33,20 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
 
 Do not put the token in a chat message, a log or any other file, and do not run two programs with one login: each poll takes the messages away from the other.
 
-People report that WeChat refuses some networks at the scan, with "此OpenClaw的运行环境存在风险，暂无法连接" on the phone: shared cloud addresses and proxies that send WeChat's traffic abroad. And that WeChat accounts registered with a phone number outside mainland China can get "此账号暂时不支持该功能".
+People report that WeChat refuses some networks at the scan, with "此OpenClaw的运行环境存在风险，暂无法连接" on the phone: shared cloud addresses and proxies that send WeChat's traffic abroad. A home network in Australia was not refused (2026-12-04). And that WeChat accounts registered with a phone number outside mainland China can get "此账号暂时不支持该功能".
 
 ## Sending
 
 - Send to the place (`wechat:#<user ID>`) or to the person (`wechat:@<user ID>`): both go to the chat with them. A send to a message goes to the chat too; a bot cannot quote.
-- **The reply window.** WeChat takes your messages to the person only for a while after their last message, and only a few after each one; their next message opens it again. Tencent does not document it: people report windows from a few minutes to 24 hours, and about 10 messages. A message WeChat does not take fails with ret -2, and the error says when the person last wrote. So a message you send later on your own, such as a reminder or a long task's result, may not go out: say so when you promise one, and when it fails, tell them where else you can.
+- WeChat shows your Markdown: headings, bold, lists, tables, and code blocks with a copy button.
+- **The reply window.** WeChat takes your messages to the person only for a while after their last message, and only a few after each one; their next message opens it again. Tencent does not document it. In a test (2026-12-04), WeChat took 8 messages after one of the person's, then refused every one until they wrote again. People report windows from a few minutes to 24 hours. A message WeChat does not take fails with ret -2, and the error says when the person last wrote. So a message you send later on your own, such as a reminder or a long task's result, may not go out, and many short messages use the window up: say what you have in few messages, say so when you promise one for later, and when one fails, tell them where else you can.
 - Sometimes WeChat answers a send with only `{"ret":0}` and no message ID, and the message never arrives. People report it since October 2026, for a WeChat account or a new bot, for hours at a time. The send fails then, with that reason.
 - You cannot edit or delete a message you sent, react to one, or read the history of the chat.
 - People see you typing ("对方正在输入中") while you work.
 
 ## Files
 
-The files of a message (pictures, files, videos, voice) are saved for you, and the wake gives their paths. WeChat keeps them on its CDN, encrypted with AES-128-ECB. The log keeps each file's URL with its key after `#key=` (hex). To download one again:
+The files of a message (pictures, files, videos, voice) are saved for you, and the wake gives their paths. A picture keeps its own format (PNG, JPEG…) and is saved as `image`, with no extension. WeChat keeps them on its CDN, encrypted with AES-128-ECB. The log keeps each file's URL with its key after `#key=` (hex). To download one again:
 ```sh
 curl -sS -o file.enc '<the URL before #key=>'
 openssl enc -d -aes-128-ecb -K <the hex key> -in file.enc -out <its name>
@@ -79,7 +80,7 @@ The `call` tool, with the channel's `id` (`wechat`), calls any method of the iLi
 ## Limits
 
 - One person, one chat, no groups.
-- At most 4000 characters in one message. A longer text is refused, not cut: send it in parts.
+- About 16 KB of text in one message: 16,000 bytes in UTF-8, about 5,300 Chinese characters. A longer text is refused, not cut: send it in parts.
 - No reactions, edits, deletes, history or read receipts.
-- Messages sent to you while you were not running come when you start again.
-- If the computer stops between WeChat taking a message you sent and Pots recording it, the message can go twice.
+- Messages sent to you while you were not running come when you start again (tested after 2 minutes; how long WeChat keeps them is not known).
+- If the computer stops between WeChat taking a message you sent and Pots recording it, the message goes again with the same client ID. WeChat for Windows showed such a repeat once (2026-12-04); other WeChat apps were not checked.

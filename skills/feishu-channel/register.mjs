@@ -1,0 +1,105 @@
+#!/usr/bin/env node
+// Make a Feishu or Lark app for a Pots bot by scan-to-create: Feishu's own device flow (registerApp in
+// @larksuiteoapi/node-sdk, which comes with Pots). It prints a link; the person opens it in the Feishu or Lark app (or
+// scans it as a QR code), and confirms an app that already has the scopes, events and callback the channel needs.
+// Then it writes FEISHU_APP_ID and FEISHU_APP_SECRET to the env file, readable only by this user, and prints the app ID
+// and whether the tenant is Feishu or Lark, which sets "domain" in bot.json.
+//   node register.mjs --env <path> [--name <app name>] [--desc <text>] [--lark]
+// --lark starts at Lark's accounts site; without it the flow starts at Feishu's and moves to Lark's by itself for a
+// Lark tenant. It never prints the secret.
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { registerApp } from "@larksuiteoapi/node-sdk";
+
+/** The channel's scopes (tenant), events and callback, as skills/feishu-channel/SKILL.md lists them. */
+const SCOPES = [
+  "im:message",
+  "im:message:send_as_bot",
+  "im:message.p2p_msg:readonly",
+  "im:message.group_at_msg:readonly",
+  "im:message.group_msg",
+  "im:message.reactions:read",
+  "im:resource",
+  "im:chat:readonly",
+  "im:chat.members:read",
+  "contact:user.base:readonly",
+];
+const EVENTS = [
+  "im.message.receive_v1",
+  "im.message.recalled_v1",
+  "im.message.reaction.created_v1",
+  "im.message.reaction.deleted_v1",
+  "im.chat.member.bot.added_v1",
+  "im.chat.member.bot.deleted_v1",
+  "im.chat.member.user.added_v1",
+  "im.chat.member.user.deleted_v1",
+  "im.chat.member.user.withdrawn_v1",
+  "im.chat.updated_v1",
+  "im.chat.disbanded_v1",
+];
+const CALLBACKS = ["card.action.trigger"];
+
+const usage = "usage: node register.mjs --env <path of the env file to write> [--name <app name>] [--desc <text>] [--lark]";
+
+function options(args) {
+  const out = { lark: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--lark") out.lark = true;
+    else if (arg === "--help" || arg === "-h") out.help = true;
+    else if (["--env", "--name", "--desc"].includes(arg) && args[i + 1] !== undefined) out[arg.slice(2)] = args[++i];
+    else throw new Error(`unknown argument ${arg}\n${usage}`);
+  }
+  return out;
+}
+
+/** KEY=value lines, written whole to a part file first, then renamed; only this user reads it. */
+function writeEnv(file, values) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+  try {
+    writeFileSync(part, `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600 });
+    renameSync(part, file);
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
+}
+
+async function main() {
+  const given = options(process.argv.slice(2));
+  if (given.help) {
+    console.log(usage);
+    return;
+  }
+  if (!given.env) throw new Error(usage);
+  const env = resolve(given.env.startsWith("~/") ? `${homedir()}/${given.env.slice(2)}` : given.env);
+  if (existsSync(env)) throw new Error(`${env} is there already; give a new file, or delete it first if it is yours and its app is gone`);
+  const result = await registerApp({
+    ...(given.lark ? { domain: "accounts.larksuite.com" } : {}),
+    source: "pots",
+    createOnly: true,
+    appPreset: { ...(given.name ? { name: given.name } : {}), ...(given.desc ? { desc: given.desc } : {}) },
+    addons: { scopes: { tenant: SCOPES }, events: { items: { tenant: EVENTS } }, callbacks: { items: CALLBACKS } },
+    onQRCodeReady: ({ url, expireIn }) => {
+      console.log(`Open this link in the Feishu or Lark app, or scan it as a QR code, within ${Math.round(expireIn / 60)} minutes:`);
+      console.log(url);
+    },
+    onStatusChange: ({ status }) => {
+      if (status === "domain_switched") console.log("This is a Lark tenant: going on at Lark.");
+    },
+  });
+  writeEnv(env, { FEISHU_APP_ID: result.client_id, FEISHU_APP_SECRET: result.client_secret });
+  const lark = result.user_info?.tenant_brand === "lark";
+  console.log(`App ${result.client_id} made. Its ID and secret are in ${env}.`);
+  console.log(lark ? 'Tenant: Lark. Use "domain": "lark" in bot.json.' : 'Tenant: Feishu. "domain" can stay out of bot.json (it is "feishu").');
+  if (result.user_info?.open_id) console.log(`The person who made it: open ID ${result.user_info.open_id}`);
+}
+
+main().catch((error) => {
+  // The SDK's errors are { code, description }.
+  console.error(error instanceof Error ? error.message : `${error?.code ?? "error"}: ${error?.description ?? String(error)}`);
+  process.exit(1);
+});

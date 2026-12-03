@@ -1,0 +1,95 @@
+---
+name: feishu-channel
+description: Feishu and Lark (飞书, Lark is its international version) for a Pots bot. How to connect a Feishu or Lark app yourself (scan-to-create, its ID and secret, bot.json), call Feishu's OpenAPI, post cards with buttons and forms, get clicks, mark a question answered, files and limits. Use when you connect Feishu or Lark, or need more there than plain text.
+---
+
+# Feishu and Lark
+
+Feishu (open.feishu.cn) and Lark (open.larksuite.com) are one platform with one API on two domains. One channel type, `feishu`, works with both. A Feishu tenant needs a +86 phone number; Lark refuses +86 numbers. People in mainland China use Feishu, others use Lark.
+
+## Connect
+
+Written for a bot that connects itself; a person can follow it too. The bot gets its events over Feishu's long connection, so the computer needs no public address.
+
+1. The app is made in the person's own tenant, so the person confirms it. With [register.mjs](register.mjs), next to this file, Feishu makes the app with the scopes, events and callback below already set:
+   ```sh
+   node <this skill's folder>/register.mjs --env ~/.pots/secrets/feishu-<your bot ID>.env --name "<your name>"
+   ```
+   It prints a link. Give it to the person: they open it in the Feishu or Lark app (or scan it as a QR code from a computer screen) and confirm. Add `--lark` when you know the tenant is Lark. The script waits, then writes `FEISHU_APP_ID` and `FEISHU_APP_SECRET` to the env file, readable only by this user, and says whether the tenant is Feishu or Lark. Your bot ID is the name of your folder; never use an env file that is not yours.
+2. If the script cannot be used, the person makes the app in the developer console (https://open.feishu.cn/app, or https://open.larksuite.com/app for Lark): a custom app (企业自建应用) with the Bot feature, these scopes, these events and this callback. Ask for the App ID and App Secret with ask-secret in the terminal channel:
+   `call <terminal channel id> ask-secret {"text": "…", "file": "feishu-<your bot ID>.env", "keys": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]}`.
+   - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `contact:user.base:readonly`.
+   - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`.
+   - Callback: `card.action.trigger`.
+   - Under Events & Callbacks, the subscription mode for events and for callbacks is **long connection** (使用长连接接收). The console saves this only while the bot is connected, so add the channel (step 3) first.
+   - Each change to scopes or events goes into a new version, which a tenant admin approves. On the person's own tenant, they are the admin.
+3. Add the channel to `channels` in your `bot.json`. For a Lark tenant add `"domain": "lark"`; for Feishu leave it out:
+   ```json
+   { "id": "feishu", "type": "feishu", "secrets": "~/.pots/secrets/feishu-<your bot ID>.env", "domain": "lark" }
+   ```
+   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`.
+4. People add you to their groups (group settings → Bots → Add). You can write to a person only when they are in the app's availability range (可用范围), which the admin sets.
+
+Do not put the secret in a chat message, a log or any other file.
+
+## Sending
+
+- Send to a place (a group or a DM) to post in it, and to a person to post in a DM with them.
+- Send to a message to reply to it. A reply to a message in a topic (话题) stays in the topic; a reply to another message quotes it.
+- Your Markdown goes as a rich text post (`md`), which shows headings, lists, code, links and tables. Each line break stays a line break.
+- `<feishu:@ou_…>` in your text mentions that person.
+
+## call
+
+The `call` tool, with the channel's `id` (`feishu`), calls any endpoint of Feishu's OpenAPI (https://open.feishu.cn/document/server-docs/api-call-guide/server-api-list) with the app's tenant token. The method is the HTTP method and the path. The params are the query for GET and DELETE, and the JSON body for the others. The answer is Feishu's whole answer (`code`, `msg`, `data`). For example:
+
+| method | params | does |
+|---|---|---|
+| `GET /open-apis/im/v1/messages` | `{"container_id_type": "chat", "container_id": "oc_…", "sort_type": "ByCreateTimeDesc", "page_size": 20}` | reads the last 20 messages |
+| `PUT /open-apis/im/v1/messages/om_…` | `{"msg_type": "text", "content": "{\"text\":\"fixed\"}"}` | edits your text message (at most 20 times) |
+| `DELETE /open-apis/im/v1/messages/om_…` | `{}` | recalls your message |
+| `GET /open-apis/im/v1/chats/oc_…/members` | `{"member_id_type": "open_id"}` | lists a group's members |
+
+The IDs are in the addresses (`feishu:#<chat ID>/<message ID>`, `feishu:@<open ID>`) and in the raw data in the log. Messages you post or edit with `call` are logged as yours.
+
+## Cards, buttons, forms and clicks
+
+A card is a message with `msg_type` `interactive`, whose `content` is card JSON 2.0 as a string ([reference](https://open.feishu.cn/document/feishu-cards/card-json-v2-structure)). A button that sends you a click has a `callback` behavior with a `value` you choose:
+
+`call feishu POST /open-apis/im/v1/messages?receive_id_type=chat_id {"receive_id": "oc_…", "msg_type": "interactive", "content": "{\"schema\":\"2.0\",\"config\":{\"update_multi\":true},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"Where should I deploy 4.2?\"}},\"body\":{\"elements\":[{\"tag\":\"button\",\"text\":{\"tag\":\"plain_text\",\"content\":\"Test\"},\"type\":\"primary\",\"behaviors\":[{\"type\":\"callback\",\"value\":{\"deploy\":\"test\"}}]}]}}"}`
+
+To reply with a card, use `POST /open-apis/im/v1/messages/om_…/reply` with the same `msg_type` and `content`.
+
+**Forms.** A `form` container holds inputs, selects and pickers, each with a `name`, and a button with `"form_action_type": "submit"`. One click sends all the values. Feishu has no pop-up forms (modals), so `pots form` does not apply here.
+
+**When someone clicks.** The click wakes you straight away as an `interaction` event, on the card's message. The text says what was used, its `name`, its `value`, and for a form each field, one per line. The person is the one who clicked. Pots answers the click with nothing to change, so the card stays as it is and the person sees no error.
+
+**Mark the question answered.** Anyone in a group can click, and a click is not an answer until you decide it counts. When it counts, change the card: `PATCH /open-apis/im/v1/messages/om_…` with `{"content": "<the new card JSON as a string>"}`. Only a card with `"update_multi": true` in its `config`, before and after, can change for everyone, and only within 14 days of its post. Until you change it, the buttons stay.
+
+## Files
+
+The files of a message are saved for you, and the wake gives their paths. The log keeps each file's URL as `feishu-file:<message ID>/<file key>?type=image|file`. To download one again, get a tenant token with the app's ID and secret from the env file, read in the shell so they stay out of messages and logs, then get the message's resource (for Lark, use `open.larksuite.com`):
+```sh
+env=~/.pots/secrets/feishu-<your bot ID>.env
+token=$(curl -sS -X POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal -H 'content-type: application/json' \
+  -d "{\"app_id\":\"$(grep '^FEISHU_APP_ID=' $env | cut -d= -f2-)\",\"app_secret\":\"$(grep '^FEISHU_APP_SECRET=' $env | cut -d= -f2-)\"}" \
+  | sed -n 's/.*"tenant_access_token":"\([^"]*\)".*/\1/p')
+curl -sS -o report.pdf -H "Authorization: Bearer $token" "https://open.feishu.cn/open-apis/im/v1/messages/<message ID>/resources/<file key>?type=file"
+```
+Never `source` the env file, and never print the secret or the token.
+
+To send a file, upload it with `call`, then post its key:
+1. `POST /open-apis/im/v1/files` with `{"file_type": "pdf", "file_name": "report.pdf", "file": "/path/to/report.pdf"}` (file_type `opus`, `mp4`, `pdf`, `doc`, `xls`, `ppt` or `stream`), or `POST /open-apis/im/v1/images` with `{"image_type": "message", "image": "/path/to/chart.png"}`. A `file` or `image` that is a local path is uploaded. The answer has `file_key` or `image_key`.
+2. `POST /open-apis/im/v1/messages?receive_id_type=chat_id` with `{"receive_id": "oc_…", "msg_type": "file", "content": "{\"file_key\":\"file_…\"}"}` (or `image` with `image_key`).
+
+## Limits
+
+- A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
+- People see no typing: Feishu has no way to show it.
+- Feishu sends no event when a person edits a message. History gives the current text.
+- A reaction is one of Feishu's emoji types, such as `THUMBSUP`, `OK`, `DONE`, `HEART` or `CheckMark` ([list](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce)). `:thumbsup:` and 👍 work too.
+- Files up to 30 MB upload, images up to 10 MB. Stickers and folders cannot be downloaded.
+- On Feishu's free plan, a tenant has a monthly number of OpenAPI calls (10,000, as Feishu last said), reset on the 1st. Each send, reaction, download, history page and other `call` counts; the long connection and contact lookups do not. When they are used up, Feishu answers with code 99991403 until the 1st: say so to the person, and do not try again.
+- Lark's free plan has at most 20 people, Feishu's 100.
+- After a downtime, Pots reads the history of each group and DM, and of at most the 20 most recent topics it knows in each; replies in older topics are missed.
+- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within an hour does not post twice. After an hour it can.

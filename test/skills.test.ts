@@ -14,7 +14,7 @@ import { folderSection, type PromptFacts, workSection } from "../src/bot/prompt.
 // Also the skill for pi users (pi-package/skills), which pi loads through the package's pi manifest.
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const SKILLS = ["desktop-page", "discord-channel", "pages", "slack-channel", "teams-channel", "telegram-channel"];
+const SKILLS = ["desktop-page", "discord-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel"];
 const PI_SKILLS = ["pots-setup"];
 const work = realpathSync(mkdtempSync(join(tmpdir(), "pots-skills-")));
 
@@ -173,6 +173,10 @@ describe("the skills that come with Pots", () => {
       for (const name of SKILLS) expect(existsSync(join(installed, "skills", name, "SKILL.md")), name).toBe(true);
       expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.yaml"))).toBe(true);
       expect(existsSync(join(installed, "skills", "pages", "shot.mjs"))).toBe(true);
+      // The Feishu skill's script finds the Feishu SDK from the installed package.
+      const register = spawnSync(process.execPath, [join(installed, "skills", "feishu-channel", "register.mjs"), "--help"], { cwd: work, encoding: "utf8" });
+      expect(register.stderr).toBe("");
+      expect(register.stdout).toContain("usage: node register.mjs --env");
       expect(readFileSync(join(installed, "kit", "pots.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.js"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots.css"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.css"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots-ui.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots-ui.js"), "utf8"));
@@ -284,7 +288,7 @@ describe("the prompt", () => {
 
   it("points to the channel skills and the pages skill, not to docs", () => {
     const folder = folderSection(facts);
-    expect(folder).toContain("slack-channel, discord-channel, telegram-channel, teams-channel");
+    expect(folder).toContain("slack-channel, discord-channel, telegram-channel, teams-channel, feishu-channel");
     expect(folder).toContain("the pages skill");
     expect(folder).toContain("pots page secret");
     expect(folder).not.toMatch(/docs[\\/]|channels[\\/]/);
@@ -313,5 +317,17 @@ describe("the prompt", () => {
     expect(work).toContain("pots page desktop --text <text> [--for <person address>] [--input password|code|text] [--area x,y,w,h] [--minutes 15]");
     expect(work).toContain("the desktop-page skill");
     expect(work).toContain("pots form add <name> <JSON, or -> | remove <name> | list");
+  });
+});
+
+describe("the feishu-channel skill", () => {
+  it("lists the same scopes, events and callback that register.mjs asks Feishu for", () => {
+    const text = readFileSync(join(repo, "skills", "feishu-channel", "SKILL.md"), "utf8");
+    const script = readFileSync(join(repo, "skills", "feishu-channel", "register.mjs"), "utf8");
+    const list = (name: string) => [...new RegExp(`const ${name} = \\[([^\\]]*)\\]`).exec(script)![1]!.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+    const line = (label: string) => [...text.split("\n").find((each) => each.includes(`- ${label}`))!.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+    expect(line("Scopes (tenant):")).toEqual(list("SCOPES"));
+    expect(line("Events:")).toEqual(list("EVENTS"));
+    expect(line("Callback:")).toEqual(list("CALLBACKS"));
   });
 });

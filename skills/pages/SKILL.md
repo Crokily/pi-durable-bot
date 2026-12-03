@@ -288,7 +288,7 @@ You are woken once for each login:
 login page: someone used link G1 (made for slack:@U123) and signed in to OpenAI (ChatGPT Plus/Pro) (provider openai-codex, subscription), for every bot and pi on this computer. Usable now: openai-codex/…, …. openai-codex/gpt-… answered when Pots tried it.
 ```
 
-It says when the login replaced one, and lists the judges for a provider that has them. You never see a key, a code, a sign-in address or the account. The page tried pi's default model of the provider, as `pots login` does, but chose nothing for you: the model you think with is `model` in your bot.json, and which models do which work is the person's to say, so ask them, or follow what your AGENTS.md says. When nobody signed in by the end of the link, you are woken once more with that, and with how many sign-ins failed; the page showed them why.
+It says when the login replaced one, and lists the judges for a provider that has them. You never see a key, a code, a sign-in address or the account. The page tried pi's default model of the provider, as `pots login` does, but chose nothing for you: the model you think with is `model` in your bot.json, and which models do which work is what the person said, in your AGENTS.md, or else your choice. When nobody signed in by the end of the link, you are woken once more with that, and with how many sign-ins failed; the page showed them why.
 
 When you cannot think at all, because your only login has expired, you cannot make the link. The person, or an agent in a terminal on this computer, then runs `pots login --link`: it serves the same page without a bot, prints the link, and prints each login.
 

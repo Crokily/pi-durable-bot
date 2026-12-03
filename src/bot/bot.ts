@@ -45,6 +45,7 @@ import { ControlServer } from "./control.ts";
 import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
 import { describeMachine } from "./machine.ts";
 import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
+import { notedModels } from "./model-notes.ts";
 import {
   childMemorySection,
   childSection,
@@ -421,6 +422,8 @@ export class Bot implements WakeTarget {
       sharedMemory: MEMORY_DIR,
       ...(scopes ? { scopes: { slice: scopes.support.slice, prefix: scopes.prefix } } : {}),
     });
+    // Pots' notes on the models signed in now: a login or a logout changes them, the main agent sees it from its next page.
+    const noted = () => notedModels(env.models).catch(() => []);
     // AGENTS.md and skills as a pi session finds them from the bot's working directory, so its own folder's AGENTS.md.
     const resources = await openResources(paths.workspace, print);
     // After the bot's own sections, as pi puts them after a custom system prompt. Rendered in this order, so the skills
@@ -487,7 +490,7 @@ export class Bot implements WakeTarget {
       // memory always has a text.
       sections: [
         { name: "identity", render: () => identitySection(facts()) },
-        { name: "work", render: () => workSection(facts()), pin: true },
+        { name: "work", render: async () => workSection(facts(), await noted()), pin: true },
         { name: "log", render: () => logSection(facts()), pin: true },
         { name: "folder", render: () => folderSection(facts()), pin: true },
         // About the context; its name is from before the bot had a memory, and a new name would move it.
@@ -504,7 +507,7 @@ export class Bot implements WakeTarget {
         // The same for every child, so children share the start of their requests; then the memory's indexes, as they
         // were when the child started.
         sections: [
-          { name: "child", render: () => childSection(facts()) },
+          { name: "child", render: async () => childSection(facts(), await noted()) },
           { name: "log", render: () => logSection(facts()) },
           { name: "folder", render: () => folderSection(facts(), true) },
           projectContext,

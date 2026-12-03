@@ -72,7 +72,7 @@ Tell your person:
 
 - **Talk to the bot:** `pots chat`. Leave with Ctrl+C; the bot keeps working.
 - **Tell it where to work.** For example, "join our Slack". It sets the app up itself. On Slack it joins the right public channels itself and can create channels; invite it to private ones (`/invite @its-name`).
-- **Which models do which work is theirs to say.** The bot talks at `medium` thinking and hands longer work to children at `xhigh` or `max`, on its own model unless it chooses another one for a child. At its first start it asks your person which models they want for which work, and keeps the answer in its AGENTS.md.
+- **Which models do which work.** The bot talks at `medium` thinking and hands longer work to children at `xhigh` or `max`, on its own model unless it chooses another one for a child, by the work, with Pots' notes on the models signed in. At its first start it asks your person which models, or coding agents' command lines such as Claude Code or Codex, they want for which work, and keeps the answer in its AGENTS.md; that comes first.
 - **Sign in from anywhere.** When a login expires, or they want another model or Jev, they ask the bot, for example "sign me in to Claude". It sends a one-time link to a login page of Pots' own, where they sign in from any device; the bot is told which models it can use, never the login. When the bot cannot think because its only login expired, `pots login --link` on its computer prints such a link.
 - **Change it by talking to it.** Its persona, responsibilities, model and judge live in its folder, `~/.pots/bots/<id>/`, and the bot edits them itself. People can edit them too; changes apply within seconds.
 
@@ -100,7 +100,7 @@ One computer can run several bots, each with its own name, persona, memory and c
   ```
   Choose the model as in step 5 above. When the gateway runs, `pots bot new` waits until the bot has started, and prints its folder; the folder name is its ID. Check it with `pots chat --bot <id> -m "hi" --timeout 60`, then tell your person to meet it with `pots chat --bot <id>`.
 
-Either way, the new bot sets itself up as the first one did. It says hello, checks the screen, connects the chat apps your person wants, as an app of its own with a token file of its own, and asks which models to use for which work. When another bot already uses the screen, it tells your person that bots on one screen wait for each other, and offers to set up a screen of its own. On Linux that is a virtual desktop with its own browser: about 0.5–1 GB of memory, and a one-time install of packages with sudo when none is installed yet. On macOS and Windows a second screen is not practical, so the bots take turns.
+Either way, the new bot sets itself up as the first one did. It says hello, checks the screen, connects the chat apps your person wants, as an app of its own with a token file of its own, and asks which models or command lines to use for which work. When another bot already uses the screen, it tells your person that bots on one screen wait for each other, and offers to set up a screen of its own. On Linux that is a virtual desktop with its own browser: about 0.5–1 GB of memory, and a one-time install of packages with sudo when none is installed yet. On macOS and Windows a second screen is not practical, so the bots take turns.
 
 A real example: on 2026-11-14, Probe, the bot that develops Pots, made Bloom, a marketing bot, this way. Bloom created its own Slack app and its own desktop; the only step a person did was typing the password of an X account.
 

@@ -2,7 +2,6 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
@@ -198,8 +197,9 @@ export const serviceDir = () => join(process.env.ProgramFiles ?? "C:\\Program Fi
  * rule that keeps it off the network, so Windows asks nobody about it.
  */
 export function serviceScript(): string {
-  return `param([string]$Source, [string]$Settings, [string]$User, [string]$Hashes)
+  return `param([string]$Source, [string]$Settings, [string]$Hashes)
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $service = '${VNC_SERVICE}'
 $dir = Join-Path $env:ProgramFiles 'Pots\\UltraVNC'
 $existing = Get-Service -Name $service -ErrorAction SilentlyContinue
@@ -223,7 +223,8 @@ if ($existing) {
 } else {
   New-Service -Name $service -BinaryPathName $command -StartupType Manual -DisplayName 'Pots VNC (UltraVNC)' -Description 'The screen for Pots desktop pages and for unlocking it, on this computer only. Pots starts it while it is used.' | Out-Null
 }
-$sid = (New-Object System.Security.Principal.NTAccount($User)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+# pots admin runs this as the person's own user, elevated.
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $sd = @(sc.exe sdshow $service | Where-Object { $_ -match '^D:' })[0]
 if ($sd -notmatch [regex]::Escape(";;;$sid)")) { sc.exe sdset $service ($sd -replace '^D:', "D:(A;;RPWPLCRC;;;$sid)") | Out-Null }
 if (-not (Get-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue)) {
@@ -236,7 +237,8 @@ if (-not (Get-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue)) {
 /** The PowerShell that removes the service, its files and its firewall rule, with administrator rights. */
 export function removalScript(): string {
   return `$ErrorActionPreference = 'Continue'
-$service = '${VNC_SERVICE}'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$service
 $dir = Join-Path $env:ProgramFiles 'Pots\\UltraVNC'
 if (Get-Service -Name $service -ErrorAction SilentlyContinue) { Stop-Service -Name $service -Force -ErrorAction SilentlyContinue; sc.exe delete $service | Out-Null }
 Get-Process winvnc -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$dir\\*" } | Stop-Process -Force
@@ -444,11 +446,10 @@ export class PotsVnc implements OwnVnc {
     const hashes = Object.entries(ULTRAVNC.files)
       .map(([path, hash]) => `${baseName(path)}=${hash.toUpperCase()}`)
       .join(",");
-    const user = `${process.env.USERDOMAIN ?? ""}${process.env.USERDOMAIN ? "\\" : ""}${userInfo().username}`;
     let output = "";
     const collect = (chunk: Buffer) => (output += chunk.toString("utf8"));
     try {
-      const code = await runAsAdmin(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Source", files, "-Settings", temp, "-User", user, "-Hashes", hashes], {
+      const code = await runAsAdmin(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Source", files, "-Settings", temp, "-Hashes", hashes], {
         out: collect,
         err: collect,
       });

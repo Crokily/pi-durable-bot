@@ -255,6 +255,9 @@ async function serveOne(base: string): Promise<void> {
   }
 }
 
+/** The shell script that runs the words in POTS_ADMIN_0…, and leaves those variables out of the command's environment. */
+const EXEC_WORDS = 'words=(); for ((i = 0; i < POTS_ADMIN_WORDS; i++)); do name="POTS_ADMIN_$i"; words+=("${!name}"); unset "$name"; done; unset POTS_ADMIN_WORDS; exec "${words[@]}"';
+
 /** Where a command's output goes: a file's descriptor, this process's own, or a function that takes each piece. */
 type Sink = number | "inherit" | ((chunk: Buffer) => void);
 
@@ -273,10 +276,14 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
       complain(`pots admin: ${error instanceof Error ? error.message : String(error)}\n`);
       return resolve(1);
     }
-    // The words came as the caller's shell made them; Git Bash would change words that look like paths again.
-    const env = { ...request.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
+    // The words go to the shell in variables, not on its command line: Git Bash reads a Windows command line by rules of
+    // its own, in which a single quote also quotes. They came as the caller's shell made them, so Git Bash does not
+    // change words that look like paths again.
+    const argv = request.argv ?? [];
+    const words = Object.fromEntries(argv.map((word, index) => [`POTS_ADMIN_${index}`, word]));
+    const env = { ...request.env, ...words, POTS_ADMIN_WORDS: String(argv.length), MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
     const spec = (sink: Sink) => (typeof sink === "function" ? "pipe" : sink);
-    const child = spawn(shell, ["-c", 'exec "$@"', "pots-admin", ...(request.argv ?? [])], {
+    const child = spawn(shell, ["-c", EXEC_WORDS], {
       cwd: existsSync(request.cwd) ? request.cwd : undefined,
       env,
       stdio: ["ignore", spec(out), spec(err)],
@@ -334,6 +341,15 @@ function stopTree(pid: number | undefined): void {
 }
 
 // ---- Setting it up ----
+
+/** This Windows user as whoami names it, such as box\ada: USERDOMAIN is not always the computer's name, as over SSH. */
+function windowsUser(): string {
+  try {
+    return execFileSync("whoami", { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return userInfo().username;
+  }
+}
 
 /** A PowerShell string literal. */
 const ps = (text: string) => `'${text.replaceAll("'", "''")}'`;
@@ -404,8 +420,7 @@ export async function setupAdmin(print: (line: string) => void, home = POTS_HOME
     }
   };
   if (adminTaskInstalled() && (await ready())) return { ok: true, already: true };
-  const user = `${process.env.USERDOMAIN ?? ""}${process.env.USERDOMAIN ? "\\" : ""}${userInfo().username}`;
-  const result = runElevatedScript(registrationScript(launcher, user), print);
+  const result = runElevatedScript(registrationScript(launcher, windowsUser()), print);
   if (!result.ok) return result;
   if (!(await ready())) return { ok: false, reason: `Windows' task "${ADMIN_TASK}" was made, but it did not run a command as administrator` };
   return { ok: true, already: false };

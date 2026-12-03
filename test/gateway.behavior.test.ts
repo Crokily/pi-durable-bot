@@ -513,7 +513,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("dm-alice", "alice", "now?");
     await waitFor(() => gateway.sent().length === 3 && count("agent idle") > idle, { what: "the reply, and the end of its run" });
     const note = wakes(model).at(-1)!;
-    expect(note).toMatch(/^\[wake\] your model answers again\nNow: .+\nYour model's requests failed from .+ to .+: it did not answer\. 4 requests failed; the last error: .*the login expired.*\n4 runs ended without an answer: .+\. Their wakes are earlier in this conversation, with no answer\.\n/);
+    expect(note).toMatch(/^\[wake\] your model answers again\nNow: .+\nYour model's requests failed from .+ to .+: it did not answer\. 4 requests failed; the last error: .*the login expired.*\n4 runs ended without an answer: .+\. The wakes of those runs are earlier in this conversation, with no answer\.\n/);
     expect(note).toContain(`Pots posted for you in dm-alice (test:#dm-alice) at `);
     expect(note).toContain(`: "${LOGIN_LINE}"`);
     expect(notes()).toEqual([note]);
@@ -556,7 +556,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     signIn();
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the new login" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
-    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+\(401: .*the login expired.*\)\. Their wakes are earlier in this conversation, with no answer\.\n/);
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+\(401: .*the login expired.*\)\. The wakes of that run are earlier in this conversation, with no answer\.\n/);
     // The request goes on from the wake that got no answer.
     const worked = agentRequests(model).findLast((request) => request.messages.at(-1)?.content.startsWith("[wake] your model answers again"))!;
     expect(worked.messages.at(-2)!.content).toMatch(/^\[wake\] DM\n/);
@@ -706,7 +706,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     down = false;
     signIn();
     await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 10_000 });
-    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: the model has not answered for 24 hours\.\)\. /);
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: the model has not answered for 24 hours\)\. The wakes of that run are earlier/);
     forget();
   });
 
@@ -736,7 +736,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     // A new message makes one try, which works.
     gateway.say("dm-alice", "alice", "and now?");
     await waitFor(() => gateway.sent().length === 3, { what: "the answer" });
-    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: 3 requests since the model last answered went out and got no answer in time, and each may have cost money\.\)\. /);
+    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: 3 requests since the model last answered went out and got no answer in time, and each may have cost money\)\. The wakes of that run are earlier/);
     forget();
   });
 });

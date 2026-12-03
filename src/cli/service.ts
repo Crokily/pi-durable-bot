@@ -1,12 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
+import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
-import { userError } from "./control.ts";
+import { botDir, control, listBots, userError } from "./control.ts";
 
 // The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
 // and its browser. macOS: a LaunchAgent. Linux: a systemd user unit with lingering, or a system unit with --system for
@@ -360,6 +361,66 @@ const windows: ServiceManager = {
     }),
   logs: (options) => tailFile(LOG_FILE, options),
 };
+
+/** How long pots service restart waits for the new gateway and its bots. */
+const RESTART_WAIT_MS = 90_000;
+
+/**
+ * After a restart: wait until a gateway other than the one before runs and each bot answers or fails to start, at most
+ * RESTART_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look. before: the process
+ * ID of the gateway before the restart; since: when the restart began, so that only a newer bot.json.error counts.
+ */
+export const restarted = (before: number | undefined, since: number) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + RESTART_WAIT_MS;
+    const logs = "pots service logs";
+    let pid = runningGateway();
+    while (pid === undefined || pid === before) {
+      if (Date.now() > deadline) return yield* Effect.fail(userError(`the gateway did not start again within ${RESTART_WAIT_MS / 1000} seconds; see ${logs}`));
+      yield* Effect.sleep("500 millis");
+      pid = runningGateway();
+    }
+    const bots = listBots();
+    const running = new Map<string, string | undefined>();
+    const failed = new Map<string, string>();
+    for (;;) {
+      for (const id of bots) {
+        if (running.has(id) || failed.has(id)) continue;
+        const status = yield* control(id, "GET", "/status").pipe(Effect.option);
+        if (Option.isSome(status)) running.set(id, (status.value as { version?: string }).version);
+        else {
+          const error = startError(id, since);
+          if (error !== undefined) failed.set(id, error);
+        }
+      }
+      if (running.size + failed.size === bots.length || Date.now() > deadline) break;
+      yield* Effect.sleep("500 millis");
+    }
+    const version = [...running.values()].find(Boolean);
+    const runs = `Restarted: ${version ? `Pots ${version}` : "the gateway"} runs as process ${pid}`;
+    if (bots.length === 0) return `${runs}, with no bots yet. pots init makes one.`;
+    const named = [...running.keys()];
+    const lines = [`${runs} with ${named.length === bots.length ? "" : `${named.length} of `}${bots.length} bot${bots.length === 1 ? "" : "s"}${named.length > 0 ? `: ${named.join(", ")}` : ""}.`];
+    for (const id of bots) {
+      if (running.has(id)) continue;
+      lines.push(`${id} is not running: ${failed.get(id) ?? `it did not answer within ${RESTART_WAIT_MS / 1000} seconds`}.`);
+    }
+    if (named.length < bots.length) lines.push(`See ${logs}.`);
+    return lines.join("\n");
+  });
+
+/** Why the gateway could not start this bot since the restart began, from its bot.json.error; undefined when it did not say. */
+function startError(id: string, since: number): string | undefined {
+  const file = botPaths(botDir(id)).definitionError;
+  try {
+    // Some file systems keep modification times in whole seconds.
+    if (statSync(file).mtimeMs < since - 2_000) return undefined;
+    const first = readFileSync(file, "utf8").trim().split("\n")[0] ?? "";
+    return `${first.replace(/\.$/, "")} (${file})`;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The service manager of this platform. */
 export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchd : process.platform === "win32" ? windows : systemdManager());

@@ -99,3 +99,42 @@ describe("the systemd service", () => {
     ]);
   });
 });
+
+describe("pots service restart", () => {
+  it.runIf(process.platform === "linux")("waits for the new gateway, then says which Pots runs, with which bots, and why a bot does not", { timeout: 120_000 }, async () => {
+    const { TestGateway } = await import("./support/gateway.ts");
+    const { startFakeModel } = await import("./support/fake-model.ts");
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    // systemd played by scripts: a restart stops the gateway as systemd does, with SIGTERM, and waits until it ended;
+    // the test starts the new one. HOME of its own, so no unit of this computer is read or brought up to date.
+    const bin = mkdtempSync(join(home, "bin-"));
+    writeFileSync(
+      join(bin, "systemctl"),
+      '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, "sudo"), '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+    const model = await startFakeModel();
+    const gateway = new TestGateway({ model });
+    try {
+      await gateway.start();
+      const broken = join(gateway.home, "bots", "broken");
+      mkdirSync(broken);
+      writeFileSync(join(broken, "bot.json"), "{");
+      const restart = gateway.run(["service", "restart"], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: mkdtempSync(join(home, "home-")) } });
+      expect(await gateway.exited()).toBe(0);
+      await gateway.start();
+      const result = await restart;
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(readFileSync(join(bin, "calls"), "utf8")).toBe("--user restart pots.service\n");
+      const pid = readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim();
+      const errorFile = join(broken, "bot.json.error");
+      const error = readFileSync(errorFile, "utf8").trim().split("\n")[0]!.replace(/\.$/, "");
+      expect(result.stdout).toBe(`Restarted: Pots ${version} runs as process ${pid} with 1 of 2 bots: coworker.\nbroken is not running: ${error} (${errorFile}).\nSee pots service logs.\n`);
+    } finally {
+      await gateway.dispose();
+      await model.close();
+    }
+  });
+});

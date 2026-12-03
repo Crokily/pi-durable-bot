@@ -118,22 +118,38 @@ async function main() {
   if (given.pin !== undefined && !/^\d{1,12}$/.test(given.pin)) throw new Error("--pin takes the digits the phone shows");
   const env = resolve(given.env.startsWith("~/") ? `${homedir()}/${given.env.slice(2)}` : given.env);
   const api = (given.api ?? "https://ilinkai.weixin.qq.com").replace(/\/+$/, "");
+  // The bot's login goes only to WeChat, or to a server on this computer in tests.
+  const host = new URL(api);
+  if (!(host.protocol === "https:" && /(^|\.)weixin\.qq\.com$/.test(host.hostname)) && !["127.0.0.1", "localhost", "[::1]"].includes(host.hostname)) {
+    throw new Error("--api must be WeChat's (https://….weixin.qq.com) or on this computer");
+  }
   const pending = `${env}.login.json`;
   const before = readEnv(env);
   let login;
   if (given.pin !== undefined) {
     login = existsSync(pending) ? JSON.parse(readFileSync(pending, "utf8")) : undefined;
     if (!login || Date.now() - login.since > WAIT_MS) {
-      rmSync(pending, { force: true });
+      if (login) rmSync(pending, { force: true });
       throw new Error("No binding waits for digits now (it ended, or was not started): run login.mjs again without --pin for a new QR code.");
     }
     login.pin = given.pin;
   } else {
     const code = await getQrCode(api, before.WECHAT_TOKEN ? [before.WECHAT_TOKEN] : []);
-    login = { ...code, base: api, codes: 1, since: Date.now() };
+    login = { ...code, base: api, codes: 1, since: Date.now(), id: randomBytes(8).toString("hex") };
     showLink(code.link, 1);
   }
-  const save = () => writeWhole(pending, JSON.stringify({ qrcode: login.qrcode, link: login.link, base: login.base, codes: login.codes, since: login.since }));
+  // The binding waiting for digits, which a run with --pin takes over. A run that a newer one replaced leaves it alone.
+  const save = () => writeWhole(pending, JSON.stringify({ id: login.id, qrcode: login.qrcode, link: login.link, base: login.base, codes: login.codes, since: login.since }));
+  const mine = () => {
+    try {
+      return JSON.parse(readFileSync(pending, "utf8")).id === login.id;
+    } catch {
+      return false;
+    }
+  };
+  const done = () => {
+    if (mine()) rmSync(pending, { force: true });
+  };
   save();
   let scanned = false;
   for (let first = true; Date.now() - login.since < WAIT_MS; first = false) {
@@ -161,7 +177,7 @@ async function main() {
       login.pin = undefined;
       if (state === "verify_code_blocked") console.log("Wrong digits too many times.");
       if (login.codes >= MAX_CODES) {
-        rmSync(pending, { force: true });
+        done();
         console.error(`The QR code expired ${MAX_CODES} times; nothing was bound. Try again later.`);
         return 1;
       }
@@ -171,21 +187,24 @@ async function main() {
       save();
       showLink(code.link, login.codes);
     } else if (state === "binded_redirect") {
-      rmSync(pending, { force: true });
+      done();
       console.log(`This WeChat is bound to the bot whose login is in ${env} already; nothing changed.`);
       return 0;
     } else if (state === "confirmed") {
-      rmSync(pending, { force: true });
-      if (!answer.bot_token || !answer.ilink_bot_id) throw new Error("WeChat said confirmed but gave no bot token or bot ID; run login.mjs again.");
+      if (!answer.bot_token || !answer.ilink_bot_id) {
+        done();
+        throw new Error("WeChat said confirmed but gave no bot token or bot ID; run login.mjs again.");
+      }
       const base = typeof answer.baseurl === "string" && /^https:\/\//.test(answer.baseurl) ? answer.baseurl.replace(/\/+$/, "") : api;
       writeEnv(env, { WECHAT_TOKEN: answer.bot_token, WECHAT_BOT_ID: answer.ilink_bot_id, WECHAT_USER_ID: answer.ilink_user_id ?? "", WECHAT_BASE_URL: base });
+      done();
       console.log(`Bound. The bot is ${answer.ilink_bot_id}; the person who scanned is ${answer.ilink_user_id ?? "not named"}. The login is in ${env}.`);
       if (before.WECHAT_BOT_ID && before.WECHAT_BOT_ID !== answer.ilink_bot_id) console.log(`It replaces the login of ${before.WECHAT_BOT_ID}.`);
       console.log("A bot of any other program that this WeChat was bound to stops working now: WeChat binds one bot to a WeChat account at a time.");
       return 0;
     }
   }
-  rmSync(pending, { force: true });
+  done();
   console.error("Nobody confirmed the binding in time; nothing was bound. Run login.mjs again for a new QR code.");
   return 1;
 }

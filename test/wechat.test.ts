@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -112,6 +112,54 @@ describe("WeChat channel: receiving", () => {
     await vi.waitFor(() => expect(wechat.calls("getupdates").at(-1)!.body.get_updates_buf).toBe("c2"));
   });
 
+  it("starts also when notifystart fails, and leaves no poll behind when it stops during the start", async () => {
+    const logs: string[] = [];
+    wechat.script("msg/notifystart", { http: 502, text: "Bad Gateway" });
+    await channel.start(sink(undefined, logs));
+    expect(logs).toContain("WeChat did not answer notifystart");
+    await vi.waitFor(() => expect(wechat.calls("getupdates").length).toBeGreaterThan(0));
+    await channel.stop();
+
+    channel = make();
+    const starting = channel.start(sink());
+    const stopping = channel.stop();
+    await expect(starting).rejects.toThrow();
+    await stopping;
+    const polls = wechat.calls("getupdates").length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(wechat.calls("getupdates")).toHaveLength(polls);
+  });
+
+  it("goes on after an answer to a poll that is not one, and holds the poll when errcode says the login ended", { timeout: 10_000 }, async () => {
+    const logs: string[] = [];
+    wechat.script("getupdates", { raw: "null" }, { ret: 1, errcode: -14, errmsg: "session timeout" });
+    await channel.start(sink(undefined, logs));
+    await vi.waitFor(() => expect(logs.some((line) => line.startsWith("WeChat ended this bot's login"))).toBe(true), { timeout: 8_000 });
+    expect(logs[0]).toBe("getting WeChat messages failed");
+    // Typing and other requests wait too.
+    await expect(channel.working!.show(`wechat:#${ALICE}`)).rejects.toThrow("WeChat ended this bot's login");
+    expect(wechat.calls("getconfig")).toHaveLength(0);
+  });
+
+  it.skipIf(windows)("polls from the old cursor when the cursor after the messages could not be written", { timeout: 15_000 }, async () => {
+    const stored: string[] = [];
+    const logs: string[] = [];
+    await channel.start(sink(async (id) => void stored.push(id), logs));
+    wechat.push(textMessage("61", "one"));
+    await vi.waitFor(() => expect(state().cursor).toBe("c1"));
+    chmodSync(join(dir, "channels"), 0o500);
+    try {
+      wechat.push(textMessage("62", "two"));
+      await vi.waitFor(() => expect(logs).toContain("WeChat message not stored; it comes again with the next poll"), { timeout: 8_000 });
+    } finally {
+      chmodSync(join(dir, "channels"), 0o700);
+    }
+    await vi.waitFor(() => expect(state().cursor).toBe("c2"), { timeout: 8_000 });
+    expect(wechat.calls("getupdates").map((request) => request.body.get_updates_buf)).toContain("c1");
+    expect(wechat.calls("getupdates").filter((request) => request.body.get_updates_buf === "c1").length).toBeGreaterThanOrEqual(2);
+    expect(stored).toEqual(["message:61", "message:62", "message:62"]);
+  });
+
   it("fails the start with what to do when WeChat ended the login, and takes up a new login in the env file while it runs", { timeout: 20_000 }, async () => {
     wechat.takeToken("another-token-of-a-new-binding");
     const failed = await channel.start(sink()).then(() => undefined, (error: Error) => error.message);
@@ -160,9 +208,23 @@ describe("WeChat channel: translate", () => {
         person: { address: `wechat:@${ALICE}`, bot: false },
         fromMe: false,
         text: "你好\nsecond line",
-        raw: expect.objectContaining({ message_id: "7532662779407740041", context_token: "ctx-7532662779407740041" }),
+        raw: expect.objectContaining({ message_id: "7532662779407740041" }),
       },
     ]);
+    // The context token is WeChat's credential for replies: it stays in the channel's state, out of the log.
+    expect(JSON.stringify(stored)).not.toContain("ctx-");
+  });
+
+  it("gives a message without a message ID the msg_id of its item, for its address and its event alike", async () => {
+    const stored: { id: string; raw: unknown }[] = [];
+    const one = textMessage("", "first", { item_list: [{ type: 1, msg_id: "9001", text_item: { text: "first" } }], client_id: undefined });
+    const two = textMessage("", "second", { item_list: [{ type: 1, msg_id: "9002", text_item: { text: "second" } }], client_id: undefined });
+    wechat.push(one, two);
+    await channel.start(sink(async (id, raw) => void stored.push({ id, raw })));
+    await vi.waitFor(() => expect(stored).toHaveLength(2));
+    expect(stored.map((each) => each.id)).toEqual(["message:9001", "message:9002"]);
+    const messages = await Promise.all(stored.map(async (each) => (await channel.translate(each.raw))[0]!.message));
+    expect(messages).toEqual([`wechat:#${ALICE}/9001`, `wechat:#${ALICE}/9002`]);
   });
 
   it("gives a quote as the message it answers, a voice message's transcript as its text, and media as files with their keys", async () => {
@@ -227,6 +289,17 @@ describe("WeChat channel: translate", () => {
     expect(await read(file!)).toEqual(plain);
     expect(await read(image!)).toEqual(Buffer.from("plain image bytes"));
     await expect(read({ url: `${wechat.cdn}/download?encrypted_query_param=gone` })).rejects.toThrow("WeChat's CDN answered 404");
+    // Only from WeChat's hosts, also after a redirect.
+    await expect(read({ url: "http://10.0.0.1/secret" })).rejects.toThrow("not a file on WeChat's CDN: http://10.0.0.1/secret");
+    await expect(read({ url: `${wechat.cdn}/download?encrypted_query_param=redirect&to=${encodeURIComponent("http://169.254.169.254/latest")}` })).rejects.toThrow(
+      "not a file on WeChat's CDN: http://169.254.169.254/latest",
+    );
+    expect(await read({ url: `${wechat.cdn}/download?encrypted_query_param=redirect&to=${encodeURIComponent(`${wechat.cdn}/download?encrypted_query_param=i-1`)}` })).toEqual(
+      Buffer.from("plain image bytes"),
+    );
+    // A download cut off in the middle fails what reads it, and nothing else.
+    wechat.putFile("cut", randomBytes(256 * 1024), key);
+    await expect(read({ url: `${wechat.cdn}/download?encrypted_query_param=cut#key=${key.toString("hex")}` })).rejects.toThrow();
   });
 });
 
@@ -253,6 +326,7 @@ describe("WeChat channel: sending", () => {
     expect(sent.message).toBe(`wechat:#${ALICE}/7532662779407740040`);
     expect(sent.place).toBe(`wechat:#${ALICE}`);
     expect(await channel.translate(sent.raw)).toEqual([expect.objectContaining({ fromMe: true, sendId: "tool:12", text: "**Done.**\nSee below", message: sent.message })]);
+    expect(JSON.stringify(sent.raw)).not.toContain("ctx-");
     // To a person: the same chat.
     await channel.send(`wechat:@${ALICE}`, "again", "tool:13");
     expect(wechat.calls("sendmessage")[1]!.body.msg.to_user_id).toBe(ALICE);
@@ -337,6 +411,7 @@ describe("WeChat channel: call", () => {
     expect(send!.body.msg).toMatchObject({ from_user_id: "", message_type: 2, message_state: 2 });
     expect(places).toEqual([`wechat:#${ALICE}`]);
     expect(result.message_id).toBe("7532662779407740040");
+    expect(JSON.stringify(result)).not.toContain("context_token");
     expect(stored.map((each) => each.id)).toEqual(["message:7532662779407740040"]);
     const [own] = await channel.translate(stored[0]!.raw);
     expect(own).toMatchObject({ fromMe: true, message: `wechat:#${ALICE}/7532662779407740040`, files: [{ name: "image.jpg", url: expect.stringContaining(`#key=${key.toString("hex")}`) }] });
@@ -404,13 +479,26 @@ describe("the wechat-channel skill's login.mjs", () => {
     const right = await login("--pin", "424242");
     expect(right.code).toBe(0);
     const statuses = wechat.calls("get_qrcode_status");
-    expect(statuses.at(-3)!.query).toEqual({ qrcode: "qr-1", verify_code: "1111" });
-    expect(statuses.at(-2)!.query).toEqual({ qrcode: "qr-1", verify_code: "424242" });
+    // The first code expired: the polls after it ask about the second.
+    expect(statuses[0]!.query).toEqual({ qrcode: "qr-1" });
+    expect(statuses[1]!.query).toEqual({ qrcode: "qr-2" });
+    expect(statuses.at(-3)!.query).toEqual({ qrcode: "qr-2", verify_code: "1111" });
+    expect(statuses.at(-2)!.query).toEqual({ qrcode: "qr-2", verify_code: "424242" });
     // Once the digits are taken, the polls leave them out.
-    expect(statuses.at(-1)!.query).toEqual({ qrcode: "qr-1" });
+    expect(statuses.at(-1)!.query).toEqual({ qrcode: "qr-2" });
     expect(readFileSync(join(dir, "new.env"), "utf8")).toContain("WECHAT_BOT_ID=b2@im.bot\n");
     // No binding waits any more.
     expect((await login("--pin", "1")).err).toContain("No binding waits for digits now");
+  });
+
+  it("sends the bot's login only to WeChat or to this computer", async () => {
+    writeFileSync(join(dir, "new.env"), "WECHAT_TOKEN=tok-old\nWECHAT_BOT_ID=b0@im.bot\n");
+    const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", "http://example.com"]);
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    expect(code).toBe(1);
+    expect(err).toContain("--api must be WeChat's");
   });
 
   it("sends the login it replaces, and says when WeChat is bound to that bot already", { timeout: 15_000 }, async () => {

@@ -2,11 +2,11 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { Readable } from "node:stream";
+import { pipeline, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage, WorkingSign } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome } from "../../core/env-file.ts";
 import { VERSION } from "../../core/version.ts";
 
 // Personal WeChat (微信), through Tencent's WeChat ClawBot (微信ClawBot) plugin: the iLink bot API at
@@ -166,29 +166,45 @@ class WeChatChannel implements ChannelAdapter {
 
   /**
    * Read the login, tell WeChat the bot starts (notifystart, as Tencent's client does), and poll. A login WeChat ended
-   * fails the start, with what to do.
+   * fails the start, with what to do; notifystart failing otherwise is only logged, as in Tencent's client. A stop
+   * during the start leaves no poll behind.
    */
   async start(sink: ChannelSink): Promise<void> {
+    const stopping = new AbortController();
+    this.#stopping = stopping;
     this.#readLogin();
     this.#sink = sink;
-    this.#stopping = new AbortController();
-    const started = (await this.#post("msg/notifystart", {}, { timeoutMs: LIGHT_MS })) as { ret?: number; errcode?: number; errmsg?: string };
-    const code = failure(started);
-    if (code === LOGIN_ENDED) throw new Error(loginEnded(this.#secrets));
-    if (code !== undefined) sink.log("WeChat did not take notifystart", { ret: code, errmsg: started.errmsg ?? "" });
-    this.#polling = this.#poll(sink, this.#stopping.signal);
+    try {
+      const started = (await this.#post("msg/notifystart", {}, { timeoutMs: LIGHT_MS, signal: stopping.signal })) as Answer;
+      if (loginEnded(started)) throw new Error(loginEndedText(this.#secrets));
+      const code = failure(started);
+      if (code !== undefined) sink.log("WeChat did not take notifystart", { ret: code, errmsg: started.errmsg ?? "" });
+    } catch (error) {
+      if (stopping.signal.aborted || (error instanceof Error && error.message.startsWith("WeChat ended"))) throw error;
+      sink.log("WeChat did not answer notifystart", { error: error instanceof Error ? error.message : String(error) });
+    }
+    if (stopping.signal.aborted) throw new Error(`channel ${this.id} stopped while it started`);
+    this.#polling = this.#poll(sink, stopping.signal);
   }
 
-  /** Read the login from the env file. Another bot (a new QR binding) starts with no cursor and no context tokens. */
+  /**
+   * Read the login from the env file, all of it from one read, and use it only when all of it is right. Another bot
+   * (a new QR binding) starts with no cursor and no context tokens.
+   */
   #readLogin(): void {
     const stamp = modified(this.#secrets);
-    const secrets = readSecrets(this.#secrets, ["WECHAT_TOKEN", "WECHAT_BOT_ID"]);
-    this.#token = secrets.WECHAT_TOKEN!.trim();
-    this.#botId = secrets.WECHAT_BOT_ID!.trim();
-    this.#base = baseUrl(readOptional(this.#secrets, "WECHAT_BASE_URL"), this.#secrets);
+    const values = readEnv(this.#secrets);
+    const token = values.WECHAT_TOKEN?.trim();
+    const bot = values.WECHAT_BOT_ID?.trim();
+    const missing = [...(token ? [] : ["WECHAT_TOKEN"]), ...(bot ? [] : ["WECHAT_BOT_ID"])];
+    if (missing.length) throw new Error(`${this.#secrets}: missing ${missing.join(", ")}`);
+    const base = baseUrl(values.WECHAT_BASE_URL?.trim(), this.#secrets);
+    this.#token = token;
+    this.#botId = bot;
+    this.#base = base;
     this.#loginStamp = stamp;
     this.#tickets.clear();
-    if (this.#state.bot !== this.#botId) this.#state = { bot: this.#botId, cursor: "", tokens: {} };
+    if (this.#state.bot !== bot) this.#state = { bot, cursor: "", tokens: {} };
   }
 
   /** Take up a new login written to the env file meanwhile, such as after WeChat ended the last one. */
@@ -209,10 +225,11 @@ class WeChatChannel implements ChannelAdapter {
 
   /** Stop polling, keep the cursor, and tell WeChat the bot stops (notifystop), waiting for that a few seconds at most. */
   async stop(): Promise<void> {
-    if (!this.#polling) return;
     this.#stopping.abort();
-    await this.#polling;
+    const polling = this.#polling;
+    if (!polling) return;
     this.#polling = undefined;
+    await polling;
     await this.#post("msg/notifystop", {}, { timeoutMs: 3_000 }).catch(() => {});
   }
 
@@ -237,9 +254,10 @@ class WeChatChannel implements ChannelAdapter {
         this.#announce = false;
         await this.#post("msg/notifystart", {}, { timeoutMs: LIGHT_MS, signal }).catch(() => {});
       }
-      let answer: { ret?: number; errcode?: number; errmsg?: string; msgs?: WxMessage[]; get_updates_buf?: string; longpolling_timeout_ms?: number };
+      let answer: Answer & { msgs?: WxMessage[]; get_updates_buf?: string; longpolling_timeout_ms?: number };
       try {
         answer = (await this.#post("getupdates", { get_updates_buf: this.#state.cursor }, { timeoutMs: timeout + 10_000, signal })) as typeof answer;
+        if (!answer || typeof answer !== "object" || (answer.msgs !== undefined && !Array.isArray(answer.msgs))) throw new Error(`WeChat getupdates: an answer that is not one (${JSON.stringify(answer).slice(0, 100)})`);
       } catch (error) {
         if (signal.aborted) return;
         failures++;
@@ -247,14 +265,14 @@ class WeChatChannel implements ChannelAdapter {
         await pause(failures >= 3 ? 30_000 : 2_000);
         continue;
       }
-      if (typeof answer.longpolling_timeout_ms === "number" && answer.longpolling_timeout_ms > 0) timeout = answer.longpolling_timeout_ms;
-      const code = failure(answer);
-      if (code === LOGIN_ENDED) {
+      if (typeof answer.longpolling_timeout_ms === "number" && answer.longpolling_timeout_ms > 0) timeout = Math.min(answer.longpolling_timeout_ms, 120_000);
+      if (loginEnded(answer)) {
         this.#pausedUntil = Date.now() + LOGIN_PAUSE_MS;
-        sink.log(loginEnded(this.#secrets), { retryInMinutes: LOGIN_PAUSE_MS / 60_000 });
+        sink.log(loginEndedText(this.#secrets), { retryInMinutes: LOGIN_PAUSE_MS / 60_000 });
         await pause(LOGIN_PAUSE_MS);
         continue;
       }
+      const code = failure(answer);
       if (code !== undefined) {
         failures++;
         sink.log("WeChat did not give messages", { ret: code, errmsg: answer.errmsg ?? "" });
@@ -263,13 +281,18 @@ class WeChatChannel implements ChannelAdapter {
       }
       this.#pausedUntil = 0;
       try {
+        // The messages are stored first, then the cursor after them and the context tokens they carry are written, and
+        // only then used: a write that fails leaves the next poll at the old cursor.
+        const next: State = { ...this.#state, tokens: { ...this.#state.tokens } };
         for (const message of answer.msgs ?? []) {
-          await sink.receive(eventId(message), { source: "update", message } satisfies Raw);
+          const { context_token: token, ...kept } = message;
+          await sink.receive(eventId(message), { source: "update", message: kept } satisfies Raw);
           const user = message.from_user_id;
-          if (message.context_token && user && message.message_type !== 2) this.#state.tokens[user] = { token: message.context_token, at: Date.now() };
+          if (token && user && message.message_type !== 2) next.tokens[user] = { token, at: Date.now() };
         }
-        if (answer.get_updates_buf) this.#state.cursor = answer.get_updates_buf;
-        writeState(this.#stateFile, this.#state);
+        if (answer.get_updates_buf) next.cursor = answer.get_updates_buf;
+        if (JSON.stringify(next) !== JSON.stringify(this.#state)) writeState(this.#stateFile, next);
+        this.#state = next;
         failures = 0;
       } catch (error) {
         if (signal.aborted) return;
@@ -327,7 +350,7 @@ class WeChatChannel implements ChannelAdapter {
     if (!user) return [];
     const place: PlaceInfo = { address: this.place(user), kind: "dm" };
     const at = m.create_time_ms ?? Date.now();
-    const id = m.message_id ?? m.client_id ?? String(m.seq ?? "");
+    const id = messageId(m);
     const author = fromMe ? (this.me ?? { address: this.person(m.from_user_id || "bot"), bot: true }) : { address: this.person(user), bot: false };
     if (m.delete_time_ms) {
       return [{ kind: "delete", at: m.delete_time_ms, place, message: this.message(user, id), person: author, fromMe, raw: m }];
@@ -418,26 +441,27 @@ class WeChatChannel implements ChannelAdapter {
    * have gone, and fails.
    */
   async #sendMessage(msg: WxMessage): Promise<WxMessage> {
-    if (Date.now() < this.#pausedUntil) throw new Error(loginEnded(this.#secrets));
     const user = msg.to_user_id;
     if (!user) throw new Error("a WeChat message needs to_user_id: the person's user ID");
-    const known = this.#state.tokens[user]?.token;
-    const full: WxMessage = {
-      from_user_id: "",
-      client_id: `pots-${randomBytes(16).toString("hex")}`,
-      message_type: 2,
-      message_state: 2,
-      ...msg,
-      ...(msg.context_token === undefined && known ? { context_token: known } : {}),
-    };
     await this.#sink?.sending(this.place(user));
-    let answer = (await this.#post("sendmessage", { msg: full })) as { ret?: number; errcode?: number; errmsg?: string; message_id?: string };
+    // The person's newest context token, taken right before the post: one that came while the typing stopped counts.
+    const given = msg.context_token;
+    const full: WxMessage = { from_user_id: "", client_id: `pots-${randomBytes(16).toString("hex")}`, message_type: 2, message_state: 2, ...msg };
+    const post = async (token: string | undefined) => {
+      const { context_token: _none, ...rest } = full;
+      return (await this.#post("sendmessage", { msg: token ? { ...rest, context_token: token } : rest })) as Answer & { message_id?: string };
+    };
+    let token: string | undefined = given ?? this.#state.tokens[user]?.token;
+    let answer = await post(token);
     let code = failure(answer);
     let tokenless = false;
-    if ((code === NOT_TAKEN || code === LOGIN_ENDED) && full.context_token) {
-      tokenless = true;
-      const { context_token: _dropped, ...without } = full;
-      answer = (await this.#post("sendmessage", { msg: without })) as typeof answer;
+    if ((code === NOT_TAKEN || loginEnded(answer)) && token) {
+      // A newer token came meanwhile: that one first. Else once without one, which WeChat sometimes takes, as Tencent's
+      // client sends without one when it has none.
+      const newer = given === undefined ? this.#state.tokens[user]?.token : undefined;
+      token = newer && newer !== token ? newer : undefined;
+      tokenless = token === undefined;
+      answer = await post(token);
       code = failure(answer);
     }
     if (code !== undefined) {
@@ -446,8 +470,8 @@ class WeChatChannel implements ChannelAdapter {
       const why =
         code === NOT_TAKEN
           ? `. WeChat takes the bot's messages to a person only for a while after their last message, and only a few after each (reports say from minutes to 24 hours, and about 10); a message from them opens it again.${last}`
-          : code === LOGIN_ENDED
-            ? `. ${loginEnded(this.#secrets)}`
+          : loginEnded(answer)
+            ? `. ${loginEndedText(this.#secrets)}`
             : "";
       throw new WeChatError(`sendmessage${tokenless ? " (also without the context token)" : ""}`, code, answer.errmsg, why);
     }
@@ -456,7 +480,9 @@ class WeChatChannel implements ChannelAdapter {
         "WeChat answered the send with no message ID (only ret 0). People report that such messages do not reach the person: WeChat holds this person's or this bot's messages for now, sometimes for hours.",
       );
     }
-    return { ...full, message_id: String(answer.message_id), create_time_ms: Date.now() };
+    // Kept without the context token, which is WeChat's and stays in the channel's state.
+    const { context_token: _kept, ...sent } = full;
+    return { ...sent, message_id: String(answer.message_id), create_time_ms: Date.now() };
   }
 
   /** No message can be looked up again: WeChat has no history. A message a crash cut off from its record can go twice. */
@@ -491,10 +517,7 @@ class WeChatChannel implements ChannelAdapter {
     const known = this.#tickets.get(user);
     if (known && Date.now() - known.at < TICKET_MS) return known.ticket;
     const token = this.#state.tokens[user]?.token;
-    const answer = (await this.#post("getconfig", { ilink_user_id: user, ...(token ? { context_token: token } : {}) }, { timeoutMs: LIGHT_MS, ...(signal ? { signal } : {}) })) as {
-      ret?: number;
-      errcode?: number;
-      errmsg?: string;
+    const answer = (await this.#post("getconfig", { ilink_user_id: user, ...(token ? { context_token: token } : {}) }, { timeoutMs: LIGHT_MS, ...(signal ? { signal } : {}) })) as Answer & {
       typing_ticket?: string;
     };
     const code = failure(answer);
@@ -515,10 +538,7 @@ class WeChatChannel implements ChannelAdapter {
     const path = method.trim().replace(/^\/?(?:ilink\/bot\/)?/, "");
     if (!/^[a-z_/]+$/.test(path)) throw new Error(`call takes an iLink bot API method, such as sendmessage or getuploadurl; not ${JSON.stringify(method)}`);
     if (path === "getupdates") throw new Error("getupdates is the channel's own: messages it gave a call would not reach the bot");
-    if (path !== "sendmessage") {
-      if (Date.now() < this.#pausedUntil) throw new Error(loginEnded(this.#secrets));
-      return this.#post(path, params);
-    }
+    if (path !== "sendmessage") return this.#post(path, params);
     const msg = (params.msg ?? params) as WxMessage;
     if (!msg || typeof msg !== "object" || !Array.isArray(msg.item_list)) throw new Error('sendmessage takes { "msg": { "to_user_id": "…", "item_list": [ … ] } }');
     const user = msg.to_user_id;
@@ -550,7 +570,7 @@ class WeChatChannel implements ChannelAdapter {
       filesize: size,
       no_need_thumb: true,
       aeskey: key.toString("hex"),
-    })) as { ret?: number; errcode?: number; errmsg?: string; upload_param?: string; upload_full_url?: string };
+    })) as Answer & { upload_param?: string; upload_full_url?: string };
     const code = failure(upload);
     if (code !== undefined) throw new WeChatError("getuploadurl", code, upload.errmsg);
     const target = upload.upload_full_url?.trim() || (upload.upload_param ? `${this.#cdn}/upload?encrypted_query_param=${encodeURIComponent(upload.upload_param)}&filekey=${fileKey}` : undefined);
@@ -572,15 +592,40 @@ class WeChatChannel implements ChannelAdapter {
     return { ...item, file_item: { ...item.file_item, media, file_name: item.file_item?.file_name || basename(path), len: String(plain.length) } };
   }
 
-  /** The content of a file of a message: from WeChat's CDN, decrypted with the key after "#key=", as it comes. */
+  /**
+   * The content of a file of a message: from WeChat's CDN, decrypted with the key after "#key=", as it comes. Only from
+   * WeChat's own hosts, also after a redirect.
+   */
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
-    const [url, fragment] = (file.url ?? "").split("#", 2);
-    if (!url || !/^https?:\/\//.test(url)) throw new Error(`not a WeChat file URL: ${file.url}`);
+    const [first, fragment] = (file.url ?? "").split("#", 2);
     const key = /^key=([0-9a-f]{32})$/.exec(fragment ?? "")?.[1];
-    const response = await fetch(url, { signal });
+    let url = first ?? "";
+    let response: Response;
+    for (let hops = 0; ; hops++) {
+      if (!this.#trusted(url)) throw new Error(`not a file on WeChat's CDN: ${url}`);
+      response = await fetch(url, { signal, redirect: "manual" });
+      const location = response.headers.get("location");
+      if (response.status < 300 || response.status >= 400 || !location) break;
+      if (hops === 3) throw new Error("WeChat's CDN redirected too often");
+      url = new URL(location, url).href;
+    }
     if (!response.ok || !response.body) throw new Error(`WeChat's CDN answered ${response.status} ${response.statusText}`);
     const body = Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
-    return key ? body.pipe(createDecipheriv("aes-128-ecb", Buffer.from(key, "hex"), null)) : body;
+    if (!key) return body;
+    // pipeline passes an error of the download on to what the gateway reads, and a stop of that read back to it.
+    return pipeline(body, createDecipheriv("aes-128-ecb", Buffer.from(key, "hex"), null), () => {});
+  }
+
+  /** WeChat's own hosts (its CDN, and qq.com, qpic.cn and qlogo.cn), or the CDN the channel was given. */
+  #trusted(url: string): boolean {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return false;
+    }
+    if (parsed.origin === new URL(this.#cdn).origin) return true;
+    return parsed.protocol === "https:" && /(^|\.)(qq\.com|qpic\.cn|qlogo\.cn)$/.test(parsed.hostname);
   }
 
   // ---- HTTP ----
@@ -592,6 +637,8 @@ class WeChatChannel implements ChannelAdapter {
    */
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     if (!this.#token || !this.#base) throw new Error(`channel ${this.id} is not started`);
+    // While WeChat holds the login ended, only the poll asks, now and then, as Tencent's client does.
+    if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new Error(loginEndedText(this.#secrets));
     const signals = [AbortSignal.timeout(options.timeoutMs ?? API_MS), ...(options.signal ? [options.signal] : [])];
     let response: Response;
     try {
@@ -620,14 +667,22 @@ class WeChatChannel implements ChannelAdapter {
   }
 }
 
+/** An answer of the iLink API: ret and errcode are 0 or absent on success. */
+type Answer = { ret?: number; errcode?: number; errmsg?: string };
+
 /** WeChat's ret or errcode when it is not 0, else undefined. */
-function failure(answer: { ret?: number; errcode?: number } | undefined): number | undefined {
+function failure(answer: Answer | undefined): number | undefined {
   if (answer?.ret !== undefined && answer.ret !== 0) return answer.ret;
   if (answer?.errcode !== undefined && answer.errcode !== 0) return answer.errcode;
   return undefined;
 }
 
-function loginEnded(secrets: string): string {
+/** WeChat says the login ended (-14), in ret or in errcode. */
+function loginEnded(answer: Answer | undefined): boolean {
+  return answer?.ret === LOGIN_ENDED || answer?.errcode === LOGIN_ENDED;
+}
+
+function loginEndedText(secrets: string): string {
   return `WeChat ended this bot's login (ret -14, session timeout): the person's WeChat was bound again, to this bot or another one, or the login expired. They bind it again by scanning a new QR code from the wechat-channel skill's login.mjs, which writes a new login to ${secrets}.`;
 }
 
@@ -655,20 +710,32 @@ function modified(file: string): number {
   }
 }
 
-/** One key of an env file, or undefined when it is not there. */
-function readOptional(file: string, key: string): string | undefined {
-  try {
-    return readSecrets(file, [key])[key];
-  } catch {
-    return undefined;
+/** The KEY=value lines of an env file, read once. */
+function readEnv(file: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const match = /^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+    if (match) values[match[1]!] = match[2]!.replace(/^(["'])(.*)\1$/, "$2");
   }
+  return values;
 }
 
-/** The inbox's ID of a message from getupdates: by its message ID; a deleted one has an ID of its own. */
+/**
+ * A message's ID, for its address and its inbox event alike: its message_id, else the msg_id of an item, as in
+ * Tencent's client, else its client_id or seq, else one made from what it holds.
+ */
+function messageId(m: WxMessage): string {
+  const given = [m.message_id, ...(m.item_list ?? []).map((item) => item.msg_id), m.client_id, m.seq === undefined ? undefined : `seq-${m.seq}`]
+    .map((id) => (id === undefined ? "" : String(id).trim()))
+    .find(Boolean);
+  if (given) return given;
+  const { context_token: _token, ...rest } = m;
+  return `h-${createHash("sha256").update(JSON.stringify(rest)).digest("hex").slice(0, 24)}`;
+}
+
+/** The inbox's ID of a message from getupdates: by its ID; a deleted one has an ID of its own. */
 function eventId(m: WxMessage): string {
-  const id = m.message_id ?? m.item_list?.find((item) => item.msg_id)?.msg_id;
-  if (!id) return `update:${createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0, 32)}`;
-  return m.delete_time_ms ? `deleted:${id}` : `message:${id}`;
+  return `${m.delete_time_ms ? "deleted" : "message"}:${messageId(m)}`;
 }
 
 /** A CDN reference's aes_key as hex: base64 of 16 bytes, or of 32 hex characters. */

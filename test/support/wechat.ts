@@ -38,6 +38,7 @@ export async function fakeWeChat() {
   /** Encrypted files on the CDN, by download parameter. */
   const cdn = new Map<string, Buffer>();
   let nextId = 7532662779407740040n;
+  let codes = 0;
   /** The token getupdates and the other methods take. */
   let token = TOKEN;
 
@@ -59,8 +60,10 @@ export async function fakeWeChat() {
         return { ret: 0, typing_ticket: "dGlja2V0LTE=" };
       case "getuploadurl":
         return { upload_param: `up-${request.body.filekey}` };
-      case "get_bot_qrcode":
-        return { qrcode: "qr-1", qrcode_img_content: "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=qr-1&bot_type=3", ret: 0 };
+      case "get_bot_qrcode": {
+        const code = `qr-${++codes}`;
+        return { qrcode: code, qrcode_img_content: `https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=${code}&bot_type=3`, ret: 0 };
+      }
       case "get_qrcode_status":
         return { ret: 0, status: "wait" };
       default:
@@ -87,7 +90,18 @@ export async function fakeWeChat() {
       return;
     }
     if (url.pathname === "/c2c/download") {
-      const content = cdn.get(url.searchParams.get("encrypted_query_param") ?? "");
+      const param = url.searchParams.get("encrypted_query_param") ?? "";
+      if (param === "redirect") {
+        response.writeHead(302, { location: url.searchParams.get("to") ?? "/" }).end();
+        return;
+      }
+      const content = cdn.get(param);
+      if (param === "cut" && content) {
+        // The headers and half the body, then the connection breaks.
+        response.writeHead(200, { "content-length": String(content.length) });
+        response.write(content.subarray(0, content.length / 2), () => setTimeout(() => response.destroy(), 50));
+        return;
+      }
       response.writeHead(content ? 200 : 404).end(content);
       return;
     }

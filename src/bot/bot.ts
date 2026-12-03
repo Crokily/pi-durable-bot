@@ -55,6 +55,7 @@ import {
   LOOK,
   logSection,
   memorySection,
+  type ModelNotes,
   type PostedLine,
   type PromptFacts,
   renderCacheUse,
@@ -423,7 +424,13 @@ export class Bot implements WakeTarget {
       ...(scopes ? { scopes: { slice: scopes.support.slice, prefix: scopes.prefix } } : {}),
     });
     // Pots' notes on the models signed in now: a login or a logout changes them, the main agent sees it from its next page.
-    const noted = () => notedModels(env.models).catch(() => []);
+    // Every request renders its sections, also the pinned ones; the notes are checked again at most every 30 seconds,
+    // so a provider whose check is slow holds up one request, not each.
+    let checked: { at: number; notes: Promise<ModelNotes[]> } | undefined;
+    const noted = () => {
+      if (checked === undefined || Date.now() - checked.at > 30_000) checked = { at: Date.now(), notes: notedModels(env.models).catch(() => []) };
+      return checked.notes;
+    };
     // AGENTS.md and skills as a pi session finds them from the bot's working directory, so its own folder's AGENTS.md.
     const resources = await openResources(paths.workspace, print);
     // After the bot's own sections, as pi puts them after a custom system prompt. Rendered in this order, so the skills

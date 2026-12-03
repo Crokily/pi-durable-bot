@@ -49,15 +49,15 @@ export const MODEL_NOTES: readonly ModelNote[] = [
     note: "OpenAI's smallest model, for focused, high-volume tasks; far weaker than Sol. No clear edge over the other makers' models: for when OpenAI is the only maker signed in.",
   },
   {
-    match: /gemini-4-neon(?![\w.-])/,
+    match: /gemini-4-neon(?:-fast)?(?![\w.-])/,
     note: "Google's model for complex coding and analysis. In Pots its ideas and plans were often the ones people chose, and it found weak points others missed; its long texts are dense, and it overstates, so check its strong claims.",
   },
   {
-    match: /gemini-4-carbon(?![\w.-])/,
+    match: /gemini-4-carbon(?:-fast)?(?![\w.-])/,
     note: "Google's deepest model, for long coding work and open research; slower than Neon. No clear edge over the other makers' strongest models: for when Google is the only maker signed in.",
   },
   {
-    match: /gemini-4-hydrogen(?![\w.-])/,
+    match: /gemini-4-hydrogen(?:-fast)?(?![\w.-])/,
     note: "Google's fast model for everyday coding and agent work. In independent tests about as strong as GPT-6.2 Sol, with fewer made-up answers; at its highest thinking level it is slow and uses many tokens.",
   },
 ];
@@ -87,10 +87,12 @@ export async function notedModels(
   const providers = [...new Set(models.getModels().filter(noted).map((model) => model.provider))];
   const checked = await Promise.all(
     providers.map(async (provider) => {
+      // The time limit also ends pi's own work on a check that does not answer.
+      const signal = AbortSignal.timeout(wait);
       const [available, auth] = await Promise.all([
-        within(models.getAvailable(provider), wait).catch(() => undefined),
+        within(models.getAvailable(provider, { signal }), wait).catch(() => undefined),
         // In an object, so that a provider without a sign-in (undefined) differs from one whose check failed.
-        within(models.checkAuth(provider).then((auth) => ({ auth })), wait).catch(() => undefined),
+        within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined),
       ]);
       const oauth = models.getProvider(provider)?.auth.oauth;
       // The subscription's name as pi gives it, such as "Anthropic (Claude Pro/Max)": the same model can come through

@@ -114,8 +114,8 @@ describe("Pots' notes on models", () => {
   });
 
   it("gives a price as the catalog has it", () => {
-    const text = modelNotes([{ note: "A note.", models: [{ ref: "my/gpt-6-luna", provider: "my", paid: { input: 0.004, output: 1.25 } }] }]);
-    expect(text).toContain("  - my/gpt-6-luna ($0.004 / $1.25): A note.");
+    const text = modelNotes([{ note: "A note.", models: [{ ref: "my/gpt-6-luna", provider: "my", paid: { input: 0.004, output: 12.34 } }] }]);
+    expect(text).toContain("  - my/gpt-6-luna ($0.004 / $12.34): A note.");
   });
 
   it("matches a model's ID as other providers write it, and not its neighbours", () => {
@@ -139,6 +139,8 @@ describe("Pots' notes on models", () => {
     expect(note("gpt-6-luna")).toEqual(["OpenAI's smallest model, for focused, high-volume tasks; far weaker than Sol"]);
     expect(note("openai/gpt-6-luna-decisions")).toEqual([]);
     expect(note("agy/gemini-4-neon")).toEqual(["Google's model for complex coding and analysis"]);
+    expect(note("google/gemini-4-neon-fast")).toEqual(["Google's model for complex coding and analysis"]);
+    expect(note("gemini-4-neon-lite")).toEqual([]);
     expect(note("gemini-pro-orchestrator-neon")).toEqual([]);
   });
 

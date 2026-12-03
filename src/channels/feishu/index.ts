@@ -104,6 +104,11 @@ interface State {
   messages: Record<string, string>;
   /** The bot's own reactions: "<message ID> <emoji_type>" to the reaction ID, so a remove needs no list. */
   reactions: Record<string, string>;
+  /**
+   * Where the backfill of a chat began, in Unix ms, until it read that chat to the end: a backfill that failed or was
+   * stopped starts there again, also after a restart, though newer messages were logged meanwhile.
+   */
+  recovering: Record<string, number>;
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
@@ -325,9 +330,10 @@ export class FeishuChannel implements ChannelAdapter {
   async #toStore(pushed: PushedEvent): Promise<{ id: string; raw: Raw } | undefined> {
     const type = pushed?.header?.event_type;
     if (!type || !pushed.event) return undefined;
-    // The verification token: not needed in the log.
+    // Tokens stay out of the log: the verification token, and a card click's token for updating the card (30 minutes).
     const { token: _token, ...header } = pushed.header;
-    const event = { ...pushed, header };
+    const { token: _cardToken, ...body } = (pushed.event ?? {}) as Record<string, unknown>;
+    const event = { ...pushed, header, event: type === "card.action.trigger" ? body : pushed.event };
     const e = pushed.event;
     switch (type) {
       case "im.message.receive_v1": {
@@ -369,7 +375,9 @@ export class FeishuChannel implements ChannelAdapter {
     const known = this.#state.messages[messageId];
     if (known) return known;
     try {
-      const data = (await this.#api("GET", `/im/v1/messages/${encodeURIComponent(messageId)}`)) as { items?: ApiMessage[] };
+      // In the line of events to store: it must end, also when Feishu does not answer or the channel stops.
+      const signal = AbortSignal.any([this.#stopping.signal, AbortSignal.timeout(10_000)]);
+      const data = (await this.#api("GET", `/im/v1/messages/${encodeURIComponent(messageId)}`, {}, { signal })) as { items?: ApiMessage[] };
       const chat = data.items?.[0]?.chat_id;
       if (chat) this.#rememberMessage(messageId, chat);
       return chat;
@@ -435,8 +443,12 @@ export class FeishuChannel implements ChannelAdapter {
     const raw = value as Raw;
     if (raw.source === "history") {
       const message = fromApi(raw.message);
-      if (message.deleted) return [];
-      return [await this.#message(message.type === "system" ? "system" : "message", message, raw.message)];
+      if (message.deleted) {
+        // Recalled while the bot was down.
+        return [{ kind: "delete", at: message.updatedAt ?? message.at, place: await this.#placeInfo(message.chat), message: this.message(message.chat, message.id), fromMe: false, raw: raw.message }];
+      }
+      if (message.type === "system") return [await this.#message("system", message, raw.message)];
+      return [await this.#message(message.updated ? "edit" : "message", message, raw.message)];
     }
     if (raw.source === "sent") {
       const message = fromApi(raw.message);
@@ -763,14 +775,35 @@ export class FeishuChannel implements ChannelAdapter {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
     const starts = this.#starts;
-    await this.#backfill(sink, (chat) => starts.get(chat) ?? lastAlive);
+    // One backfill at a time, with the one after a reconnect, and stop waits for it.
+    const work = this.#refilling.then(() => this.#backfill(sink, (chat) => starts.get(chat) ?? lastAlive));
+    this.#refilling = work.catch(() => {});
+    await work;
   }
 
   async #backfill(sink: ChannelSink, startOf: (chat: string) => number): Promise<void> {
     const signal = this.#stopping.signal;
     let added = 0;
+    const chats = new Set<string>();
+    // Each chat's start is kept before any of it is read, and dropped once it is read to the end. An earlier start kept
+    // by a backfill that did not end wins.
+    const recovering = this.#state.recovering;
+    const from = (chat: string) => Math.min(startOf(chat), recovering[chat] ?? Infinity);
+    const keep = (chat: string) => {
+      if (chats.has(chat)) return;
+      chats.add(chat);
+      recovering[chat] = from(chat);
+    };
     try {
-      const chats = new Set<string>();
+      // DMs: the chat list has groups only. The places the log knows first, so a failing chat list loses none of them.
+      // Groups come from the chat list below; a group the bot left is not read, as each read costs a request.
+      for (const place of await sink.places()) {
+        const chat = this.#chatOf(place);
+        const kind = chat ? this.#state.chats[chat]?.kind : undefined;
+        if (chat && (kind === "p2p" || kind === undefined)) keep(chat);
+      }
+      const known = [...Object.keys(recovering)].filter((chat) => !chats.has(chat));
+      this.#flushState();
       for (let pageToken: string | undefined; ; ) {
         const page = (await this.#api("GET", "/im/v1/chats", { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) }, { signal })) as {
           items?: { chat_id: string; name?: string; description?: string; chat_mode?: string }[];
@@ -778,25 +811,25 @@ export class FeishuChannel implements ChannelAdapter {
           page_token?: string;
         };
         for (const chat of page.items ?? []) {
-          chats.add(chat.chat_id);
+          keep(chat.chat_id);
           const known = (this.#state.chats[chat.chat_id] ??= {});
           if (chat.name !== undefined) known.name = chat.name;
           if (chat.description !== undefined) known.description = chat.description;
           if (chat.chat_mode) known.kind = chat.chat_mode;
         }
-        this.#save();
+        this.#flushState();
         if (!page.has_more || !page.page_token) break;
         pageToken = page.page_token;
       }
-      // DMs: the chat list has groups only.
-      for (const place of await sink.places()) {
-        const chat = this.#chatOf(place);
-        if (chat) chats.add(chat);
-      }
+      // A group left unfinished that is no longer in the chat list: the bot is not in it any more.
+      for (const chat of known) if (!chats.has(chat)) delete recovering[chat];
       for (const chat of chats) {
         if (signal.aborted) return;
         try {
-          added += await this.#backfillChat(sink, chat, startOf(chat), signal);
+          const done = await this.#backfillChat(sink, chat, recovering[chat] ?? startOf(chat), signal);
+          added += done.added;
+          if (done.complete) delete recovering[chat];
+          this.#save();
         } catch (error) {
           if (isQuota(error) || signal.aborted) throw error;
           sink.log("backfill skipped a place", { chat, error: String(error) });
@@ -819,14 +852,16 @@ export class FeishuChannel implements ChannelAdapter {
    * first. A thread is read from its newest
    * message back to `since`, since Feishu takes no time range for threads. Older threads that got replies are missed.
    */
-  async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<number> {
-    let added = 0;
+  async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<{ added: number; complete: boolean }> {
+    // Read first, then store in the order the messages were written, topics' replies among the chat's messages.
+    const found: ApiMessage[] = [];
+    let complete = true;
     const threads = new Set<string>();
     for (let pageToken: string | undefined; ; ) {
       const page = await this.#listMessages({ container_id_type: "chat", container_id: chat, start_time: Math.floor(since / 1000), sort_type: "ByCreateTimeAsc", page_token: pageToken }, signal);
       for (const message of page.items) {
         if (message.thread_id) threads.add(message.thread_id);
-        added += await this.#storeHistory(sink, message, chat);
+        found.push(message);
       }
       if (!page.hasMore) break;
       pageToken = page.pageToken;
@@ -841,25 +876,33 @@ export class FeishuChannel implements ChannelAdapter {
       const id = logged.find((message) => message?.thread_id)?.thread_id;
       if (id) threads.add(id);
     }
+    const seen = new Set(found.map((message) => message.message_id));
     for (const thread of threads) {
-      const found: ApiMessage[] = [];
       try {
         list: for (let pageToken: string | undefined; ; ) {
           const page = await this.#listMessages({ container_id_type: "thread", container_id: thread, sort_type: "ByCreateTimeDesc", page_token: pageToken }, signal);
           for (const message of page.items) {
             if (Number(message.create_time) < since) break list;
-            found.push(message);
+            if (!seen.has(message.message_id)) found.push(message);
+            seen.add(message.message_id);
           }
           if (!page.hasMore) break;
           pageToken = page.pageToken;
         }
       } catch (error) {
         if (isQuota(error) || signal.aborted) throw error;
+        // The chat stays to be read again from the same start.
+        complete = false;
         sink.log("backfill skipped a thread", { chat, thread, error: String(error) });
       }
-      for (const message of found.reverse()) added += await this.#storeHistory(sink, message, chat);
     }
-    return added;
+    found.sort((a, b) => Number(a.create_time) - Number(b.create_time));
+    let added = 0;
+    for (const message of found) {
+      if (signal.aborted) throw new Error("the channel stopped");
+      added += await this.#storeHistory(sink, message, chat);
+    }
+    return { added, complete };
   }
 
   async #listMessages(query: Record<string, string | number | undefined>, signal: AbortSignal): Promise<{ items: ApiMessage[]; hasMore: boolean; pageToken?: string }> {
@@ -869,12 +912,18 @@ export class FeishuChannel implements ChannelAdapter {
     return { items: page.items ?? [], hasMore: page.has_more === true && !!page.page_token, ...(page.page_token ? { pageToken: page.page_token } : {}) };
   }
 
+  /**
+   * A message the history gave. A recalled one is stored as the recall (the live recall's event ID), an edited one as
+   * an edit with its time, so a message the log has already gets the change; a plain one by its message ID.
+   */
   async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<number> {
     const full = { ...message, chat_id: message.chat_id ?? chat };
     this.#rememberMessage(full.message_id, full.chat_id);
-    await sink.receive(`message:${full.message_id}`, { source: "history", message: full } satisfies Raw);
+    const id = full.deleted ? `recalled:${full.message_id}` : full.updated ? editId(full) : `message:${full.message_id}`;
+    await sink.receive(id, { source: "history", message: full } satisfies Raw);
     return 1;
   }
+
 
   // ---- Send ----
 
@@ -906,6 +955,9 @@ export class FeishuChannel implements ChannelAdapter {
       await this.#sink?.sending(this.place(parsed.chat));
       message = (await this.#api("POST", "/im/v1/messages", { receive_id_type: "chat_id" }, { body: { receive_id: parsed.chat, ...body, uuid } })) as ApiMessage;
     }
+    // Without the message's ID the send is not known to have gone: it fails, and a send again with the same uuid gives
+    // the first message, if there was one.
+    if (typeof message.message_id !== "string" || !message.message_id) throw new Error("Feishu's answer to the send has no message ID");
     const chat = message.chat_id ?? ("chat" in parsed ? parsed.chat : undefined);
     if (!chat) throw new Error("Feishu did not say which chat the message went to");
     const sent = { ...message, chat_id: chat };
@@ -949,18 +1001,27 @@ export class FeishuChannel implements ChannelAdapter {
       }
       let id: string | undefined = this.#state.reactions[key];
       if (!id) {
-        // Not added by this channel since its state began: one list call, for the bot's own.
-        const listed = (await this.#api("GET", path, { reaction_type: type, page_size: 50 })) as { items?: { reaction_id: string; operator?: { operator_id?: string; operator_type?: string } }[] };
+        // Not added by this channel since its state began: the list of this emoji's reactions, for the bot's own, a
+        // page of 50 per request, at most 5.
         const mine = new Set([this.#appId, this.#bot?.openId]);
-        id = listed.items?.find((item) => item.operator?.operator_type === "app" && mine.has(item.operator.operator_id))?.reaction_id;
+        for (let page = 0, token: string | undefined; !id && page < 5; page++) {
+          const listed = (await this.#api("GET", path, { reaction_type: type, page_size: 50, ...(token ? { page_token: token } : {}) })) as {
+            items?: { reaction_id: string; operator?: { operator_id?: string; operator_type?: string } }[];
+            has_more?: boolean;
+            page_token?: string;
+          };
+          id = listed.items?.find((item) => item.operator?.operator_type === "app" && mine.has(item.operator.operator_id))?.reaction_id;
+          if (!listed.has_more || !listed.page_token) break;
+          token = listed.page_token;
+        }
         if (!id) return;
       }
-      delete this.#state.reactions[key];
-      this.#save();
       await this.#api("DELETE", `${path}/${encodeURIComponent(id)}`).catch((error: unknown) => {
         // Removed already, by hand or on another device.
         if (!(error instanceof FeishuError && error.code === NO_REACTION_CODE)) throw error;
       });
+      delete this.#state.reactions[key];
+      this.#save();
     } catch (error) {
       if (error instanceof FeishuError && error.code === UNKNOWN_EMOJI_CODE) {
         throw new Error(`${error.message}. A reaction is one of Feishu's emoji types, such as THUMBSUP, OK, DONE, SMILE or HEART: ${EMOJI_LIST}`);
@@ -1029,7 +1090,14 @@ export class FeishuChannel implements ChannelAdapter {
     if (message.msg_type === "interactive" && typeof params.content === "string") message = { ...message, body: { content: params.content } };
     const chat: string = message.chat_id!;
     this.#rememberMessage(message.message_id, chat);
-    const eventId = `call:${message.message_id}:${message.update_time ?? message.create_time ?? Date.now()}${verb === "PATCH" ? `:${createHash("sha256").update(JSON.stringify(params)).digest("hex").slice(0, 12)}` : ""}`;
+    // The event IDs the history gives the same message or edit, so a backfill does not log it again. A card changed with
+    // PATCH has no time from Feishu: by what it holds.
+    const eventId =
+      verb === "PATCH"
+        ? `call:${message.message_id}:${message.update_time}:${createHash("sha256").update(JSON.stringify(params)).digest("hex").slice(0, 12)}`
+        : edited
+          ? editId(message)
+          : `message:${message.message_id}`;
     await this.#sink?.receive(eventId, { source: "sent", message } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { event: eventId, error: String(error) }));
   }
 
@@ -1037,7 +1105,7 @@ export class FeishuChannel implements ChannelAdapter {
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const match = /^feishu-file:(om_[\w-]+)\/([^?]+)\?type=(image|file)$/.exec(file.url ?? "");
     if (!match) throw new Error(`not a Feishu file URL: ${file.url}`);
-    const response = await this.#request("GET", `/im/v1/messages/${match[1]}/resources/${encodeURIComponent(match[2]!)}`, { type: match[3]! }, { signal });
+    const response = await this.#request("GET", `/im/v1/messages/${match[1]}/resources/${encodeURIComponent(match[2]!)}`, { type: match[3]! }, { signal, download: true });
     if (!response.body) throw new Error("Feishu gave no content for the file");
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -1077,7 +1145,7 @@ export class FeishuChannel implements ChannelAdapter {
     method: string,
     path: string,
     query: Record<string, string | number> = {},
-    options: { body?: unknown; form?: FormData; signal?: AbortSignal } = {},
+    options: { body?: unknown; form?: FormData; signal?: AbortSignal; download?: boolean } = {},
   ): Promise<Response> {
     const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]));
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
@@ -1097,7 +1165,8 @@ export class FeishuChannel implements ChannelAdapter {
         throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const type = response.headers.get("content-type") ?? "";
-      if (response.ok && !type.includes("application/json")) return response;
+      // A file is the answer as it is, also a JSON file: only a failed download has Feishu's error in it.
+      if (response.ok && (options.download || !type.includes("application/json"))) return response;
       const data = (await response
         .clone()
         .json()
@@ -1450,6 +1519,11 @@ function files(m: Message): { files?: FileInfo[] } {
   return list.length ? { files: list } : {};
 }
 
+/** The event ID of a message's edit: the message and the time of the edit. The same from history and from call. */
+function editId(message: ApiMessage): string {
+  return `edit:${message.message_id}:${message.update_time ?? message.create_time ?? ""}`;
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -1553,9 +1627,9 @@ async function uploadForm(params: Record<string, unknown>): Promise<FormData | u
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { chats: value.chats ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, messages: value.messages ?? {}, reactions: value.reactions ?? {} };
+    return { chats: value.chats ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, messages: value.messages ?? {}, reactions: value.reactions ?? {}, recovering: value.recovering ?? {} };
   } catch {
-    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {} };
+    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {}, recovering: {} };
   }
 }
 

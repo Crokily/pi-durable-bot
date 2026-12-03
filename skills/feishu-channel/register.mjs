@@ -7,8 +7,7 @@
 //   node register.mjs --env <path> [--name <app name>] [--desc <text>]
 // The flow starts at Feishu's site and moves to Lark's by itself for a Lark tenant (a flow started at Lark's site gives
 // a link that does not work). It never prints the secret.
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { registerApp } from "@larksuiteoapi/node-sdk";
@@ -20,6 +19,7 @@ const SCOPES = [
   "im:message.p2p_msg:readonly",
   "im:message.group_at_msg:readonly",
   "im:message.group_msg",
+  "im:message.group_msg.include_bot:read",
   "im:message.reactions:read",
   "im:resource",
   "im:chat:readonly",
@@ -54,17 +54,11 @@ function options(args) {
   return out;
 }
 
-/** KEY=value lines, written whole to a part file first, then renamed; only this user reads it. */
+/** KEY=value lines in a new file that only this user reads. */
 function writeEnv(file, values) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
+  // "wx": only a new file, so a second run at the same time cannot replace the first one's app.
+  writeFileSync(file, `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600, flag: "wx" });
 }
 
 async function main() {

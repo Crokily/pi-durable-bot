@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -120,8 +120,12 @@ async function fakeFeishu(): Promise<FakeFeishu> {
   );
   fake.route("GET", "/im/v1/chats/(oc_\\w+)", (_request, match) => (match[1] === GROUP ? { name: "Lab", description: "the lab's group", chat_mode: "group" } : { chat_mode: "p2p" }));
   let posted = 0;
-  const post = (request: { body: any; query: URLSearchParams }, chat: string, extra: Record<string, unknown> = {}) =>
-    apiMessage({
+  // As Feishu does, a second request with a uuid it has seen gives the first message.
+  const byUuid = new Map<string, unknown>();
+  const post = (request: { body: any; query: URLSearchParams }, chat: string, extra: Record<string, unknown> = {}) => {
+    const uuid = request.body.uuid as string | undefined;
+    if (uuid && byUuid.has(uuid)) return byUuid.get(uuid);
+    const message = apiMessage({
       message_id: `om_sent${++posted}`,
       chat_id: chat,
       msg_type: request.body.msg_type,
@@ -131,6 +135,9 @@ async function fakeFeishu(): Promise<FakeFeishu> {
       update_time: String(TIME + posted),
       ...extra,
     });
+    if (uuid) byUuid.set(uuid, message);
+    return message;
+  };
   fake.route("POST", "/im/v1/messages", (request) => post(request, request.query.get("receive_id_type") === "chat_id" ? request.body.receive_id : DM));
   fake.route("POST", "/im/v1/messages/(om_\\w+)/reply", (request, match) => post(request, GROUP, { root_id: match[1], parent_id: match[1] }));
   return fake;
@@ -311,6 +318,12 @@ describe("Feishu channel: receiving", () => {
     const chunks: Uint8Array[] = [];
     for await (const chunk of (await channel.fetchFile!(file!.files![0]!, AbortSignal.timeout(5000))) as AsyncIterable<Uint8Array>) chunks.push(chunk);
     expect(Buffer.concat(chunks).toString()).toBe("PDF!");
+    // A JSON file is a file, also one that looks like an error of Feishu's.
+    const json = JSON.stringify({ code: 7, msg: "a JSON file" });
+    fake.route("GET", "/im/v1/messages/om_f1/resources/file_json", () => new Bytes(new TextEncoder().encode(json), "application/json"));
+    const parts: Uint8Array[] = [];
+    for await (const chunk of (await channel.fetchFile!({ url: "feishu-file:om_f1/file_json?type=file" }, AbortSignal.timeout(5000))) as AsyncIterable<Uint8Array>) parts.push(chunk);
+    expect(Buffer.concat(parts).toString()).toBe(json);
     await expect(channel.fetchFile!({ url: "feishu-file:om_f1/other?type=file" }, AbortSignal.timeout(5000))).rejects.toThrow(/HTTP 404, code 404/);
   });
 
@@ -339,6 +352,18 @@ describe("Feishu channel: receiving", () => {
     expect(stored[0]!.id).toBe(`reaction:deleted:om_old:${fake.appId}:DONE:${TIME + 9}`);
     const [removed] = await channel.translate(stored[0]!.raw);
     expect(removed).toMatchObject({ kind: "reaction_removed", message: `feishu:#${DM}/om_old`, fromMe: true, person: { address: "feishu:@ou_bot" }, text: "DONE" });
+  });
+
+  it("does not hold up the events after a reaction, or the stop, when the lookup of its message's chat hangs", async () => {
+    const { fake, events, stop } = await connect();
+    fake.route("GET", "/im/v1/messages/om_hang", () => new Promise(() => {}));
+    void fake.push(pushed("im.message.reaction.created_v1", { message_id: "om_hang", reaction_type: { emoji_type: "OK" }, operator_type: "user", user_id: { open_id: ALICE }, action_time: String(TIME) }));
+    await until(() => fake.requested("GET", "/im/v1/messages/om_hang").length === 1);
+    const started = Date.now();
+    await stop();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // The reaction is stored without its place, and nothing waits for it.
+    expect(events.map((event) => event.id)).toEqual([`reaction:created:om_hang:${ALICE}:OK:${TIME}`]);
   });
 
   it("translates the bot added and removed, people joining and leaving, a new name and a disbanded group", async () => {
@@ -380,6 +405,9 @@ describe("Feishu channel: receiving", () => {
     expect(ack).toEqual({ code: 200, data: {} });
     await until(() => events.length === 1);
     expect(events[0]!.id).toMatch(/^card:ev-\d+$/);
+    // Neither the verification token nor the card's own token is kept.
+    expect(JSON.stringify(events[0]!.raw)).not.toContain("c-card-token");
+    expect(events[0]!.raw.event.header.token).toBeUndefined();
     const [clicked] = await channel.translate(events[0]!.raw);
     expect(clicked).toMatchObject({
       kind: "interaction",
@@ -437,6 +465,12 @@ describe("Feishu channel: sending", () => {
     expect(replied.body.uuid).toBeDefined();
     expect(reply.message).toMatch(new RegExp(`^feishu:#${GROUP}/om_sent`));
     expect(sending.at(-1)).toBe(`feishu:#${GROUP}`);
+
+    // A send again with the same send ID (after a crash) gives the first message: Feishu keys it by the uuid.
+    expect((await channel.send(`feishu:#${GROUP}/om_g1`, "answer", "send-4")).message).toBe(reply.message);
+    // An answer without a message ID is no proof that the message went: the send fails.
+    fake.route("POST", "/im/v1/messages", () => ({}));
+    await expect(channel.send(`feishu:#${GROUP}`, "hello", "send-5")).rejects.toThrow(/no message ID/);
   });
 
   it("refuses a text whose post would pass 30 KB, and never cuts it", async () => {
@@ -456,13 +490,12 @@ describe("Feishu channel: sending", () => {
       return { reaction_id: `r${++reactions}`, operator: { operator_id: fake.appId, operator_type: "app" }, reaction_type: request.body.reaction_type };
     });
     fake.route("DELETE", "/im/v1/messages/(om_\\w+)/reactions/(\\w+)", () => ({}));
-    fake.route("GET", "/im/v1/messages/om_2/reactions", () => ({
-      items: [
-        { reaction_id: "other", operator: { operator_id: ALICE, operator_type: "user" }, reaction_type: { emoji_type: "THUMBSUP" } },
-        { reaction_id: "mine", operator: { operator_id: fake.appId, operator_type: "app" }, reaction_type: { emoji_type: "THUMBSUP" } },
-      ],
-      has_more: false,
-    }));
+    // The bot's own reaction is on the second page.
+    fake.route("GET", "/im/v1/messages/om_2/reactions", (request) =>
+      request.query.get("page_token") === "p2"
+        ? { items: [{ reaction_id: "mine", operator: { operator_id: fake.appId, operator_type: "app" }, reaction_type: { emoji_type: "THUMBSUP" } }], has_more: false }
+        : { items: [{ reaction_id: "other", operator: { operator_id: ALICE, operator_type: "user" }, reaction_type: { emoji_type: "THUMBSUP" } }], has_more: true, page_token: "p2" },
+    );
     await channel.react(`feishu:#${GROUP}/om_1`, ":thumbsup:", false);
     expect(fake.requested("POST", "/im/v1/messages/om_1/reactions")[0]!.body).toEqual({ reaction_type: { emoji_type: "THUMBSUP" } });
     await channel.react(`feishu:#${GROUP}/om_1`, "👍", false);
@@ -473,6 +506,7 @@ describe("Feishu channel: sending", () => {
 
     await channel.react(`feishu:#${GROUP}/om_2`, "thumbsup", true);
     expect(fake.requested("GET", "/im/v1/messages/om_2/reactions")[0]!.query.get("reaction_type")).toBe("THUMBSUP");
+    expect(fake.requested("GET", "/im/v1/messages/om_2/reactions")).toHaveLength(2);
     expect(fake.requested("DELETE", "/im/v1/messages/om_2/reactions/mine")).toHaveLength(1);
     await channel.react(`feishu:#${GROUP}/om_3`, ":thumbsdown:", false);
     expect(fake.requested("POST", "/im/v1/messages/om_3/reactions")[0]!.body.reaction_type.emoji_type).toBe("ThumbsDown");
@@ -498,7 +532,7 @@ describe("Feishu channel: sending", () => {
     const answer = (await channel.call("POST /open-apis/im/v1/messages?receive_id_type=chat_id", { receive_id: GROUP, msg_type: "interactive", content: card })) as { data: { message_id: string } };
     expect(sending).toEqual([`feishu:#${GROUP}`]);
     await until(() => events.length === 1);
-    expect(events[0]!.id).toBe(`call:${answer.data.message_id}:${TIME + 1}`);
+    expect(events[0]!.id).toBe(`message:${answer.data.message_id}`);
     const [own] = await channel.translate(events[0]!.raw);
     expect(own).toMatchObject({ kind: "message", fromMe: true, message: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Deploy?**\nWhere to?" });
 
@@ -681,6 +715,66 @@ describe("Feishu channel: backfill and state", () => {
     const start = Number(fake.requested("GET", "/im/v1/messages")[0]!.query.get("start_time")) * 1000;
     expect(Date.now() - start).toBeGreaterThan(55_000);
     expect(Date.now() - start).toBeLessThan(90_000);
+  });
+
+  it("gives edits and recalls it finds as edits and deletes, stores what it read in the order it was written, and skips groups the bot left", async () => {
+    const fake = await fakeFeishu();
+    fake.route("GET", "/im/v1/chats", () => ({ items: [{ chat_id: GROUP, name: "Lab" }], has_more: false }));
+    fake.route("GET", "/im/v1/messages", (request) => {
+      if (request.query.get("container_id_type") === "thread") {
+        return { items: [apiMessage({ message_id: "om_r2", create_time: String(TIME + 2500), thread_id: "omt_r", root_id: "om_r1", parent_id: "om_r1" })], has_more: false };
+      }
+      if (request.query.get("container_id") === DM) return { items: [], has_more: false };
+      if (request.query.get("container_id") !== GROUP) return new Reply(400, { code: 230002, msg: "Bot is not in the chat." });
+      return {
+        items: [
+          apiMessage({ message_id: "om_r1", create_time: String(TIME + 1000), thread_id: "omt_r" }),
+          apiMessage({ message_id: "om_e1", create_time: String(TIME + 2000), update_time: String(TIME + 4000), updated: true, body: { content: JSON.stringify({ text: "<p>fixed</p>" }) } }),
+          apiMessage({ message_id: "om_d1", create_time: String(TIME + 3000), update_time: String(TIME + 3500), deleted: true, body: { content: JSON.stringify({ text: "This message was recalled" }) } }),
+        ],
+        has_more: false,
+      };
+    });
+    const dir = mkdtempSync(join(tmpdir(), "pots-feishu-"));
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+    // A group the bot left, known from an earlier message in the log.
+    mkdirSync(join(dir, "channels"), { recursive: true });
+    writeFileSync(join(dir, "channels", "feishu.json"), JSON.stringify({ chats: { oc_left: { kind: "group" }, [DM]: { kind: "p2p" } } }));
+    const { channel, sink, events } = await connect({ fake, dir, lastAlive: TIME, places: [`feishu:#${GROUP}`, "feishu:#oc_left", `feishu:#${DM}`] });
+    await channel.backfill(sink);
+    // The topic's reply among the chat's messages by time; the edit and the recall by their own event IDs.
+    expect(events.map((event) => event.id)).toEqual(["message:om_r1", "edit:om_e1:" + String(TIME + 4000), "message:om_r2", "recalled:om_d1"]);
+    const [edit] = await channel.translate(events[1]!.raw);
+    expect(edit).toMatchObject({ kind: "edit", at: TIME + 4000, message: `feishu:#${GROUP}/om_e1`, text: "fixed" });
+    const [recall] = await channel.translate(events[3]!.raw);
+    expect(recall).toMatchObject({ kind: "delete", message: `feishu:#${GROUP}/om_d1` });
+    const listed = fake.requested("GET", "/im/v1/messages").map((request) => request.query.get("container_id"));
+    expect(listed).not.toContain("oc_left");
+    expect(listed).toContain(DM);
+  });
+
+  it("keeps where a chat's backfill began until it read the chat to the end, and starts there again after a restart", async () => {
+    const fake = await fakeFeishu();
+    history(fake);
+    let down = true;
+    fake.route("GET", "/im/v1/messages", (request) => (down ? new Reply(500, { code: 1, msg: "system busy" }) : { items: [], has_more: false, query: request.query.get("start_time") }));
+    const dir = mkdtempSync(join(tmpdir(), "pots-feishu-"));
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+    const place = `feishu:#${GROUP}`;
+    const first = await connect({ fake, dir, lastAlive: TIME + 60_000, places: [place], newest: { [place]: `${place}/om_h1` }, logged: { [`${place}/om_h1`]: [{ message_id: "om_h1", create_time: String(TIME + 1000) }] } });
+    await first.channel.backfill(first.sink);
+    expect(first.logs.some((line) => line.startsWith("backfill skipped a place"))).toBe(true);
+    await first.stop();
+    expect(JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")).recovering).toEqual({ [GROUP]: TIME + 1000 });
+
+    // Meanwhile a newer message was logged: the backfill still starts where the failed one began.
+    down = false;
+    const before = fake.requested("GET", "/im/v1/messages").length;
+    const second = await connect({ fake, dir, lastAlive: TIME + 90_000, places: [place], newest: { [place]: `${place}/om_h3` }, logged: { [`${place}/om_h3`]: [{ message_id: "om_h3", create_time: String(TIME + 3000) }] } });
+    await second.channel.backfill(second.sink);
+    expect(fake.requested("GET", "/im/v1/messages")[before]!.query.get("start_time")).toBe(String(Math.floor((TIME + 1000) / 1000)));
+    await second.stop();
+    expect(JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")).recovering).toEqual({});
   });
 
   it("keeps what it learned in channels/<id>.json, readable only by this user, and uses it after a restart", async () => {

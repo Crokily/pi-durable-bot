@@ -507,7 +507,8 @@ export class Bot implements WakeTarget {
         // The same for every child, so children share the start of their requests; then the memory's indexes, as they
         // were when the child started.
         sections: [
-          { name: "child", render: async () => childSection(facts(), await noted()) },
+          // Pinned, so a login or a failed check while a child works does not change the start of its requests.
+          { name: "child", render: async () => childSection(facts(), await noted()), pin: true },
           { name: "log", render: () => logSection(facts()) },
           { name: "folder", render: () => folderSection(facts(), true) },
           projectContext,

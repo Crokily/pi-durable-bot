@@ -7,17 +7,27 @@ import { MODEL_NOTES, notedModels } from "../src/bot/model-notes.ts";
 import { childSection, modelNotes, type PromptFacts, workSection } from "../src/bot/prompt.ts";
 import { firstWake } from "../src/cli/bots.ts";
 
-/** The models pi reports as signed in, and how each provider is signed in. */
+/** A check that throws, or never answers. */
+type Fails = "throws" | "hangs";
+
+/**
+ * pi's models: the catalog, and how each provider is signed in (none: not signed in). checks: a provider whose
+ * getAvailable or checkAuth throws or never answers.
+ */
 function fakeModels(
-  available: { provider: string; id: string; cost?: number }[],
+  catalog: { provider: string; id: string; cost?: number }[],
   auth: Record<string, { type: "oauth" | "api_key"; subscription?: string }>,
+  checks: Record<string, { available?: Fails; auth?: Fails }> = {},
 ): Models {
-  const models = available.map(
+  const models = catalog.map(
     ({ provider, id, cost = 0 }) => ({ provider, id, cost: { input: cost, output: cost * 5, cacheRead: 0, cacheWrite: 0 } }) as unknown as Model<Api>,
   );
+  const answer = <T>(how: Fails | undefined, value: T): Promise<T> =>
+    how === "throws" ? Promise.reject(new Error("check failed")) : how === "hangs" ? new Promise<T>(() => {}) : Promise.resolve(value);
   return {
-    getAvailable: async () => models,
-    checkAuth: async (provider: string) => (auth[provider] ? { type: auth[provider].type } : undefined),
+    getModels: () => models,
+    getAvailable: (provider: string) => answer(checks[provider]?.available, auth[provider] ? models.filter((model) => model.provider === provider) : []),
+    checkAuth: (provider: string) => answer(checks[provider]?.auth, auth[provider] ? { type: auth[provider].type } : undefined),
     getProvider: (provider: string) =>
       auth[provider] ? { auth: { oauth: { name: auth[provider].subscription ?? "", isSubscription: auth[provider].subscription !== undefined } } } : undefined,
   } as unknown as Models;
@@ -29,7 +39,9 @@ describe("Pots' notes on models", () => {
       [
         { provider: "openai-codex", id: "gpt-6.2-sol" },
         { provider: "anthropic", id: "claude-opus-5-5" },
+        { provider: "anthropic", id: "claude-fable-5-2" },
         { provider: "anthropic", id: "claude-opus-4-8" },
+        { provider: "google", id: "gemini-4-neon", cost: 3 },
         { provider: "agy", id: "claude-opus-5-5" },
         { provider: "openrouter", id: "anthropic/claude-opus-5-5", cost: 4 },
         { provider: "ollama", id: "qwen3:8b" },
@@ -45,6 +57,7 @@ describe("Pots' notes on models", () => {
     );
     const noted = await notedModels(models);
     expect(noted.map(({ models }) => models)).toEqual([
+      [{ ref: "anthropic/claude-fable-5-2", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } }],
       [
         { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } },
         { ref: "agy/claude-opus-5-5", provider: "agy", paid: { subscription: "Google AI subscription (Antigravity)" } },
@@ -62,6 +75,8 @@ describe("Pots' notes on models", () => {
     expect(text).toContain("A price after a model is per million tokens in / out, paid with an API key.");
     expect(text).toContain("  - anthropic/claude-opus-5-5, agy/claude-opus-5-5, openrouter/anthropic/claude-opus-5-5 ($4 / $20): Anthropic's everyday model");
     expect(text).toContain("  - my-endpoint/gemini-4-neon: Google's model");
+    expect(text.match(/anthropic = /g)).toHaveLength(1);
+    expect(text).not.toContain("google/gemini-4-neon");
     expect(text).not.toContain("claude-opus-4-8");
     expect(text).not.toContain("qwen3");
   });
@@ -71,6 +86,36 @@ describe("Pots' notes on models", () => {
     expect(text).toContain("  - my-endpoint/gpt-6.2-sol: OpenAI's everyday model");
     expect(text).not.toContain("Subscriptions");
     expect(text).not.toContain("A price after a model");
+  });
+
+  it("leaves out only the models of a provider whose check fails or never answers, and names no payment it cannot tell", async () => {
+    const catalog = [
+      { provider: "anthropic", id: "claude-opus-5-5", cost: 4 },
+      { provider: "openai-codex", id: "gpt-6.2-sol", cost: 2 },
+      { provider: "agy", id: "gemini-4-neon" },
+      { provider: "openrouter", id: "openai/gpt-6.2-astra", cost: 8 },
+    ];
+    const auth = {
+      anthropic: { type: "oauth" as const, subscription: "Anthropic (Claude Pro/Max)" },
+      "openai-codex": { type: "oauth" as const, subscription: "OpenAI (ChatGPT Plus/Pro)" },
+      agy: { type: "oauth" as const, subscription: "Google AI subscription (Antigravity)" },
+      openrouter: { type: "api_key" as const },
+    };
+    const noted = await notedModels(
+      fakeModels(catalog, auth, { anthropic: { auth: "throws" }, "openai-codex": { available: "hangs" }, agy: { available: "throws" } }),
+      undefined,
+      50,
+    );
+    expect(noted.flatMap(({ models }) => models)).toEqual([
+      // Its sign-in could not be checked: not taken for a model paid by the token.
+      { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: undefined },
+      { ref: "openrouter/openai/gpt-6.2-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
+    ]);
+  });
+
+  it("gives a price as the catalog has it", () => {
+    const text = modelNotes([{ note: "A note.", models: [{ ref: "my/gpt-6-luna", provider: "my", paid: { input: 0.004, output: 1.25 } }] }]);
+    expect(text).toContain("  - my/gpt-6-luna ($0.004 / $1.25): A note.");
   });
 
   it("matches a model's ID as other providers write it, and not its neighbours", () => {
@@ -83,8 +128,17 @@ describe("Pots' notes on models", () => {
     expect(note("gpt-6.1-sol")).toEqual([]);
     expect(note("gpt-5.6-luna")).toEqual([]);
     expect(note("openai/gpt-6.2-astra")).toHaveLength(1);
-    expect(note("claude-sonnet-5-5")).toEqual(note("claude-haiku-5.5"));
-    expect(note("gpt-6-luna")).toHaveLength(1);
+    expect(note("claude-sonnet-5-5")).toEqual(["Anthropic's faster, cheaper models"]);
+    expect(note("anthropic/claude-haiku-5.5:batch")).toEqual(["Anthropic's faster, cheaper models"]);
+    expect(note("gpt-6.2-sol")).toEqual(["OpenAI's everyday model"]);
+    expect(note("openai/gpt-6.2-sol-fast")).toEqual(["OpenAI's everyday model"]);
+    expect(note("openai/gpt-6.2-sol:batch")).toEqual(["OpenAI's everyday model"]);
+    expect(note("us.openai.gpt-6.2-sol")).toEqual(["OpenAI's everyday model"]);
+    expect(note("openai/gpt-6.2-sol-pro")).toEqual([]);
+    expect(note("openai/gpt-6.2-astra-pro:batch")).toEqual([]);
+    expect(note("gpt-6-luna")).toEqual(["OpenAI's smallest model, for focused, high-volume tasks; far weaker than Sol"]);
+    expect(note("openai/gpt-6-luna-decisions")).toEqual([]);
+    expect(note("agy/gemini-4-neon")).toEqual(["Google's model for complex coding and analysis"]);
     expect(note("gemini-pro-orchestrator-neon")).toEqual([]);
   });
 

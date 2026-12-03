@@ -134,7 +134,7 @@ export function modelNotes(noted: readonly ModelNotes[]): string {
   const subscriptions = new Map<string, string>();
   for (const { provider, paid } of all) if (paid && "subscription" in paid && !subscriptions.has(provider)) subscriptions.set(provider, paid.subscription);
   const priced = all.some(({ paid }) => paid && "input" in paid);
-  const price = (usd: number) => `$${Number(usd.toFixed(2))}`;
+  const price = (usd: number) => `$${Number(usd.toPrecision(3))}`;
   const ref = ({ ref, paid }: NotedModel) => (paid && "input" in paid ? `${ref} (${price(paid.input)} / ${price(paid.output)})` : ref);
   const lines = noted.map(({ note, models }) => `  - ${models.map(ref).join(", ")}: ${note}`);
   const paid = [

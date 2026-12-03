@@ -430,7 +430,7 @@ function renderOutcome(session, outcome) {
     if (outcome.model) lines.push(outcome.modelProblem ? fill(W.notAnswer, { model: outcome.model, reason: outcome.modelProblem }) : fill(W.ready, { model: outcome.model }));
     if (outcome.judge) lines.push(outcome.judgeProblem ? fill(W.notAnswer, { model: outcome.judge, reason: outcome.judgeProblem }) : fill(W.judgeReady, { model: outcome.judge }));
     if (!outcome.model && !outcome.judge) lines.push(W.noModels);
-  } else lines.push(outcome.cancelled ? W.cancelled : outcome.error);
+  } else lines.push(outcome.cancelled ? W.cancelled : outcome.superseded ? fill(W.superseded, { provider: outcome.name }) : outcome.error);
   show(
     session,
     h("div", { class: `check ${outcome.ok ? "good" : "gone"}`, "aria-hidden": "true" }),

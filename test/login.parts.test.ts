@@ -31,6 +31,8 @@ afterAll(() => {
 class FakeSite {
   approved = false;
   polls = 0;
+  /** Set: the device-code login waits for it after the person chose the way, before it shows the code. */
+  beforeCode: Promise<void> | undefined;
   /** The code a copy-code login shows, with the state the page must send back. */
   readonly code = "good-code#state-1";
 }
@@ -63,6 +65,7 @@ function providers(site: FakeSite): Provider[] {
             ],
           });
           if (way !== "device_code") throw new Error(`the test chose ${way}`);
+          await site.beforeCode;
           interaction.notify({ type: "device_code", userCode: "WXYZ-1234", verificationUri: "https://fake.example/device", expiresInSeconds: 900 });
           for (;;) {
             interaction.signal?.throwIfAborted();
@@ -680,18 +683,33 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     expect(f.woke[0]!.note).toContain("signed in to Fake Key");
   });
 
+  /** pi's logins return only once the test lets them, after pi saved the login: the sign-in is finishing until then. */
+  function holdLogins(): () => void {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const login = f.models.login.bind(f.models);
+    f.models.login = async (...args) => {
+      const saved = await login(...args);
+      await held;
+      return saved;
+    };
+    return release;
+  }
+
   it("asks before replacing a login that came while this one waited for its turn, and says it replaced it", async () => {
     const first = await started(f);
     const second = await started(f);
-    // Both choose fake-key while pi has no key of it: neither page asked about replacing.
-    for (const page of [first, second]) {
-      expect((await stateOf(f, page.path, page.cookie)).choices!.api_key.find((choice) => choice.id === "fake-key")!.replaces).toBe(false);
-      expect((await http(f, "POST", `${page.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: page.cookie })).json).toEqual({ ok: true });
-    }
+    // Neither page asked about replacing: pi had no key of fake-key when they showed it.
+    for (const page of [first, second]) expect((await stateOf(f, page.path, page.cookie)).choices!.api_key.find((choice) => choice.id === "fake-key")!.replaces).toBe(false);
+    const release = holdLogins();
+    expect((await http(f, "POST", `${first.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: first.cookie })).json).toEqual({ ok: true });
     const one = await until(f, first.path, first.cookie, (state) => state.login?.question?.type === "secret", "the first key question");
+    await http(f, "POST", `${first.path}answer`, { body: { question: one.login!.question!.id, value: "sk-first" }, cookie: first.cookie });
+    // The first is finishing, so the second waits for it rather than taking its place.
+    expect((await http(f, "POST", `${second.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: second.cookie })).json).toEqual({ ok: true });
     const waiting = await until(f, second.path, second.cookie, (state) => state.login?.events.some((event) => event.type === "progress" && event.message.includes("Waiting")) === true, "the second to wait");
     expect(waiting.login!.question).toBeUndefined();
-    await http(f, "POST", `${first.path}answer`, { body: { question: one.login!.question!.id, value: "sk-first" }, cookie: first.cookie });
+    release();
     // The second's turn: pi has a key now, so the page asks.
     const ask = await until(f, second.path, second.cookie, (state) => state.login?.question?.type === "replace", "the replace question");
     expect(ask.login!.question).toMatchObject({ type: "replace", provider: "Fake Key" });
@@ -701,6 +719,7 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     await http(f, "POST", `${second.path}answer`, { body: { question: two.login!.question!.id, value: "sk-second" }, cookie: second.cookie });
     const done = await until(f, second.path, second.cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the second outcome");
     expect(done.outcomes![0]).toMatchObject({ ok: true, replaced: true });
+    expect((await stateOf(f, first.path, first.cookie)).outcomes![0]).toMatchObject({ ok: true, replaced: false });
     await waitFor(() => f.woke.length === 2, { what: "two wakes" });
     expect(f.woke[0]!.note).not.toContain("It replaced");
     expect(f.woke[1]!.note).toContain("It replaced the fake-key key that pi had before.");
@@ -710,14 +729,57 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
   it("replaces nothing when the person says no on the replace question", async () => {
     const first = await started(f);
     const second = await started(f);
-    for (const page of [first, second]) await http(f, "POST", `${page.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: page.cookie });
+    const release = holdLogins();
+    await http(f, "POST", `${first.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: first.cookie });
     const one = await until(f, first.path, first.cookie, (state) => state.login?.question?.type === "secret", "the first key question");
     await http(f, "POST", `${first.path}answer`, { body: { question: one.login!.question!.id, value: "sk-kept" }, cookie: first.cookie });
+    await http(f, "POST", `${second.path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie: second.cookie });
+    release();
     const ask = await until(f, second.path, second.cookie, (state) => state.login?.question?.type === "replace", "the replace question");
     await http(f, "POST", `${second.path}answer`, { body: { question: ask.login!.question!.id, value: "cancel" }, cookie: second.cookie });
     const done = await until(f, second.path, second.cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the second outcome");
     expect(done.outcomes![0]).toMatchObject({ ok: false, cancelled: true });
     expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-kept");
+  });
+
+  it("lets a sign-in on a new link take the place of one someone started and left on another link", async () => {
+    const left = await started(f);
+    const fresh = await started(f);
+    // Someone opens the provider's sign-in page from the first link, and goes away.
+    expect((await http(f, "POST", `${left.path}login`, { body: { provider: "fake-paste", way: "oauth" }, cookie: left.cookie })).json).toEqual({ ok: true });
+    await until(f, left.path, left.cookie, (state) => state.login?.question?.type === "manual_code", "the first code question");
+    // A new link starts the same provider's sign-in at once, without waiting for the first link to end.
+    expect((await http(f, "POST", `${fresh.path}login`, { body: { provider: "fake-paste", way: "oauth" }, cookie: fresh.cookie })).json).toEqual({ ok: true });
+    const asked = await until(f, fresh.path, fresh.cookie, (state) => state.login?.question?.type === "manual_code", "the new code question");
+    const gone = await until(f, left.path, left.cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the first to end");
+    expect(gone.outcomes![0]).toMatchObject({ ok: false, provider: "fake-paste", cancelled: false, superseded: true });
+    await http(f, "POST", `${fresh.path}answer`, { body: { question: asked.login!.question!.id, value: f.site.code }, cookie: fresh.cookie });
+    const done = await until(f, fresh.path, fresh.cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the new outcome");
+    expect(done.outcomes![0]).toMatchObject({ ok: true, provider: "fake-paste" });
+    await waitFor(() => f.woke.length === 1, { what: "the login's wake" });
+    // The sign-in that gave way is not counted as one that failed.
+    expect((await http(f, "POST", `${left.path}done`, { body: {}, cookie: left.cookie })).json).toEqual({ ok: true });
+    await waitFor(() => f.woke.length === 2, { what: "the first link's end" });
+    expect(f.woke[1]!.note).toContain("pressed Done");
+    expect(f.woke[1]!.note).not.toContain("failed");
+  });
+
+  it("lets a sign-in that waits for its turn take the place of the one before, once that one waits for its person again", async () => {
+    let shown!: () => void;
+    f.site.beforeCode = new Promise<void>((resolve) => (shown = resolve));
+    const first = await started(f);
+    const second = await started(f);
+    expect((await http(f, "POST", `${first.path}login`, { body: { provider: "fake-device", way: "oauth" }, cookie: first.cookie })).json).toEqual({ ok: true });
+    const way = await until(f, first.path, first.cookie, (state) => state.login?.question?.type === "select", "the way question");
+    await http(f, "POST", `${first.path}answer`, { body: { question: way.login!.question!.id, value: "device_code" }, cookie: first.cookie });
+    // The first is finishing its step, so the second waits.
+    expect((await http(f, "POST", `${second.path}login`, { body: { provider: "fake-device", way: "oauth" }, cookie: second.cookie })).json).toEqual({ ok: true });
+    await until(f, second.path, second.cookie, (state) => state.login?.events.some((event) => event.type === "progress" && event.message.includes("Waiting")) === true, "the second to wait");
+    // The first shows its code, so it waits for its person again: the second, which began later, takes its place.
+    shown();
+    const gone = await until(f, first.path, first.cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the first to end");
+    expect(gone.outcomes![0]).toMatchObject({ ok: false, superseded: true });
+    await until(f, second.path, second.cookie, (state) => state.login?.question?.type === "select", "the second's way question");
   });
 });
 

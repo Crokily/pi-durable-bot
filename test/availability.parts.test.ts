@@ -7,6 +7,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
 import { Availability, causeOf, COSTLY_MS, type Failing, GIVE_UP_MS, MODEL_BACK_ENTRY, mayHaveCost, readFailing } from "../src/agent/availability.ts";
 import { readDefinition } from "../src/bot/definition.ts";
+import { renderModelBack } from "../src/bot/prompt.ts";
 import { endedBy, GAVE_UP, OUTAGE_LINES, outageLines, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
 import { formatClock } from "../src/core/time.ts";
 
@@ -377,5 +378,33 @@ describe("the lines Pots posts while the model cannot answer", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the note the agent reads when its model answers again", () => {
+  const failing = (ended: Failing["ended"]): Failing => ({
+    since: Date.parse("2026-12-02T03:00:00.000Z"),
+    last: Date.parse("2026-12-03T03:00:10.000Z"),
+    failures: 290,
+    costly: 0,
+    unknownSince: Date.parse("2026-12-02T03:00:00.000Z"),
+    cause: "network",
+    error: "Connection error.",
+    ended,
+    stopped: true,
+  });
+  const status = { used: 100_000, window: 1_000_000, compactAt: 900_000 };
+  const at = Date.parse("2026-12-03T03:00:10.000Z");
+
+  it("names one run that ended, without the error's own full stop", () => {
+    const note = renderModelBack(failing([{ at, error: GAVE_UP }]), [], at + MINUTE, status);
+    expect(note).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: the model has not answered for 24 hours\)\. The wakes of that run are earlier in this conversation, with no answer\.\n/);
+    expect(note).not.toContain(".).");
+  });
+
+  it("names several runs that ended", () => {
+    const note = renderModelBack(failing([{ at: at - MINUTE, error: "401: the login expired" }, { at, error: TOO_SLOW }]), [], at + MINUTE, status);
+    expect(note).toMatch(/\n2 runs ended without an answer: .+ \(401: the login expired\); .+ \(Pots stopped trying: 3 requests .+ may have cost money\)\. The wakes of those runs are earlier in this conversation, with no answer\.\n/);
+    expect(note).not.toContain(".).");
   });
 });

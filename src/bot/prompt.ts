@@ -615,8 +615,10 @@ export function renderModelBack(failing: Failing, posted: readonly PostedLine[],
   ];
   if (failing.ended.length === 0) lines.push("Your work waited, and goes on where it stopped.");
   else {
-    const ends = failing.ended.map((end) => `${formatTime(end.at)} (${clipError(end.error)})`);
-    lines.push(`${failing.ended.length === 1 ? "A run" : `${failing.ended.length} runs`} ended without an answer: ${ends.join("; ")}. Their wakes are earlier in this conversation, with no answer.`);
+    // An error's own full stop goes, so the sentence does not end in ".).".
+    const ends = failing.ended.map((end) => `${formatTime(end.at)} (${clipError(end.error).replace(/\.$/, "")})`);
+    const one = failing.ended.length === 1;
+    lines.push(`${one ? "A run" : `${failing.ended.length} runs`} ended without an answer: ${ends.join("; ")}. The wakes of ${one ? "that run" : "those runs"} are earlier in this conversation, with no answer.`);
   }
   if (posted.length === 0) lines.push("Pots posted nothing for you.");
   for (const line of posted) {

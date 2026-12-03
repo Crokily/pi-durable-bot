@@ -7,6 +7,7 @@ import { expandHome } from "../core/env-file.ts";
 import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
+import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
 import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncPassword, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
 // Desktop pages: one-time links with which a person sees and controls the bot's screen in their browser, through the
@@ -121,6 +122,8 @@ export interface DesktopOptions {
   readonly name: () => string;
   /** bot.json's vnc, read at each use. */
   readonly vnc: () => VncSetting | undefined;
+  /** Pots' own VNC server, for a bot.json without vnc: on Windows. */
+  readonly ownVnc?: () => OwnVnc | undefined;
   readonly secretsDir: string;
   /** The bot's screen, whose lease the person holds while a link is started. */
   readonly screen: () => Screen | undefined;
@@ -138,6 +141,8 @@ interface Live {
   restoreTimer?: ReturnType<typeof setTimeout>;
   streams: Set<Stream>;
   lease?: { done(): void };
+  /** Pots' own VNC server, kept running while the link is started. */
+  vnc?: Promise<VncUse | undefined>;
   /** Restores and new connections, one after another. */
   queue: Promise<unknown>;
 }
@@ -185,17 +190,29 @@ export class BotDesktop {
     return this.#options.leases?.() ?? ScreenLeases.shared();
   }
 
-  /** The VNC server of bot.json, with its password read now. */
-  #target(): VncTarget {
+  /**
+   * Work with the VNC server: bot.json's, with its password read now, or without one, Pots' own, which runs at least
+   * while the work does.
+   */
+  async #withTarget<T>(work: (target: VncTarget) => Promise<T>): Promise<T> {
     const vnc = this.#options.vnc();
-    if (!vnc) {
+    if (vnc) {
+      if (!vnc.passwordFile) return work({ port: vnc.port, password: undefined });
+      const file = vncPasswordPath(vnc.passwordFile, this.#options.secretsDir);
+      return work({ port: vnc.port, password: readVncPassword(file), passwordFile: file });
+    }
+    const own = this.#options.ownVnc?.();
+    if (!own) {
       throw new VncError(
         'bot.json has no "vnc": a desktop page needs a VNC server that shows your screen on this computer, set as "vnc": {"port": 5900, "passwordFile": "vnc.env"}; the desktop-page skill says how to set one up',
       );
     }
-    if (!vnc.passwordFile) return { port: vnc.port, password: undefined };
-    const file = vncPasswordPath(vnc.passwordFile, this.#options.secretsDir);
-    return { port: vnc.port, password: readVncPassword(file), passwordFile: file };
+    const use = await own.acquire();
+    try {
+      return await work(use.target);
+    } finally {
+      use.release();
+    }
   }
 
   // ---- Links ----
@@ -212,7 +229,7 @@ export class BotDesktop {
     const person = input.person?.trim() || null;
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
     // A link to a desktop that Pots cannot reach would only fail in the person's hands.
-    const layout = await readDesktopLayout(this.#target(), VNC_TIMEOUT_MS);
+    const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
     const token = randomBytes(18).toString("base64url");
     const now = this.#clock();
     const expiresAt = now + DESKTOP_UNOPENED_MS;
@@ -304,7 +321,7 @@ export class BotDesktop {
     if (busy) return { ok: false, status: 409, code: "busy", error: `Someone is using this desktop through another link (${busy}).` };
     let layout: DesktopLayout;
     try {
-      layout = await readDesktopLayout(this.#target(), VNC_TIMEOUT_MS);
+      layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.#options.print("desktop page could not reach the desktop", { link: linkId(row), error: reason });
@@ -529,7 +546,7 @@ export class BotDesktop {
     const layout = row.layout ? (JSON.parse(row.layout) as DesktopLayout) : undefined;
     if (!layout?.screens) return undefined;
     try {
-      const result = await restoreDesktopLayout(this.#target(), layout, VNC_TIMEOUT_MS);
+      const result = await this.#withTarget((target) => restoreDesktopLayout(target, layout, VNC_TIMEOUT_MS));
       if (result !== "same") this.#options.print("desktop size set back", { link: linkId(row), size: sizeText(layout), result });
       return result;
     } catch (error) {
@@ -544,6 +561,19 @@ export class BotDesktop {
   /** The person takes the bot's screen lease, also from an agent that holds it. */
   #hold(id: number): void {
     const live = this.#liveOf(id);
+    // Pots' own VNC server keeps running while the person uses the desktop.
+    if (!live.vnc && !this.#options.vnc()) {
+      const own = this.#options.ownVnc?.();
+      if (own) {
+        const held: Promise<VncUse | undefined> = own.acquire().catch((error: unknown) => {
+          this.#options.print("desktop page could not start Pots' VNC server", { link: `D${id}`, error: error instanceof Error ? error.message : String(error) });
+          // The next connection of the page tries again.
+          if (live.vnc === held) live.vnc = undefined;
+          return undefined;
+        });
+        live.vnc = held;
+      }
+    }
     if (live.lease) return;
     const key = this.#options.screen()?.key;
     if (key === undefined) return;
@@ -560,6 +590,8 @@ export class BotDesktop {
   }
 
   #letGo(id: number, live: Live | undefined): void {
+    void live?.vnc?.then((use) => use?.release());
+    if (live) live.vnc = undefined;
     const held = live?.lease !== undefined;
     live?.lease?.done();
     if (live) live.lease = undefined;
@@ -634,7 +666,9 @@ export class BotDesktop {
     if (closed) return true;
     let vnc: Awaited<ReturnType<typeof connectVnc>>;
     try {
-      vnc = await connectVnc(this.#target(), VNC_TIMEOUT_MS);
+      // Pots' own VNC server keeps running while the link is started; one it could not start, it starts again now.
+      if (!live.vnc) this.#hold(row.id);
+      vnc = await this.#withTarget((target) => connectVnc(target, VNC_TIMEOUT_MS));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.#options.print("desktop page lost the desktop", { link, error: reason });

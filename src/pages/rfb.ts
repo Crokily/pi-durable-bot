@@ -101,6 +101,13 @@ export function readVncPassword(file: string): Buffer {
   throw new VncError(`${file} is neither KEY=value lines with VNC_PASSWORD nor a VNC password file as vncpasswd writes it (8 bytes)`);
 }
 
+/** A password as vncpasswd writes it: its first 8 bytes, padded with zeros, encrypted with VNC's fixed key. */
+export function encodeVncPasswordFile(password: Buffer): Buffer {
+  const plain = Buffer.alloc(8);
+  password.copy(plain, 0, 0, 8);
+  return des(PASSWD_FILE_KEY, plain, false);
+}
+
 /** The password in a file as vncpasswd writes it (8 bytes, or 16 with a view-only one); undefined for other data. */
 export function decodeVncPasswordFile(data: Buffer): Buffer | undefined {
   if (data.length !== 8 && data.length !== 16) return undefined;
@@ -348,6 +355,65 @@ function updateRequest(incremental: boolean): Buffer {
   message.writeUInt16BE(1, 6);
   message.writeUInt16BE(1, 8);
   return message;
+}
+
+/** The keysyms of the keys Pots presses itself. */
+export const KEYSYM = { enter: 0xff0d, control: 0xffe3 } as const;
+
+/** A key that a connection of Pots' own presses on the desktop. */
+export interface KeyPresser {
+  /** Press and let go of the key with this keysym: a character's is its Latin-1 code. */
+  press(keysym: number): Promise<void>;
+  close(): void;
+}
+
+/**
+ * A connection of Pots' own that presses keys, shared with the other connections, until close(). Each key goes down
+ * and up a moment apart, as a person types.
+ */
+export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Promise<KeyPresser> {
+  const deadline = Date.now() + timeoutMs;
+  const connection = await connectVnc(target, timeoutMs);
+  const timer = setTimeout(
+    () => {
+      connection.reader.fail(new VncError(`it did not answer within ${Math.round(timeoutMs / 1000)} seconds`));
+      connection.socket.destroy();
+    },
+    Math.max(1, deadline - Date.now()),
+  );
+  try {
+    connection.write(Buffer.from([1]));
+    const init = await readServerInit(connection);
+    // UltraVNC takes a client's keys only once it asked for the screen: one pixel, and its answer.
+    connection.write(setEncodings([0]));
+    connection.write(updateRequest(false));
+    await nextUpdate(connection, init.bytesPerPixel);
+  } catch (error) {
+    connection.socket.destroy();
+    throw connectionProblem(error, target.port);
+  } finally {
+    clearTimeout(timer);
+  }
+  // What the server sends from now on is not read.
+  connection.handOver(() => {});
+  const key = (keysym: number, down: boolean) => {
+    const message = Buffer.alloc(8);
+    message[0] = 4;
+    message[1] = down ? 1 : 0;
+    message.writeUInt32BE(keysym, 4);
+    connection.write(message);
+  };
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  return {
+    press: async (keysym) => {
+      if (connection.socket.destroyed) throw new VncError(`the VNC server at ${VNC_HOST}:${target.port} closed the connection`);
+      key(keysym, true);
+      await pause(40);
+      key(keysym, false);
+      await pause(60);
+    },
+    close: () => connection.socket.end(),
+  };
 }
 
 /** An ExtendedDesktopSize rectangle: why it came (0 the server, 1 this client's request, 2 another client), its result, the size, the screens. */

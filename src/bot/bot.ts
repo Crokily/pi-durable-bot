@@ -12,6 +12,8 @@ import { type ChildFailure, describeChild, failureRequestId } from "../agent/chi
 import type { MemoryNote } from "../agent/memory.ts";
 import { createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
+import type { WindowsLock } from "../windows/lock.ts";
+import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
 import { Mcp } from "../agent/mcp.ts";
 import { piLoginHelpers } from "../agent/models.ts";
@@ -122,6 +124,8 @@ export interface BotEnvironment {
   cacheWarming?: () => CacheWarmingMode;
   /** The gateway's page server, which every bot shares. */
   pages: PageHost;
+  /** On Windows: Pots' own VNC server and the lock screen, which every bot shares. */
+  windows?: { vnc: OwnVnc; lock: WindowsLock };
 }
 
 /** What the agent is told about the computer it runs on. Checked once per process, from when the gateway loads. */
@@ -378,7 +382,7 @@ export class Bot implements WakeTarget {
       name: () => current().name,
       wake: (note, requestId) => timers.add(Date.now(), note, { source: "pages", requestId }),
       print,
-      desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env) },
+      desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
       login: { models: () => env.models, ...piLoginHelpers },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
@@ -440,7 +444,20 @@ export class Bot implements WakeTarget {
       workspace: paths.workspace,
       shellEnv,
       ...(scopes ? { scopes } : {}),
-      screen: { current: () => screenOf(current().screen, process.env), bot: paths.dir, name: () => current().name },
+      screen: {
+        current: () => screenOf(current().screen, process.env),
+        bot: paths.dir,
+        name: () => current().name,
+        // Windows' lock screen: unlocked with the person's PIN when it is stored, or a note that it is locked.
+        ...(env.windows
+          ? {
+              before: async () => {
+                const unlock = await env.windows!.lock.beforeScreen();
+                return unlock.locked ? unlock.note : undefined;
+              },
+            }
+          : {}),
+      },
       // The start of every request, so the provider's prompt cache can keep it: only facts that stay the same. What
       // changes from one wake to the next (the time, the context use, the bot's own address in a channel) is in the
       // wake. The bot's own sections are pinned for the page; a new name shows at once, as AGENTS.md and skills do,

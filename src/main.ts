@@ -10,6 +10,8 @@ import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
 import { BIN_DIR, BOTS_DIR, gatewayPipe, PID_FILE, POTS_HOME, runningGateway } from "./core/home.ts";
 import { PageHost } from "./pages/host.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
+import type { WindowsLock } from "./windows/lock.ts";
+import type { PotsVnc } from "./windows/ultravnc.ts";
 
 // The gateway: runs every bot folder in ~/.pots/bots. A folder with a bot.json is a bot. Checks the folders every few
 // seconds, so a new folder starts a bot, a removed one stops it, and a changed bot.json applies while running. A pi
@@ -37,7 +39,10 @@ function writePotsCommand(): string {
   mkdirSync(BIN_DIR, { recursive: true });
   const path = (file: string) => (process.platform === "win32" ? file.replaceAll("\\", "/") : file);
   const command = join(BIN_DIR, "pots");
-  writeFileSync(command, `#!/bin/sh\nexec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
+  // On Windows, Git Bash changes words that look like paths, such as /v, before a program of Windows gets them; pots admin
+  // passes its words on to a command, as they were typed.
+  const admin = process.platform === "win32" ? `[ "$1" = admin ] && export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'\n` : "";
+  writeFileSync(command, `#!/bin/sh\n${admin}exec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
   if (process.platform === "win32") writeFileSync(`${command}.cmd`, `@"${process.execPath}" "${potsEntry}" %*\r\n`);
   return command;
 }
@@ -62,6 +67,7 @@ export async function runGateway(): Promise<void> {
   // One page server for every bot, on its kept port; a port that is taken is reported, and the bots run without it.
   const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log });
   await pages.start();
+  const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const running = new Map<string, { bot: Bot; text: string }>();
   /** Bots whose bot.json could not be read (the error) or used (the bot.json text and when it failed). */
   const invalid = new Map<string, string>();
@@ -138,7 +144,13 @@ export async function runGateway(): Promise<void> {
           await current.bot.applyDefinition(read.definition);
           current.text = read.text;
         } else {
-          const bot = await Bot.start(id, paths.dir, read.definition, { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages }, print(id));
+          const bot = await Bot.start(
+            id,
+            paths.dir,
+            read.definition,
+            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, ...(windows ? { windows } : {}) },
+            print(id),
+          );
           running.set(id, { bot, text: read.text });
         }
         failed.delete(id);
@@ -177,6 +189,8 @@ export async function runGateway(): Promise<void> {
       await stopAllScopes(support);
     }
     await pages.stop().catch((error: unknown) => log("page server stop failed", { error: String(error) }));
+    await windows?.lock.stop();
+    await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
     clearTimeout(deadline);
     if (runningGateway() === process.pid) await unlink(PID_FILE).catch(() => {});
     process.exit(0);
@@ -197,6 +211,25 @@ export async function runGateway(): Promise<void> {
   }
   // From here on the gateway stops cleanly when it is asked to.
   log("started", { home: POTS_HOME, bots: [...running.keys()] });
+}
+
+/**
+ * On Windows, what every bot shares: Pots' own VNC server and the lock screen. The launcher of pots admin's task is
+ * written again, so the task runs this node and this package after an upgrade.
+ */
+async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {
+  const { writeAdminLauncher } = await import("./windows/admin.ts");
+  const { PotsVnc } = await import("./windows/ultravnc.ts");
+  const { WindowsLock } = await import("./windows/lock.ts");
+  const { ScreenLeases } = await import("./agent/screen.ts");
+  try {
+    writeAdminLauncher();
+  } catch (error) {
+    log("could not write the launcher of pots admin", { error: String(error) });
+  }
+  const vnc = new PotsVnc({ print: log });
+  void vnc.adoptLeftovers().catch((error: unknown) => log("could not look for what Pots' VNC server left", { error: String(error) }));
+  return { vnc, lock: new WindowsLock({ vnc: () => vnc, leases: () => ScreenLeases.shared(), screen: "windows", print: log }) };
 }
 
 /** Write a file whole: to a part file first, then renamed, so that no reader sees it half written. */

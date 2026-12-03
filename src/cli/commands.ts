@@ -131,9 +131,14 @@ const service = Command.make("service").pipe(
   Command.withSubcommands([serviceInstall, serviceUninstall, serviceRestart, serviceLogs]),
 );
 
+/** For the help: pots admin is run before this parser, as pots mcp is. */
+const admin = Command.make("admin").pipe(
+  Command.withDescription("Windows: run a command as administrator, without Windows' prompt each time. pots admin --help shows how."),
+);
+
 const pots = Command.make("pots").pipe(
   Command.withDescription("Pots (pi-durable-bot): AI coworkers that live on this computer and work in your chat apps."),
-  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, botCommand, traceCommand, ...agentCommands, pageCommand]),
+  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
 /**

@@ -460,6 +460,18 @@ describe("the Quick Tunnel", () => {
       ...options,
     }));
 
+  it("connects over HTTP/2 on Windows, where QUIC's UDP socket would make Windows' firewall ask on the person's screen", async () => {
+    for (const platform of ["win32", "linux"] as const) {
+      const quick = make({ platform });
+      await quick.ensure();
+      await quick.stop();
+      const runs = Number(readFileSync(join(dir, "runs"), "utf8"));
+      const args = JSON.parse(readFileSync(join(dir, `args-${runs}.json`), "utf8")) as string[];
+      expect(args.includes("--protocol")).toBe(platform === "win32");
+      if (platform === "win32") expect(args.slice(-2)).toEqual(["--protocol", "http2"]);
+    }
+  });
+
   it("reads the address once a connection works, with a config file of its own", async () => {
     const quick = make();
     expect(quick.status()).toEqual({ state: "off" });
@@ -468,7 +480,7 @@ describe("the Quick Tunnel", () => {
     expect(quick.status()).toEqual({ state: "ready", address: first });
     expect(readFileSync(join(dir, "runs"), "utf8")).toBe("1");
     const args = JSON.parse(readFileSync(join(dir, "args-1.json"), "utf8")) as string[];
-    expect(args).toEqual(["tunnel", "--no-autoupdate", "--config", join(dir, "cloudflared.yml"), "--url", "http://127.0.0.1:41234", "--metrics", "127.0.0.1:0"]);
+    expect(args).toEqual(["tunnel", "--no-autoupdate", "--config", join(dir, "cloudflared.yml"), "--url", "http://127.0.0.1:41234", "--metrics", "127.0.0.1:0", ...(process.platform === "win32" ? ["--protocol", "http2"] : [])]);
     expect(readFileSync(join(dir, "cloudflared.yml"), "utf8")).toContain("no-autoupdate: true");
     await quick.stop();
     expect(running(Number(readFileSync(join(dir, "pid-1"), "utf8")))).toBe(false);

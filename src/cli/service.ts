@@ -4,9 +4,10 @@ import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Context, Effect, Layer, Option } from "effect";
+import { Console, Context, Effect, Layer, Option } from "effect";
 import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
+import { writeVbs } from "../windows/admin.ts";
 import { botDir, control, listBots, userError } from "./control.ts";
 
 // The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
@@ -322,7 +323,7 @@ const windows: ServiceManager = {
       // Starts the gateway without a window and starts it again if it stops with an error. A VBScript string doubles its quotes.
       const vbs = (text: string) => `"${text.replaceAll('"', '""')}"`;
       const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
-      writeFileSync(
+      writeVbs(
         launcher,
         [
           "' Written by pots service install. Task Scheduler runs it at logon.",
@@ -343,16 +344,30 @@ const windows: ServiceManager = {
           `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${ps(`"${launcher}"`)}`,
           "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
           "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
-          `Register-ScheduledTask -TaskName ${ps(TASK)} -Action $action -Trigger $trigger -Settings $settings -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
+          // A gateway that someone set to run with the highest privileges keeps them.
+          `$level = if ((Get-ScheduledTask -TaskName ${ps(TASK)} -ErrorAction SilentlyContinue).Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
+          "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
+          `Register-ScheduledTask -TaskName ${ps(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
           `Start-ScheduledTask -TaskName ${ps(TASK)}`,
         ].join("; "),
       );
+      // pots admin: Windows asks once, here, so that the bot runs administrator commands without a prompt each time.
+      const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
+      const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
+      if (!admin.ok) yield* Console.log(`pots admin is not set up (${admin.reason}), so the bot asks a person for administrator commands. pots admin --setup asks Windows again.`);
+      else if (!admin.already) yield* Console.log(`pots admin is set up: Windows' task "${ADMIN_TASK}" runs the bot's administrator commands without a prompt.`);
     }),
   uninstall: () =>
     Effect.gen(function* () {
       yield* stopWindowsGateway;
+      // Pots' VNC service and pots admin's task, with pots admin's own rights, before the task goes.
+      const { ADMIN_TASK, adminLauncher, removeAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
+      const { removeVncService, VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
+      if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
+      if (!(yield* Effect.promise(() => removeAdmin()))) yield* Console.log(`Windows' task "${ADMIN_TASK}" is still there: removing it needs administrator rights.`);
       yield* powershell(`Unregister-ScheduledTask -TaskName ${ps(TASK)} -Confirm:$false -ErrorAction SilentlyContinue`).pipe(Effect.ignore);
       rmSync(launcher, { force: true });
+      rmSync(adminLauncher(), { force: true });
     }),
   restart: () =>
     Effect.gen(function* () {

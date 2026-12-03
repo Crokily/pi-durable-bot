@@ -15,6 +15,8 @@ process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
   return (emitWarning as (...args: unknown[]) => void).call(process, warning, ...rest);
 }) as typeof process.emitWarning;
 
-// pots mcp is pi's own command, with pi's options, so it does not go through the parser of the other commands.
+// pots mcp is pi's own command, with pi's options, and pots admin passes its words on to a command, so neither goes
+// through the parser of the other commands.
 if (process.argv[2] === "mcp") await (await import("./mcp.ts")).runMcp(process.argv.slice(3));
+else if (process.argv[2] === "admin") await (await import("./admin.ts")).runAdmin(process.argv.slice(3));
 else await import("./commands.ts");

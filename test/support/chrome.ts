@@ -102,17 +102,26 @@ export async function startChrome(path: string): Promise<Chrome> {
 
   const profile = mkdtempSync(join(tmpdir(), "pots-chrome-"));
   // --use-mock-keychain: with the tests' empty home folder, Chrome on macOS waits for the keychain and never loads a page.
-  const browser: ChildProcess = spawn(path, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--use-mock-keychain", "about:blank"], { stdio: "ignore", env: chromeEnv() });
+  const browser: ChildProcess = spawn(path, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--use-mock-keychain", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: chromeEnv() });
+  // Why Chrome did not start: a slow start on a loaded runner, or a crash the log would otherwise hide.
+  let stderr = "";
+  browser.stderr?.on("data", (chunk: Buffer) => {
+    stderr = `${stderr}${chunk.toString()}`.slice(-2_000);
+  });
   let devtools: string | undefined;
-  // A file that is empty or not yet complete is read again after a wait.
-  for (let i = 0; i < 150 && !devtools; i++) {
+  // A file that is empty or not yet complete is read again after a wait. A cold start on a loaded runner can take
+  // longer than 15 seconds, which failed a CI job once (issue #120).
+  for (let i = 0; i < 300 && !devtools; i++) {
     try {
       const [p, wsPath] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
       if (wsPath) devtools = `ws://127.0.0.1:${p}${wsPath}`;
     } catch {}
     if (!devtools) await sleep(100);
   }
-  if (!devtools) throw new Error("Chrome did not start");
+  if (!devtools) {
+    browser.kill();
+    throw new Error(`Chrome did not start${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
+  }
   const ws = new WebSocket(devtools);
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;

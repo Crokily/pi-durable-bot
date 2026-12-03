@@ -49,7 +49,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 
 **Any model.** Log in once with a subscription you already pay for, use an API key from any of the 40+ providers [pi](https://github.com/earendil-works/pi) supports, point it at any OpenAI-compatible endpoint (vLLM, SGLang, a proxy), or run a local model with Ollama, LM Studio or llama.cpp. The bot uses pi's own model layer, so every model pi can use, the bot can use. With a local model for the agent and the judge, nothing leaves your machine. You are not locked to one model vendor.
 
-**Any channel.** The core speaks in five plain words: channel, place, thread, message, person. Platform details stay inside one adapter per platform. Slack, Discord, Telegram, Feishu and Lark work today, and Microsoft Teams as a preview; email is one more adapter, not a rewrite. One bot can be in many channels and stays the same person everywhere.
+**Any channel.** The core speaks in five plain words: channel, place, thread, message, person. Platform details stay inside one adapter per platform. Slack, Discord, Telegram, Feishu and Lark work today, and Microsoft Teams as a preview; a new platform is one more adapter, not a rewrite. One bot can be in many channels and stays the same person everywhere.
 
 **Your business.** Give it your own tools, data and workflows. It can run several bots on one machine, each with its own name, persona, responsibilities and memory. A bot can even edit its own definition, or create a new bot.
 
@@ -407,7 +407,7 @@ pi-durable-bot runs every day as a teammate in a real workspace. What works toda
 - [x] MCP servers and code mode, through pi's own MCP support
 - [x] Pages, buttons, forms and a password page, with a public address that needs no setup
 - [x] A desktop page: a person takes over the bot's screen from a link, on a phone or a computer, and hands it back
-- [ ] More adapters: email
+- [ ] More adapters: personal WeChat, WhatsApp, QQ
 - [ ] `pots init` in a web page, for people who do not use a terminal
 
 ## Develop

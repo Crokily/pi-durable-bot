@@ -14,7 +14,7 @@ import { folderSection, type PromptFacts, workSection } from "../src/bot/prompt.
 // Also the skill for pi users (pi-package/skills), which pi loads through the package's pi manifest.
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const SKILLS = ["desktop-page", "discord-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel"];
+const SKILLS = ["desktop-page", "discord-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel"];
 const PI_SKILLS = ["pots-setup"];
 const work = realpathSync(mkdtempSync(join(tmpdir(), "pots-skills-")));
 
@@ -177,6 +177,9 @@ describe("the skills that come with Pots", () => {
       const register = spawnSync(process.execPath, [join(installed, "skills", "feishu-channel", "register.mjs"), "--help"], { cwd: work, encoding: "utf8" });
       expect(register.stderr).toBe("");
       expect(register.stdout).toContain("usage: node register.mjs --env");
+      const login = spawnSync(process.execPath, [join(installed, "skills", "wechat-channel", "login.mjs"), "--help"], { cwd: work, encoding: "utf8" });
+      expect(login.stderr).toBe("");
+      expect(login.stdout).toContain("usage: node login.mjs --env");
       expect(readFileSync(join(installed, "kit", "pots.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.js"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots.css"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.css"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots-ui.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots-ui.js"), "utf8"));
@@ -288,7 +291,7 @@ describe("the prompt", () => {
 
   it("points to the channel skills and the pages skill, not to docs", () => {
     const folder = folderSection(facts);
-    expect(folder).toContain("slack-channel, discord-channel, telegram-channel, teams-channel, feishu-channel");
+    expect(folder).toContain("slack-channel, discord-channel, telegram-channel, teams-channel, feishu-channel, wechat-channel");
     expect(folder).toContain("the pages skill");
     expect(folder).toContain("pots page secret");
     expect(folder).not.toMatch(/docs[\\/]|channels[\\/]/);

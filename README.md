@@ -64,7 +64,7 @@ Most AI bots are a command line with a chat bubble. You @ them, they answer, the
 | **What it remembers** | This thread, maybe | One long memory across every channel, kept on disk |
 | **How it works** | Calls the tools someone wired in | Writes and runs its own code on its own computer |
 | **What happens later** | Nothing | It sets its own reminders and comes back |
-| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Never sends the same message twice (on Telegram and Teams it can, [see why](#status)) |
+| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Never sends the same message twice (on Telegram and Teams it can, and on Feishu and Lark after an hour down, [see why](#status)) |
 
 ## What it does
 

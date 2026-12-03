@@ -14,7 +14,7 @@ A guide, not a rule; you decide.
 | What you need | Use | Why |
 |---|---|---|
 | A simple question | Plain text in the chat | Works the same on every platform |
-| One question with a few options, and the platform has a fitting element | Native buttons or menus: the slack-channel, discord-channel and telegram-channel skills | One tap answers it; the click names the person's account |
+| One question with a few options, and the platform has a fitting element | Native buttons, menus or cards: the slack-channel, discord-channel, telegram-channel, teams-channel and feishu-channel skills | One tap answers it; the click names the person's account |
 | Show something large: a plan, a report, a table, a chart | A display page | Long content does not fit a chat window |
 | Many inputs at once: choices, text, a comment on each step, approve or reject | An answer page | One page, one submit |
 | A secret: a password, a token, a key | The Pots password page (`pots page secret`) | The value goes straight to a file in the secrets folder, never into the chat, the log or your conversation |

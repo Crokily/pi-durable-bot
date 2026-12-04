@@ -300,7 +300,7 @@ describe("children", { timeout: 90_000 }, () => {
     // The main agent is busy when the failure comes, so its wake waits in the queue.
     gateway.say("general", "alice", `@${ME} please hold`);
     await waitFor(() => failureWakes().length === 1, { what: "the failure wake" });
-    const wake = () => gateway.query<{ status: string; reason: string | null }>(`SELECT status, json_extract(record, '$.reason') AS reason FROM pi_submissions WHERE request_id LIKE '"child-end:%'`);
+    const wake = () => gateway.query<{ status: string; reason: string | null }>(`SELECT status, json_extract(record, '$.reason') AS reason FROM pi_submissions WHERE request_id LIKE 'child-end:%'`);
     expect(wake()).toEqual([{ status: "queued", reason: null }]);
     expect(gateway.pots("children", "--stop", "c1")).toMatch(/Stopped c1/);
     await waitFor(() => wake()[0]?.status === "unanswered", { what: "the withdrawn wake" });

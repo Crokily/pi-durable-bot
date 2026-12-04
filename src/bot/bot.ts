@@ -168,14 +168,9 @@ function liveChannel(channel: ChannelConfig, botName: string): string {
   return JSON.stringify([botName, { ...channel, wakeFrom: undefined }]);
 }
 
-/** A channel's wakeFrom as a set, made once per list. */
-const wakeFromSets = new WeakMap<readonly string[], ReadonlySet<Address>>();
-function wakeFromSet(channel: ChannelConfig | undefined): ReadonlySet<Address> | undefined {
-  const list = channel?.wakeFrom as readonly string[] | undefined;
-  if (list === undefined) return undefined;
-  let set = wakeFromSets.get(list);
-  if (!set) wakeFromSets.set(list, (set = new Set(list)));
-  return set;
+/** Each channel's wakeFrom as a set, by channel ID; a channel without one is not in it. */
+function wakeFromSets(definition: BotDefinition): Map<string, ReadonlySet<Address>> {
+  return new Map(definition.channels.flatMap((channel) => (Array.isArray(channel.wakeFrom) ? [[channel.id, new Set(channel.wakeFrom as readonly string[])] as const] : [])));
 }
 
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
@@ -206,6 +201,8 @@ export class Bot implements WakeTarget {
   #definition: BotDefinition;
   /** What runs now: the model and each channel's settings. After an apply that failed, it may differ from the definition. */
   readonly #live: { model?: string; channels: Map<string, string> };
+  /** Each channel's wakeFrom, as the gateway reads it for each event; set before a changed channel starts. */
+  #wakeFrom: Map<string, ReadonlySet<Address>>;
   readonly #env: BotEnvironment;
   readonly #print: Print;
   readonly #sql: Database;
@@ -282,6 +279,7 @@ export class Bot implements WakeTarget {
       model: liveModel(init.definition),
       channels: new Map(init.definition.channels.map((channel) => [channel.id, liveChannel(channel, init.definition.name)])),
     };
+    this.#wakeFrom = wakeFromSets(init.definition);
     this.#env = init.env;
     this.#print = init.print;
     this.#sql = init.sql;
@@ -373,6 +371,7 @@ export class Bot implements WakeTarget {
     const current = () => (bot ? bot.#definition : definition);
     const settings = () => current().settings;
     const judge = createJudge(definition.judge, env.models, () => current().model);
+    let startLists: Map<string, ReadonlySet<Address>> | undefined;
     // The environment of bash commands, of routines' commands and of the stdio MCP servers. Without the screen's variables: a command that uses
     // the screen goes through the screen tool, which holds the screen for one agent at a time. Without POTS_FROM, which
     // only a routine's command has, and POTS_CHILD, which only a child's commands have.
@@ -407,7 +406,7 @@ export class Bot implements WakeTarget {
       bot: id,
       judge: () => (bot ? bot.#judge : judge),
       settings,
-      wakeFrom: (channel) => wakeFromSet(current().channels.find((each) => each.id === channel)),
+      wakeFrom: (channel) => (bot ? bot.#wakeFrom : (startLists ??= wakeFromSets(definition))).get(channel),
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
       runCommand: commandRunner(paths.workspace, shellEnv, scopes),
       // A routine's child: no place, the main agent's model and the default thinking level.
@@ -734,6 +733,8 @@ export class Bot implements WakeTarget {
       await this.#agent.configure(next.model, next.thinking);
       live.model = liveModel(next);
     }
+    // The new lists, before a new adapter can bring an event: an adapter that does not change takes its list at once.
+    this.#wakeFrom = wakeFromSets(next);
     // A channel stops before its new adapter is made, which may read the state the old one saved as it stopped.
     for (const [channelId, config] of live.channels) {
       if (next.channels.some((channel) => channel.id === channelId && liveChannel(channel, next.name) === config)) continue;

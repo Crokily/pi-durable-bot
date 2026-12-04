@@ -324,7 +324,8 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     unfinishedInbox: db(() => sql.all<InboxRow>("SELECT channel, event_id, received_at, raw FROM gw_inbox WHERE state != 'done' ORDER BY received_at, rowid")),
 
     failInbox: (channel, eventId, error) =>
-      db(() => sql.run("UPDATE gw_inbox SET state = 'error', error = ? WHERE channel = ? AND event_id = ?", error, channel, eventId)),
+      // Not an event already applied, whose raw data may be gone: a failure after its transaction does not replay it.
+      db(() => sql.run("UPDATE gw_inbox SET state = 'error', error = ? WHERE channel = ? AND event_id = ? AND state != 'done'", error, channel, eventId)),
 
     apply: (channel, eventId, happenings, wakeFrom) =>
       dbAt(async (now) => {
@@ -337,10 +338,11 @@ function makeLog(sql: Sql): MessageLog["Service"] {
             unlisted ||= applied.unlisted;
           }
           // The platform's data of an event that brought an unlisted happening holds what the log keeps no copy of: it
-          // goes in the same transaction that decides the event.
+          // goes in the same transaction that decides the event. So does that of an event that brought nothing on a
+          // channel with a list, such as what a person types into a menu's search: nobody decided who sent it.
           await tx.run(
             "UPDATE gw_inbox SET state = 'done', error = NULL, raw = CASE WHEN ? THEN 'null' ELSE raw END WHERE channel = ? AND event_id = ?",
-            unlisted ? 1 : 0,
+            unlisted || (wakeFrom !== undefined && happenings.length === 0) ? 1 : 0,
             channel,
             eventId,
           );
@@ -372,8 +374,20 @@ function makeLog(sql: Sql): MessageLog["Service"] {
       (await sql.all<{ wake: string }>("SELECT wake FROM gw_pending_wakes ORDER BY decided_at, rowid")).map((row) => JSON.parse(row.wake) as PlaceWake),
     ),
 
+    // The unlisted messages, which have no message row, count too: a backfill need not read them again.
     newestMessage: (place) =>
-      db(async () => (await sql.get<{ address: string }>("SELECT address FROM gw_messages WHERE place = ? ORDER BY at DESC LIMIT 1", place))?.address),
+      db(
+        async () =>
+          (
+            await sql.get<{ address: string }>(
+              `SELECT address FROM (SELECT address, at FROM gw_messages WHERE place = ?
+               UNION ALL SELECT message AS address, at FROM gw_events WHERE place = ? AND kind = 'message' AND wake = 'unlisted' AND message IS NOT NULL)
+               ORDER BY at DESC LIMIT 1`,
+              place,
+              place,
+            )
+          )?.address,
+      ),
 
     raws: (message) =>
       db(async () =>
@@ -389,7 +403,10 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     threads: (place) =>
       db(async () => {
         const rows = await sql.all<{ thread: string }>(
-          "SELECT thread FROM gw_messages WHERE place = ? AND thread IS NOT NULL GROUP BY thread ORDER BY max(at) DESC",
+          `SELECT thread FROM (SELECT thread, at FROM gw_messages WHERE place = ? AND thread IS NOT NULL
+           UNION ALL SELECT thread, at FROM gw_events WHERE place = ? AND thread IS NOT NULL AND wake = 'unlisted')
+           GROUP BY thread ORDER BY max(at) DESC`,
+          place,
           place,
         );
         return rows.map((row) => row.thread);
@@ -513,17 +530,19 @@ async function applyOne(
   wakeFrom: ReadonlySet<Address> | undefined,
 ): Promise<{ id: number | undefined; unlisted: boolean }> {
   let thread = h.thread ?? null;
-  // The message the happening is about, when it is not a new message.
+  // The message the happening is about, when it is not a new message, and its thread, also from the events of a
+  // message the log keeps no row of.
   const known =
     h.message && h.kind !== "message"
-      ? await tx.get<{ thread: string | null; edited_at: number | null }>("SELECT thread, edited_at FROM gw_messages WHERE address = ?", h.message)
+      ? await tx.get<{ thread: string | null; edited_at: number | null; from_me: number }>("SELECT thread, edited_at, from_me FROM gw_messages WHERE address = ?", h.message)
       : undefined;
   thread ??= known?.thread ?? null;
+  if (h.message && h.kind !== "message" && !known && thread === null) {
+    thread = (await tx.get<{ thread: string }>("SELECT thread FROM gw_events WHERE message = ? AND thread IS NOT NULL ORDER BY id LIMIT 1", h.message))?.thread ?? null;
+  }
+  const follows = known !== undefined && (h.kind === "edit" || h.kind === "delete" || h.kind === "update");
   const unlisted =
-    wakeFrom !== undefined &&
-    !h.fromMe &&
-    !(known && (h.kind === "edit" || h.kind === "delete" || h.kind === "update")) &&
-    ![h.person?.address, h.place?.address, thread].some((address) => address != null && wakeFrom.has(address));
+    wakeFrom !== undefined && !h.fromMe && !follows && ![h.person?.address, h.place?.address, thread].some((address) => address != null && wakeFrom.has(address));
   if (unlisted) return { id: await applyUnlisted(tx, channel, eventId, h, thread, now), unlisted };
 
   if (h.place) await putPlace(tx, channel, h.place, now);
@@ -556,6 +575,9 @@ async function applyOne(
       );
       return { id: undefined, unlisted };
     }
+    // A message logged as unlisted, which a backfill brings again after its person or place was put on the list, stays
+    // as it was decided.
+    if (await tx.get("SELECT 1 AS x FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message)) return { id: undefined, unlisted: true };
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null });
     // A reply makes its root a thread root.
     if (thread && h.threadRoot && h.threadRoot !== h.message) {
@@ -587,9 +609,11 @@ async function applyOne(
     }
   }
 
-  // Own events never notify the bot. Deletes are only logged, and so is a click that opened a form: its submission is
-  // the event that says something. Everything else waits for the waker's decision.
-  const wake = h.fromMe ? "self" : h.kind === "delete" || h.kind === "form_opened" ? "log" : null;
+  // Own events never notify the bot, nor a change to its own message that names no one, such as a link preview. Deletes
+  // are only logged, and so is a click that opened a form: its submission is the event that says something. Everything
+  // else waits for the waker's decision.
+  const own = h.fromMe || (follows && h.kind !== "delete" && !h.person && known?.from_me === 1);
+  const wake = own ? "self" : h.kind === "delete" || h.kind === "form_opened" ? "log" : null;
   const id = await insertEvent(tx, channel, eventId, h, { thread, raw, text: h.text ?? null, mentionsMe: h.mentionsMe ?? false, wake });
   return { id, unlisted };
 }

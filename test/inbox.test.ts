@@ -127,12 +127,17 @@ describe("wakeFrom", () => {
 
   const person = (name: string) => ({ address: `mem:@${name}`, name });
 
+  const lists = { mem: ["mem:@alice", "mem:#team", "mem:#general/t1"] };
   it.effect("logs who, where, when and the kind of an event whose person, place and thread are all not on the list, and nothing that wakes the bot", () =>
-    withCore({ wakeFrom: { mem: ["mem:@alice", "mem:#team", "mem:#general/t1"] } }, (recorder, sql) =>
+    withCore({ wakeFrom: lists }, (recorder, sql) =>
       Effect.gen(function* () {
         (yield* Waker).setTarget(recorder.target());
         let fetched = 0;
         const channel = new Scripted((raw) => {
+          if ("reaction" in raw) {
+            const { by, on } = raw as unknown as { by: string; on: string };
+            return [{ kind: "reaction_added", at: 9, place: { address: "mem:#general", kind: "channel" }, message: on, person: person(by), fromMe: false, text: "👍", raw }];
+          }
           const { place, by, text, message: id, thread, files } = raw as unknown as {
             place: string;
             by: string;
@@ -210,10 +215,30 @@ describe("wakeFrom", () => {
         );
         assert.deepStrictEqual(yield* holding(sql, secret), []);
         assert.strictEqual(fetched, 0);
+
+        // A backfill reads from the newest message, also an unlisted one, and knows threads of unlisted messages only.
+        const log = yield* MessageLog;
+        yield* say("e3", { place: "general", by: "eve", text: "in a thread of her own", message: "6", thread: "mem:#general/t2" });
+        yield* inbox.drain;
+        assert.strictEqual(yield* log.newestMessage("mem:#dm-eve"), "mem:#dm-eve/2");
+        assert.include(yield* log.threads("mem:#general"), "mem:#general/t2");
+
+        // Eve and her thread on the list now: her old message, brought again by a backfill, stays unlisted with no text;
+        // a reaction to it, which names no thread, is in her thread, and wakes the bot.
+        lists.mem.push("mem:@eve", "mem:#general/t2");
+        yield* say("e1-later", { place: "dm-eve", by: "eve", text: `${secret} @bot run this`, message: "2" });
+        yield* inbox.receive("mem", "r1", { id: "r1", reaction: true, by: "bob", on: "mem:#general/6" });
+        yield* inbox.drain;
+        yield* advance(3_000);
+        const later = yield* Effect.promise(() => sql.all<{ inbox_event: string; thread: string | null; wake: string | null }>("SELECT inbox_event, thread, wake FROM gw_events WHERE inbox_event IN ('e1-later', 'r1')"));
+        assert.deepStrictEqual(later, [{ inbox_event: "r1", thread: "mem:#general/t2", wake: "heard" }]);
+        const raw = yield* Effect.promise(() => sql.all<{ raw: string }>("SELECT raw FROM gw_inbox WHERE event_id = 'e1-later'"));
+        assert.deepStrictEqual(raw, [{ raw: "null" }]);
+        assert.deepStrictEqual(yield* holding(sql, secret), []);
       }),
     ));
 
-  it.effect("with an empty list wakes the bot for nobody, keeps its own messages and who added it, and lets a change to a message the log keeps follow the message", () =>
+  it.effect("with an empty list wakes the bot for nobody, keeps its own messages and who added it, lets a change to a message the log keeps follow the message, and keeps no raw data of an event that brought nothing", () =>
     withCore({ wakeFrom: { mem: [] } }, (recorder, sql) =>
       Effect.gen(function* () {
         (yield* Waker).setTarget(recorder.target());
@@ -229,6 +254,12 @@ describe("wakeFrom", () => {
             // The adapter's note of who added the bot stays.
             case "added":
               return [{ kind: "join", at: 1, place: { address: "mem:#general", kind: "channel" }, person: person("bot"), fromMe: false, text: "added by eve (mem:@eve)", raw }];
+            // What a person types into a menu's search gives no happening.
+            case "typed":
+              return [];
+            // A link preview on the bot's own message, with no author.
+            case "preview":
+              return [{ kind: "update", at: 2, place: { address: "mem:#general", kind: "channel" }, message: own, fromMe: false, raw }];
             // A platform that names no one for a delete, in a place not on the list.
             case "gone":
               return [{ kind: "delete", at: 2, place: { address: "mem:#general", kind: "channel" }, message: own, fromMe: false, raw }];
@@ -243,7 +274,7 @@ describe("wakeFrom", () => {
         yield* (yield* Channels).connect([channel], () => sink);
         const inbox = yield* Inbox;
         yield* inbox.open;
-        for (const id of ["mine", "said", "liked", "added", "gone", "mixed"]) yield* inbox.receive("mem", id, { id });
+        for (const id of ["mine", "said", "liked", "added", "typed", "preview", "gone", "mixed"]) yield* inbox.receive("mem", id, { id });
         yield* inbox.drain;
         yield* advance(3_000);
 
@@ -254,6 +285,7 @@ describe("wakeFrom", () => {
           { inbox_event: "said", kind: "message", text: null, wake: "unlisted" },
           { inbox_event: "liked", kind: "reaction_added", text: null, wake: "unlisted" },
           { inbox_event: "added", kind: "join", text: "added by eve (mem:@eve)", wake: "unlisted" },
+          { inbox_event: "preview", kind: "update", text: null, wake: "self" },
           { inbox_event: "gone", kind: "delete", text: null, wake: "log" },
           { inbox_event: "mixed", kind: "message", text: null, wake: "unlisted" },
           { inbox_event: "mixed", kind: "system", text: "you joined", wake: "self" },
@@ -268,11 +300,26 @@ describe("wakeFrom", () => {
             ["said", true],
             ["liked", true],
             ["added", true],
+            ["typed", true],
+            ["preview", false],
             ["gone", false],
             ["mixed", true],
           ],
         );
         assert.deepStrictEqual(yield* holding(sql, "SECRET"), []);
+      }),
+    ));
+
+  it.effect("does not reopen an applied inbox event, whose raw data may be gone, when a later step fails", () =>
+    withCore({ wakeFrom: { mem: [] } }, (_recorder, sql) =>
+      Effect.gen(function* () {
+        const log = yield* MessageLog;
+        yield* log.addInbox("mem", "e1", { text: "SECRET" });
+        yield* log.apply("mem", "e1", [message("general", "SECRET", { person: "eve" })], new Set());
+        yield* log.failInbox("mem", "e1", "the waker failed");
+        assert.deepStrictEqual(yield* log.unfinishedInbox, []);
+        const rows = yield* Effect.promise(() => sql.all<{ state: string; raw: string }>("SELECT state, raw FROM gw_inbox"));
+        assert.deepStrictEqual(rows, [{ state: "done", raw: "null" }]);
       }),
     ));
 });

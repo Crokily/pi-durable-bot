@@ -30,15 +30,9 @@ on the AI subscription you already pay for.
 </p>
 <p align="center"><sub>Real chats of <a href="https://x.com/Crokily_">Colin</a>, who builds Pots, redrawn with made-up names. <a href="https://x.com/PotsSh/status/2128748658393039247">Watch the whole 42-second film with sound</a></sub></p>
 
-## What it does for us
+## Send it a job
 
-Colin, who builds Pots, uses it for his own errands. The film redraws three of those chats with made-up names.
-
-- **His mouse died on Black Friday.** His bot found one in stock nearby, A$148, down from A$270, and set up its software before he got home.
-- **His internet kept dropping.** It pinged his router about 297,000 times over 3 days and lost none. The drops were his provider's, so he kept the router.
-- **His PC kept stuttering.** One overheating CPU core was capping the frame rate. It tuned the PC: about 200 fps, up from 140–160.
-
-Pots gets built the same way: Colin says what to fix, and one of his bots writes the code and ships the release. 10+ companies use it too.
+Ask from your phone. It does the legwork on its own computer and tells you what it found. 10+ companies use it too.
 
 ## The chat apps you already use
 

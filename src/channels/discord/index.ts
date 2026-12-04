@@ -212,9 +212,12 @@ export class DiscordChannel implements ChannelAdapter {
   /**
    * The message ID after which the backfill of each place starts, by channel ID, kept in the state file until that
    * place's backfill ended: a backfill that failed or stopped starts there again next time. The fallback is the start of
-   * every place not found yet, kept until a backfill found them all.
+   * every place not found yet, kept until a backfill found them all; the places whose backfill ended meanwhile do not
+   * need it.
    */
   #state: State;
+  /** New sessions so far: a backfill drops the fallback only when no new session came while it ran. */
+  #sessions = 0;
   /** Servers the bot is in. A GUILD_CREATE for another one means the bot was added. */
   readonly #servers = new Set<string>();
   /** Gateway events are stored one after another, in the order Discord sent them. */
@@ -267,7 +270,7 @@ export class DiscordChannel implements ChannelAdapter {
         const parsed = newest ? this.#tryParse(newest) : undefined;
         if (!parsed || !("message" in parsed) || !parsed.message) continue;
         keep(state.recovering, parsed.channel, parsed.message);
-        if (state.fallback) keep(state.recovering, parsed.channel, state.fallback);
+        if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
       }
       state.fallback = earlier(state.fallback, snowflakeAt(lastAlive));
       writeState(this.#stateFile, state);
@@ -337,6 +340,8 @@ export class DiscordChannel implements ChannelAdapter {
             // before that event, also on the first run, when there is no last time the gateway ran. That start is kept
             // at once, before live messages are logged, as the fallback of every place without a start of its own.
             this.#state.fallback = earlier(this.#state.fallback, snowflakeAt(previous - 60_000));
+            delete this.#state.ended;
+            this.#sessions++;
             try {
               writeState(this.#stateFile, this.#state);
             } catch (error) {
@@ -954,10 +959,11 @@ export class DiscordChannel implements ChannelAdapter {
   /**
    * Each place starts after the message ID kept for it (by its channel ID), or else after the fallback. Every place's
    * start is kept before any message is read, and only a place read to the end drops it. The fallback stays until every
-   * server was listed. After a stop it writes nothing more.
+   * server was listed and no new session came meanwhile, which needs it again. After a stop it writes nothing more.
    */
   async #backfill(sink: ChannelSink): Promise<void> {
     const stopping = this.#running.signal;
+    const sessions = this.#sessions;
     const state = this.#state;
     const recovering = state.recovering;
     const startOf = (place: string): string | undefined => recovering[place] ?? state.fallback;
@@ -1011,7 +1017,10 @@ export class DiscordChannel implements ChannelAdapter {
       const start = startOf(place);
       if (start) recovering[place] = start;
     }
-    if (found) delete state.fallback;
+    if (found && sessions === this.#sessions) {
+      delete state.fallback;
+      delete state.ended;
+    }
     if (stopping.aborted) return;
     writeState(this.#stateFile, state);
     let added = 0;
@@ -1031,7 +1040,13 @@ export class DiscordChannel implements ChannelAdapter {
       }
     }
     if (stopping.aborted) return;
-    for (const place of places) if (!failed.has(place)) delete recovering[place];
+    for (const place of places) {
+      if (failed.has(place)) continue;
+      delete recovering[place];
+      // While the fallback stays, a place whose backfill ended starts after its newest logged message next time, unless
+      // a new session came meanwhile.
+      if (state.fallback && sessions === this.#sessions && !state.ended?.includes(place)) (state.ended ??= []).push(place);
+    }
     this.#save();
     sink.log("backfill done", { messages: added });
   }
@@ -1362,6 +1377,8 @@ function noAccess(error: unknown): boolean {
 interface State {
   recovering: Record<string, string>;
   fallback?: string;
+  /** Places whose backfill ended since the fallback was kept. */
+  ended?: string[];
 }
 
 /** The earlier of two message IDs. */
@@ -1376,7 +1393,7 @@ function keep(recovering: Record<string, string>, place: string, after: string):
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}) };
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
   } catch {
     return { recovering: {} };
   }

@@ -827,13 +827,28 @@ describe("backfill", () => {
 
   it("reads the places of the pages it has when a later page of the list fails, and keeps the start of the places not found yet", async () => {
     const lastAlive = Date.parse("2026-10-26T12:00:00Z");
-    const { fake, channel, sink, dir } = await connect({ lastAlive });
+    const { fake, channel, sink, deliver, dir } = await connect({ lastAlive });
     fake.route("users.conversations", (params) =>
       params.cursor ? { ok: false, error: "internal_error" } : { channels: [GENERAL], response_metadata: { next_cursor: "1" } },
     );
     await expect(channel.backfill(sink)).rejects.toThrow(/internal_error/);
     expect(fake.called("conversations.history").map((call) => call.params.channel)).toEqual([GENERAL.id]);
-    expect(JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8"))).toEqual({ recovering: {}, fallback: (lastAlive / 1000).toFixed(6) });
+    expect(JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8"))).toEqual({ recovering: {}, fallback: (lastAlive / 1000).toFixed(6), ended: [GENERAL.id] });
+
+    // #general's backfill ended, and a live message came. The next start reads it after that message, not from the
+    // fallback, which stays for the places not found yet.
+    const live = "1793090000.000100";
+    await deliver([message({ ts: live, event_ts: live })]);
+    await channel.stop();
+    const again = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${live}` } });
+    await again.start(later.sink);
+    await expect(again.backfill(later.sink)).rejects.toThrow(/internal_error/);
+    expect(fake.called("conversations.history").map((call) => [call.params.channel, call.params.oldest])).toEqual([
+      [GENERAL.id, (lastAlive / 1000).toFixed(6)],
+      [GENERAL.id, live],
+    ]);
   });
 
   it("drops the start of a place Slack says is not there for the bot, and keeps one whose reading failed for now", async () => {

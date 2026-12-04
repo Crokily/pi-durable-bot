@@ -159,7 +159,7 @@ class SlackChannel implements ChannelAdapter {
   /**
    * Where the backfill of each place starts, by channel ID, kept in the state file until that place's backfill ended:
    * a backfill that failed or stopped starts there again next time. The fallback is the start of every place not
-   * found yet, kept until a backfill found them all.
+   * found yet, kept until a backfill found them all; the places whose backfill ended meanwhile do not need it.
    */
   #state: State;
   /** Stopped when the channel stops: its backfill then writes nothing more. */
@@ -198,7 +198,7 @@ class SlackChannel implements ChannelAdapter {
       const parsed = newest ? this.#parse(newest) : undefined;
       if (!parsed || !("channel" in parsed) || !parsed.ts) continue;
       keep(state.recovering, parsed.channel, parsed.ts);
-      if (state.fallback) keep(state.recovering, parsed.channel, state.fallback);
+      if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
     }
     const lastAlive = sink.lastAlive();
     if (lastAlive) state.fallback = earlier(state.fallback, (lastAlive / 1000).toFixed(6));
@@ -772,23 +772,28 @@ class SlackChannel implements ChannelAdapter {
         try {
           added += await this.#backfillPlace(sink, channel, recovering[channel]!);
           if (stopping.aborted) return;
-          delete recovering[channel];
-          this.#save();
+          this.#ended(channel);
         } catch (error) {
           if (stopping.aborted) return;
           // One place that cannot be read (for example a DM whose history the bot may not see) does not stop the rest.
           sink.log("backfill skipped a place", { channel, error: String(error) });
-          if (/channel_not_found|not_in_channel/.test(String(error))) {
-            delete recovering[channel];
-            this.#save();
-          }
+          if (/channel_not_found|not_in_channel/.test(String(error))) this.#ended(channel);
         }
       }
     }
     if (stopping.aborted) return;
     delete state.fallback;
+    delete state.ended;
     this.#save();
     sink.log("backfill done", { messages: added });
+  }
+
+  /** A place's backfill ended: it starts after its newest logged message next time, also while the fallback stays. */
+  #ended(channel: string): void {
+    const state = this.#state;
+    delete state.recovering[channel];
+    if (state.fallback && !state.ended?.includes(channel)) (state.ended ??= []).push(channel);
+    this.#save();
   }
 
   /** Keep what is no longer needed: a write that fails only means a place is read again. */
@@ -1203,6 +1208,8 @@ function quietLogger(log: ChannelSink["log"]) {
 interface State {
   recovering: Record<string, string>;
   fallback?: string;
+  /** Places whose backfill ended since the fallback was kept. */
+  ended?: string[];
 }
 
 /** The earlier of two Slack timestamps, which have the same number of digits. */
@@ -1217,7 +1224,7 @@ function keep(recovering: Record<string, string>, channel: string, ts: string): 
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}) };
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
   } catch {
     return { recovering: {} };
   }

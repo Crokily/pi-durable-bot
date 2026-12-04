@@ -27,9 +27,11 @@ import { expandHome, readSecrets } from "../../core/env-file.ts";
 //   person   <id>:@<user>                                whatsapp:@US.13491208655302741918
 //
 // <user> is the person's business-scoped user ID (BSUID): a country code, a dot and up to 128 letters and digits. Every
-// webhook has carried it since April 2026, also for a person who hides their phone number behind a username, and a
-// message goes to it with "recipient". Only where WhatsApp gives no BSUID is <user> the phone number (wa_id, digits),
-// and a message goes to it with "to". A person who changes their phone number gets a new BSUID, so a new DM.
+// webhook has carried it since April 2026, also for a person who hides their phone number behind a username. Only
+// where WhatsApp gives no BSUID is <user> the phone number (wa_id, digits). A person who changes their phone number
+// gets a new BSUID, so a new DM. A message goes to the person's phone number in "to" when a webhook showed it with
+// their BSUID, and to the BSUID in "recipient" otherwise: WhatsApp takes "to" first, and a test number's list of
+// recipients holds phone numbers only.
 //
 // WhatsApp has no channels or groups here: every conversation is one person's DM with a business number, so a place
 // is the DM of one person and a "thread" does not exist. A reply quotes a message (replyTo), and the bot's answers go to
@@ -56,6 +58,8 @@ const MEDIA_HOSTS = [/^([a-z0-9-]+\.)*fbcdn\.net$/i, /^([a-z0-9-]+\.)*fbsbx\.com
 const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
 /** How many messages' reactions the state file keeps, the newest. */
 const KEPT_REACTIONS = 1000;
+/** How many people's phone numbers the state file keeps, the newest. */
+const KEPT_PHONES = 5000;
 
 /** The raw payload of a webhook delivery, as much of it as this channel reads. */
 interface WaMessage {
@@ -151,6 +155,8 @@ interface State {
    * the reaction's wamid and time, and the emoji it replaced. WhatsApp sends no removal when a person replaces an emoji.
    */
   reactions: Record<Address, { id: string; emoji: string; replaced: string; at: number }>;
+  /** Each person's phone number by their BSUID, the newest last, as a webhook showed both together. */
+  phones: Record<string, string>;
 }
 
 /**
@@ -291,8 +297,8 @@ class WhatsAppChannel implements ChannelAdapter {
     if ("status" in raw) {
       const { status, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
       const at = Number(status.timestamp) * 1000;
-      // The BSUID when the message went to one, the phone number when it went to that: the place it was sent in.
-      const user = status.recipient_user_id || status.recipient_id;
+      // The person's BSUID: a failed status of a message sent to a phone number gives the phone number only.
+      const user = status.recipient_user_id || this.#userOf(status.recipient_id) || status.recipient_id;
       if (!Number.isFinite(at) || !user) return [];
       const reasons = (status.errors ?? []).map(describe).join("; ");
       return [
@@ -313,6 +319,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const user = system?.previous_user_id || message.from_user_id || contact?.user_id || system?.user_id || message.from || contact?.wa_id;
     const at = Number(message.timestamp) * 1000;
     if (!user || !Number.isFinite(at)) return [];
+    if (!system) this.#learnPhone(message.from_user_id || contact?.user_id, message.from || contact?.wa_id);
     const shown = contact?.profile?.name;
     const handle = contact?.profile?.username;
     const name = handle ?? shown;
@@ -390,14 +397,43 @@ class WhatsAppChannel implements ChannelAdapter {
     reactions[message] = { id, emoji, replaced, at };
     const keys = Object.keys(reactions);
     for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_REACTIONS))) delete reactions[key];
-    this.#state = { ...this.#state, reactions };
+    this.#save({ ...this.#state, reactions });
+    return replaced;
+  }
+
+  /** Keep a person's phone number with their BSUID, when a webhook gave both. */
+  #learnPhone(user: string | undefined, phone: string | undefined): void {
+    if (!user || !phone || !BSUID.test(user) || this.#state.phones[user] === phone) return;
+    const phones = { ...this.#state.phones };
+    delete phones[user];
+    phones[user] = phone;
+    const keys = Object.keys(phones);
+    for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_PHONES))) delete phones[key];
+    this.#save({ ...this.#state, phones });
+  }
+
+  /** The BSUID of the person with this phone number, when a webhook showed both. */
+  #userOf(phone: string | undefined): string | undefined {
+    if (!phone) return undefined;
+    const number = digits(phone);
+    return Object.entries(this.#state.phones).findLast(([, known]) => known === number)?.[0];
+  }
+
+  /** Who a message goes to, in the Graph API's fields: the phone number in "to" when it is known, and the BSUID. */
+  #recipient(user: string): { to?: string; recipient?: string } {
+    if (!BSUID.test(user)) return { to: user };
+    const phone = this.#state.phones[user];
+    return { ...(phone ? { to: phone } : {}), recipient: user };
+  }
+
+  /** The state, in memory and in the state file; a file that cannot be written is told, and the memory still holds. */
+  #save(state: State): void {
+    this.#state = state;
     try {
-      writeState(this.#stateFile, this.#state);
+      writeState(this.#stateFile, state);
     } catch (error) {
-      // The reaction is still logged; only a restart would not know what it replaced.
       this.#sink?.log("whatsapp state not written", { file: this.#stateFile, error: String(error) });
     }
-    return replaced;
   }
 
   /** Why WhatsApp would refuse this text, before the outbox records the send: over 4096 characters it is refused, never cut. */
@@ -415,7 +451,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const answer = await this.#graph<{ messages?: { id?: string }[] }>(`/${phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      ...recipient(parsed.user),
+      ...this.#recipient(parsed.user),
       ...(reply ? { context: { message_id: reply } } : {}),
       type: "text",
       text: { preview_url: false, body: this.#outgoing(text) },
@@ -455,7 +491,7 @@ class WhatsAppChannel implements ChannelAdapter {
     await this.#graph(`/${parsed.phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      ...recipient(parsed.user),
+      ...this.#recipient(parsed.user),
       type: "reaction",
       reaction: { message_id: parsed.message, emoji: remove ? "" : emoji },
     });
@@ -476,10 +512,11 @@ class WhatsAppChannel implements ChannelAdapter {
       return this.#graph(query ? `${path}${path.includes("?") ? "&" : "?"}${query}` : path, undefined, "GET");
     }
     const phone = /^\/(\d+)\/messages$/.exec(path.split("?")[0]!)?.[1];
-    // The person, as a place names them: the phone number in "to", as digits, or the BSUID in "recipient". WhatsApp
-    // takes "to" when both are given.
+    // The person, as a place names them: the BSUID of the phone number in "to" when it is known, the phone number as
+    // digits, or the BSUID in "recipient". WhatsApp takes "to" when both are given.
     const named = [params.to, params.recipient].find((value): value is string => typeof value === "string" && /^[^/]+$/.test(value));
-    const to = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : named;
+    const phoneLike = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : undefined;
+    const to = phoneLike ? (this.#userOf(phoneLike) ?? phoneLike) : named;
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
     const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
     const id = answer?.messages?.[0]?.id;
@@ -662,17 +699,13 @@ function digits(phone: string): string {
   return phone.replace(/\D/g, "");
 }
 
-/** Who a message goes to, in the Graph API's words: a BSUID as "recipient", a phone number as "to". */
-function recipient(user: string): { recipient: string } | { to: string } {
-  return BSUID.test(user) ? { recipient: user } : { to: user };
-}
-
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { reactions: value.reactions && typeof value.reactions === "object" ? value.reactions : {} };
+    const record = <T>(field: T | undefined): T | Record<string, never> => (field && typeof field === "object" ? field : {});
+    return { reactions: record(value.reactions), phones: record(value.phones) } as State;
   } catch {
-    return { reactions: {} };
+    return { reactions: {}, phones: {} };
   }
 }
 

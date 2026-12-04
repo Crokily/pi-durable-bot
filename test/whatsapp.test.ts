@@ -374,6 +374,37 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     expect(places).toEqual([`whatsapp:#${PHONE_ID}/${BSUID}`, `whatsapp:#${PHONE_ID}/${BSUID}`]);
   });
 
+  it("writes to a person's phone number and BSUID once a webhook showed both, and finds them from either after a restart", async () => {
+    const { page, store } = await started();
+    // The shape of a real delivery from the test number (2026-12-04): both the phone number and the BSUID.
+    const real = webhook([{ message: { from: WA, from_user_id: BSUID, id: "wamid.live.1", timestamp: "1796348666", type: "text", text: { body: "can you read me now?" } }, contact: { profile: { name: "Colin" }, wa_id: WA, user_id: BSUID } }]);
+    expect((await page.post(real)).status).toBe(200);
+    const [happening] = await channel.translate(store.stored[0]!.raw);
+    const dm = `whatsapp:#${PHONE_ID}/${BSUID}`;
+    expect(happening).toMatchObject({ place: { address: dm }, person: { address: `whatsapp:@${BSUID}`, name: "Colin" } });
+    // A test number's list of recipients holds phone numbers: WhatsApp takes "to" first, and "recipient" says who it is.
+    await channel.send(happening!.message!, "yes", "send-l1");
+    expect(graph.calls.at(-1)!.body).toMatchObject({ to: WA, recipient: BSUID, context: { message_id: "wamid.live.1" } });
+    await channel.react(happening!.message!, "👍", false);
+    expect(graph.calls.at(-1)!.body).toMatchObject({ to: WA, recipient: BSUID, type: "reaction" });
+    await channel.stop();
+    const again = await started();
+    // A failed status of a message sent to the phone number has no BSUID; it goes to the person's DM all the same.
+    const failed = webhook([]);
+    failed.entry[0]!.changes[0]!.value = {
+      ...failed.entry[0]!.changes[0]!.value,
+      contacts: undefined,
+      messages: undefined,
+      statuses: [{ id: "wamid.out.9", status: "failed", timestamp: "1796348700", recipient_id: WA, errors: [{ code: 131047, title: "Re-engagement message" }] }],
+    } as unknown as typeof failed.entry[0]["changes"][0]["value"];
+    expect((await again.page.post(failed)).status).toBe(200);
+    expect((await channel.translate(again.store.stored[0]!.raw))[0]).toMatchObject({ kind: "system", place: { address: dm }, message: `${dm}/wamid.out.9` });
+    // A message sent with call to the phone number is stored in the same DM.
+    await channel.call("messages", { messaging_product: "whatsapp", to: `+${WA}`, type: "text", text: { body: "by number" } });
+    expect(again.store.sendingTo.at(-1)).toBe(dm);
+    expect((await channel.translate(again.store.stored.at(-1)!.raw))[0]).toMatchObject({ place: { address: dm }, text: "by number" });
+  });
+
   it("gives a lone contact to a lone message, and not to a message of another person beside it", async () => {
     const { page, store } = await started();
     const payload = webhook([]);

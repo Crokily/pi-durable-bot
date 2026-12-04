@@ -35,7 +35,8 @@ export async function fakeWhatsApp() {
     if (call.method === "GET" && pathname === `/v25.0/${PHONE_ID}`) return { json: { id: PHONE_ID, display_phone_number: "+55 11 99999-9999", verified_name: "Pots" } };
     // Any number of the app sends.
     if (call.method === "POST" && /^\/v25\.0\/\d+\/messages$/.test(pathname)) {
-      // A message goes to a phone number in "to" or to a BSUID in "recipient"; Meta's answer names the one it used.
+      // A message goes to a phone number in "to" or to a BSUID in "recipient", and to "to" when both are given; Meta's
+      // answer names the one it used.
       const to = call.body.to ?? call.body.recipient;
       if (typeof call.body.type === "string" && call.body.status === undefined && (typeof to !== "string" || !/^(\+?[\d\s().-]+|[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]+)$/.test(to))) {
         return { status: 400, json: { error: { message: "(#100) Invalid parameter", code: 100, error_data: { details: "Missing or invalid recipient" } } } };

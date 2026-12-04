@@ -4,10 +4,10 @@
 
 # pi-durable-bot (Pots)
 
-**The open-source Grok Bot alternative: an AI coworker that acts on its own.**
+**The open-source Grok Bot, without the app.**
 
-It reads every channel, email and event you give it, decides what matters,<br>
-does the work on its own computer, and speaks up when it should.
+The full personal agent, right inside the chat apps you already use,<br>
+on the AI subscription you already pay for.
 
 [Demo](#see-it-work) · [Compare](#open-and-yours) · [Channels](#channels) · [Quick start](#quick-start) · [How it decides](#how-it-decides-to-act) · [How it works](#how-it-works)
 
@@ -23,13 +23,59 @@ does the work on its own computer, and speaks up when it should.
 </div>
 
 > [!TIP]
-> **Setting this up with an AI agent, such as Claude Code, Codex or Cursor?** Have it read [docs/for-agents.md](https://github.com/Crokily/pi-durable-bot/blob/main/docs/for-agents.md) first. That page explains Pots to your agent and how to set it up. In short: the agent installs it and makes the bot, you sign in to your model (and a judge such as Jev, for group chats) with `pots login`, and then the bot connects Slack and your other apps itself.
+> **Setting this up with Claude Code, Codex or Cursor?** Have it read [docs/for-agents.md](https://github.com/Crokily/pi-durable-bot/blob/main/docs/for-agents.md) first. The agent installs Pots and makes the bot, you sign in with `pots login`, and the bot connects your chat apps itself.
 
 <p align="center" id="see-it-work">
-  <a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="900" alt="In Slack, Pots reads every message and decides a pricing question is its job, checks the pricing page in a browser on its own computer, picks up after being killed mid-task, sends a comparison page, uses Slack's own buttons, and takes an API key on a one-time page"></a>
+  <a href="https://x.com/PotsSh/status/2128748658393039247"><img src="docs/media/pots-film-loop.webp" width="900" alt="On Telegram, someone texts their Pots bot Juno: mouse just died, find me one I can grab tonight. On their PC, Juno checks two shops and finds one in stock 10 minutes away, $148, down from $270. They reply: grabbing it, set it up on my PC? Juno installs the mouse software and says it is ready when they get home."></a>
+</p>
+<p align="center"><sub>Real chats of <a href="https://x.com/Crokily_">Colin</a>, who builds Pots, redrawn with made-up names. <a href="https://x.com/PotsSh/status/2128748658393039247">Watch the whole 42-second film with sound</a></sub></p>
+
+## What it does for us
+
+Colin, who builds Pots, uses it for his own errands. The film redraws three of those chats with made-up names.
+
+- **His mouse died on Black Friday.** His bot found one in stock nearby, A$148, down from A$270, and set up its software before he got home.
+- **His internet kept dropping.** It pinged his router about 297,000 times over 3 days and lost none. The drops were his provider's, so he kept the router.
+- **His PC kept stuttering.** One overheating CPU core was capping the frame rate. It tuned the PC: about 200 fps, up from 140–160.
+
+Pots gets built the same way: Colin says what to fix, and one of his bots writes the code and ships the release. 10+ companies use it too.
+
+## The chat apps you already use
+
+Slack, Discord, Telegram, Feishu/Lark and WeChat, with Microsoft Teams and WhatsApp as previews; QQ is next. [What works where](#channels).
+
+<p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="Tell it which app. It sets itself up there: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (preview) and WhatsApp (preview). One bot in several apps at once, one memory across all of them."></p>
+
+## The AI you already pay for
+
+Sign in with the subscription you have, or use an API key or a local model. [Choose the models](#choose-the-models).
+
+<p align="center"><img src="docs/media/your-ai.webp" width="900" alt="Already pay for ChatGPT or Claude? It runs on that. Your subscription: ChatGPT, Claude, Google AI Pro, GitHub Copilot, Grok, Kimi and more. Or an API key from 40+ providers, or any OpenAI-compatible endpoint. Or a local model on your own machine: Ollama, LM Studio, llama.cpp. Sign in once with pots login, or from your phone on a link it sends."></p>
+
+## When it needs you, it texts you a link
+
+When it hits a step only you can do, like a code sent to your phone or a captcha, it texts you a link. Open it and you're on its screen. Do the step, tap Done, and it takes it from there. Passwords and API keys get a one-time page of their own, so they stay out of the chat.
+
+<p align="center">
+  <a href="https://x.com/PotsSh/status/2128748938891309559"><img src="docs/media/screen-link-loop.webp" width="900" alt="A real recording on a phone: the bot texts a link because Acme wants a 6-digit code. The phone opens the link and shows the bot's screen at Acme's two-step verification. The code is typed on the phone, Acme signs in, the person taps Done, hands back to the bot, and the bot sends last month's invoice."></a>
+  <br><sub>A real recording of Pots 0.9 on a demo site.</sub>
 </p>
 
-Grok Bot, dots and Claude Tag showed what an AI teammate can be. pi-durable-bot gives you the same kind of coworker as open source: it runs on your machine, with the model you choose, in the places your team already talks.
+## It works in group chats
+
+Give each bot its own job. With a [judge](#how-it-decides-to-act) set, a busy room barely touches your limits. On Slack, Discord and Feishu/Lark the bots also hear each other.
+
+<p align="center"><img src="docs/media/group-chats.webp" width="900" alt="A Slack channel with two people and two bots, Rex for dev and Ivy for marketing. Maya says signup is broken on mobile: that wakes Rex, who fixes and deploys it. Leo asks about lunch: that wakes no one. Leo asks for a changelog post: that wakes Ivy, who drafts it and waits for an OK. Beside it: a small, fast model reads each message and wakes only the bot it's for; one of our bots, in one week, 54 of 58 messages never woke it."></p>
+
+## It keeps going
+
+When its model hits a usage limit, it says when it'll be back and carries on by itself. Kill it mid-task, and it picks up where it stopped. When a job needs paying, it waits for your OK.
+
+<p align="center"><img src="docs/media/keeps-going.webp" width="900" alt="Left: the bot says I am stuck: my model's usage limit is reached. I will carry on by myself at about 15:00 (GMT+11). After 15:00 it sends the weekly report. Right: at a $5.00 API top-up with Visa ending 4242, the bot asks OK to pay?, the person says ok, go, and it is paid after the OK."></p>
+
+It works on a locked Windows PC too.
+
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, at install, and its screen on your phone works there too."></p>
 
 ## Open and yours
 
@@ -52,9 +98,11 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 
 **Your business.** Give it your own tools, data and workflows. It can run several bots on one machine, each with its own name, persona, responsibilities and memory. A bot can even edit its own definition, or create a new bot.
 
-## Not a bot. A coworker.
+<a id="not-a-bot-a-coworker"></a>
 
-Most AI bots are a command line with a chat bubble. You @ them, they answer, they forget. A real coworker works differently:
+## Compared with a chat bot
+
+Most AI bots are a command line with a chat bubble. You @ them, they answer, they forget. pi-durable-bot works differently.
 
 | | A chat bot | pi-durable-bot |
 |---|---|---|

@@ -2,11 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
 import { GatewaySlackAdapter } from "../src/channels/slack/sdk.ts";
 import type { ChannelAdapter, ChannelSink, FormOpening, Happening } from "../src/core/channel.ts";
-import { APP_TOKEN, BOT_TOKEN, FakeSlack, VERIFICATION_TOKEN } from "./support/slack.ts";
+import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 
 // The Slack channel against a fake Slack on this computer (test/support/slack.ts): its Web API, Socket Mode and file
 // host, so the Chat SDK's Slack client connects for real. Events are shaped as Slack's docs show them.
@@ -825,6 +825,28 @@ describe("sending", () => {
     await expect(channel.send("slack:#C0NOWHERE", "hi", "tool:5")).rejects.toThrow("channel_not_found");
   });
 
+  it("puts a bare URL that touches Chinese text in angle brackets, as Slack links it then, unless that makes the text too long", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    // Slack's markdown_text links a bare URL only after a space and ends it only at one: "：https://…" is no link.
+    await channel.send("slack:#C0GENERAL", "两步都在这个链接里：https://coly.example/d/abc/", "tool:1");
+    expect(posted()).toBe("两步都在这个链接里：<https://coly.example/d/abc/>");
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/a，看看 <slack:@U0BOB>：https://example.com/a|b。", "tool:2");
+    expect(posted()).toBe("见 <https://example.com/a>，看看 <@U0BOB>：<https://example.com/a%7Cb>。");
+    // Slack ends a bare URL only at an ASCII space.
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/c\u3000看看", "tool:5");
+    expect(posted()).toBe("见 <https://example.com/c>\u3000看看");
+    // A URL with spaces around it, or in code, stays as it is.
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/a 看看 `：https://example.com/b`", "tool:3");
+    expect(posted()).toBe("见 https://example.com/a 看看 `：https://example.com/b`");
+    // At the limit, the text goes as it is.
+    const full = `${"x".repeat(11979)}：https://example.com/`;
+    expect(full).toHaveLength(12000);
+    expect(channel.checkText!("slack:#C0GENERAL", full)).toBeUndefined();
+    await channel.send("slack:#C0GENERAL", full, "tool:4");
+    expect(posted()).toBe(full);
+  });
+
   it("writes to a person in a DM", async () => {
     const { fake, channel } = await connect();
     const sent = await channel.send("slack:@U0ALICE", "psst", "tool:1");
@@ -935,6 +957,76 @@ describe("sending", () => {
     await expect(channel.call("pins.list", { channel: GENERAL.id })).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(fake.called("pins.list").length).toBeGreaterThan(1);
+  });
+
+  it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    const posts = async () => ((await channel.call("conversations.history", { channel: GENERAL.id, include_all_metadata: true })) as { messages: SlackMessage[] }).messages;
+    // Slack took the post: no answer, or the connection closed. It is found by its send ID, not posted again.
+    for (const [status, sendId] of [["taken", "tool:1"], ["dropped", "tool:2"]] as const) {
+      fake.fail("chat.postMessage", status, 1);
+      const sent = await channel.send("slack:#C0GENERAL", `hello ${status}`, sendId);
+      const [posted] = (await posts()).filter((message) => message.metadata?.event_payload?.send_id === sendId);
+      expect(sent).toMatchObject({ message: `slack:#C0GENERAL/${posted!.ts}`, place: "slack:#C0GENERAL" });
+      expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toMatchObject([{ message: sent.message, fromMe: true, sendId, text: `hello ${status}` }]);
+    }
+    expect(fake.called("chat.postMessage")).toHaveLength(2);
+    // Slack did not take it: no answer, or an HTTP error. Not found, so posted again.
+    fake.fail("chat.postMessage", "silent", 1);
+    await channel.send("slack:#C0GENERAL", "hello silent", "tool:3");
+    fake.fail("chat.postMessage", 503, 1);
+    await channel.send("slack:#C0GENERAL", "hello 503", "tool:4");
+    expect(fake.called("chat.postMessage")).toHaveLength(6);
+    expect((await posts()).map((message) => message.text).reverse()).toEqual(["hello taken", "hello dropped", "hello silent", "hello 503"]);
+    // Slack never answers: the send ends after the retry time, and says how long it tried.
+    fake.fail("chat.postMessage", "silent");
+    const started = Date.now();
+    await expect(channel.send("slack:#C0GENERAL", "hello nobody", "tool:5")).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect((await posts()).map((message) => message.text)).not.toContain("hello nobody");
+  });
+
+  it("looks for a send's post again right before each post again, tries a look that fails again, and looks a last time", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 500, maxTimeout: 500, maxRetryTime: 3_000 } });
+    const taken = {
+      user: BOT.user_id,
+      bot_id: BOT.bot_id,
+      text: "late",
+      ts: `${Math.floor(Date.now() / 1000)}.900001`,
+      metadata: { event_type: "pi_durable_bot_send", event_payload: { send_id: "tool:1" } },
+    };
+    // No answer: the try ends at 300 ms. The post comes into the history at 400 ms, during the wait of 500 ms. The look
+    // right before the next post finds it, so it is not posted again.
+    fake.fail("chat.postMessage", "silent", 1);
+    const sending = channel.send("slack:#C0GENERAL", "late", "tool:1");
+    await until(() => fake.called("chat.postMessage").length === 1);
+    setTimeout(() => fake.post(GENERAL.id, taken), 400);
+    expect((await sending).message).toBe(`slack:#C0GENERAL/${taken.ts}`);
+    expect(fake.called("chat.postMessage")).toHaveLength(1);
+    // An HTTP error, then a look that Slack refuses for a while: looked for again, and posted again once a look worked.
+    let looks = 0;
+    fake.route("conversations.history", () => (++looks === 1 ? { ok: false, error: "service_unavailable" } : undefined));
+    fake.fail("chat.postMessage", 503, 1);
+    await channel.send("slack:#C0GENERAL", "after the outage", "tool:2");
+    expect(looks).toBe(2);
+    expect(fake.called("chat.postMessage")).toHaveLength(3);
+    // No tries left: a last look finds a post that Slack took.
+    const once = await connect({}, { timeout: 300, retryConfig: { retries: 0 } });
+    once.fake.fail("chat.postMessage", "taken", 1);
+    await once.channel.send("slack:#C0GENERAL", "the last look", "tool:3");
+    expect(once.fake.called("chat.postMessage")).toHaveLength(1);
+    expect(once.fake.called("conversations.history")).toHaveLength(1);
+  });
+
+  it("waits between a send's posts as the Slack SDK does, up to twice as long at random", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, factor: 1, minTimeout: 300, maxTimeout: 1_000, randomize: true, maxRetryTime: 5_000 } });
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.99);
+    cleanup.push(async () => random.mockRestore());
+    fake.fail("chat.postMessage", 503, 1);
+    const started = Date.now();
+    await channel.send("slack:#C0GENERAL", "hello", "tool:1");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(590);
+    expect(fake.called("chat.postMessage")).toHaveLength(2);
   });
 
   it("gives a request that sends a file more time, by the file's size", async () => {

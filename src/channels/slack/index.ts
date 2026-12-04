@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import type { SlackEvent } from "@chat-adapter/slack";
-import { LogLevel, WebClient } from "@slack/web-api";
+import { ErrorCode, LogLevel, WebClient } from "@slack/web-api";
 import { Chat, convertEmojiPlaceholders, defaultEmojiResolver, type Message } from "chat";
 import type {
   Address,
@@ -23,6 +24,7 @@ import type {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
+import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
 // Addresses (only this file parses them):
@@ -102,7 +104,8 @@ export type SlackRequests = Required<Pick<WebClientOptions, "retryConfig" | "tim
  * while it sends); one that sends a file gets more time, by its size (`uploadTime`). One that fails before Slack
  * answers (no answer, an HTTP error, too many requests) is tried again, until a try fails a minute or more after the
  * first began: about 2 minutes at most for a request without a file, plus what Slack asks to wait. The SDK's own
- * default retries for about 30 minutes, and a call, send or reaction held the bot's turn that long.
+ * default retries for about 30 minutes, and a call, send or reaction held the bot's turn that long. A send's post is
+ * tried again only after a look for it on Slack (`#post`).
  */
 const REQUESTS: SlackRequests = {
   timeout: 30_000,
@@ -805,7 +808,9 @@ class SlackChannel implements ChannelAdapter {
     if (refused) throw new Error(refused);
     const { channel, threadTs } = await this.#target(to);
     await this.#sink?.sending(this.place(channel));
-    const posted = await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
+    const posted = await this.#post(channel, threadTs, markdown, sendId);
+    // Found on Slack after a post whose answer did not come.
+    if ("place" in posted) return posted;
     const response = posted.raw as { channel?: string; message?: SlackMessage };
     const message: SlackMessage = {
       metadata: { event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } },
@@ -815,8 +820,52 @@ class SlackChannel implements ChannelAdapter {
     return { message: this.message(channel, message.ts!), place: this.place(channel), raw: { source: "sent", channel, message } satisfies Raw };
   }
 
+  /**
+   * Post once, and again only after a look on Slack by the send ID, right before the post: a post whose answer did not
+   * come (no answer, a broken connection, an HTTP error) may have been taken, also during the wait. Found: that is the
+   * sent message. A look that fails is tried again; only one that worked and found nothing lets the post go again.
+   * Tried as other requests are, until a try fails after the retry time; then a last look.
+   */
+  async #post(channel: string, threadTs: string | undefined, markdown: string, sendId: string) {
+    const { retries = 10, factor = 2, minTimeout = 1_000, maxTimeout = Number.POSITIVE_INFINITY, maxRetryTime = Number.POSITIVE_INFINITY, randomize = false } =
+      this.#requests.retryConfig;
+    const started = Date.now();
+    const look = () => this.#findSent(channel, threadTs, sendId, started);
+    // A post went out with no answer, and no look since showed it missing.
+    let unclear = false;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (unclear) {
+          const found = await look();
+          if (found) return found;
+          unclear = false;
+        }
+        return await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
+      } catch (error) {
+        if (!unclear) {
+          const code = (error as { code?: string } | undefined)?.code;
+          if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw error;
+          unclear = true;
+        }
+        const left = maxRetryTime - (Date.now() - started);
+        if (attempt > retries || left <= 0) {
+          const found = await look().catch(() => undefined);
+          if (found) return found;
+          throw Object.assign(error as Error, { attemptNumber: attempt });
+        }
+        // As the Slack SDK's retries wait: up to twice as long at random when randomize is on.
+        const random = randomize ? 1 + Math.random() : 1;
+        await sleep(Math.min(Math.round(random * minTimeout * factor ** (attempt - 1)), maxTimeout, left));
+      }
+    }
+  }
+
   async findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined> {
     const { channel, threadTs } = await this.#target(to);
+    return this.#findSent(channel, threadTs, sendId, since);
+  }
+
+  async #findSent(channel: string, threadTs: string | undefined, sendId: string, since: number): Promise<SentMessage | undefined> {
     const oldest = ((since - 60_000) / 1000).toFixed(6);
     const pages = threadTs
       ? paginate((cursor) => this.#client.conversations.replies({ channel, ts: threadTs, oldest, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }))
@@ -881,12 +930,20 @@ class SlackChannel implements ChannelAdapter {
     return { channel: parsed.channel, threadTs: first?.thread_ts ?? parsed.ts };
   }
 
-  /** Person and place addresses in angle brackets become Slack mentions, also when written with an extra @ (<@slack:@U0123>). */
+  /**
+   * Person and place addresses in angle brackets become Slack mentions, also when written with an extra @ (<@slack:@U0123>).
+   * A bare URL that touches other text goes in angle brackets: Slack links a bare URL only after a space or ASCII
+   * punctuation, and ends it only at an ASCII space ("链接：https://…" is no link, "https://…，看看" takes "，看看" in), and in
+   * brackets it reads | as the start of a label. Not when the brackets would make the text too long for Slack.
+   */
   #outgoing(text: string): string {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return text
-      .replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>")
-      .replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
+    const mentions = (markdown: string) =>
+      markdown.replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
+    const plain = mentions(text);
+    const touches = (touch: UrlTouch) => touch.before || touch.after || /[^\x00-\x7f]/.test(touch.next);
+    const linked = mentions(linkBareUrls(text, (url, touch) => (touches(touch) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}>` : undefined)));
+    return refusal(linked) && !refusal(plain) ? plain : linked;
   }
 
   react(message: Address, emoji: string, remove: boolean): Promise<void> {

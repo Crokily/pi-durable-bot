@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, TeamsChannel, type TeamsEndpoints } from "../src/channels/teams/index.ts";
 import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
-import { FakeTeams, Reply } from "./support/teams.ts";
+import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 
 // The Teams adapter against a fake of Microsoft's services on this computer (Teams' Bot Connector, Microsoft Graph and a
 // file host), with Socket Mode's sockets replaced by fakes that the SDK drives as it drives real ones, and HTTP mode
@@ -500,6 +501,22 @@ describe("Teams: sending", () => {
     });
   });
 
+  it("ends a bare URL before the Chinese punctuation after it, which GitHub's Markdown would link too", async () => {
+    const { channel, fake } = await connect();
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
+    await channel.send(`teams:#${CHAT}`, "见 https://example.com/a，看看。链接：https://example.com/b", "s1");
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
+      text: "见 [https://example.com/a](https://example.com/a)，看看。链接：[https://example.com/b](https://example.com/b)",
+    });
+    // Not when the links make a text that fit too long: two URLs as two links take one byte more than as one.
+    const full = `${"x".repeat(27933)} https://e.co/a、https://e.co/b`;
+    expect(channel.checkText(`teams:#${CHAT}`, full)).toBeUndefined();
+    await channel.send(`teams:#${CHAT}`, full, "s2");
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
+      text: `${"x".repeat(27933)} [https://e.co/a、https://e.co/b](https://e.co/a、https://e.co/b)`,
+    });
+  });
+
   it("refuses a text over the limit, never cuts it, and finds no sent message by its send ID", async () => {
     const { channel, fake } = await connect();
     const long = "x".repeat(28_001);
@@ -519,6 +536,70 @@ describe("Teams: sending", () => {
     const error = await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure);
     expect(String(error)).toContain("Teams answered 403: BotNotInConversationRoster: The bot is not part of the conversation roster.");
     expect(String(error)).not.toContain("eyJ");
+  });
+
+  it("does not post a message again when Teams may have taken it, and says it may have been sent", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
+    const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
+    for (const [answer, said] of [
+      [NO_ANSWER, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
+      [DROPPED, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
+      [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; the message may have been sent, so it was not sent again$/],
+    ] as const) {
+      const before = posts();
+      fake.route("POST", "/teams/v3/conversations/.*/activities", () => answer);
+      const error = await channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+      expect(String(error)).toMatch(said);
+      expect(posts()).toBe(before + 1);
+    }
+    // Other requests are still tried again.
+    let tries = 0;
+    fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => (++tries < 2 ? NO_ANSWER : undefined));
+    await channel.react(`teams:#${CHAT}/1731800000005`, "👍", false);
+    expect(tries).toBe(2);
+  });
+
+  it("posts a message again when no connection to Teams was made, until the retry time", async () => {
+    // A port nothing listens on: each try is refused before it sends.
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    const { channel } = await connect({ endpoints: { serviceUrl: `http://127.0.0.1:${port}/teams`, timeouts: { request: 200, retry: 1500 } } });
+    const started = Date.now();
+    const error = await channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+    expect(String(error)).toMatch(/^Error: Teams did not answer: .*; tried for \d+ s, then gave up$/);
+    expect(Date.now() - started).toBeGreaterThan(1_000);
+  });
+
+  it("posts a message again when the connection failed with no route to Teams, also on every address Node tried", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 3000 } } });
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
+    const connectError = (code: string) => Object.assign(new Error(`connect ${code} 10.0.0.1:443`), { code });
+    const realFetch = globalThis.fetch;
+    const failing = vi.spyOn(globalThis, "fetch");
+    cleanup.push(async () => failing.mockRestore());
+    failing.mockImplementation(realFetch);
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: connectError("ENETUNREACH") }));
+    expect((await channel.send(`teams:#${CHAT}`, "hi", "s1")).message).toBe(`teams:#${CHAT}/1731800000200`);
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), connectError("EHOSTUNREACH")]) }));
+    expect((await channel.send(`teams:#${CHAT}`, "hi", "s2")).message).toBe(`teams:#${CHAT}/1731800000200`);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
+    // One address took the connection and then it broke: the message may have been sent.
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })]) }));
+    await expect(channel.send(`teams:#${CHAT}`, "hi", "s3")).rejects.toThrow(/may have been sent/);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
+  });
+
+  it("says a message may have been sent when the channel stops while its post is out", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 5000, retry: 10000 } } });
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => NO_ANSWER);
+    const sending = channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+    await until(() => fake.requested("POST", "/teams/v3/conversations/.*/activities").length === 1);
+    await channel.stop();
+    expect(String(await sending)).toBe("Error: channel teams stopped; the message may have been sent");
+    // A send after the stop sends nothing, and says only that.
+    expect(String(await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure))).not.toContain("may have been sent");
   });
 
   it("reacts with the reactions Teams takes, and refuses others", async () => {

@@ -14,11 +14,6 @@ interface McpCli {
   runMcpCommand(args: string[], options: { cwd: string; agentDir: string; log: (line: string) => void; error: (line: string) => void }): Promise<number>;
 }
 
-/** pi's store of the folders a person trusts (trust.json), which pi mcp asks whether to read a project's .pi/mcp.json. */
-interface TrustStore {
-  prototype: { get(cwd: string): boolean | null };
-}
-
 /** Whether a folder is the workspace of a bot of this computer. */
 function isBotWorkspace(dir: string): boolean {
   const real = (path: string) => {
@@ -39,15 +34,15 @@ export const mcpCommand = Command.make("mcp").pipe(
 
 /** Run `pots mcp <args>` as pi runs `pi mcp <args>`, then end the process with its exit code. */
 export async function runMcp(args: string[]): Promise<never> {
-  const [{ getAgentDir }, { runMcpCommand }] = (await Promise.all([import(piModule("./config.js")), import(piModule("./extensions/mcp/cli.js"))])) as [
-    { getAgentDir(): string },
-    McpCli,
-  ];
+  const [{ getAgentDir, ProjectTrustStore }, { runMcpCommand }] = await Promise.all([
+    import("@earendil-works/pi-coding-agent"),
+    import(piModule("./extensions/mcp/cli.js")) as Promise<McpCli>,
+  ]);
   const cwd = process.cwd();
   // A bot reads the .pi/mcp.json of its workspace whatever pi's trust.json says (src/agent/resources.ts), so pots mcp
   // in that folder lists, signs in to and adds the servers the bot uses, without saying the file is ignored.
   if (isBotWorkspace(cwd)) {
-    const { ProjectTrustStore } = (await import(piModule("./core/trust-manager.js"))) as { ProjectTrustStore: TrustStore };
+    // pi's store of the folders a person trusts (trust.json), which pi mcp asks whether to read a project's .pi/mcp.json.
     const get = ProjectTrustStore.prototype.get;
     ProjectTrustStore.prototype.get = function (dir) {
       return dir === cwd ? true : get.call(this, dir);

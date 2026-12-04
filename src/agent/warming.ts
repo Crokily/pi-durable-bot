@@ -1,6 +1,6 @@
 import type { Api, AssistantMessage, Context as ModelContext, Model, Models, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import { piModule } from "./models.ts";
+import { type Log, piFeatureOff, piModule } from "./models.ts";
 
 /** pi's setting cacheWarming: "idle" by default, as in pi. */
 export type CacheWarmingMode = "off" | "streaming" | "idle";
@@ -52,13 +52,21 @@ export class CacheWarming {
 
   /**
    * models: what warms send, as the requests they repeat went. Undefined when pi's CacheWarmer cannot be found: then
-   * nothing is warmed.
+   * nothing is warmed, and log says so once. load: pi's module, or a test's.
    */
-  static async open(models: Models, mode: () => CacheWarmingMode, warmable: (conversation: string) => boolean): Promise<CacheWarming | undefined> {
+  static async open(
+    models: Models,
+    mode: () => CacheWarmingMode,
+    warmable: (conversation: string) => boolean,
+    log: Log,
+    load: () => Promise<unknown> = () => import(piModule("./core/cache-warmer.js")),
+  ): Promise<CacheWarming | undefined> {
     try {
-      const { CacheWarmer } = (await import(piModule("./core/cache-warmer.js"))) as { CacheWarmer?: CacheWarmerClass };
-      return typeof CacheWarmer === "function" ? new CacheWarming(CacheWarmer, models, mode, warmable) : undefined;
-    } catch {
+      const { CacheWarmer } = (await load()) as { CacheWarmer?: CacheWarmerClass };
+      if (typeof CacheWarmer !== "function") throw new Error("pi's core/cache-warmer.js has no CacheWarmer");
+      return new CacheWarming(CacheWarmer, models, mode, warmable);
+    } catch (error) {
+      await piFeatureOff(log, "prompt cache warming", error);
       return undefined;
     }
   }

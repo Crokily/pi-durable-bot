@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
+import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
 import type { Address, PlaceInfo } from "../core/channel.ts";
 import { type Judge, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
@@ -24,6 +24,9 @@ export interface WakerSettings {
 
 /** When the judge fails in a way that may pass, it is asked again after these waits. */
 const JUDGE_RETRY_MS = [2_000, 8_000] as const;
+
+/** When the bot does not take a wake, it is handed over again, with the same ID, after these waits. */
+export const DELIVER_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 
 /**
  * Kinds of events that come only to the bot itself: someone used a button or a menu the bot sent (on any message,
@@ -106,14 +109,37 @@ export class Waker extends Context.Service<
       let stopped = false;
       const hooks: WakerHooks = {};
 
-      /** Hand a recorded wake to the bot, and forget it once the bot has it. */
+      /** Done when the waker stops: a hand-over waiting to try again gives up. */
+      let stopping = Deferred.makeUnsafe<void>();
+
+      /**
+       * Hand a recorded wake to the bot, and forget it once the bot has it. When the bot does not take it, try again a
+       * while with the same ID; the bot takes a wake ID once. The place's next group waits meanwhile. When the waker
+       * stops, or the tries run out, the wake stays recorded and goes over again on the next start.
+       */
       const handOver = (bot: WakeTarget, wake: PlaceWake) =>
         Effect.gen(function* () {
           const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
-          const { submission, run } = yield* Effect.tryPromise({
-            try: () => bot.deliver(wake, span && telemetry.view(span)),
-            catch: (cause) => new DeliverError({ message: message(cause), cause }),
-          }).pipe(Effect.withSpan("wake.deliver", { attributes: { wake: wake.id } }));
+          const waits: number[] = [...DELIVER_RETRY_MS];
+          let delivered;
+          for (;;) {
+            const result = yield* Effect.result(
+              Effect.tryPromise({
+                try: () => bot.deliver(wake, span && telemetry.view(span)),
+                catch: (cause) => new DeliverError({ message: message(cause), cause }),
+              }).pipe(Effect.withSpan("wake.deliver", { attributes: { wake: wake.id } })),
+            );
+            if (Result.isSuccess(result)) {
+              delivered = result.success;
+              break;
+            }
+            const wait = waits.shift();
+            if (wait === undefined || stopped) return yield* Effect.fail(result.failure);
+            config.print("the bot did not take a wake", { wake: wake.id, error: result.failure.message, again_in_ms: wait });
+            yield* Effect.raceFirst(Effect.sleep(wait), Deferred.await(stopping));
+            if (stopped) return yield* Effect.fail(result.failure);
+          }
+          const { submission, run } = delivered;
           hooks.afterDeliver?.(wake.id);
           yield* log.wakeDelivered(wake.id);
           if (span) wakeSpans.remember(submission, span, telemetry.spanOfCarrier(run));
@@ -322,6 +348,7 @@ export class Waker extends Context.Service<
         redeliver,
         setTarget: (next) => {
           target = next;
+          if (stopped) stopping = Deferred.makeUnsafe<void>();
           stopped = false;
         },
         ownMessage: (place, at) =>
@@ -358,6 +385,7 @@ export class Waker extends Context.Service<
           }),
         stop: Effect.gen(function* () {
           stopped = true;
+          yield* Deferred.succeed(stopping, undefined);
           yield* FiberMap.clear(timers);
           batches.clear();
           // A decision that waits for files gives up; its events come back on the next start, and so do the downloads.

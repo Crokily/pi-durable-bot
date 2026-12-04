@@ -26,6 +26,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 // Addresses (only this file parses them). Teams IDs have ":", "@" and ";" but no "/", so "/" separates the parts:
@@ -1000,7 +1001,7 @@ export class TeamsChannel implements ChannelAdapter {
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
     await this.#sink?.sending(this.place(target.conversation));
-    const answer = (await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, activity)) as { id?: string };
+    const answer = (await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, activity, { posts: true })) as { id?: string };
     if (!answer?.id) throw new Error("Teams took the message but gave no ID");
     const sent: Activity = { ...activity, id: answer.id, conversation: { id: conversationId }, ...(this.#botId ? { from: { id: this.#botId, name: this.#env.botName } } : {}), timestamp: new Date().toISOString() };
     const where: Where = { conversation: target.conversation, ...(target.root ? { root: target.root } : {}) };
@@ -1016,7 +1017,7 @@ export class TeamsChannel implements ChannelAdapter {
     show: async (at) => {
       const target = await this.#target(at);
       const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
-      await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, { type: "typing" }, true);
+      await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, { type: "typing" }, { once: true });
     },
   };
 
@@ -1026,10 +1027,23 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * The text as Teams takes it: Markdown through Chat SDK's converter, and each person address in angle brackets as a
-   * Teams mention, also when written with an extra @ (<@teams:@6f1c…>), with the person's name from what the channel has seen.
+   * The text as Teams takes it (#rendered), with each bare URL that has text right after it in angle brackets first:
+   * the converter, as GitHub's Markdown, ends a bare URL only at a space, so "https://…，看看" would link "，看看" too.
+   * Not when that makes the text too long.
    */
   #outgoing(text: string): { text: string; entities: Record<string, unknown>[] } {
+    const linked = linkBareUrls(text, (url, touch) => (touch.after ? `<${url.replaceAll(">", "%3E")}>` : undefined));
+    if (linked === text) return this.#rendered(text);
+    const plain = this.#rendered(text);
+    const explicit = this.#rendered(linked);
+    return refusal(explicit.text) && !refusal(plain.text) ? plain : explicit;
+  }
+
+  /**
+   * Markdown through Chat SDK's converter, and each person address in angle brackets as a Teams mention, also when
+   * written with an extra @ (<@teams:@6f1c…>), with the person's name from what the channel has seen.
+   */
+  #rendered(text: string): { text: string; entities: Record<string, unknown>[] } {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const people: string[] = [];
     const marked = text.replace(new RegExp(`<@?${prefix}:@([^>\\s/]+)>`, "g"), (_token, id: string) => `${people.push(id) - 1}`);
@@ -1200,9 +1214,12 @@ export class TeamsChannel implements ChannelAdapter {
    * One request to Teams or Graph. One that fails before Teams answers, or that Teams answers with "too many requests"
    * or "busy", is tried again after the wait Teams asks for or a growing one, until a try fails a minute or more after
    * the first began. Each try, its token included, has REQUEST_TIMEOUT_MS. stop ends the request and its waits. The
-   * error says what Teams answered, never the token. once: no second try.
+   * error says what Teams answered, never the token. once: no second try. posts: the request posts a message, so once it
+   * went out, it is tried again only when Teams surely did not take it (too many requests, or no connection made); a
+   * try with no answer, a 5xx answer or a stop while it is out ends the request with an error that says the message may have
+   * been sent.
    */
-  async #fetch(kind: "bot" | "graph", method: string, url: string, body?: unknown, once = false): Promise<unknown> {
+  async #fetch(kind: "bot" | "graph", method: string, url: string, body?: unknown, { once = false, posts = false } = {}): Promise<unknown> {
     const stopping = this.#stopping.signal;
     const retryMs = this.#endpoints.timeouts?.retry ?? RETRY_MS;
     const started = Date.now();
@@ -1211,8 +1228,10 @@ export class TeamsChannel implements ChannelAdapter {
       const signal = AbortSignal.any([stopping, AbortSignal.timeout(this.#requestTimeout)]);
       let wait: number;
       let failure: string;
+      let sent = false;
       try {
         const token = await abortable(() => this.#token(kind), signal);
+        sent = true;
         const response = await fetch(url, {
           method,
           headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), accept: "application/json" },
@@ -1224,12 +1243,14 @@ export class TeamsChannel implements ChannelAdapter {
         const data = text ? parseJson(text) : null;
         if (response.ok) return data;
         failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} answered ${response.status}${answerText(data, text)}`;
+        if (posts && response.status >= 500) throw new TeamsError(`${failure}; the message may have been sent, so it was not sent again`);
         if (!RETRY_STATUS.has(response.status)) throw new TeamsError(failure);
         wait = retryAfter(response.headers.get("retry-after")) ?? backoff(attempt);
       } catch (error) {
         if (error instanceof TeamsError) throw error;
-        if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped`);
+        if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped${posts && sent ? "; the message may have been sent" : ""}`);
         failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} did not answer: ${errorText(error)}`;
+        if (posts && sent && !notConnected(error)) throw new TeamsError(`${failure}; the message may have been sent, so it was not sent again`);
         wait = backoff(attempt);
       }
       if (once || Date.now() - started >= retryMs) throw new TeamsError(`${failure}; tried for ${Math.round((Date.now() - started) / 1000)} s, then gave up`);
@@ -1475,6 +1496,20 @@ function retryAfter(header: string | null): number | undefined {
 function backoff(attempt: number): number {
   const base = Math.min(1000 * 2 ** (attempt - 1), 15_000);
   return base + Math.floor(Math.random() * base * 0.5);
+}
+
+const CONNECT_FAILURES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/** A request that failed before its connection was made, so it sent nothing. */
+function notConnected(error: unknown): boolean {
+  return connectFailure((error as { cause?: unknown } | undefined)?.cause);
+}
+
+/** A failure to connect; Node gives an AggregateError when it tried several addresses, and each one failed. */
+function connectFailure(error: unknown): boolean {
+  if (error instanceof AggregateError) return error.errors.length > 0 && error.errors.every(connectFailure);
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && CONNECT_FAILURES.has(code);
 }
 
 function errorText(error: unknown): string {

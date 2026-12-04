@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { piFeatureOff } from "../agent/models.ts";
 import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
@@ -822,7 +823,10 @@ export class BotLogins {
     const base = { ok: true as const, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces };
     const chat = await models.getAvailable(login.provider);
     if (chat.length > 0) {
-      const preferred = await this.#options.defaultModel?.(login.provider).catch(() => undefined);
+      const preferred = await this.#options.defaultModel?.(login.provider).catch(async (error: unknown) => {
+        await piFeatureOff(this.#options.print, "pi's default model after a login", error);
+        return undefined;
+      });
       const tried = chat.find((model) => model.id === preferred) ?? chat[0]!;
       const name = `${tried.provider}/${tried.id}`;
       const problem = this.#options.tryModel ? await this.#options.tryModel(models, name) : undefined;

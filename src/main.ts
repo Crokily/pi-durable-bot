@@ -61,7 +61,7 @@ export async function runGateway(): Promise<void> {
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();
-  const models = availability.wrap(await openModels());
+  const models = availability.wrap(await openModels(log));
   // In the background: the bots start with the models pi has stored, and a pi extension's provider adds those it learns now.
   void refreshExtensionModels(models).then(
     (errors) => {

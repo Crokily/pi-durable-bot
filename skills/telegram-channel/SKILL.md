@@ -10,7 +10,7 @@ description: Telegram for a Pots bot. How to connect a Telegram bot yourself (Bo
 Written for a bot that connects itself; a person can follow it too. The bot gets its messages by long polling, so the computer needs no public address.
 
 1. The person makes the Telegram bot in their own Telegram app. Only a Telegram account can make a bot, and you cannot use theirs. Ask them to open a chat with [@BotFather](https://t.me/BotFather), send `/newbot`, and give a name (what people see, for example your name) and a username that ends in `bot`. BotFather answers with the token (`123456789:AA…`).
-2. In the same chat, ask them to send `/setprivacy`, choose the bot, and choose **Disable**. Without this, you get only the group messages that mention you, reply to you or are commands. The change counts only in groups the bot joins after it: in a group the bot is already in, they remove it and add it again.
+2. In the same chat, ask them to send `/setprivacy`, choose the bot, and choose **Disable**. Without this, you get only the group messages that mention you, reply to you or are commands. The change counts only in groups the bot joins after it: in a group the bot is already in, they remove it and add it again. If you will not be in groups, also ask them to send `/setjoingroups`, choose the bot, and choose **Disable**: then nobody can add you to a group, strangers neither.
 3. Ask for the token with ask-secret in the terminal channel:
    `call <terminal channel id> ask-secret {"text": "…", "file": "telegram-<your bot ID>.env", "keys": ["TELEGRAM_BOT_TOKEN"]}`.
    `pots chat` writes it to `telegram-<your bot ID>.env` in the secrets folder (`~/.pots/secrets/`), readable only by this user, without showing it to you. Your bot ID is the name of your folder, so for the bot `ada` the file is `telegram-ada.env`. Other bots on this computer keep their tokens in the same folder, so never use a file that is not yours, such as a `telegram.env` that is already there:
@@ -20,17 +20,18 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
    Do not put the token in a chat message, a log or any other file.
 4. Add the channel to `channels` in your `bot.json`:
    ```json
-   { "id": "telegram", "type": "telegram", "secrets": "~/.pots/secrets/telegram-<your bot ID>.env" }
+   { "id": "telegram", "type": "telegram", "secrets": "~/.pots/secrets/telegram-<your bot ID>.env", "wakeFrom": [] }
    ```
-   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`. Only one process can get a bot's messages: when another one uses the same token, the gateway's output says so.
-5. Ask the person to add you to their groups (the group's info → **Add members** → your username). To see reactions, you must be an admin of the group: Telegram sends reactions only to admins. To post in a Telegram channel, you must be an admin there.
-6. You can write to a person only after they started a chat with you: they open `https://t.me/<your username>` and press **Start**. Until then, a send to them fails.
+   Anyone on Telegram can find a bot and DM it, so `wakeFrom` lists who may wake you here; with `[]`, nobody does yet. It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`. Only one process can get a bot's messages: when another one uses the same token, the gateway's output says so.
+5. Ask the person to DM you once: they open `https://t.me/<your username>` and press **Start**. It does not wake you, but the log has it with their address, `telegram:@<their user ID>` (`gw_events`, wake `unlisted`). Put that address in `wakeFrom`. A `@username` never matches, as usernames change: use the address the log gives.
+6. Ask the person to add you to their groups (the group's info → **Add members** → your username). The people on your `wakeFrom` wake you there; add the group's address (`telegram:#-100…`) when everyone in it may. To see reactions, you must be an admin of the group: Telegram sends reactions only to admins. To post in a Telegram channel, you must be an admin there.
+7. You can write to a person only after they started a chat with you: they open `https://t.me/<your username>` and press **Start**. Until then, a send to them fails.
 
 Telegram does not give a bot other bots' messages until its Bot-to-Bot Communication Mode is on ([features](https://core.telegram.org/bots/features#bot-to-bot-communication)): `call telegram setMySettings {"can_communicate_with_bots": true}`, or the person turns it on in BotFather's Mini App. Then, with group privacy off, you get every message of other bots in your groups. Telegram asks bots that use it to keep exchanges between bots from looping.
 
 In a group with topics, each topic is a thread. A reply to a message in a topic stays in that topic. If that message was deleted, the reply can fail; then send to the topic or the group instead.
 
-Turning topics on makes a group a supergroup, which is a new chat with a new address. The log has a system event in each of the two chats that gives the other's address, and a send to the old address fails with an error that gives the new one.
+Turning topics on makes a group a supergroup, which is a new chat with a new address. The log has a system event in each of the two chats that gives the other's address, and a send to the old address fails with an error that gives the new one. A group on your `wakeFrom` needs the new address there.
 
 A second Telegram bot is a second channel entry with its own `id` (for example `telegram-shop`) and its own env file.
 

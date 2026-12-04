@@ -123,7 +123,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
   Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), or another word the channel uses.
   text: the message text for message and edit, the emoji for reactions, what happened for system, interaction, form and form_opened. from_me = 1: done by you (for update: a change to your own message). raw: the platform's data (JSON), for details and for call.
-  wake: how the gateway handled the event: self (yours, no notice), log (only logged), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
+  wake: how the gateway handled the event: self (yours, no notice), log (only logged), unlisted (neither its person, place nor thread is in its channel's wakeFrom: only who, where, when and the kind are kept, and for join and leave who did it; no text, files or raw, and no gw_messages row), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
 - gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place)
   One row per message with its current text. thread: the thread the message is in; the first message of a thread has its own address there. reply_to: the message it answers, where the platform marks a reply (Discord, Telegram, Teams chats). also_in_place = 1: a reply in a thread that the place shows too (Slack's "Also send to channel").
   deleted_at is set for deleted messages; the text stays. mentions and files are JSON.
@@ -231,9 +231,10 @@ export class MessageLog extends Context.Service<
     failInbox(channel: string, eventId: string, error: string): Effect.Effect<void, LogError>;
     /**
      * Write the happenings of one inbox event to the log and mark the event done, in one transaction.
-     * Returns the new events that still need a wake decision.
+     * Returns the new events that still need a wake decision. wakeFrom: the channel's list of the addresses that may
+     * wake the bot, when it has one (see applyOne).
      */
-    apply(channel: string, eventId: string, happenings: readonly Happening[]): Effect.Effect<UndecidedEvent[], LogError>;
+    apply(channel: string, eventId: string, happenings: readonly Happening[], wakeFrom?: ReadonlySet<Address>): Effect.Effect<UndecidedEvent[], LogError>;
     readonly undecided: Effect.Effect<UndecidedEvent[], LogError>;
     setWake(ids: readonly number[], wake: string): Effect.Effect<void, LogError>;
     /**
@@ -325,15 +326,24 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     failInbox: (channel, eventId, error) =>
       db(() => sql.run("UPDATE gw_inbox SET state = 'error', error = ? WHERE channel = ? AND event_id = ?", error, channel, eventId)),
 
-    apply: (channel, eventId, happenings) =>
+    apply: (channel, eventId, happenings, wakeFrom) =>
       dbAt(async (now) => {
         const ids = await sql.transaction(async (tx) => {
           const ids: number[] = [];
+          let unlisted = false;
           for (const happening of happenings) {
-            const id = await applyOne(tx, channel, eventId, happening, now);
-            if (id !== undefined) ids.push(id);
+            const applied = await applyOne(tx, channel, eventId, happening, now, wakeFrom);
+            if (applied.id !== undefined) ids.push(applied.id);
+            unlisted ||= applied.unlisted;
           }
-          await tx.run("UPDATE gw_inbox SET state = 'done', error = NULL WHERE channel = ? AND event_id = ?", channel, eventId);
+          // The platform's data of an event that brought an unlisted happening holds what the log keeps no copy of: it
+          // goes in the same transaction that decides the event.
+          await tx.run(
+            "UPDATE gw_inbox SET state = 'done', error = NULL, raw = CASE WHEN ? THEN 'null' ELSE raw END WHERE channel = ? AND event_id = ?",
+            unlisted ? 1 : 0,
+            channel,
+            eventId,
+          );
           return ids;
         });
         const undecided: UndecidedEvent[] = [];
@@ -484,10 +494,38 @@ const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.at, e.place, pl.name
   LEFT JOIN gw_messages m ON m.address = e.message`;
 
 /**
- * Apply one happening. Returns the new event row ID, or undefined when it adds nothing (a message already logged,
- * for example the same message from a live event and from backfill).
+ * Apply one happening. id: the new event row ID, or undefined when it adds nothing (a message already logged, for
+ * example the same message from a live event and from backfill).
+ *
+ * With a wakeFrom list, a happening whose person, place and thread are all not on it is unlisted: it is logged with
+ * wake 'unlisted', so it never reaches the waker, and only who, where, when and its kind are kept. Not its text, files,
+ * mentions or raw data, nor a gw_messages row, nor a thread's name or a place's description: those come from people the
+ * bot does not know, and its agent reads the log. The text of a join or a leave stays: the adapter writes it, from names
+ * and addresses, to say who added or removed whom, such as who added the bot to a group. A change to a message the log
+ * keeps (an edit, a delete, an update) follows the message, whoever the platform names.
  */
-async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Happening, now: number): Promise<number | undefined> {
+async function applyOne(
+  tx: SqlExecutor,
+  channel: string,
+  eventId: string,
+  h: Happening,
+  now: number,
+  wakeFrom: ReadonlySet<Address> | undefined,
+): Promise<{ id: number | undefined; unlisted: boolean }> {
+  let thread = h.thread ?? null;
+  // The message the happening is about, when it is not a new message.
+  const known =
+    h.message && h.kind !== "message"
+      ? await tx.get<{ thread: string | null; edited_at: number | null }>("SELECT thread, edited_at FROM gw_messages WHERE address = ?", h.message)
+      : undefined;
+  thread ??= known?.thread ?? null;
+  const unlisted =
+    wakeFrom !== undefined &&
+    !h.fromMe &&
+    !(known && (h.kind === "edit" || h.kind === "delete" || h.kind === "update")) &&
+    ![h.person?.address, h.place?.address, thread].some((address) => address != null && wakeFrom.has(address));
+  if (unlisted) return { id: await applyUnlisted(tx, channel, eventId, h, thread, now), unlisted };
+
   if (h.place) await putPlace(tx, channel, h.place, now);
   if (h.person) await putPerson(tx, channel, h.person, now);
   if (h.thread && h.threadName) {
@@ -501,11 +539,10 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
     );
   }
   const raw = h.raw === undefined ? null : JSON.stringify(h.raw);
-  let thread = h.thread ?? null;
 
   if (h.kind === "message" && h.message) {
-    const known = await tx.get<{ address: string }>("SELECT address FROM gw_messages WHERE address = ?", h.message);
-    if (known) {
+    const logged = await tx.get<{ address: string }>("SELECT address FROM gw_messages WHERE address = ?", h.message);
+    if (logged) {
       // The same message again. Fill in what the first copy did not have.
       await tx.run(
         `UPDATE gw_messages SET thread = coalesce(thread, ?), send_id = coalesce(send_id, ?), person = coalesce(person, ?), reply_to = coalesce(reply_to, ?),
@@ -517,7 +554,7 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
         h.alsoInPlace ? 1 : 0,
         h.message,
       );
-      return undefined;
+      return { id: undefined, unlisted };
     }
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null });
     // A reply makes its root a thread root.
@@ -525,11 +562,9 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
       await tx.run("UPDATE gw_messages SET thread = ? WHERE address = ? AND thread IS NULL", thread, h.threadRoot);
     }
   } else if (h.message) {
-    const known = await tx.get<{ thread: string | null; edited_at: number | null }>("SELECT thread, edited_at FROM gw_messages WHERE address = ?", h.message);
-    thread ??= known?.thread ?? null;
     if (h.kind === "edit") {
       // An edit older than the one the log has (a backfill that read the message before a later edit came live) adds nothing.
-      if (known?.edited_at != null && h.at < known.edited_at) return undefined;
+      if (known?.edited_at != null && h.at < known.edited_at) return { id: undefined, unlisted };
       if (known) {
         await tx.run(
           "UPDATE gw_messages SET text = ?, mentions_me = ?, mentions = ?, files = coalesce(?, files), edited_at = ?, raw = ? WHERE address = ?",
@@ -555,6 +590,35 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
   // Own events never notify the bot. Deletes are only logged, and so is a click that opened a form: its submission is
   // the event that says something. Everything else waits for the waker's decision.
   const wake = h.fromMe ? "self" : h.kind === "delete" || h.kind === "form_opened" ? "log" : null;
+  const id = await insertEvent(tx, channel, eventId, h, { thread, raw, text: h.text ?? null, mentionsMe: h.mentionsMe ?? false, wake });
+  return { id, unlisted };
+}
+
+/**
+ * An unlisted happening: its person and place by address and name, and an event row with who, where, when and the
+ * kind. A message that came before, by the log's message or event rows, adds nothing.
+ */
+async function applyUnlisted(tx: SqlExecutor, channel: string, eventId: string, h: Happening, thread: string | null, now: number): Promise<number | undefined> {
+  if (h.place) await putPlace(tx, channel, { address: h.place.address, kind: h.place.kind, ...(h.place.name !== undefined ? { name: h.place.name } : {}) }, now);
+  if (h.person) await putPerson(tx, channel, h.person, now);
+  if (h.kind === "message" && h.message) {
+    const before =
+      (await tx.get("SELECT 1 AS x FROM gw_messages WHERE address = ?", h.message)) ??
+      (await tx.get("SELECT 1 AS x FROM gw_events WHERE message = ? AND kind = 'message'", h.message));
+    if (before) return undefined;
+  }
+  const membership = h.kind === "join" || h.kind === "leave";
+  return insertEvent(tx, channel, eventId, h, { thread, raw: null, text: membership ? (h.text ?? null) : null, mentionsMe: false, wake: "unlisted" });
+}
+
+/** An event row. */
+async function insertEvent(
+  tx: SqlExecutor,
+  channel: string,
+  eventId: string,
+  h: Happening,
+  row: { thread: string | null; raw: string | null; text: string | null; mentionsMe: boolean; wake: string | null },
+): Promise<number> {
   const event = await tx.get<{ id: number }>(
     `INSERT INTO gw_events (channel, inbox_event, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -563,14 +627,14 @@ async function applyOne(tx: SqlExecutor, channel: string, eventId: string, h: Ha
     h.kind,
     h.at,
     h.place?.address ?? null,
-    thread,
+    row.thread,
     h.message ?? null,
     h.person?.address ?? null,
     h.fromMe ? 1 : 0,
-    h.mentionsMe ? 1 : 0,
-    h.text ?? null,
-    raw,
-    wake,
+    row.mentionsMe ? 1 : 0,
+    row.text,
+    row.raw,
+    row.wake,
   );
   return event!.id;
 }

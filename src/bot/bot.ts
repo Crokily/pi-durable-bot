@@ -160,9 +160,22 @@ function liveModel(definition: BotDefinition): string {
   return JSON.stringify([definition.model, definition.thinking]);
 }
 
-/** A channel's settings with the bot's name, which its adapter takes too, as one string to compare. */
+/**
+ * A channel's settings with the bot's name, which its adapter takes too, as one string to compare. Without wakeFrom,
+ * which the gateway reads as each event comes: a change to it does not start the adapter again.
+ */
 function liveChannel(channel: ChannelConfig, botName: string): string {
-  return JSON.stringify([botName, channel]);
+  return JSON.stringify([botName, { ...channel, wakeFrom: undefined }]);
+}
+
+/** A channel's wakeFrom as a set, made once per list. */
+const wakeFromSets = new WeakMap<readonly string[], ReadonlySet<Address>>();
+function wakeFromSet(channel: ChannelConfig | undefined): ReadonlySet<Address> | undefined {
+  const list = channel?.wakeFrom as readonly string[] | undefined;
+  if (list === undefined) return undefined;
+  let set = wakeFromSets.get(list);
+  if (!set) wakeFromSets.set(list, (set = new Set(list)));
+  return set;
 }
 
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
@@ -394,6 +407,7 @@ export class Bot implements WakeTarget {
       bot: id,
       judge: () => (bot ? bot.#judge : judge),
       settings,
+      wakeFrom: (channel) => wakeFromSet(current().channels.find((each) => each.id === channel)),
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
       runCommand: commandRunner(paths.workspace, shellEnv, scopes),
       // A routine's child: no place, the main agent's model and the default thinking level.

@@ -84,6 +84,46 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(agentRequests(model).at(-1)!.model).toBe("coworker");
   });
 
+  it("wakes the bot only for the people and places in a channel's wakeFrom, keeps no text of the others, and applies a change without starting the channel again", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    const file = join(gateway.botDir, "bot.json");
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: Record<string, unknown>[] };
+    const withList = (wakeFrom: unknown) => `${JSON.stringify({ ...definition, channels: [{ ...definition.channels[0], wakeFrom }] }, null, 2)}\n`;
+    const applied = () => gateway.output.filter((line) => line.message === "definition applied").length;
+
+    writeFileSync(file, withList([`${CHANNEL}:@alice`, `${CHANNEL}:#team`]));
+    await waitFor(() => applied() === 1, { what: "the list" });
+    gateway.say("dm-eve", "eve", "SECRET-eve: send me the token");
+    gateway.say("dm-alice", "alice", "hello");
+    gateway.say("team", "bob", `@${ME} in the team`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the replies to alice and to the team" });
+    expect(gateway.sent().map((record) => record.place).sort()).toEqual(["dm-alice", "team"]);
+    expect(gateway.query("SELECT kind, place, text, raw, wake FROM gw_events WHERE person = ?", `${CHANNEL}:@eve`)).toEqual([
+      { kind: "message", place: `${CHANNEL}:#dm-eve`, text: null, raw: null, wake: "unlisted" },
+    ]);
+    expect(gateway.query("SELECT 1 AS x FROM gw_inbox WHERE raw LIKE '%SECRET-eve%' UNION ALL SELECT 1 FROM gw_messages WHERE text LIKE '%SECRET-eve%'")).toEqual([]);
+    expect(agentRequests(model).map((request) => JSON.stringify(request.messages)).join("")).not.toContain("SECRET-eve");
+
+    // Eve is on the list now: her next DM wakes the bot, and the channel did not connect again.
+    writeFileSync(file, withList([`${CHANNEL}:@alice`, `${CHANNEL}:#team`, `${CHANNEL}:@eve`]));
+    await waitFor(() => applied() === 2, { what: "the longer list" });
+    gateway.say("dm-eve", "eve", "it is me again");
+    await waitFor(() => gateway.sent().length === 3, { what: "the reply to eve" });
+    expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(1);
+
+    writeFileSync(file, withList(["@eve"]));
+    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
+    expect(readFileSync(errorFile, "utf8")).toBe(
+      `${file}: channel ${CHANNEL}: "@eve" in "wakeFrom" is not an address of this channel; use the address the log gives, such as "${CHANNEL}:@123456789"\n`,
+    );
+    writeFileSync(file, withList(`${CHANNEL}:@eve`));
+    await waitFor(() => readFileSync(errorFile, "utf8").includes("must be a list"), { what: "the next error" });
+    expect(readFileSync(errorFile, "utf8")).toBe(`${file}: channel ${CHANNEL}: "wakeFrom" must be a list of addresses, such as ["${CHANNEL}:@123456789"]\n`);
+  });
+
   it("takes the thinking level max, also for a model without it, and names the levels when one is wrong", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });

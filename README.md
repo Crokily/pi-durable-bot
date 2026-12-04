@@ -328,7 +328,9 @@ The bot also looks for a command line tool, an API or an MCP server before it us
 ```mermaid
 flowchart LR
   E[New event] --> L[(Message log)]
-  E --> M{Mention or DM?}
+  E --> F{On its channel's<br/>wakeFrom, if set?}
+  F -- no --> X[Only logged:<br/>who, where, when]
+  F -- yes --> M{Mention or DM?}
   M -- yes --> W[Wake the agent]
   M -- no --> J{Judge, if set:<br/>about me?<br/>need to respond?}
   J -- yes --> W
@@ -339,6 +341,7 @@ flowchart LR
   A --> N[Do nothing]
 ```
 
+- Who may wake it: a channel in `bot.json` can have `wakeFrom`, the addresses of the people, places and threads whose events wake the bot there. In a listed place everyone does; a listed person does anywhere. Anyone else's event is only logged, as `unlisted`, with who, where, when and its kind (and, for a join or a leave, who did it), but not its text, files or the platform's data: the bot reads its log, and that text comes from people it does not know. It reaches no judge and no wake, so a stranger who finds a public Telegram bot cannot make it act or see it react. Without `wakeFrom`, everyone's events go on as below. The bot adds people itself, such as the person who connects it, once they DM it and the log has their address.
 - A mention or a DM wakes it at once, with the messages of that place that were waiting. Other messages that arrive close together are grouped: it waits 3 seconds after the last one (20 seconds at most) before it decides.
 - If it is already working in a place, itself or with a child, new messages there are handed to it as it works, so it can change course.
 - While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram, Teams and WeChat the platform's typing, on WhatsApp the typing sign that also marks the person's message read; Feishu and Lark have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
@@ -397,7 +400,7 @@ One gateway process runs every bot on the machine. Everything lives in `~/.pots/
 
 | File | What it is |
 |---|---|
-| `bot.json` | Name, model, thinking, judge, channel accounts, its screen and the VNC server that shows it, the lines Pots posts while its model cannot answer (`outage`), settings. Edits apply within seconds. |
+| `bot.json` | Name, model, thinking, judge, channel accounts (each with who may wake it there, `wakeFrom`), its screen and the VNC server that shows it, the lines Pots posts while its model cannot answer (`outage`), settings. Edits apply within seconds. |
 | `AGENTS.md` | Personality and voice, read the way pi reads AGENTS.md. The bot maintains it. |
 | `responsibilities.md` | What it is responsible for. The judge reads it. The bot maintains it. |
 | `notes.md` | Its handoff to the next page: what it is doing and what it promised. |

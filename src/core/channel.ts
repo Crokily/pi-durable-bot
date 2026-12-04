@@ -224,12 +224,16 @@ export interface ChannelRequest {
   readonly method: string;
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
   readonly body: Buffer;
+  /** The path and the query, as the platform sent them. A webhook that verifies itself with a GET reads its query here. */
+  readonly url: string;
 }
 
-/** The answer to a ChannelRequest: a JSON body, or none. */
+/** The answer to a ChannelRequest: a JSON body, a plain text one, or none. */
 export interface ChannelResponse {
   readonly status: number;
   readonly body?: unknown;
+  /** A plain text answer, for a platform that expects one, such as a webhook's challenge. */
+  readonly text?: string;
 }
 
 /**

@@ -95,7 +95,7 @@ function fakeHttp() {
   };
   const post = (body: unknown, headers: Record<string, string> = {}) => {
     if (!handler) throw new Error("not served");
-    return handler({ method: "POST", headers, body: Buffer.from(JSON.stringify(body)) });
+    return handler({ method: "POST", headers, body: Buffer.from(JSON.stringify(body)), url: "/channel/ada/teams" });
   };
   return { http, post, served: () => handler !== undefined };
 }

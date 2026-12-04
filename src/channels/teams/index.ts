@@ -420,7 +420,7 @@ export class TeamsChannel implements ChannelAdapter {
       if (size > MAX_PLAYGROUND_BODY) return { status: 413, body: { error: "too large" } };
       chunks.push(chunk as Buffer);
     }
-    return this.#request({ method: incoming.method ?? "GET", headers: incoming.headers, body: Buffer.concat(chunks) }, adapter);
+    return this.#request({ method: incoming.method ?? "GET", headers: incoming.headers, body: Buffer.concat(chunks), url: incoming.url ?? "/" }, adapter);
   }
 
   /**

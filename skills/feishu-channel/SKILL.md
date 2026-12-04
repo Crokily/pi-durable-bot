@@ -28,7 +28,7 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
    ```json
    { "id": "feishu", "type": "feishu", "secrets": "~/.pots/secrets/feishu-<your bot ID>.env", "domain": "lark" }
    ```
-   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`.
+   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself. `bot.json.error` has the reason only when bot.json cannot be applied or the bot cannot start.
 5. People add you to their groups: as a member when they make the group, or later with Add members, or in the group's settings under Bots. You get every message in a group you are in.
 
 A call that needs a scope the app does not have fails with the scope's name and a link to the console page that adds it. Adding a scope makes a new version for the admin to approve.

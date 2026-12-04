@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import type { ChannelSink, Happening } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { Inbox } from "../src/gateway/inbox.ts";
@@ -25,15 +26,15 @@ const sink: ChannelSink = {
 
 /** A memory channel whose translate returns whatever the test says for a raw event. */
 class Scripted extends MemoryChannel {
-  readonly happenings: (raw: { id: string }) => unknown[];
+  readonly happenings: (raw: { id: string }, receivedAt?: number) => unknown[];
 
-  constructor(happenings: (raw: { id: string }) => unknown[]) {
+  constructor(happenings: (raw: { id: string }, receivedAt?: number) => unknown[]) {
     super();
     this.happenings = happenings;
   }
 
-  override async translate(raw: unknown): Promise<Happening[]> {
-    return this.happenings(raw as { id: string }) as Happening[];
+  override async translate(raw: unknown, receivedAt?: number): Promise<Happening[]> {
+    return this.happenings(raw as { id: string }, receivedAt) as Happening[];
   }
 }
 
@@ -85,6 +86,26 @@ describe("inbox", () => {
           recorder.prints.filter((print) => print.message === "event failed").map((print) => print.data?.eventId),
           ["throws", "no-time"],
         );
+      }),
+    ));
+
+  it.effect("gives translate the time an event was received, live and when a crash left it to be replayed later", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        const times: Record<string, number | undefined> = {};
+        const channel = new Scripted((raw, receivedAt) => {
+          times[raw.id] = receivedAt;
+          return [message("general", raw.id)];
+        });
+        // Received at 1000 and stored, then the process died before it was applied.
+        yield* TestClock.setTime(1000);
+        yield* (yield* MessageLog).addInbox("mem", "replayed", { id: "replayed" });
+        yield* TestClock.setTime(5000);
+        const inbox = yield* Inbox;
+        yield* inbox.replay;
+        yield* deliver(channel, ["live"]);
+        assert.deepStrictEqual(times, { replayed: 1000, live: 5000 });
       }),
     ));
 });

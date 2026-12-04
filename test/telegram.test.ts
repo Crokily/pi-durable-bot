@@ -124,6 +124,9 @@ describe("receiving", () => {
         text: 'clicked button "Production" (callback_data deploy:prod)',
       }),
     ]);
+    // Telegram gives a press no time: it has the time the gateway received it, also when it is replayed later.
+    const receivedAt = Date.parse("2026-11-01T09:00:00Z");
+    expect((await channel.translate(stored[0]!.raw, receivedAt))[0]!.at).toBe(receivedAt);
   });
 
   it("says so when another process polls with the same token", { timeout: 10_000 }, async () => {

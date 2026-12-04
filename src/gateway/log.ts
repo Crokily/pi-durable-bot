@@ -204,6 +204,7 @@ const MESSAGE_SELECT = `SELECT m.address, m.place, m.thread, m.person, p.name AS
 export interface InboxRow {
   channel: string;
   event_id: string;
+  received_at: number;
   raw: string;
 }
 
@@ -224,8 +225,8 @@ export class MessageLog extends Context.Service<
   MessageLog,
   {
     // Inbox
-    /** False when the event ID is already known. */
-    addInbox(channel: string, eventId: string, raw: unknown): Effect.Effect<boolean, LogError>;
+    /** When the event was received, in Unix ms; undefined when the event ID is already known. */
+    addInbox(channel: string, eventId: string, raw: unknown): Effect.Effect<number | undefined, LogError>;
     readonly unfinishedInbox: Effect.Effect<InboxRow[], LogError>;
     failInbox(channel: string, eventId: string, error: string): Effect.Effect<void, LogError>;
     /**
@@ -308,18 +309,18 @@ const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> =
 function makeLog(sql: Sql): MessageLog["Service"] {
   return {
     addInbox: (channel, eventId, raw) =>
-      dbAt(
-        async (now) =>
-          (await sql.get(
-            "INSERT INTO gw_inbox (channel, event_id, received_at, raw) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1 AS added",
-            channel,
-            eventId,
-            now,
-            JSON.stringify(raw),
-          )) !== undefined,
-      ),
+      dbAt(async (now) => {
+        const added = await sql.get(
+          "INSERT INTO gw_inbox (channel, event_id, received_at, raw) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1 AS added",
+          channel,
+          eventId,
+          now,
+          JSON.stringify(raw),
+        );
+        return added === undefined ? undefined : now;
+      }),
 
-    unfinishedInbox: db(() => sql.all<InboxRow>("SELECT channel, event_id, raw FROM gw_inbox WHERE state != 'done' ORDER BY received_at, rowid")),
+    unfinishedInbox: db(() => sql.all<InboxRow>("SELECT channel, event_id, received_at, raw FROM gw_inbox WHERE state != 'done' ORDER BY received_at, rowid")),
 
     failInbox: (channel, eventId, error) =>
       db(() => sql.run("UPDATE gw_inbox SET state = 'error', error = ? WHERE channel = ? AND event_id = ?", error, channel, eventId)),

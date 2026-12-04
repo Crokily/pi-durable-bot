@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -771,6 +771,36 @@ describe("backfill", () => {
     newest["slack:#C0GENERAL"] = "slack:#C0GENERAL/1793090000.000100";
     await channel.backfill(sink);
     expect(fake.called("conversations.history").find((call) => call.params.channel === GENERAL.id)!.params.oldest).toBe(TS);
+  });
+
+  it("keeps where a backfill that failed began, which live messages do not move, and the next start reads from there", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const { fake, channel, sink, events, deliver, dir } = await connect({ lastAlive, newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${TS}` } });
+    const kept = () => JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8")).recovering;
+    // While the gateway was down, two messages came to #general; Slack refuses its history for now.
+    let refuse = true;
+    fake.route("conversations.history", (params) => (refuse && params.channel === GENERAL.id ? { ok: false, error: "internal_error" } : undefined));
+    for (const ts of ["1793080300.000100", "1793080400.000100"]) fake.post(GENERAL.id, { user: BOB.id, text: `missed ${ts}`, ts });
+    await channel.backfill(sink);
+    expect(events).toEqual([]);
+    expect(kept()).toEqual({ [GENERAL.id]: TS });
+
+    // A live message comes after: the log's newest message is now past the two that were not read.
+    const live = "1793090000.000100";
+    fake.post(GENERAL.id, { user: ALICE.id, text: "live", ts: live });
+    await deliver([message({ ts: live, event_ts: live })]);
+    expect(kept()).toEqual({ [GENERAL.id]: TS });
+    await channel.stop();
+
+    // The next start, with the live message as the newest logged one: it reads from where the failed backfill began.
+    refuse = false;
+    const again = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${live}` } });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(later.events.map((event) => event.id)).toEqual(["history:C0GENERAL:1793080300.000100:", "history:C0GENERAL:1793080400.000100:", `history:C0GENERAL:${live}:`]);
+    expect(kept()).toEqual({});
   });
 });
 

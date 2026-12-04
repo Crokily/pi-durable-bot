@@ -16,7 +16,7 @@ const send = Command.make(
   {
     to: Argument.String("address").pipe(Argument.withDescription("A place, thread, message (reply in its thread) or person (DM).")),
     text: Argument.String("text").pipe(Argument.withDescription('The text, or "-" to read it from standard input.')),
-    id: Flag.String("id").pipe(Flag.optional, Flag.withDescription("A send ID. A message with the same ID is sent only once.")),
+    id: Flag.String("id").pipe(Flag.optional, Flag.withDescription("A send ID. A message with the same ID is sent once; on some channels, a crash at the moment of the send can post it twice.")),
     bot,
   },
   (input) =>

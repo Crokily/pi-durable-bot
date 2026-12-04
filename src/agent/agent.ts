@@ -430,7 +430,7 @@ export class Agent {
         description:
           "Say something in a channel. to: a place, thread, message or person address, copied from a wake message or the log. " +
           "A place gets a new message; a thread or message gets a reply in that thread; a person gets a DM. text: Markdown; " +
-          "write <person address> to mention someone. Sent exactly once, also across restarts. Returns the new message's address.",
+          "write <person address> to mention someone. Sent once, also across restarts; on some channels, a crash or a lost connection at the moment of the send can post it twice. Returns the new message's address.",
         parameters: obj({ to: str(), text: str() }, { open: true }),
         // A rerun after a crash keeps the task ID, so the outbox finds the first attempt instead of sending again.
         replay: "safe",

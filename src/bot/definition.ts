@@ -42,7 +42,7 @@ export interface VncSetting {
   passwordFile?: string;
 }
 
-export interface BotSettings {
+interface BotSettings {
   /** Wait this long after the last event in a place before deciding on a wake. */
   debounceMs: number;
   /** Never wait longer than this after the first event. */

@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 export const TOKEN = "123456:TEST-token-that-must-not-leak";
 export const BOT = { id: 999, is_bot: true, first_name: "Pots", username: "pots_test_bot" };
 
-export interface Call {
+interface Call {
   method: string;
   /** The JSON body, or the text fields of a multipart body. */
   params: Record<string, unknown>;

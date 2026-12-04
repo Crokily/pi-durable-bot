@@ -386,7 +386,7 @@ function inRange(ts: string, params: Record<string, string>): boolean {
 }
 
 /** Slack timestamps compared exactly, as microseconds. */
-export function compareTs(a: string, b: string): number {
+function compareTs(a: string, b: string): number {
   const micros = (ts: string) => {
     const [seconds, fraction = ""] = ts.split(".");
     return BigInt(seconds!) * 1_000_000n + BigInt(fraction.padEnd(6, "0").slice(0, 6));

@@ -8,7 +8,7 @@ import { getIdentityHeaders } from "@earendil-works/pi-ai/utils/identity";
  * codex-rs/ext/image-generation/src/tool.rs). pi keeps the login and refreshes it; this only adds the image model and
  * its requests to pi's own provider. When pi's provider can make images itself, it is left as it is.
  */
-export const CODEX_IMAGES_API = "openai-codex-images";
+const CODEX_IMAGES_API = "openai-codex-images";
 
 export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   type: "image",

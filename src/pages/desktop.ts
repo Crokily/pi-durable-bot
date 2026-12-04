@@ -21,11 +21,11 @@ import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout
 /** A desktop link that nobody started stops working after this long. */
 export const DESKTOP_UNOPENED_MS = 3_600_000;
 /** How long a desktop link works after Start, unless the bot gives another number. */
-export const DESKTOP_MINUTES = 15;
-export const DESKTOP_MAX_MINUTES = 60;
+const DESKTOP_MINUTES = 15;
+const DESKTOP_MAX_MINUTES = 60;
 /** What a step can ask the person to type, so their page offers the right field. */
-export const INPUT_KINDS = ["password", "code", "text"] as const;
-export type InputKind = (typeof INPUT_KINDS)[number];
+const INPUT_KINDS = ["password", "code", "text"] as const;
+type InputKind = (typeof INPUT_KINDS)[number];
 /**
  * After the last connection of a started link closed, the desktop's size is set back after restoreAfterMs, unless the
  * browser came back. The server pings each connection every pingMs, so proxies keep it, and ends one that stops

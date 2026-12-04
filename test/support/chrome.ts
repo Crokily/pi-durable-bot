@@ -33,7 +33,7 @@ export function chromePath(): string | undefined {
 
 const kitDir = new URL("../../kit/", import.meta.url);
 
-export interface PageOptions {
+interface PageOptions {
   width?: number;
   height?: number;
   /** Media features, such as { "prefers-reduced-motion": "reduce" }. */
@@ -42,7 +42,7 @@ export interface PageOptions {
   before?: string;
 }
 
-export interface Page {
+interface Page {
   /** Evaluates an expression, awaits it, and returns its value; an exception or a timeout fails. */
   eval<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
   /** Loads the page again, as a person's reload does, and waits until it has loaded. */

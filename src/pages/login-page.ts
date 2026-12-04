@@ -148,12 +148,12 @@ const WORDS = {
   },
 } as const;
 
-export type LoginWords = Record<keyof (typeof WORDS)["en"], string>;
+type LoginWords = Record<keyof (typeof WORDS)["en"], string>;
 
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
 
 /** What the page's script needs, as JSON in the page. */
-export interface LoginFacts {
+interface LoginFacts {
   bot: string;
   lang: Lang;
   /** The provider the bot made the link for, or null. */

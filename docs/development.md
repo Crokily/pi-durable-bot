@@ -3,10 +3,12 @@
 How pi-durable-bot is tested and checked, and how to see what a running bot did. For what the bot is and how the layers fit together, read the [README](../README.md) first.
 
 ```sh
-npm run check   # type check
+npm run check   # type check and unused code, about 10 seconds
 npm test        # all tests, under a minute
 npm run tla     # the TLA+ models, about 3.5 minutes; needs Java and tla2tools.jar
 ```
+
+`npm run check` runs `tsc --noEmit`, which also fails on unused locals and parameters, and [knip](https://knip.dev), which finds unused files, exports, types and dependencies, and dependencies that are used but not listed. `knip.jsonc` names the entry points that knip cannot find by itself, such as the channels and the scripts loaded by path. When knip reports something that is used in a way it cannot see, say so there, with a short comment.
 
 Run `npm run check` and `npm test` before every commit. Run `npm run tla` too when you change the inbox, the waker, the outbox, the timers, or how a run waits for a model that fails.
 

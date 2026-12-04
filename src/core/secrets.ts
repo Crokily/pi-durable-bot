@@ -10,7 +10,7 @@ import { expandHome } from "./env-file.ts";
 /** What a known secret becomes in tool output. */
 export const MASK = "[secret]";
 /** Shorter values are not masked: they come up in other text by chance. */
-export const MIN_SECRET_LENGTH = 8;
+const MIN_SECRET_LENGTH = 8;
 /** Files larger than this are not secrets files. */
 const MAX_FILE_BYTES = 1_000_000;
 /** How often the files are looked at for changes. */

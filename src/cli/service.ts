@@ -167,7 +167,7 @@ WantedBy=${system ? "multi-user.target" : "default.target"}
  * write it. OOMPolicy=continue: when the kernel kills a process of the service for memory, such as an MCP server, the
  * gateway goes on; with systemd's default, the whole service stops and starts again.
  */
-export function upgradeUnit(text: string): string | undefined {
+function upgradeUnit(text: string): string | undefined {
   if (!text.startsWith("# Written by pots service install.") || /^OOMPolicy=/m.test(text)) return undefined;
   const upgraded = text.replace(/^TimeoutStopSec=.*$/m, (line) => `${line}\nOOMPolicy=continue`);
   return upgraded === text ? undefined : upgraded;

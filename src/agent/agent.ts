@@ -117,7 +117,7 @@ interface Stop {
  * What the agent's channel tools do. The bot provides them; the agent knows no platform. trace: the tool call's span,
  * so the gateway's spans for the action are part of it.
  */
-export interface AgentActions {
+interface AgentActions {
   send(to: string, text: string, sendId: string, trace?: TelemetrySpan): Promise<{ message: string; recovered?: boolean; repeated?: boolean }>;
   react(message: string, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void>;
   call(channel: string, method: string, params: Record<string, unknown>, trace?: TelemetrySpan): Promise<unknown>;
@@ -234,7 +234,7 @@ export interface AgentOptions {
   log: (message: string, data?: Record<string, unknown>) => void;
 }
 
-export interface AgentSection {
+interface AgentSection {
   name: string;
   /** input: the request's, with the tools of its agent; absent when the context use is estimated before an answer. */
   render: (input?: PromptInput, context?: Context) => Promise<string | undefined> | string | undefined;

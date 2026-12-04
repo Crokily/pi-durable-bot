@@ -158,12 +158,12 @@ export async function fakeWeChat() {
   };
 }
 
-export function encrypt(plain: Buffer, key: Buffer): Buffer {
+function encrypt(plain: Buffer, key: Buffer): Buffer {
   const cipher = createCipheriv("aes-128-ecb", key, null);
   return Buffer.concat([cipher.update(plain), cipher.final()]);
 }
 
-export function decrypt(data: Buffer, key: Buffer): Buffer {
+function decrypt(data: Buffer, key: Buffer): Buffer {
   const decipher = createDecipheriv("aes-128-ecb", key, null);
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }

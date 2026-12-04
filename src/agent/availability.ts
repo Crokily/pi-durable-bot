@@ -99,7 +99,7 @@ export function causeOf(message: AssistantMessage): Cause {
 }
 
 /** The wait time an error names (Pots' mark), in ms. */
-export function namedWait(error: string | undefined): number | undefined {
+function namedWait(error: string | undefined): number | undefined {
   const found = error === undefined ? null : WAIT.exec(error);
   return found ? Date.parse(found[1]!) : undefined;
 }

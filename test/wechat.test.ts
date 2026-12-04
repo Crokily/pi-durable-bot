@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannel } from "../src/channels/wechat/index.ts";
 import type { ChannelAdapter, ChannelSink, FileInfo } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
-import { ALICE, BOT_ID, TOKEN, decrypt, fakeWeChat, textMessage } from "./support/wechat.ts";
+import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
 
 // The WeChat channel against a small local iLink API and CDN: what it stores and when, what it makes of messages, what
 // it sends, and the skill's login.mjs.

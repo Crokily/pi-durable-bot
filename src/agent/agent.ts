@@ -342,6 +342,8 @@ export class Agent {
 
   static async open(options: AgentOptions): Promise<Agent> {
     const { actions, models } = options;
+    // Before pi-durable opens its tables, which it may move to a schema that an earlier Pots cannot read.
+    await requireChatModel(models, options.model);
     // The connection is the bot's and shared with the gateway, which still writes after the agent has stopped. Closing
     // the harness closes its storage, not the connection; the bot closes that last.
     const connection = new Proxy(options.database, {
@@ -354,7 +356,6 @@ export class Agent {
       const left = await deleteLeftForks(options.database);
       if (left > 0) options.log("deleted memory forks a stop left", { forks: left });
     }
-    await requireChatModel(models, options.model);
     const text = (value: string) => [{ type: "text" as const, text: value }];
     // Opened at the first screen call, so a bot that never uses the screen leaves no file.
     const leases = () => options.screen.leases ?? ScreenLeases.shared();

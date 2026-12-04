@@ -74,7 +74,8 @@ export async function runGateway(): Promise<void> {
   const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log });
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
-  const running = new Map<string, { bot: Bot; text: string }>();
+  /** The running bots and the bot.json text they run, which is none after an apply that failed. */
+  const running = new Map<string, { bot: Bot; text: string | undefined }>();
   /** Bots whose bot.json could not be read (the error) or used (the bot.json text and when it failed). */
   const invalid = new Map<string, string>();
   const failed = new Map<string, { text: string; at: number }>();
@@ -165,6 +166,8 @@ export async function runGateway(): Promise<void> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failed.set(id, { text: read.text, at: Date.now() });
+        // Part of it may have been applied: the next reload applies the file, also when it is back to the text that ran.
+        if (current) current.text = undefined;
         print(id)(current ? "applying bot.json failed" : "bot start failed", { error: message });
         await writeWhole(paths.definitionError, `${message}\n`);
       }

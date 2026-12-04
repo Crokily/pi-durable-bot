@@ -151,6 +151,16 @@ const WORKING_RESPOND = 0.8;
  * its button, menu, command or form, or what the judge found it should very likely answer. A steer is judged by the
  * same rules, without the judge, which does not see it.
  */
+/** The model and thinking level of a definition, as one string to compare. */
+function liveModel(definition: BotDefinition): string {
+  return JSON.stringify([definition.model, definition.thinking]);
+}
+
+/** A channel's settings with the bot's name, which its adapter takes too, as one string to compare. */
+function liveChannel(channel: ChannelConfig, botName: string): string {
+  return JSON.stringify([botName, channel]);
+}
+
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
   const answers = (event: WakeEvent) => ANSWER_KINDS.has(event.kind);
   switch (wake.reason) {
@@ -177,6 +187,8 @@ export class Bot implements WakeTarget {
   readonly id: string;
   readonly paths: BotPaths;
   #definition: BotDefinition;
+  /** What runs now: the model and each channel's settings. After an apply that failed, it may differ from the definition. */
+  readonly #live: { model?: string; channels: Map<string, string> };
   readonly #env: BotEnvironment;
   readonly #print: Print;
   readonly #sql: Database;
@@ -249,6 +261,10 @@ export class Bot implements WakeTarget {
     this.id = init.id;
     this.paths = init.paths;
     this.#definition = init.definition;
+    this.#live = {
+      model: liveModel(init.definition),
+      channels: new Map(init.definition.channels.map((channel) => [channel.id, liveChannel(channel, init.definition.name)])),
+    };
     this.#env = init.env;
     this.#print = init.print;
     this.#sql = init.sql;
@@ -690,20 +706,33 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  /** Apply a changed bot.json while running. The new definition counts only once every step worked, so a retry redoes all. */
+  /**
+   * Apply a changed bot.json while running. It compares with what runs, not with the last definition, so after a step
+   * that failed the next apply redoes what is left, also with the definition that ran before.
+   */
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
-    // Also for the children that have no model of their own: they use the main one.
-    if (before.model !== next.model || before.thinking !== next.thinking) await this.#agent.configure(next.model, next.thinking);
-    const old = new Map(before.channels.map((channel) => [channel.id, JSON.stringify(channel)]));
-    const fresh = new Map(next.channels.map((channel) => [channel.id, JSON.stringify(channel)]));
-    const nameChanged = before.name !== next.name;
-    for (const [channelId, config] of old) {
-      if (fresh.get(channelId) !== config || nameChanged) await this.#gateway.removeChannel(channelId);
-    }
+    const live = this.#live;
+    // The new channels are made first: a channel that cannot be made changes nothing.
+    const made: [ChannelAdapter, string][] = [];
     for (const channel of next.channels) {
-      const running = this.#gateway.channels.some((adapter) => adapter.id === channel.id);
-      if (!running) await this.#gateway.addChannel(await this.#loadChannel(channel, next.name));
+      const config = liveChannel(channel, next.name);
+      if (live.channels.get(channel.id) !== config) made.push([await this.#loadChannel(channel, next.name), config]);
+    }
+    // Also for the children that have no model of their own: they use the main one.
+    if (live.model !== liveModel(next)) {
+      live.model = undefined;
+      await this.#agent.configure(next.model, next.thinking);
+      live.model = liveModel(next);
+    }
+    for (const [channelId, config] of live.channels) {
+      if (next.channels.some((channel) => channel.id === channelId && liveChannel(channel, next.name) === config)) continue;
+      live.channels.delete(channelId);
+      await this.#gateway.removeChannel(channelId);
+    }
+    for (const [adapter, config] of made) {
+      await this.#gateway.addChannel(adapter);
+      live.channels.set(adapter.id, config);
     }
     this.#definition = next;
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);

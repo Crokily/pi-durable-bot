@@ -57,6 +57,31 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(gateway.output.filter((line) => line.message === "definition applied")).toHaveLength(1);
   });
 
+  it("runs the file again after an apply that failed, also when it is put back as it was", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, moreModels: true });
+    await gateway.start();
+    const file = join(gateway.botDir, "bot.json");
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    const text = readFileSync(file, "utf8");
+    const definition = JSON.parse(text) as { channels: unknown[] };
+
+    // A new model, a new name for the test channel, and a channel that cannot be made.
+    const broken = { ...definition, name: "Renamed", model: "fake/other", channels: [{ id: "broken", type: "test" }, ...definition.channels] };
+    writeFileSync(file, `${JSON.stringify(broken, null, 2)}\n`);
+    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
+    expect(readFileSync(errorFile, "utf8")).toContain('"dir" must name the test platform directory');
+    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
+
+    // Put back as it was: the bot runs it, with its channel and its model.
+    writeFileSync(file, text);
+    await waitFor(() => !existsSync(errorFile), { what: "bot.json.error to go" });
+    expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test"]);
+    gateway.say("general", "alice", `@${ME} still there?`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+  });
+
   it("takes the thinking level max, also for a model without it, and names the levels when one is wrong", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });

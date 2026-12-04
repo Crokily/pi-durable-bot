@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
+import { gatewayCommand } from "../src/core/home.ts";
 
 // The pots command line from outside: what each command prints and does, against a real gateway with one bot. Only
 // the output, the exit status, the test platform and the bot's log are checked.
@@ -343,6 +344,22 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(await fails("send", "test:#general", "hi")).toBe("ERROR\n  say which bot with --bot <id> (bots: coworker, second-bot, second-bot-2)");
     expect(await fails("send", "test:#general", "hi", "--bot", "coworker")).toMatch(/^ERROR\n {2}the bot is not running \(.*\); start it with pots service install or pots start$/);
     expect(await pots("send", "test:#general", "hi", "--bot", "coworker", "--help")).toContain("Send a message.");
+  });
+
+  it("does not take a gateway.pid left by a crash, whose process is another program now, for a running gateway", async () => {
+    // This test's own process is alive and is not a gateway.
+    writeFileSync(join(gateway.home, "gateway.pid"), `${process.pid}\n`);
+    expect((await pots("status")).split("\n")[1]).toBe("gateway: not running");
+    await gateway.start();
+    expect((await pots("status")).split("\n")[1]).toMatch(/^gateway: running \(process \d+\)$/);
+    await gateway.stop();
+    // The gateway's command line as systemd, launchd, the Windows task and a terminal run it, and others.
+    expect(gatewayCommand("/usr/bin/node /usr/lib/node_modules/pi-durable-bot/dist/cli/pots.js start")).toBe(true);
+    expect(gatewayCommand('"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\pots\\dist\\cli\\pots.js" start')).toBe(true);
+    expect(gatewayCommand("node /home/a/.local/bin/pots start")).toBe(true);
+    expect(gatewayCommand("node /home/a/.local/bin/pots status")).toBe(false);
+    expect(gatewayCommand("/usr/lib/firefox/firefox -contentproc")).toBe(false);
+    expect(gatewayCommand("node /home/a/spots start")).toBe(false);
   });
 
   it("tells a bot that another bot made that this bot passes messages for it", async () => {

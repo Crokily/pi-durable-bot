@@ -291,6 +291,18 @@ describe("sending", () => {
     });
   });
 
+  it("makes a bare URL with Chinese text right after it a link to itself, as Telegram would link that text too", async () => {
+    await channel.start(sink());
+    const text = "见 https://example.com/a_b，看看。链接：https://example.com/c";
+    await channel.send("telegram:#111", text, "s1");
+    // Telegram links a bare URL right after Chinese text itself.
+    expect(methods("sendRichMessage")[0]!.params.rich_message).toEqual({ markdown: "见 [https://example.com/a\\_b](https://example.com/a_b)，看看。链接：https://example.com/c" });
+    // And in MarkdownV2, where GitHub's Markdown would have taken "，看看。链接：" into the first link.
+    telegram.script("sendRichMessage", { ok: false, error_code: 400, description: "Bad Request: RICH_MESSAGE_UNSUPPORTED" });
+    await channel.send("telegram:#111", text, "s2");
+    expect(methods("sendMessage")[0]!.params.text).toBe("见 [https://example\\.com/a\\_b](https://example.com/a_b)，看看。链接：[https://example\\.com/c](https://example.com/c)");
+  });
+
   it("sends MarkdownV2 where Telegram does not take a rich message, with the lower limit of a plain message", async () => {
     await channel.start(sink());
     await channel.translate(JSON.parse(JSON.stringify(updates.topicMessage)));

@@ -20,7 +20,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
-import { keepLineBreaks } from "../markdown.ts";
+import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 // Addresses (only this file parses them):
@@ -662,10 +662,13 @@ class TelegramChannel implements ChannelAdapter {
 
   /**
    * Person and place addresses in angle brackets become Telegram mentions: @username, or for a person without one, a
-   * link that mentions them; a chat without a username becomes its title. Each line break stays a line break.
+   * link that mentions them; a chat without a username becomes its title. Each line break stays a line break. A bare
+   * URL with text right after it becomes a link to itself: Telegram, and GitHub's Markdown for MarkdownV2, take Chinese
+   * punctuation after a bare URL into it, so "https://…，看看" would link "，看看" too.
    */
   #outgoing(text: string): string {
-    const named = text.replace(this.#named, (whole, sign: string, id: string) => {
+    const linked = linkBareUrls(text, (url, touch) => (touch.after ? `[${url.replace(/[\\`*_~|[\]$<>&]/g, "\\$&")}](${url.replace(/[\\()]/g, "\\$&")})` : undefined));
+    const named = linked.replace(this.#named, (whole, sign: string, id: string) => {
       const user = sign === "@" && !id.startsWith("-") ? this.#people.get(id) : undefined;
       if (user) return user.username ? `@${user.username}` : `[${escapeMarkdown(fullName(user) || id)}](tg://user?id=${id})`;
       if (sign === "@" && !id.startsWith("-")) return `[${id}](tg://user?id=${id})`;

@@ -23,6 +23,7 @@ import type {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
+import { linkBareUrls } from "../markdown.ts";
 
 // Addresses (only this file parses them):
 //   place               <id>:#<channel ID>                              discord:#1100  (a server channel or a DM)
@@ -1213,12 +1214,21 @@ async function explained<T>(work: Promise<T>): Promise<T> {
 
 /**
  * The text as Discord gets it: person and place addresses in angle brackets become mentions, also when written with an
- * extra @ (<@discord:@1500>), then Markdown is converted.
+ * extra @ (<@discord:@1500>), then Markdown is converted. A bare URL with text right after it goes in angle brackets:
+ * Discord ends a bare URL only at a space or <, so "https://…，看看" would link "，看看" too. In brackets it shows no
+ * preview, which Discord does not show for such a URL either. Not when the brackets would make the text too long.
  */
 function outgoing(id: string, text: string): string {
   const prefix = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const mentions = text.replace(new RegExp(`<@?${prefix}:@(\\d+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#(\\d+)>`, "g"), "<#$1>");
-  return convertEmojiPlaceholders(converter.renderPostable({ markdown: mentions }), "discord");
+  const convert = (markdown: string) => {
+    const mentions = markdown.replace(new RegExp(`<@?${prefix}:@(\\d+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#(\\d+)>`, "g"), "<#$1>");
+    return convertEmojiPlaceholders(converter.renderPostable({ markdown: mentions }), "discord");
+  };
+  const plain = convert(text);
+  const linked = linkBareUrls(text, (url, touch) => (touch.after ? `<${url.replaceAll(">", "%3E")}>` : undefined));
+  if (linked === text) return plain;
+  const content = convert(linked);
+  return refusal(content) && !refusal(plain) ? plain : content;
 }
 
 function refusal(content: string): string | undefined {

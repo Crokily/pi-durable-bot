@@ -825,6 +825,25 @@ describe("sending", () => {
     await expect(channel.send("slack:#C0NOWHERE", "hi", "tool:5")).rejects.toThrow("channel_not_found");
   });
 
+  it("puts a bare URL that touches Chinese text in angle brackets, as Slack links it then, unless that makes the text too long", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    // Slack's markdown_text links a bare URL only after a space and ends it only at one: "：https://…" is no link.
+    await channel.send("slack:#C0GENERAL", "两步都在这个链接里：https://coly.example/d/abc/", "tool:1");
+    expect(posted()).toBe("两步都在这个链接里：<https://coly.example/d/abc/>");
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/a，看看 <slack:@U0BOB>：https://example.com/a|b。", "tool:2");
+    expect(posted()).toBe("见 <https://example.com/a>，看看 <@U0BOB>：<https://example.com/a%7Cb>。");
+    // A URL with spaces around it, or in code, stays as it is.
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/a 看看 `：https://example.com/b`", "tool:3");
+    expect(posted()).toBe("见 https://example.com/a 看看 `：https://example.com/b`");
+    // At the limit, the text goes as it is.
+    const full = `${"x".repeat(11979)}：https://example.com/`;
+    expect(full).toHaveLength(12000);
+    expect(channel.checkText!("slack:#C0GENERAL", full)).toBeUndefined();
+    await channel.send("slack:#C0GENERAL", full, "tool:4");
+    expect(posted()).toBe(full);
+  });
+
   it("writes to a person in a DM", async () => {
     const { fake, channel } = await connect();
     const sent = await channel.send("slack:@U0ALICE", "psst", "tool:1");

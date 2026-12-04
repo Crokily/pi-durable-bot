@@ -500,6 +500,15 @@ describe("Teams: sending", () => {
     });
   });
 
+  it("ends a bare URL before the Chinese punctuation after it, which GitHub's Markdown would link too", async () => {
+    const { channel, fake } = await connect();
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
+    await channel.send(`teams:#${CHAT}`, "见 https://example.com/a，看看。链接：https://example.com/b", "s1");
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
+      text: "见 [https://example.com/a](https://example.com/a)，看看。链接：[https://example.com/b](https://example.com/b)",
+    });
+  });
+
   it("refuses a text over the limit, never cuts it, and finds no sent message by its send ID", async () => {
     const { channel, fake } = await connect();
     const long = "x".repeat(28_001);

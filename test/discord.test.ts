@@ -638,6 +638,21 @@ describe("Discord channel", () => {
     expect(fake.requested("POST", "/channels/\\d+/messages")).toEqual([]);
   });
 
+  it("puts a bare URL with Chinese text right after it in angle brackets, as Discord would link that text too", async () => {
+    const { fake, channel } = await connect();
+    const content = () => fake.requested("POST", "/channels/\\d+/messages").at(-1)!.body.content;
+    await channel.send("discord:#20", "见 https://example.com/a，看看。（https://example.com/b）", "s1");
+    expect(content()).toBe("见 <https://example.com/a>，看看。（<https://example.com/b>）");
+    // Discord links a bare URL right after Chinese text itself, with its preview.
+    await channel.send("discord:#20", "链接：https://example.com/a", "s2");
+    expect(content()).toBe("链接：https://example.com/a");
+    // At the limit, the text goes as it is.
+    const full = `${"x".repeat(1978)} https://example.com/。`;
+    expect(full).toHaveLength(2000);
+    await channel.send("discord:#20", full, "s3");
+    expect(content()).toBe(full);
+  });
+
   it("sends with a nonce from the send ID, and replies as Discord replies", async () => {
     const { fake, channel, gateway, translate } = await connect();
     await gateway([["THREAD_CREATE", { ...thread("600", "20", "Release plan"), newly_created: true }], ["THREAD_CREATE", thread("800", "21", "New idea")]], 2);

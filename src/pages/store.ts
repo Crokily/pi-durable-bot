@@ -287,11 +287,12 @@ export class BotPages {
     await this.login.resume();
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
       // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
-      if (await this.#written(row)) {
-        await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
-        this.#removeClaim(row.file, row.claim!);
-      } else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
+      if (await this.#written(row)) await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
+      else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
     }
+    // A used link whose claim line may still be in its file: a crash came before the line went, or an earlier version
+    // left it there.
+    for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND claim IS NOT NULL")) await this.#removeClaim(row);
     await this.#wakePending();
   }
 
@@ -519,7 +520,7 @@ export class BotPages {
     }
     this.crashTests.afterSecretWrite();
     await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), claimed.id);
-    this.#removeClaim(claimed.file, claim);
+    await this.#removeClaim({ ...claimed, claim });
     this.crashTests.afterSecretUsed();
     try {
       await this.#wakeSecret(claimed);
@@ -540,13 +541,18 @@ export class BotPages {
     this.#options.print("secret page used", { link: id, file: row.file, keys });
   }
 
-  /** The link is marked used: its claim's line has done its work. A line left behind is only a comment. */
-  #removeClaim(file: string, claim: string): void {
+  /**
+   * The link is marked used: its claim's line has done its work, and goes, then the claim in the table. A line that
+   * could not go is only a comment, and the next start tries again.
+   */
+  async #removeClaim(row: SecretRow): Promise<void> {
     try {
-      removeClaim(join(this.#options.secretsDir, file), claim);
+      removeClaim(join(this.#options.secretsDir, row.file), row.claim!);
     } catch (error) {
-      this.#options.print("could not remove a password page's claim line", { file, error: error instanceof Error ? error.message : String(error) });
+      this.#options.print("could not remove a password page's claim line", { file: row.file, error: error instanceof Error ? error.message : String(error) });
+      return;
     }
+    await this.#sql.run("UPDATE bot_secret_links SET claim = NULL WHERE id = ?", row.id);
   }
 
   /** Whether a claimed link's file was written by its claim: the file has the claim's own comment line. */

@@ -1,7 +1,7 @@
 {
   "name": "pi-durable-bot",
   "version": "0.9.0",
-  "description": "Open-source AI coworkers that read every channel, decide what matters, and act on their own computer. Self-hosted, any model.",
+  "description": "The open-source Grok Bot, without the app. The full personal agent, right inside the chat apps you already use, on the AI subscription you already pay for.",
   "license": "MIT AND MPL-2.0",
   "type": "module",
   "homepage": "https://pots.sh",

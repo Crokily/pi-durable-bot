@@ -566,7 +566,7 @@ export class Agent {
     // pi's prompt cache warming, for the main conversation and the children that are not stopped; not for memory forks.
     const warmable = (conversation: string) =>
       !(agent && agent.#closing) && (conversation === String(ROOT_CONVERSATION_ID) || children.some((each) => each.conversationId === conversation && each.stoppedAt === undefined));
-    const warming = options.cacheWarming ? await CacheWarming.open(models, options.cacheWarming, warmable) : undefined;
+    const warming = options.cacheWarming ? await CacheWarming.open(models, options.cacheWarming, warmable, options.log) : undefined;
     // The long prompt cache entry for the main conversation only, where pi's model data has one: it is woken minutes to an
     // hour apart, children rarely pause.
     const retentions = new CacheRetentions((conversation) => conversation === String(ROOT_CONVERSATION_ID));

@@ -59,7 +59,6 @@ function script(request: FakeRequest): FakeReply {
   }
   if (last?.role !== "user") return { text: "done" };
   if (last.content.startsWith("[wake] your child")) return { call: { name: "send", arguments: { to: "test:#general", text: `report: ${wakeLine(last.content)}` } } };
-  const place = /\b[a-z0-9][a-z0-9-]*:#[\w-]+/.exec(last.content)?.[0];
   if (last.content.startsWith("[wake] wake from your child")) {
     const note = /^Note: (.*)/m.exec(last.content)?.[1] ?? "?";
     return { call: { name: "send", arguments: { to: "test:#general", text: `report: ${note}` } } };

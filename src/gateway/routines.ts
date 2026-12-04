@@ -40,8 +40,8 @@ export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 /** Runs are kept as long as gw_spans. */
 export const RUN_DAYS = SPAN_RETENTION_DAYS;
 /** What is kept of a command's output: its last lines, at most this many and this many characters. */
-export const OUTPUT_LINES = 20;
-export const OUTPUT_CHARS = 4_000;
+const OUTPUT_LINES = 20;
+const OUTPUT_CHARS = 4_000;
 
 export interface Routine {
   name: string;
@@ -169,7 +169,7 @@ export class OutputTail {
 }
 
 /** The last OUTPUT_LINES lines of a text, at most OUTPUT_CHARS characters. */
-export function lastLines(text: string): string {
+function lastLines(text: string): string {
   const lines = text.replace(/\r\n/g, "\n").replace(/\s+$/, "").split("\n");
   const last = lines.slice(-OUTPUT_LINES).join("\n");
   return last.length > OUTPUT_CHARS ? last.slice(-OUTPUT_CHARS) : last;
@@ -204,7 +204,7 @@ export function describeWork(routine: Pick<Routine, "note" | "run" | "child" | "
 }
 
 /** How a run ended, in a few words: "exit code 2 after 3s, failed". */
-export function describeRun(run: RoutineRun, now: number): string {
+function describeRun(run: RoutineRun, now: number): string {
   const after = run.ended_at === null ? "" : ` after ${took(run.ended_at - run.started_at)}`;
   const fail = failed(run) ? ", failed" : "";
   switch (run.result) {

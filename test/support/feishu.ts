@@ -45,12 +45,12 @@ export class Bytes {
 
 type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 
-export interface Header {
+interface Header {
   key: string;
   value: string;
 }
 
-export interface Frame {
+interface Frame {
   SeqID: number;
   LogID: number;
   service: number;
@@ -86,7 +86,7 @@ function encodeHeader(header: Header): Uint8Array {
   return Uint8Array.from([...bytesField(1, text.encode(header.key)), ...bytesField(2, text.encode(header.value))]);
 }
 
-export function encodeFrame(frame: Frame): Uint8Array {
+function encodeFrame(frame: Frame): Uint8Array {
   const text = new TextEncoder();
   const out = [...varint(1 << 3), ...varint(frame.SeqID), ...varint(2 << 3), ...varint(frame.LogID), ...varint(3 << 3), ...varint(frame.service), ...varint(4 << 3), ...varint(frame.method)];
   for (const header of frame.headers) out.push(...bytesField(5, encodeHeader(header)));
@@ -129,7 +129,7 @@ function fields(data: Uint8Array): { field: number; value: number | Uint8Array }
   return out;
 }
 
-export function decodeFrame(data: Uint8Array): Frame {
+function decodeFrame(data: Uint8Array): Frame {
   const text = new TextDecoder();
   const frame: Frame = { SeqID: 0, LogID: 0, service: 0, method: 0, headers: [] };
   for (const { field, value } of fields(data)) {

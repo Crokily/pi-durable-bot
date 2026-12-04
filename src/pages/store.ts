@@ -172,7 +172,7 @@ export interface BotPagesOptions {
 }
 
 /** "made for X", for the notes and the page: who a link was made for, never who used it. */
-export const madeFor = (person: string | null) => person ?? "anyone";
+const madeFor = (person: string | null) => person ?? "anyone";
 
 const linkId = (row: { id: number }) => `L${row.id}`;
 const secretId = (row: { id: number }) => `S${row.id}`;

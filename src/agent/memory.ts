@@ -184,7 +184,7 @@ const FIND_WITH_ARGUMENT = new Set(["-name", "-iname", "-path", "-ipath", "-type
 const REDIRECT = /^(?:2>\/dev\/null|\d>&\d)(?=[ \t|]|$)/;
 
 /** A command as the words of its piped commands, as bash passes them; or why it is refused. */
-export function parseShell(command: string): string[][] | string {
+function parseShell(command: string): string[][] | string {
   const pipeline: string[][] = [[]];
   let word: string | undefined;
   const end = () => {

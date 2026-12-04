@@ -15,7 +15,7 @@ export function pageNameProblem(name: string): string | undefined {
 }
 
 /** The bot's pages folder. */
-export const pagesDir = (botDir: string) => join(botDir, "pages");
+const pagesDir = (botDir: string) => join(botDir, "pages");
 
 /**
  * True when path is inside root, or is root itself when allowRoot. Both are canonical paths from the file system

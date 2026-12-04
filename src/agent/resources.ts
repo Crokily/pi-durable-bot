@@ -3,7 +3,7 @@ import type { Skill } from "@earendil-works/pi-coding-agent";
 import { piModule } from "./models.ts";
 
 /** The skills that come with Pots: skills/ of this package, next to src/ or dist/. */
-export const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills", import.meta.url));
+const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills", import.meta.url));
 
 type BuildSections = (input: {
   customPrompt: string;

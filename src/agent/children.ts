@@ -369,7 +369,7 @@ export interface ChildrenHost {
 }
 
 /** A new child, as the task tool or a routine starts it. */
-export interface ChildStart {
+interface ChildStart {
   title: string;
   brief: string;
   /** Who gives the brief, for its first line: "the main agent", "child <ID>", or "routine <name>". */
@@ -387,7 +387,7 @@ export interface ChildStart {
   thinking: ModelThinkingLevel;
 }
 
-export type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string };
+type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string };
 
 /** The task extension, and how the bot starts a child itself, for a routine. */
 export interface ChildrenTools {

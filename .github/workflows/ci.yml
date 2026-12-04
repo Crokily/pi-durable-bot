@@ -1,5 +1,5 @@
-# Type check and all tests on Linux, macOS and Windows for every pull request, and the package installed and run as a
-# person gets it. Releases run the tests again (release.yml).
+# Type check, unused code and all tests on Linux, macOS and Windows for every pull request, and the package installed
+# and run as a person gets it. Releases run the tests again (release.yml).
 name: CI
 
 on:

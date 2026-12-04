@@ -10,7 +10,7 @@ export interface SqlExecutor {
   all<T extends object>(sql: string, ...params: SqlValue[]): Promise<T[]>;
 }
 
-export type SqlValue = null | number | bigint | string | Uint8Array;
+type SqlValue = null | number | bigint | string | Uint8Array;
 
 /**
  * Add the columns a table from an earlier version does not have yet. In a transaction: it holds the write lock from the

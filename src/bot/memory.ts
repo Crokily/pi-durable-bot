@@ -8,7 +8,7 @@ import type { Sql } from "../core/sql.ts";
 // source, and expires for a fact that stops being true); MEMORY.md in each folder is its index, one line per memory.
 // To forget a memory is to delete its file and its line. What the bot keeps about the memory passes is in bot_state.
 
-export const INDEX = "MEMORY.md";
+const INDEX = "MEMORY.md";
 /** MEMORY.md is loaded up to this many lines and characters, as in Claude Code; the rest is cut with a warning. */
 const INDEX_LINES = 200;
 const INDEX_CHARS = 25_000;
@@ -78,7 +78,7 @@ export interface LoadedIndex {
   status: string;
 }
 
-export interface MemoryFile {
+interface MemoryFile {
   /** Absolute. */
   path: string;
   mtimeMs: number;
@@ -197,7 +197,7 @@ async function head(path: string): Promise<string> {
 }
 
 /** description and expires from a memory file's frontmatter, at its top level. */
-export function frontmatter(text: string): Pick<MemoryFile, "description" | "expires"> {
+function frontmatter(text: string): Pick<MemoryFile, "description" | "expires"> {
   const match = /^\uFEFF?---\s*\n([\s\S]*?)---\s*(?:\n|$)/.exec(text);
   if (!match) return {};
   const value = (raw: string) => {

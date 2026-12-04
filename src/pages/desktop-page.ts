@@ -189,7 +189,7 @@ const WORDS = {
   },
 } as const;
 
-export type Words = Record<keyof (typeof WORDS)["en"], string>;
+type Words = Record<keyof (typeof WORDS)["en"], string>;
 
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
 
@@ -213,7 +213,7 @@ export function desktopHeaders(hosts: readonly (string | undefined)[]): Record<s
 }
 
 /** What the page's script needs, as JSON in the page. */
-export interface DesktopFacts {
+interface DesktopFacts {
   bot: string;
   lang: Lang;
   text: string;

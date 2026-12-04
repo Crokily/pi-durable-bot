@@ -5,7 +5,7 @@ import type { Print } from "./config.ts";
 export const WORKING_CAP_MS = 10 * 60_000;
 
 /** The longest a send waits for a show already on its way to the same place. */
-export const SHOW_WAIT_MS = 2_000;
+const SHOW_WAIT_MS = 2_000;
 
 interface Shown {
   readonly at: Address;

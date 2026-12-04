@@ -195,7 +195,7 @@ function unsupported(types: readonly number[]): VncError {
  * Sign in to a VNC server as its client: the protocol version (3.3, 3.7 or 3.8; newer servers and Apple's speak 3.8),
  * then None when the server offers it, else VncAuth with the password.
  */
-export async function signIn(channel: Channel, target: VncTarget): Promise<void> {
+async function signIn(channel: Channel, target: VncTarget): Promise<void> {
   const version = (await channel.read(12)).toString("latin1");
   const match = /^RFB (\d{3})\.(\d{3})\n$/.exec(version);
   if (!match) throw new VncError(`it does not speak VNC: it began with ${JSON.stringify(version)}`);

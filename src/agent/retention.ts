@@ -54,7 +54,7 @@ export class CacheRetentions {
 }
 
 /** Whether pi's model data says the model keeps a long prompt cache entry, and for how long. */
-export function hasLongEntry(model: Model<Api>): boolean {
+function hasLongEntry(model: Model<Api>): boolean {
   const compat = model.compat as { supportsLongCacheRetention?: boolean } | undefined;
   return model.promptCache?.long !== undefined && compat?.supportsLongCacheRetention !== false;
 }

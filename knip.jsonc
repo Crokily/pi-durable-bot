@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // The CLI comes from `bin` in package.json. What else runs is loaded by path, so knip cannot follow it:
+  // each channel's index.ts (src/channels/load.ts), the scripts, the page kit's browser scripts (served as files)
+  // and the skills' scripts (run by bots with node).
+  "entry": ["src/channels/*/index.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}"],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}"],
+  // Not imported, but pinned to the version effect needs; see 0.3.1 in CHANGELOG.md.
+  "ignoreDependencies": ["@effect/platform-node-shared"],
+  // Commands of the operating system, not of npm packages.
+  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run"]
+}

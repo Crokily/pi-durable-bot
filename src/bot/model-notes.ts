@@ -71,7 +71,7 @@ export interface NotedModel {
 }
 
 /** How long Pots waits for a provider's sign-in check before it leaves that provider's models out of the notes. */
-export const SIGN_IN_WAIT_MS = 5_000;
+const SIGN_IN_WAIT_MS = 5_000;
 
 /**
  * The notes whose models are signed in on this computer, in the order of MODEL_NOTES, each with those models. Only the

@@ -37,11 +37,11 @@ import type { BotPages, OpenedLink } from "./store.ts";
 // this address.
 
 /** The largest body of a page's answers or a password page's form. */
-export const MAX_BODY = 64 * 1024;
+const MAX_BODY = 64 * 1024;
 /** The cache of a file: the browser may keep it, but asks again each time, and no shared cache keeps it. */
 const FILE_CACHE = "private, no-cache";
 /** The Server-Timing name of a page's version, as the kit reads it. */
-export const VERSION_TIMING = "pots-version";
+const VERSION_TIMING = "pots-version";
 const TOKEN = "[A-Za-z0-9_-]{16,128}";
 const PAGE_PATH = new RegExp(`^/p/(${TOKEN})(/.*)?$`);
 const SECRET_PATH = new RegExp(`^/s/(${TOKEN})/?$`);
@@ -50,7 +50,7 @@ const DESKTOP_SOCKET = new RegExp(`^/d/(${TOKEN})/ws$`);
 const LOGIN_PATH = new RegExp(`^/g/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
 /** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
-export const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
+const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
 /** The largest message a desktop page's browser sends; noVNC's are small, a pasted text the largest. */
 const MAX_SOCKET_MESSAGE = 4 * 1024 * 1024;
 /** Tokens found, by the bot they belong to, so a request asks one bot's database, not all. */

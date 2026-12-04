@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS gw_form_opens_at ON gw_form_opens (opened_at);
 `;
 
 /** An opening is kept this long: far longer than anyone keeps a form open. */
-export const FORM_OPEN_DAYS = 30;
+const FORM_OPEN_DAYS = 30;
 const DAY_MS = 86_400_000;
 
 export interface StoredForm {

@@ -76,7 +76,7 @@ export function listenerOf(netstat: string, port: number): number | undefined {
  * VNC service starts its server in the session at the computer's screen, which is this one unless someone else signed
  * in there.
  */
-export const windowsLockSystem: LockSystem = {
+const windowsLockSystem: LockSystem = {
   async locked() {
     const session = await sessionOfThisProcess();
     return parseTasklist(await tasklist(["/FI", "IMAGENAME eq LogonUI.exe", "/FI", `SESSION eq ${session}`])).some((row) => row.name.toLowerCase() === "logonui.exe");

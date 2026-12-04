@@ -714,26 +714,23 @@ export class Bot implements WakeTarget {
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
     const live = this.#live;
-    // The new channels are made first: a channel that cannot be made changes nothing.
-    const made: [ChannelAdapter, string][] = [];
-    for (const channel of next.channels) {
-      const config = liveChannel(channel, next.name);
-      if (live.channels.get(channel.id) !== config) made.push([await this.#loadChannel(channel, next.name), config]);
-    }
     // Also for the children that have no model of their own: they use the main one.
     if (live.model !== liveModel(next)) {
       live.model = undefined;
       await this.#agent.configure(next.model, next.thinking);
       live.model = liveModel(next);
     }
+    // A channel stops before its new adapter is made, which may read the state the old one saved as it stopped.
     for (const [channelId, config] of live.channels) {
       if (next.channels.some((channel) => channel.id === channelId && liveChannel(channel, next.name) === config)) continue;
       live.channels.delete(channelId);
       await this.#gateway.removeChannel(channelId);
     }
-    for (const [adapter, config] of made) {
-      await this.#gateway.addChannel(adapter);
-      live.channels.set(adapter.id, config);
+    for (const channel of next.channels) {
+      const config = liveChannel(channel, next.name);
+      if (live.channels.get(channel.id) === config) continue;
+      await this.#gateway.addChannel(await this.#loadChannel(channel, next.name));
+      live.channels.set(channel.id, config);
     }
     this.#definition = next;
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);

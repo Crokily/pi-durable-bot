@@ -66,11 +66,13 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     const text = readFileSync(file, "utf8");
     const definition = JSON.parse(text) as { channels: unknown[] };
 
-    // A new model, a new name for the test channel, and a channel that cannot be made.
+    // A new model, a new name for the test channel, and a channel that cannot be made: the apply fails after it changed
+    // the model and stopped the test channel.
     const broken = { ...definition, name: "Renamed", model: "fake/other", channels: [{ id: "broken", type: "test" }, ...definition.channels] };
     writeFileSync(file, `${JSON.stringify(broken, null, 2)}\n`);
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toContain('"dir" must name the test platform directory');
+    expect((await status())[0]).not.toContain("channels test");
     gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
 
     // Put back as it was: the bot runs it, with its channel and its model.

@@ -5,7 +5,7 @@ description: WhatsApp for a Pots bot, through Meta's WhatsApp Business Cloud API
 
 # WhatsApp
 
-WhatsApp is a preview in Pots: tested against a fake of Meta's API, not yet live.
+WhatsApp is a preview in Pots: receiving is tested live on Meta's test number, sending only up to Meta's API (see step 8 below).
 
 ## First: what Meta allows
 
@@ -35,8 +35,9 @@ WhatsApp pushes messages to a webhook, so the computer needs a public address. I
    { "id": "whatsapp", "type": "whatsapp", "secrets": "~/.pots/secrets/whatsapp-<your bot ID>.env" }
    ```
    It connects within a few seconds, and the gateway's output prints the webhook's path, `endpoint` when `publicUrl` is set, and a `problem` when it is not. `pots status` lists the channel.
-6. In the Meta app, **WhatsApp → Configuration → Webhook**: the **Callback URL** is that endpoint, and the **Verify token** is the same string as `WHATSAPP_VERIFY_TOKEN`. Press **Verify and save**; Meta asks the bot's address with a GET, and Pots answers with the challenge when the token matches. Then subscribe to the **messages** field. The app must also be subscribed to the WhatsApp account itself, or no message comes (the dashboard's **Test** button still works): `call whatsapp "GET /<WhatsApp account ID>/subscribed_apps" {}` lists the apps, and `call whatsapp /<WhatsApp account ID>/subscribed_apps {}` adds yours.
-7. The test number sends only to the numbers added under **API Setup → To**, each confirmed with a code Meta sends to that WhatsApp. A real number writes to anyone who wrote to it in the last 24 hours.
+6. In the Meta app, **Use cases → Customize → Step 2 (production setup) → Configure webhook**: the **Callback URL** is that endpoint, and the **Verify token** is the same string as `WHATSAPP_VERIFY_TOKEN`. Press **Verify and save**; Meta asks the bot's address with a GET, and Pots answers with the challenge when the token matches. Then subscribe to the **messages** field. The app must also be subscribed to the WhatsApp account itself, or no message comes (the dashboard's **Test** button still works): `call whatsapp "GET /<WhatsApp account ID>/subscribed_apps" {}` lists the apps, and `call whatsapp /<WhatsApp account ID>/subscribed_apps {}` adds yours. The **Test** button sends a sample for the phone number ID 123456123, which is not yours: you get it as a message for another number, and an answer to it fails.
+7. The test number sends only to the numbers added under **API Setup → To**, each confirmed with a code Meta sends to that WhatsApp; the code shows only on the person's phone, not in WhatsApp Web. A real number writes to anyone who wrote to it in the last 24 hours.
+8. Meta lets a new business portfolio send only once the business is verified, also from the test number (seen in December 2026): WhatsApp Manager says "verify your business before you can send messages", and each send is taken and then fails with error 131031, "Business Account locked". Receiving works before that. The person verifies the business in Meta's Security Center with official documents; its company details (legal name, address, phone, website) come first. Tell the person before they start.
 
 A Meta app can have several numbers, and its callback gets the messages of every one of them that has no callback of its own. This channel keeps them all and answers each person from the number they wrote to; the gateway's output says when another number's messages come. For another bot on another number of the same app, give that number a callback of its own, with that bot's endpoint and verify token, and Meta checks it with a GET first:
 `call whatsapp /<that phone number ID> {"webhook_configuration": {"override_callback_uri": "https://…/channel/<bot>/whatsapp", "verify_token": "…"}}`
@@ -48,7 +49,7 @@ Every conversation is one person's DM with the business number. There are no cha
 
 A person is known by their business-scoped user ID (BSUID), such as `US.13491208655302741918`: a country code, a dot and digits, the same for them with every number of the business. WhatsApp gives it for everyone, also for a person who shows a username instead of their phone number, and the place and person addresses hold it (the phone number only where WhatsApp gives no BSUID). Pots writes to a person's phone number in `"to"` once a webhook showed it with their BSUID, and to the BSUID in `"recipient"` otherwise; WhatsApp takes `"to"` first. In a `call`, do the same: a test number's list of recipients holds phone numbers, so a message to a BSUID alone fails there with error 131030. A person who changes their phone number gets a new BSUID, so a new DM; a notice in the old DM says where they write now.
 
-WhatsApp has no history a bot can read: `backfill` does nothing. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
+WhatsApp has no history a bot can read: `backfill` does nothing. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200; each on its own schedule, so after a restart such messages come over minutes or hours, not all at once. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
 
 ## Limits
 

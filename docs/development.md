@@ -76,7 +76,7 @@ The tests do not depend on who runs them, also from a bot's own shell. Before th
 
 **Known gap in secret masking.** Masking is a guard the person does not notice, not a wall. A `codemode` script's result is masked by the result hook, but pi-durable keeps the script's own result in its run record (`CodemodeRunDoc`) in the same commit that ends the script, before the hook runs, and keeps a tool call's arguments as the model or the script wrote them. So a script that puts a secret together itself, or a call whose arguments hold one, can leave it in `bot.sqlite`. Masking it there needs a change in pi-durable.
 
-**Crash tests.** An empty file in a bot's folder makes the gateway kill itself at one point, once:
+**Crash tests.** An empty file in a bot's folder makes the gateway kill itself at one point, once. This works only in a gateway with `POTS_TEST_CRASH_FILES=1`, which `test/support/gateway.ts` sets for the gateways it starts; a gateway without it ignores these files and the hold files below:
 
 | File | The process dies |
 |---|---|

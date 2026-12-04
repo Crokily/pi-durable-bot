@@ -13,7 +13,14 @@ let model: FakeModel;
 let gateway: TestGateway;
 
 async function setUp(
-  options: { judge?: string; settings?: Record<string, unknown>; modelDelayMs?: number; script?: (request: FakeRequest) => FakeReply; slowPosts?: Record<string, number> } = {},
+  options: {
+    judge?: string;
+    settings?: Record<string, unknown>;
+    modelDelayMs?: number;
+    script?: (request: FakeRequest) => FakeReply;
+    slowPosts?: Record<string, number>;
+    env?: Record<string, string | undefined>;
+  } = {},
 ): Promise<void> {
   model = await startFakeModel(options.script, { delayMs: options.modelDelayMs ?? 0 });
   gateway = new TestGateway({ model, ...options });
@@ -275,6 +282,18 @@ describe("crashes and restarts", { timeout: 90_000 }, () => {
     await waitFor(() => agentRequests(model).at(-1)?.messages.at(-1)?.content.includes("not sent again") === true, { what: "the tool answer" });
     await pause(1_000);
     expect(gateway.sent()).toHaveLength(1);
+  });
+
+  it("ignores the crash and hold files outside the tests", async () => {
+    // A gateway as a person runs it: without the variable that the tests set.
+    await setUp({ env: { POTS_TEST_CRASH_FILES: undefined } });
+    for (const name of ["crash-after-send", "crash-after-wake", "crash-after-secret-write", "hold-child-keep"]) writeFileSync(join(gateway.botDir, name), "");
+    gateway.say("general", "alice", `@${ME} please answer`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    await pause(1_000);
+    expect(gateway.running).toBe(true);
+    expect(gateway.output.filter((line) => String(line.message).startsWith("crash test"))).toEqual([]);
+    expect(existsSync(join(gateway.botDir, "crash-after-send"))).toBe(true);
   });
 
   it("sends each message of an answer once, in order, when the gateway dies after the platform took the first", async () => {

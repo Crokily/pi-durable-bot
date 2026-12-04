@@ -99,6 +99,9 @@ CREATE TABLE IF NOT EXISTS bot_working (
 `;
 
 /** Columns added to tables of an earlier version. */
+/** The crash and hold files of a bot folder work only in the tests, whose gateways have this set. */
+const CRASH_TESTS = process.env.POTS_TEST_CRASH_FILES === "1";
+
 const ADDED_COLUMNS = [
   ["bot_wakes", "at_address", "TEXT"],
   ["bot_wakes", "waited", "INTEGER NOT NULL DEFAULT 0"],
@@ -422,7 +425,7 @@ export class Bot implements WakeTarget {
       login: { models: () => env.models, ...piLoginHelpers },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
-    Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
+    if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
     // A person who had the screen through a desktop page before a stop keeps it, before any agent runs again.
     await pages.desktop.holdScreens();
     const machine = await MACHINE;
@@ -581,7 +584,7 @@ export class Bot implements WakeTarget {
     bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left });
     // Crash tests: with one of these files in the bot folder, the process dies at that point, once.
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
-      if (!existsSync(file)) return;
+      if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
       print(message, { [key]: id });
       process.kill(process.pid, "SIGKILL");
@@ -600,7 +603,7 @@ export class Bot implements WakeTarget {
     // Holds, each while its file is there: after a stop marked its children stopped, before their work ends; and in a
     // child's start of a child, before it commits.
     const hold = (file: string, message: string, key: string) => async (id: string) => {
-      if (!existsSync(file)) return;
+      if (!CRASH_TESTS || !existsSync(file)) return;
       print(message, { [key]: id });
       while (existsSync(file)) await new Promise((resolve) => setTimeout(resolve, 100));
     };
@@ -609,7 +612,7 @@ export class Bot implements WakeTarget {
     // After a child answered, before its reporter keeps the answer: held while the file is there, or until the reporter
     // is aborted. A stop then must still keep the answer. A file with a child's ID holds only that child.
     agent.crashTests.beforeChildKeep = async (child, signal) => {
-      if (!existsSync(paths.holdChildKeep)) return;
+      if (!CRASH_TESTS || !existsSync(paths.holdChildKeep)) return;
       const only = (await readFile(paths.holdChildKeep, "utf8").catch(() => "")).trim();
       if (only !== "" && only !== child) return;
       print("crash test: holding the child's end", { child });

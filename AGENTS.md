@@ -8,6 +8,7 @@ Here to install or use Pots for someone, not to change its code? Read [docs/for-
 4. Prefer code mode over new tools. The agent has `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `send`, `react`, `call`, `task` (its children) and `codemode` (scripts that call the other tools and MCP servers), and writes the rest itself. Do not build a tool for what the agent already does with what it has: it was not trained on your tool, so it may keep its own way or get yours wrong.
 5. Never commit tokens, keys, personal data or runtime data. Runtime data lives in `~/.pots/`: bots in `bots/`, secrets in `secrets/`.
 6. Run `npm run check` and `npm test` before you commit. When you change the inbox, the waker, the outbox or the timers, also run `npm run tla` and keep `spec/` in step with the code. See [docs/development.md](docs/development.md).
+7. What pi-durable keeps (conversations, submissions, tasks, children) is stored only there: do not keep a copy of it in Pots' own tables in `bot.sqlite`. When a change of that state must reach the agent, make both in one pi-durable commit, with a request ID made from a durable ID. A table of ours for what only people see, such as `bot_working` for the typing indicator, is fine.
 
 ## Principles
 

@@ -229,6 +229,16 @@ export class TestGateway {
   }
 
   /**
+   * Run a pots command against this home, and return what it printed, as pots() does. It does not block, so the fake model
+   * in this process keeps answering meanwhile: use it for a check that is polled while the bot works.
+   */
+  async command(...args: string[]): Promise<string> {
+    const result = await this.run(args);
+    if (result.status !== 0) throw new Error(`pots ${args.join(" ")} failed (${result.status}): ${result.stderr}`);
+    return result.stdout;
+  }
+
+  /**
    * Run a pots command, also one that fails, with this standard input, environment and folder. It does not block, so the fake
    * model in this process keeps answering while the command waits for the bot.
    */
@@ -327,11 +337,11 @@ export class TestGateway {
   }
 }
 
-/** Poll until the check returns true. A check that throws ends the wait with its error. */
-export async function waitFor(check: () => boolean, options: { timeout?: number; what?: string } = {}): Promise<void> {
+/** Poll until the check returns true; an async check is awaited before the next poll. A check that throws ends the wait with its error. */
+export async function waitFor(check: () => boolean | Promise<boolean>, options: { timeout?: number; what?: string } = {}): Promise<void> {
   const deadline = Date.now() + (options.timeout ?? 15_000);
   for (;;) {
-    if (check()) return;
+    if (await check()) return;
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${options.what ?? "a condition"}`);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

@@ -64,8 +64,8 @@ export class FakeSlack {
   uploadDelay = 0;
   readonly #messages = new Map<string, SlackMessage[]>();
   readonly #routes: { method: string; answer: Answer }[] = [];
-  /** Methods whose next calls fail before an answer: with an HTTP status, or with no answer at all ("silent"). */
-  readonly #failures = new Map<string, { status: number | "silent"; left: number; retryAfter?: number }>();
+  /** Methods whose next calls fail: see `fail`. */
+  readonly #failures = new Map<string, { status: number | "silent" | "taken" | "dropped"; left: number; retryAfter?: number }>();
   readonly #server: Server;
   readonly #socketServer: WebSocketServer;
   #socket?: WebSocket;
@@ -104,9 +104,10 @@ export class FakeSlack {
 
   /**
    * Fail the next `times` calls of a method before any answer, as Slack's servers do at times: with an HTTP status such
-   * as 408 or 503 and no body, or "silent", with no answer until the client gives up. The calls are recorded.
+   * as 408 or 503 and no body, or "silent", with no answer until the client gives up. Or after Slack did the call, as
+   * when its answer is lost: "taken", with no answer, or "dropped", with the connection closed. The calls are recorded.
    */
-  fail(method: string, status: number | "silent", times = Number.POSITIVE_INFINITY, retryAfter?: number): void {
+  fail(method: string, status: number | "silent" | "taken" | "dropped", times = Number.POSITIVE_INFINITY, retryAfter?: number): void {
     this.#failures.set(method, { status, left: times, ...(retryAfter === undefined ? {} : { retryAfter }) });
   }
 
@@ -236,6 +237,11 @@ export class FakeSlack {
     const failure = this.#failures.get(call.method);
     if (failure && failure.left > 0) {
       failure.left--;
+      if (failure.status === "taken" || failure.status === "dropped") {
+        this.#answer(call);
+        if (failure.status === "dropped") response.socket?.destroy();
+        return;
+      }
       if (failure.status !== "silent") response.writeHead(failure.status, failure.retryAfter === undefined ? {} : { "retry-after": String(failure.retryAfter) }).end();
       return;
     }

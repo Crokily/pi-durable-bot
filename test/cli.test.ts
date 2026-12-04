@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
+import { gatewayCommand } from "../src/core/home.ts";
 
 // The pots command line from outside: what each command prints and does, against a real gateway with one bot. Only
 // the output, the exit status, the test platform and the bot's log are checked.
@@ -343,6 +345,39 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(await fails("send", "test:#general", "hi")).toBe("ERROR\n  say which bot with --bot <id> (bots: coworker, second-bot, second-bot-2)");
     expect(await fails("send", "test:#general", "hi", "--bot", "coworker")).toMatch(/^ERROR\n {2}the bot is not running \(.*\); start it with pots service install or pots start$/);
     expect(await pots("send", "test:#general", "hi", "--bot", "coworker", "--help")).toContain("Send a message.");
+  });
+
+  it("does not take a gateway.pid left by a crash, whose process is another program now, for a running gateway", async () => {
+    await gateway.stop();
+    const status = async () => (await pots("status")).split("\n")[1];
+    // This test's own process is alive and is not a gateway; nor is one that has "pots start" in one argument.
+    writeFileSync(join(gateway.home, "gateway.pid"), `${process.pid}\n`);
+    expect(await status()).toBe("gateway: not running");
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "pots start"], { stdio: "ignore" });
+    try {
+      writeFileSync(join(gateway.home, "gateway.pid"), `${other.pid}\n`);
+      expect(await status()).toBe("gateway: not running");
+    } finally {
+      other.kill();
+    }
+    // A gateway started with a global option before start is one.
+    await gateway.start(["--log-level", "debug", "start"]);
+    try {
+      expect(await status()).toMatch(/^gateway: running \(process \d+\)$/);
+    } finally {
+      await gateway.stop();
+    }
+    // The arguments of a gateway as systemd, launchd, the Windows task and a terminal run it, and of others.
+    expect(gatewayCommand(["/usr/bin/node", "/usr/lib/node_modules/pi-durable-bot/dist/cli/pots.js", "start"])).toBe(true);
+    expect(gatewayCommand(["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\a\\pots\\dist\\cli\\pots.js", "start"])).toBe(true);
+    expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "--log-level", "debug", "start"])).toBe(true);
+    expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "status"])).toBe(false);
+    expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "send", "test:#general", "start"])).toBe(false);
+    expect(gatewayCommand(["node", "-e", "", "pots start"])).toBe(false);
+    // As macOS's ps gives that one: the arguments joined with spaces, then split.
+    expect(gatewayCommand(["node", "-e", "", "pots", "start"])).toBe(false);
+    expect(gatewayCommand(["node", "pots.js", "start"])).toBe(true);
+    expect(gatewayCommand(["node", "/home/a/spots", "start"])).toBe(false);
   });
 
   it("tells a bot that another bot made that this bot passes messages for it", async () => {

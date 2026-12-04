@@ -179,6 +179,19 @@ describe("Gateway", () => {
     }
   });
 
+  it("sends what the first call with a send ID gave, also when a call again with it gives another text and place", async () => {
+    const { sql, gateway } = await openGateway();
+    const channel = new MemoryChannel();
+    await gateway.start(target, [channel]);
+    channel.failBeforeSend = true;
+    await expect(gateway.send("id-1", "mem:#general", "hello")).rejects.toThrow("the platform is down");
+    channel.failBeforeSend = false;
+    expect(await gateway.send("id-1", "mem:#random", "something else")).toMatchObject({ place: "mem:#general" });
+    expect(channel.platform.map(({ place, text }) => ({ place, text }))).toEqual([{ place: "general", text: "hello" }]);
+    await gateway.stop();
+    await sql.close();
+  });
+
   it("rejects with the messages the agent knows", async () => {
     const { sql, gateway } = await openGateway();
     await gateway.start(target, [new MemoryChannel()]);

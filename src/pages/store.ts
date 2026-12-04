@@ -4,8 +4,8 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Screen, ScreenLeases } from "../agent/screen.ts";
 import type { VncSetting } from "../bot/definition.ts";
-import { CLAIM_LINE, writeSecrets } from "../core/env-file.ts";
-import type { Sql } from "../core/sql.ts";
+import { CLAIM_LINE, removeClaim, writeSecrets } from "../core/env-file.ts";
+import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { BotDesktop } from "./desktop.ts";
@@ -212,10 +212,7 @@ export class BotPages {
 
   static async open(options: BotPagesOptions): Promise<BotPages> {
     await options.sql.exec(SCHEMA);
-    for (const [table, name, type] of ADDED_COLUMNS) {
-      const columns = new Set((await options.sql.all<{ name: string }>(`PRAGMA table_info(${table})`)).map((column) => column.name));
-      if (!columns.has(name)) await options.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-    }
+    await addMissingColumns(options.sql, ADDED_COLUMNS);
     const desktop = await BotDesktop.open({
       sql: options.sql,
       dir: options.dir,
@@ -293,6 +290,9 @@ export class BotPages {
       if (await this.#written(row)) await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
       else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
     }
+    // A used link whose claim line may still be in its file: a crash came before the line went, or an earlier version
+    // left it there.
+    for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND claim IS NOT NULL")) await this.#removeClaim(row);
     await this.#wakePending();
   }
 
@@ -520,6 +520,7 @@ export class BotPages {
     }
     this.crashTests.afterSecretWrite();
     await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), claimed.id);
+    await this.#removeClaim({ ...claimed, claim });
     this.crashTests.afterSecretUsed();
     try {
       await this.#wakeSecret(claimed);
@@ -538,6 +539,20 @@ export class BotPages {
     await this.#options.wake(note, `secret:${id}`);
     await this.#sql.run("UPDATE bot_secret_links SET woken_at = ? WHERE id = ?", this.#clock(), row.id);
     this.#options.print("secret page used", { link: id, file: row.file, keys });
+  }
+
+  /**
+   * The link is marked used: its claim's line has done its work, and goes, then the claim in the table. A line that
+   * could not go is only a comment, and the next start tries again.
+   */
+  async #removeClaim(row: SecretRow): Promise<void> {
+    try {
+      removeClaim(join(this.#options.secretsDir, row.file), row.claim!);
+    } catch (error) {
+      this.#options.print("could not remove a password page's claim line", { file: row.file, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    await this.#sql.run("UPDATE bot_secret_links SET claim = NULL WHERE id = ?", row.id);
   }
 
   /** Whether a claimed link's file was written by its claim: the file has the claim's own comment line. */

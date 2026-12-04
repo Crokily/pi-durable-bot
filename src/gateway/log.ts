@@ -210,6 +210,7 @@ export interface InboxRow {
 export interface OutboxRecord {
   send_id: string;
   to_address: string;
+  text: string;
   state: string;
   message: string | null;
   created_at: number;
@@ -457,7 +458,7 @@ function makeLog(sql: Sql): MessageLog["Service"] {
             return new Map(rows.map((row) => [row.address, row.name]));
           }),
 
-    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, state, message, created_at FROM gw_outbox WHERE send_id = ?", sendId)),
+    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at FROM gw_outbox WHERE send_id = ?", sendId)),
 
     outboxStart: (sendId, to, text) =>
       dbAt((now) => sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at) VALUES (?, ?, ?, 'sending', ?)", sendId, to, text, now)),

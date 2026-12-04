@@ -26,6 +26,7 @@ import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts"
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
+import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
 import type { Judge } from "../core/judge.ts";
 import { formatTime } from "../core/time.ts";
@@ -98,10 +99,13 @@ CREATE TABLE IF NOT EXISTS bot_working (
 `;
 
 /** Columns added to tables of an earlier version. */
+/** The crash and hold files of a bot folder work only in the tests, whose gateways have this set. */
+const CRASH_TESTS = process.env.POTS_TEST_CRASH_FILES === "1";
+
 const ADDED_COLUMNS = [
-  { table: "bot_wakes", column: "at_address", type: "TEXT" },
-  { table: "bot_wakes", column: "waited", type: "INTEGER NOT NULL DEFAULT 0" },
-  { table: "bot_working", column: "event_at", type: "INTEGER NOT NULL DEFAULT 0" },
+  ["bot_wakes", "at_address", "TEXT"],
+  ["bot_wakes", "waited", "INTEGER NOT NULL DEFAULT 0"],
+  ["bot_working", "event_at", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /** The typing people wait to see for one submission. */
@@ -151,6 +155,16 @@ const WORKING_RESPOND = 0.8;
  * its button, menu, command or form, or what the judge found it should very likely answer. A steer is judged by the
  * same rules, without the judge, which does not see it.
  */
+/** The model and thinking level of a definition, as one string to compare. */
+function liveModel(definition: BotDefinition): string {
+  return JSON.stringify([definition.model, definition.thinking]);
+}
+
+/** A channel's settings with the bot's name, which its adapter takes too, as one string to compare. */
+function liveChannel(channel: ChannelConfig, botName: string): string {
+  return JSON.stringify([botName, channel]);
+}
+
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
   const answers = (event: WakeEvent) => ANSWER_KINDS.has(event.kind);
   switch (wake.reason) {
@@ -177,6 +191,8 @@ export class Bot implements WakeTarget {
   readonly id: string;
   readonly paths: BotPaths;
   #definition: BotDefinition;
+  /** What runs now: the model and each channel's settings. After an apply that failed, it may differ from the definition. */
+  readonly #live: { model?: string; channels: Map<string, string> };
   readonly #env: BotEnvironment;
   readonly #print: Print;
   readonly #sql: Database;
@@ -249,6 +265,10 @@ export class Bot implements WakeTarget {
     this.id = init.id;
     this.paths = init.paths;
     this.#definition = init.definition;
+    this.#live = {
+      model: liveModel(init.definition),
+      channels: new Map(init.definition.channels.map((channel) => [channel.id, liveChannel(channel, init.definition.name)])),
+    };
     this.#env = init.env;
     this.#print = init.print;
     this.#sql = init.sql;
@@ -328,10 +348,7 @@ export class Bot implements WakeTarget {
     opened: (agent: Agent) => void,
   ): Promise<Bot> {
     await sql.exec(WAKES_SCHEMA);
-    for (const { table, column, type } of ADDED_COLUMNS) {
-      const columns = await sql.all<{ name: string }>(`PRAGMA table_info(${table})`);
-      if (!columns.some((each) => each.name === column)) await sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
+    await addMissingColumns(sql, ADDED_COLUMNS);
     // The version whose prompt the conversation shows.
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
 
@@ -408,7 +425,7 @@ export class Bot implements WakeTarget {
       login: { models: () => env.models, ...piLoginHelpers },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
-    Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
+    if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
     // A person who had the screen through a desktop page before a stop keeps it, before any agent runs again.
     await pages.desktop.holdScreens();
     const machine = await MACHINE;
@@ -567,7 +584,7 @@ export class Bot implements WakeTarget {
     bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left });
     // Crash tests: with one of these files in the bot folder, the process dies at that point, once.
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
-      if (!existsSync(file)) return;
+      if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
       print(message, { [key]: id });
       process.kill(process.pid, "SIGKILL");
@@ -586,7 +603,7 @@ export class Bot implements WakeTarget {
     // Holds, each while its file is there: after a stop marked its children stopped, before their work ends; and in a
     // child's start of a child, before it commits.
     const hold = (file: string, message: string, key: string) => async (id: string) => {
-      if (!existsSync(file)) return;
+      if (!CRASH_TESTS || !existsSync(file)) return;
       print(message, { [key]: id });
       while (existsSync(file)) await new Promise((resolve) => setTimeout(resolve, 100));
     };
@@ -595,7 +612,7 @@ export class Bot implements WakeTarget {
     // After a child answered, before its reporter keeps the answer: held while the file is there, or until the reporter
     // is aborted. A stop then must still keep the answer. A file with a child's ID holds only that child.
     agent.crashTests.beforeChildKeep = async (child, signal) => {
-      if (!existsSync(paths.holdChildKeep)) return;
+      if (!CRASH_TESTS || !existsSync(paths.holdChildKeep)) return;
       const only = (await readFile(paths.holdChildKeep, "utf8").catch(() => "")).trim();
       if (only !== "" && only !== child) return;
       print("crash test: holding the child's end", { child });
@@ -690,20 +707,30 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  /** Apply a changed bot.json while running. The new definition counts only once every step worked, so a retry redoes all. */
+  /**
+   * Apply a changed bot.json while running. It compares with what runs, not with the last definition, so after a step
+   * that failed the next apply redoes what is left, also with the definition that ran before.
+   */
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
+    const live = this.#live;
     // Also for the children that have no model of their own: they use the main one.
-    if (before.model !== next.model || before.thinking !== next.thinking) await this.#agent.configure(next.model, next.thinking);
-    const old = new Map(before.channels.map((channel) => [channel.id, JSON.stringify(channel)]));
-    const fresh = new Map(next.channels.map((channel) => [channel.id, JSON.stringify(channel)]));
-    const nameChanged = before.name !== next.name;
-    for (const [channelId, config] of old) {
-      if (fresh.get(channelId) !== config || nameChanged) await this.#gateway.removeChannel(channelId);
+    if (live.model !== liveModel(next)) {
+      live.model = undefined;
+      await this.#agent.configure(next.model, next.thinking);
+      live.model = liveModel(next);
+    }
+    // A channel stops before its new adapter is made, which may read the state the old one saved as it stopped.
+    for (const [channelId, config] of live.channels) {
+      if (next.channels.some((channel) => channel.id === channelId && liveChannel(channel, next.name) === config)) continue;
+      live.channels.delete(channelId);
+      await this.#gateway.removeChannel(channelId);
     }
     for (const channel of next.channels) {
-      const running = this.#gateway.channels.some((adapter) => adapter.id === channel.id);
-      if (!running) await this.#gateway.addChannel(await this.#loadChannel(channel, next.name));
+      const config = liveChannel(channel, next.name);
+      if (live.channels.get(channel.id) === config) continue;
+      await this.#gateway.addChannel(await this.#loadChannel(channel, next.name));
+      live.channels.set(channel.id, config);
     }
     this.#definition = next;
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);

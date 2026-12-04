@@ -195,7 +195,7 @@ describe("password links", () => {
     const link = await f.pages.createSecretLink({ file: "b.env", keys: ["A", "B"], person: "slack:@U1" });
     const results = await Promise.all([f.pages.submitSecret(link.token, form({ A: "one", B: "two" })), f.pages.submitSecret(link.token, form({ A: "three", B: "four" }))]);
     expect(results.sort()).toEqual(["saved", "used"]);
-    expect(readFileSync(join(f.secrets, "b.env"), "utf8")).toMatch(/^A=(one|three)\nB=(two|four)\n# pots-secret-claim: [0-9a-f]{24}\n$/);
+    expect(readFileSync(join(f.secrets, "b.env"), "utf8")).toMatch(/^A=(one|three)\nB=(two|four)\n$/);
     expect(f.woke).toEqual([{ note: "secret page: someone used link S1 (made for slack:@U1) and wrote A, B to b.env in the secrets folder", requestId: "secret:S1" }]);
   });
 
@@ -228,12 +228,11 @@ describe("password links", () => {
     expect(f.woke).toEqual([]);
     expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe("A=written-a-moment-ago\n");
     expect(await f.pages.submitSecret(link.token, form({ A: "new" }))).toBe("saved");
-    const claim = (await f.sql.get<{ claim: string }>("SELECT claim FROM bot_secret_links"))!.claim;
-    expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe(`A=new\n# pots-secret-claim: ${claim}\n`);
-    // The next password page to the same file puts its own line in place of this one.
+    // The claim's line goes once the link is marked used.
+    expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe("A=new\n");
     const next = await f.pages.createSecretLink({ file: "r.env", keys: ["B"] });
     expect(await f.pages.submitSecret(next.token, form({ B: "b" }))).toBe("saved");
-    expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toMatch(/^A=new\nB=b\n# pots-secret-claim: [0-9a-f]{24}\n$/);
+    expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe("A=new\nB=b\n");
   });
 
   it("finish a submission a crash cut off: a written file counts, an unwritten one opens the link again", async () => {
@@ -256,6 +255,39 @@ describe("password links", () => {
     expect(await f.pages.submitSecret(unwritten.token, form({ A: "now" }))).toBe("saved");
     await f.pages.resume();
     expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1", "secret:S2"]);
+  });
+
+  it("keep the claim line of a submission a crash cut off when another link writes the same file", async () => {
+    const first = await f.pages.createSecretLink({ file: "s.env", keys: ["A"] });
+    const second = await f.pages.createSecretLink({ file: "s.env", keys: ["B"] });
+    f.pages.crashTests.afterSecretWrite = () => {
+      throw new Error("crash");
+    };
+    await expect(f.pages.submitSecret(first.token, form({ A: "a" }))).rejects.toThrow("crash");
+    f.pages.crashTests.afterSecretWrite = () => {};
+    // Before the first link is marked used, the second writes the same file.
+    expect(await f.pages.submitSecret(second.token, form({ B: "b" }))).toBe("saved");
+    const claim = (await f.sql.get<{ claim: string }>("SELECT claim FROM bot_secret_links WHERE id = 1"))!.claim;
+    expect(readFileSync(join(f.secrets, "s.env"), "utf8")).toBe(`A=a\n# pots-secret-claim: ${claim}\nB=b\n`);
+    await f.pages.resume();
+    expect(await f.sql.all("SELECT id, state FROM bot_secret_links ORDER BY id")).toEqual([
+      { id: 1, state: "used" },
+      { id: 2, state: "used" },
+    ]);
+    expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S2", "secret:S1"]);
+    expect(readFileSync(join(f.secrets, "s.env"), "utf8")).toBe("A=a\nB=b\n");
+  });
+
+  it("take out the claim line of a used link after a start, as an earlier version or a crash left it", async () => {
+    const link = await f.pages.createSecretLink({ file: "v.env", keys: ["A"] });
+    expect(await f.pages.submitSecret(link.token, form({ A: "a" }))).toBe("saved");
+    expect(await f.sql.all("SELECT state, claim FROM bot_secret_links")).toEqual([{ state: "used", claim: null }]);
+    // As an earlier version left it: the link used, and its claim in the table and in the file.
+    await f.sql.run("UPDATE bot_secret_links SET claim = 'c0ffee'");
+    writeFileSync(join(f.secrets, "v.env"), "A=a\n# pots-secret-claim: c0ffee\nB=b\n");
+    await f.pages.resume();
+    expect(readFileSync(join(f.secrets, "v.env"), "utf8")).toBe("A=a\nB=b\n");
+    expect(await f.sql.all("SELECT state, claim FROM bot_secret_links")).toEqual([{ state: "used", claim: null }]);
   });
 
   it("say the values are saved when the bot's wake fails, and set the wake later, without a restart", async () => {

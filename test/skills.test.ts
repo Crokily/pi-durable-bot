@@ -289,12 +289,14 @@ describe("the prompt", () => {
     sharedMemory: join(work, "memory"),
   };
 
-  it("points to the channel skills and the pages skill, not to docs", () => {
+  it("points to the channel skills and the pages skill, and to docs only for the outage lines' keys, on a page that exists", () => {
     const folder = folderSection(facts);
     expect(folder).toContain("slack-channel, discord-channel, telegram-channel, teams-channel, feishu-channel, wechat-channel");
     expect(folder).toContain("the pages skill");
     expect(folder).toContain("pots page secret");
-    expect(folder).not.toMatch(/docs[\\/]|channels[\\/]/);
+    const outage = /the keys and their defaults are in (.+?when-the-model-cannot-answer\.md)\)/.exec(folder)?.[1];
+    expect(outage && existsSync(outage)).toBe(true);
+    expect(folder.replace(outage!, "")).not.toMatch(/docs[\\/]|channels[\\/]/);
     expect(folderSection(facts, true)).not.toContain("pots page secret");
   });
 

@@ -8,7 +8,8 @@ import { Waker } from "./waker.ts";
 
 type Item =
   /** span: the receive span, so the event's apply is in the same trace. */
-  | { readonly _tag: "event"; readonly channel: string; readonly eventId: string; readonly raw: unknown; readonly span?: Tracer.AnySpan }
+  /** receivedAt: when it was received and stored, in Unix ms. */
+  | { readonly _tag: "event"; readonly channel: string; readonly eventId: string; readonly raw: unknown; readonly receivedAt: number; readonly span?: Tracer.AnySpan }
   /** Everything queued before it is applied. */
   | { readonly _tag: "mark"; readonly done: Deferred.Deferred<void> }
   /** The channel connected: apply its events that waited. */
@@ -65,11 +66,11 @@ export class Inbox extends Context.Service<
       const waiting = new Map<string, EventItem[]>();
       channels.onConnected((channel) => Queue.offer(queue, { _tag: "connected", channel }).pipe(Effect.asVoid));
 
-      const apply = (channel: string, eventId: string, raw: unknown, received: Tracer.AnySpan | undefined) =>
+      const apply = (channel: string, eventId: string, raw: unknown, receivedAt: number, received: Tracer.AnySpan | undefined) =>
         Effect.gen(function* () {
           const adapter = channels.running(channel);
           if (!adapter) return yield* Effect.fail(ChannelError.from(channel, `channel ${channel} is not running`));
-          const translated = yield* platform(channel, () => adapter.translate(raw));
+          const translated = yield* platform(channel, () => adapter.translate(raw, receivedAt));
           const happenings = yield* decodeHappenings(withoutNulls(translated)).pipe(
             Effect.mapError((error) => new BadHappening({ message: `${channel} gave a happening that does not fit: ${error.message}`, channel })),
           );
@@ -91,7 +92,7 @@ export class Inbox extends Context.Service<
           Effect.withSpan("inbox.apply", { attributes: { channel, event: eventId }, ...(received ? { parent: received } : { root: true }) }),
         );
 
-      const applyItem = (item: EventItem) => Effect.uninterruptible(apply(item.channel, item.eventId, item.raw, item.span));
+      const applyItem = (item: EventItem) => Effect.uninterruptible(apply(item.channel, item.eventId, item.raw, item.receivedAt, item.span));
       /** Apply the events of a connected channel that waited for it. */
       const applyWaiting = (channel: string) =>
         Effect.suspend(() => {
@@ -126,19 +127,19 @@ export class Inbox extends Context.Service<
       return Inbox.of({
         receive: (channel, eventId, raw) =>
           log.addInbox(channel, eventId, raw).pipe(
-            Effect.tap((added) =>
-              added
+            Effect.tap((receivedAt) =>
+              receivedAt !== undefined
                 ? Effect.flatMap(Effect.option(Effect.currentSpan), (span) =>
-                    Queue.offer(queue, { _tag: "event", channel, eventId, raw, ...(Option.isSome(span) ? { span: span.value } : {}) }),
+                    Queue.offer(queue, { _tag: "event", channel, eventId, raw, receivedAt, ...(Option.isSome(span) ? { span: span.value } : {}) }),
                   )
                 : Effect.void,
             ),
-            Effect.tap((added) => Effect.annotateCurrentSpan({ repeat: !added })),
+            Effect.tap((receivedAt) => Effect.annotateCurrentSpan({ repeat: receivedAt === undefined })),
             Effect.asVoid,
             Effect.withSpan("inbox.receive", { attributes: { channel, event: eventId } }),
           ),
         replay: Effect.gen(function* () {
-          for (const row of yield* log.unfinishedInbox) yield* Queue.offer(queue, { _tag: "event", channel: row.channel, eventId: row.event_id, raw: JSON.parse(row.raw) });
+          for (const row of yield* log.unfinishedInbox) yield* Queue.offer(queue, { _tag: "event", channel: row.channel, eventId: row.event_id, raw: JSON.parse(row.raw), receivedAt: row.received_at });
         }),
         open: Effect.suspend(() => {
           opened = true;

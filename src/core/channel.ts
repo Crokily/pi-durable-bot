@@ -158,8 +158,8 @@ export interface ChannelAdapter {
   owns(address: Address): boolean;
   /** The place a place, thread or message address is in. Undefined for a person. */
   placeOf(address: Address): Address | undefined;
-  /** Turn a stored raw event into happenings. */
-  translate(raw: unknown): Promise<Happening[]>;
+  /** Turn a stored raw event into happenings. receivedAt: when the gateway received and stored it, in Unix ms. */
+  translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   /** Send text to a place, thread, message (reply in its thread) or person (DM), with the send ID attached. */
   send(to: Address, text: string, sendId: string): Promise<SentMessage>;
   /**

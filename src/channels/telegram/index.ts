@@ -272,7 +272,7 @@ class TelegramChannel implements ChannelAdapter {
   // ---- Translate ----
 
   /** Telegram sends no event when a message is deleted, so there are no deletes. */
-  async translate(value: unknown): Promise<Happening[]> {
+  async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
     const raw = value as Raw;
     if ("sent" in raw) return [this.#message(raw.sent.edit_date ? "edit" : "message", raw.sent, raw.sendId)];
@@ -282,7 +282,7 @@ class TelegramChannel implements ChannelAdapter {
     if (edited) return [this.#message("edit", edited)];
     if (raw.message_reaction) return this.#reactions(raw.message_reaction);
     if (raw.my_chat_member) return this.#membership(raw.my_chat_member);
-    if (raw.callback_query) return [this.#interaction(raw.callback_query)];
+    if (raw.callback_query) return [this.#interaction(raw.callback_query, receivedAt)];
     return [];
   }
 
@@ -475,7 +475,7 @@ class TelegramChannel implements ChannelAdapter {
    * A press on a button under a message (an inline keyboard), already answered when it was stored. The text names the
    * button: its label, found in the message's keyboard, and its callback_data.
    */
-  #interaction(query: NonNullable<Update["callback_query"]>): Happening {
+  #interaction(query: NonNullable<Update["callback_query"]>, at: number): Happening {
     const m = query.message;
     if (m) this.#learnTopics(m);
     const thread = m ? this.#threadOf(m) : undefined;
@@ -484,8 +484,8 @@ class TelegramChannel implements ChannelAdapter {
     const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${query.data ?? "none"})`;
     return {
       kind: "interaction",
-      // A button press carries no time.
-      at: Date.now(),
+      // A button press carries no time: it gets the time it was received.
+      at,
       ...(m ? { place: this.#place(m.chat), message: this.message(String(m.chat.id), m.message_id) } : {}),
       ...(thread ? { thread } : {}),
       person: this.#person(query.from),

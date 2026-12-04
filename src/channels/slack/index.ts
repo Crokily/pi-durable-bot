@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -154,8 +155,15 @@ class SlackChannel implements ChannelAdapter {
   #botToken?: string;
   #botUserId?: string;
   readonly #places = new Map<string, { info: PlaceInfo; at: number }>();
-  /** The newest logged message of each known place, by channel ID, read when the channel started: where its backfill starts. */
-  #starts = new Map<string, string>();
+  readonly #stateFile: string;
+  /**
+   * Where the backfill of each place starts, by channel ID, kept in the state file until that place's backfill ended:
+   * a backfill that failed or stopped starts there again next time. The fallback is the start of every place not
+   * found yet, kept until a backfill found them all; the places whose backfill ended meanwhile do not need it.
+   */
+  #state: State;
+  /** Stopped when the channel stops: its backfill then writes nothing more. */
+  #stopping = new AbortController();
 
   constructor(id: string, secrets: string, env: ChannelEnv, apiUrl: string | undefined, requests: SlackRequests) {
     this.id = id;
@@ -163,6 +171,8 @@ class SlackChannel implements ChannelAdapter {
     this.#env = env;
     this.#apiUrl = apiUrl;
     this.#requests = requests;
+    this.#stateFile = join(env.botDir, "channels", `${id}.json`);
+    this.#state = readState(this.#stateFile);
   }
 
   get me(): PersonInfo | undefined {
@@ -176,14 +186,23 @@ class SlackChannel implements ChannelAdapter {
 
   async start(sink: ChannelSink): Promise<void> {
     const tokens = readSecrets(this.#secrets, ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]);
-    // Read before the socket connects: a live message logged before the backfill runs must not move its start past
-    // messages that came while the gateway was down. Overlap is harmless: the log keeps a message once.
-    this.#starts = new Map();
+    // Read and kept before the socket connects: a live message logged before the backfill runs must not move its start
+    // past messages that came while the gateway was down. A place with nothing logged, or not known yet, starts at the
+    // last time the gateway ran. An earlier start kept by a backfill that did not end wins. Overlap is harmless: the
+    // log keeps a message once. A fallback kept by a backfill that did not find every place is the start of every place
+    // logged since: it may have been one of them. A start that cannot be kept fails the start.
+    this.#stopping = new AbortController();
+    const state = this.#state;
     for (const place of await sink.places()) {
       const newest = await sink.newestMessage(place);
       const parsed = newest ? this.#parse(newest) : undefined;
-      if (parsed && "channel" in parsed && parsed.ts) this.#starts.set(parsed.channel, parsed.ts);
+      if (!parsed || !("channel" in parsed) || !parsed.ts) continue;
+      keep(state.recovering, parsed.channel, parsed.ts);
+      if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
     }
+    const lastAlive = sink.lastAlive();
+    if (lastAlive) state.fallback = earlier(state.fallback, (lastAlive / 1000).toFixed(6));
+    writeState(this.#stateFile, state);
     const sdk = new GatewaySlackAdapter({
       mode: "socket",
       appToken: tokens.SLACK_APP_TOKEN!,
@@ -227,6 +246,7 @@ class SlackChannel implements ChannelAdapter {
   }
 
   async stop(): Promise<void> {
+    this.#stopping.abort();
     this.#typingClient = undefined;
     this.#sink = undefined;
     await this.#sdk?.disconnect().catch(() => {});
@@ -725,33 +745,68 @@ class SlackChannel implements ChannelAdapter {
 
   /**
    * Store the messages that came while the gateway was down: in every place the bot is in, messages after the newest
-   * logged one, and replies in threads with new replies. A place with nothing logged starts at the last time the
-   * gateway ran. On the first start there is nothing to fill.
+   * logged one (or an earlier start kept by a backfill that did not end), and replies in threads with new replies. A
+   * place with nothing logged starts at the last time the gateway ran. On the first start there is nothing to fill.
    */
   async backfill(sink: ChannelSink): Promise<void> {
     const client = this.#client;
-    const lastAlive = sink.lastAlive();
+    const stopping = this.#stopping.signal;
+    const state = this.#state;
+    const recovering = state.recovering;
     let added = 0;
+    // Page by page, each place's start is kept before any place of the page is read, and only a place read to the end
+    // (or one Slack says is not there for the bot) drops it. The fallback stays until every page was read.
     for await (const conversation of paginate((cursor) =>
       client.users.conversations({ types: "public_channel,private_channel,im,mpim", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) }),
     )) {
+      if (stopping.aborted) return;
+      const places: string[] = [];
       for (const place of ((conversation as { channels?: { id?: string }[] }).channels ?? [])) {
         if (!place.id) continue;
+        if (!recovering[place.id] && state.fallback) recovering[place.id] = state.fallback;
+        if (recovering[place.id]) places.push(place.id);
+      }
+      writeState(this.#stateFile, state);
+      for (const channel of places) {
+        if (stopping.aborted) return;
         try {
-          added += await this.#backfillPlace(sink, place.id, lastAlive);
+          added += await this.#backfillPlace(sink, channel, recovering[channel]!);
+          if (stopping.aborted) return;
+          this.#ended(channel);
         } catch (error) {
+          if (stopping.aborted) return;
           // One place that cannot be read (for example a DM whose history the bot may not see) does not stop the rest.
-          sink.log("backfill skipped a place", { channel: place.id, error: String(error) });
+          sink.log("backfill skipped a place", { channel, error: String(error) });
+          if (/channel_not_found|not_in_channel/.test(String(error))) this.#ended(channel);
         }
       }
     }
+    if (stopping.aborted) return;
+    delete state.fallback;
+    delete state.ended;
+    this.#save();
     sink.log("backfill done", { messages: added });
   }
 
-  async #backfillPlace(sink: ChannelSink, channel: string, lastAlive: number | undefined): Promise<number> {
+  /** A place's backfill ended: it starts after its newest logged message next time, also while the fallback stays. */
+  #ended(channel: string): void {
+    const state = this.#state;
+    delete state.recovering[channel];
+    if (state.fallback && !state.ended?.includes(channel)) (state.ended ??= []).push(channel);
+    this.#save();
+  }
+
+  /** Keep what is no longer needed: a write that fails only means a place is read again. */
+  #save(): void {
+    try {
+      writeState(this.#stateFile, this.#state);
+    } catch (error) {
+      this.#env.log("could not keep where the backfill starts", { error: String(error) });
+    }
+  }
+
+  async #backfillPlace(sink: ChannelSink, channel: string, since: string): Promise<number> {
     const client = this.#client;
-    const since = this.#starts.get(channel) ?? (lastAlive ? (lastAlive / 1000).toFixed(6) : undefined);
-    if (!since) return 0;
     let added = 0;
     const threads = new Set<string>();
     for (const address of await sink.threads(this.place(channel))) {
@@ -1147,4 +1202,43 @@ function quietLogger(log: ChannelSink["log"]) {
     child: () => logger,
   };
   return logger;
+}
+
+/** What the channel keeps across restarts, in its state file. */
+interface State {
+  recovering: Record<string, string>;
+  fallback?: string;
+  /** Places whose backfill ended since the fallback was kept. */
+  ended?: string[];
+}
+
+/** The earlier of two Slack timestamps, which have the same number of digits. */
+function earlier(a: string | undefined, b: string): string {
+  return a !== undefined && a < b ? a : b;
+}
+
+function keep(recovering: Record<string, string>, channel: string, ts: string): void {
+  recovering[channel] = earlier(recovering[channel], ts);
+}
+
+function readState(file: string): State {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
+  } catch {
+    return { recovering: {} };
+  }
+}
+
+/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
+function writeState(file: string, state: State): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+  try {
+    writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    renameSync(part, file);
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
 }

@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { EventEmitter } from "node:events";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -207,8 +208,16 @@ export class DiscordChannel implements ChannelAdapter {
   #lastEventAt = 0;
   /** Stopped when the channel stops: after that, a store that fails is tried only once more. */
   #running = new AbortController();
-  /** The newest logged message ID of each known place, by channel ID, read when the channel started. */
-  #starts = new Map<string, string>();
+  readonly #stateFile: string;
+  /**
+   * The message ID after which the backfill of each place starts, by channel ID, kept in the state file until that
+   * place's backfill ended: a backfill that failed or stopped starts there again next time. The fallback is the start of
+   * every place not found yet, kept until a backfill found them all; the places whose backfill ended meanwhile do not
+   * need it.
+   */
+  #state: State;
+  /** New sessions so far: a backfill drops the fallback only when no new session came while it ran. */
+  #sessions = 0;
   /** Servers the bot is in. A GUILD_CREATE for another one means the bot was added. */
   readonly #servers = new Set<string>();
   /** Gateway events are stored one after another, in the order Discord sent them. */
@@ -225,6 +234,8 @@ export class DiscordChannel implements ChannelAdapter {
     this.#secrets = secrets;
     this.#env = env;
     this.#api = api;
+    this.#stateFile = join(env.botDir, "channels", `${id}.json`);
+    this.#state = readState(this.#stateFile);
   }
 
   get me(): PersonInfo | undefined {
@@ -245,13 +256,24 @@ export class DiscordChannel implements ChannelAdapter {
    */
   async start(sink: ChannelSink): Promise<void> {
     const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, ["DISCORD_BOT_TOKEN"]);
-    // Where the backfill starts in each known place, read before the gateway connects: live messages logged after this
-    // must not move it past messages that came while the gateway was down. Overlap is harmless: the log keeps a message once.
-    this.#starts = new Map();
-    for (const place of await sink.places()) {
-      const newest = await sink.newestMessage(place);
-      const parsed = newest ? this.#tryParse(newest) : undefined;
-      if (parsed && "message" in parsed && parsed.message) this.#starts.set(parsed.channel, parsed.message);
+    // Where the backfill starts in each known place, read and kept before the gateway connects: live messages logged
+    // after this must not move it past messages that came while the gateway was down. A place with nothing logged, or
+    // not known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end
+    // wins. Overlap is harmless: the log keeps a message once. A fallback kept by a backfill that did not find every
+    // place is the start of every place logged since: it may have been one of them. A start that cannot be kept fails
+    // the start. On the first start there is nothing to fill.
+    const lastAlive = sink.lastAlive();
+    if (lastAlive !== undefined) {
+      const state = this.#state;
+      for (const place of await sink.places()) {
+        const newest = await sink.newestMessage(place);
+        const parsed = newest ? this.#tryParse(newest) : undefined;
+        if (!parsed || !("message" in parsed) || !parsed.message) continue;
+        keep(state.recovering, parsed.channel, parsed.message);
+        if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
+      }
+      state.fallback = earlier(state.fallback, snowflakeAt(lastAlive));
+      writeState(this.#stateFile, state);
     }
     this.#running = new AbortController();
     const client = new Client({
@@ -315,9 +337,17 @@ export class DiscordChannel implements ChannelAdapter {
           for (const guild of d.guilds) this.#servers.add(guild.id);
           if (this.#readies++ > 0) {
             // A new session: what came after the old one's last event is lost. Fill it in every place, from a minute
-            // before that event, also on the first run, when there is no last time the gateway ran.
-            const since = snowflakeAt(previous - 60_000);
-            this.#refilling = this.#refilling.then(() => this.#backfill(sink, () => since)).catch((error) => sink.log("backfill failed", { error: String(error) }));
+            // before that event, also on the first run, when there is no last time the gateway ran. That start is kept
+            // at once, before live messages are logged, as the fallback of every place without a start of its own.
+            this.#state.fallback = earlier(this.#state.fallback, snowflakeAt(previous - 60_000));
+            delete this.#state.ended;
+            this.#sessions++;
+            try {
+              writeState(this.#stateFile, this.#state);
+            } catch (error) {
+              sink.log("could not keep where the backfill starts", { error: String(error) });
+            }
+            this.#refilling = this.#refilling.then(() => this.#backfill(sink)).catch((error) => sink.log("backfill failed", { error: String(error) }));
           }
           return;
         case "GUILD_CREATE":
@@ -911,14 +941,34 @@ export class DiscordChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
-    const starts = this.#starts;
-    const since = snowflakeAt(lastAlive);
-    await this.#backfill(sink, (place) => starts.get(place) ?? since);
+    // After the backfills under way: one at a time, so each place's kept start is dropped only by a backfill that read from it.
+    const run = this.#refilling.then(() => this.#backfill(sink));
+    this.#refilling = run.catch(() => {});
+    await run;
   }
 
-  /** startOf: the message ID after which a place's missed messages begin, by the place's channel ID. */
-  async #backfill(sink: ChannelSink, startOf: (place: string) => string): Promise<void> {
+  /** Keep what is no longer needed: a write that fails only means a place is read again. */
+  #save(): void {
+    try {
+      writeState(this.#stateFile, this.#state);
+    } catch (error) {
+      this.#env.log("could not keep where the backfill starts", { error: String(error) });
+    }
+  }
+
+  /**
+   * Each place starts after the message ID kept for it (by its channel ID), or else after the fallback. Every place's
+   * start is kept before any message is read, and only a place read to the end drops it. The fallback stays until every
+   * server was listed and no new session came meanwhile, which needs it again. After a stop it writes nothing more.
+   */
+  async #backfill(sink: ChannelSink): Promise<void> {
+    const stopping = this.#running.signal;
+    const sessions = this.#sessions;
+    const state = this.#state;
+    const recovering = state.recovering;
+    const startOf = (place: string): string | undefined => recovering[place] ?? state.fallback;
     const rest = this.#rest;
+    let found = true;
     const channels: ApiChannel[] = [];
     const parents: ApiChannel[] = [];
     for (const guild of await this.#myGuilds()) {
@@ -932,19 +982,25 @@ export class DiscordChannel implements ChannelAdapter {
         }
       } catch (error) {
         sink.log("backfill skipped a server", { server: guild, error: String(error) });
+        found = false;
       }
     }
     const known = new Set(channels.map((channel) => channel.id));
+    const failed = new Set<string>();
     // A thread that got messages while the gateway was down may be archived by now, and then it is not active.
     for (const parent of parents) {
+      const start = startOf(parent.id);
+      if (!start) continue;
       try {
-        for (const thread of await this.#archivedSince(parent.id, timeOf(startOf(parent.id)))) {
+        for (const thread of await this.#archivedSince(parent.id, timeOf(start))) {
           if (known.has(thread.id)) continue;
           known.add(thread.id);
           channels.push(this.#remember({ ...thread, guild_id: parent.guild_id ?? thread.guild_id }));
         }
       } catch (error) {
-        if (!noAccess(error)) sink.log("backfill skipped a place", { channel: parent.id, error: String(error) });
+        if (noAccess(error)) continue;
+        sink.log("backfill skipped a place", { channel: parent.id, error: String(error) });
+        failed.add(parent.id);
       }
     }
     for (const place of await sink.places()) {
@@ -954,15 +1010,44 @@ export class DiscordChannel implements ChannelAdapter {
       const channel = await rest.get(`/channels/${parsed.channel}`).then((found) => this.#remember(found as ApiChannel)).catch(() => undefined);
       if (channel && (channel.type === DM || channel.type === GROUP_DM)) channels.push(channel);
     }
+    // A thread is read from the start of its place, the channel it is in.
+    const placeOf = (channel: ApiChannel) => (THREADS.has(channel.type) && channel.parent_id ? channel.parent_id : undefined);
+    const places = new Set([...parents.map((parent) => parent.id), ...channels.map((channel) => placeOf(channel) ?? channel.id)]);
+    for (const place of places) {
+      const start = startOf(place);
+      if (start) recovering[place] = start;
+    }
+    if (found && sessions === this.#sessions) {
+      delete state.fallback;
+      delete state.ended;
+    }
+    if (stopping.aborted) return;
+    writeState(this.#stateFile, state);
     let added = 0;
     for (const channel of channels) {
-      const parent = THREADS.has(channel.type) && channel.parent_id ? channel.parent_id : undefined;
+      const parent = placeOf(channel);
+      const start = recovering[parent ?? channel.id];
+      if (stopping.aborted) return;
+      if (!start) continue;
       try {
-        added += await this.#backfillChannel(sink, channel, startOf(parent ?? channel.id), parent);
+        added += await this.#backfillChannel(sink, channel, start, parent);
       } catch (error) {
-        if (!noAccess(error)) sink.log("backfill skipped a place", { channel: channel.id, error: String(error) });
+        if (stopping.aborted) return;
+        // A place the bot may not read has nothing to read: its backfill ended.
+        if (noAccess(error)) continue;
+        sink.log("backfill skipped a place", { channel: channel.id, error: String(error) });
+        failed.add(parent ?? channel.id);
       }
     }
+    if (stopping.aborted) return;
+    for (const place of places) {
+      if (failed.has(place)) continue;
+      delete recovering[place];
+      // While the fallback stays, a place whose backfill ended starts after its newest logged message next time, unless
+      // a new session came meanwhile.
+      if (state.fallback && sessions === this.#sessions && !state.ended?.includes(place)) (state.ended ??= []).push(place);
+    }
+    this.#save();
     sink.log("backfill done", { messages: added });
   }
 
@@ -1286,4 +1371,43 @@ function timeOf(id: string): number {
 /** Discord answered that the bot may not read this. The server decides who reads what, so this is not a failure. */
 function noAccess(error: unknown): boolean {
   return error instanceof DiscordAPIError && error.status === 403;
+}
+
+/** What the channel keeps across restarts, in its state file. */
+interface State {
+  recovering: Record<string, string>;
+  fallback?: string;
+  /** Places whose backfill ended since the fallback was kept. */
+  ended?: string[];
+}
+
+/** The earlier of two message IDs. */
+function earlier(a: string | undefined, b: string): string {
+  return a !== undefined && BigInt(a) < BigInt(b) ? a : b;
+}
+
+function keep(recovering: Record<string, string>, place: string, after: string): void {
+  recovering[place] = earlier(recovering[place], after);
+}
+
+function readState(file: string): State {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
+  } catch {
+    return { recovering: {} };
+  }
+}
+
+/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
+function writeState(file: string, state: State): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+  try {
+    writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    renameSync(part, file);
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
 }

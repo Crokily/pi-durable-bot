@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -163,7 +163,7 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
     return events.slice(before);
   };
   const translate = async (raw: unknown): Promise<Happening[]> => channel.translate(raw);
-  return { fake, channel, sink, events, logs, gateway, translate };
+  return { fake, channel, sink, events, logs, gateway, translate, dir };
 }
 
 /** An interaction's token: it rides in the callback's URL, and must not reach an error the bot sees. */
@@ -848,6 +848,176 @@ describe("Discord channel", () => {
     newest["discord:#20"] = `discord:#20/${snowflake(Date.now())}`;
     await channel.backfill(sink);
     expect(fake.requested("GET", "/channels/20/messages").map((request) => request.query.get("after"))).toEqual(["2000"]);
+  });
+
+  it("keeps where a backfill that failed began, which live messages do not move, and the next start reads from there", async () => {
+    const { fake, channel, sink, events, gateway, dir } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    const kept = () => JSON.parse(readFileSync(join(dir, "channels", "discord.json"), "utf8")).recovering;
+    oneChannel(fake);
+    // While the gateway was down, two messages came to #general; Discord refuses them for now.
+    let refuse = true;
+    fake.route("GET", "/channels/20/messages", () =>
+      refuse ? new Reply(400, { message: "Bad", code: 0 }) : [message({ id: "2002", channel_type: undefined, guild_id: undefined }), message({ id: "2001", channel_type: undefined, guild_id: undefined })],
+    );
+    await channel.backfill(sink);
+    expect(events).toEqual([]);
+    expect(kept()).toEqual({ 20: "2000" });
+
+    // A live message comes after: the log's newest message is now past the two that were not read.
+    const live = snowflake(Date.now());
+    await gateway([["MESSAGE_CREATE", message({ id: live })]]);
+    expect(kept()).toEqual({ 20: "2000" });
+    await channel.stop();
+
+    // The next start, with the live message as the newest logged one: it reads from where the failed backfill began.
+    refuse = false;
+    const again = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "discord:#20": `discord:#20/${live}` }, places: ["discord:#20"] });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(fake.requested("GET", "/channels/20/messages").at(-1)!.query.get("after")).toBe("2000");
+    expect(later.events.map((event) => event.id)).toEqual(["history:2001:", "history:2002:"]);
+    expect(kept()).toEqual({});
+  });
+
+  it("keeps a new session's start at once, so a backfill that could not list a server loses nothing at the next start", { timeout: 20_000 }, async () => {
+    const { fake, channel, sink, gateway, dir } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    oneChannel(fake);
+    await channel.backfill(sink);
+    // #general's messages: one that comes while the gateway is away, and a live one after the new session.
+    const posted: string[] = [];
+    fake.route("GET", "/channels/20/messages", (request) =>
+      posted
+        .filter((id) => BigInt(id) > BigInt(request.query.get("after")!))
+        .reverse()
+        .map((id) => message({ id, channel_type: undefined, guild_id: undefined })),
+    );
+    let listing = false;
+    fake.route("GET", "/guilds/10/threads/active", () => (listing ? { threads: [], members: [] } : new Reply(400, { message: "Bad", code: 0 })));
+    await gateway([["MESSAGE_CREATE", message({ id: snowflake(Date.now()) })]]);
+    const missed = snowflake(Date.now() + 1);
+    posted.push(missed);
+    fake.invalidSession();
+    await until(() => fake.requested("GET", "/guilds/10/threads/active").length === 2, 15_000);
+    await until(() => fake.identifies === 2);
+    const live = snowflake(Date.now() + 2);
+    posted.push(live);
+    await gateway([["MESSAGE_CREATE", message({ id: live })]]);
+    await channel.stop();
+
+    // The next start, with the live message as the newest logged one: it reads from the new session's start.
+    listing = true;
+    const again = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "discord:#20": `discord:#20/${live}` }, places: ["discord:#20"] });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(later.events.map((event) => event.id)).toContain(`history:${missed}:`);
+  });
+
+  it("keeps a new session's start when it comes while the first backfill lists the servers", { timeout: 30_000 }, async () => {
+    const { fake, channel, sink, events, gateway } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    // #general as Discord lists it, with the newest message at the time of the listing.
+    const posted: string[] = [];
+    fake.route("GET", "/users/@me/guilds", () => [{ id: "10" }]);
+    fake.route("GET", "/guilds/10/channels", () => [{ ...textChannel("20", "general", 0, posted.at(-1) ?? "2000"), guild_id: "10" }]);
+    fake.route("GET", "/channels/20/threads/archived/public", () => ({ threads: [], members: [], has_more: false }));
+    fake.route("GET", "/channels/20/messages", (request) =>
+      posted
+        .filter((id) => BigInt(id) > BigInt(request.query.get("after")!))
+        .reverse()
+        .map((id) => message({ id, channel_type: undefined, guild_id: undefined })),
+    );
+    // The first backfill's listing waits until the test lets it go.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    fake.route("GET", "/guilds/10/threads/active", async () => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      return { threads: [], members: [] };
+    });
+    const startup = channel.backfill(sink);
+    await until(() => !first);
+    // Meanwhile a message comes while the gateway is away, and a new session starts.
+    const missed = snowflake(Date.now());
+    posted.push(missed);
+    fake.invalidSession();
+    await until(() => fake.identifies === 2, 15_000);
+    const live = snowflake(Date.now() + 1);
+    posted.push(live);
+    await gateway([["MESSAGE_CREATE", message({ id: live })]]);
+    release();
+    await startup;
+    await until(() => events.some((event) => event.id === `history:${missed}:`), 10_000);
+  });
+
+  it("starts a place whose backfill ended after its newest logged message, while the fallback stays for a server not listed", async () => {
+    const { fake, channel, sink, gateway, dir } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    oneChannel(fake);
+    fake.route("GET", "/users/@me/guilds", () => [{ id: "10" }, { id: "11" }]);
+    fake.route("GET", "/guilds/11/channels", () => new Reply(400, { message: "Bad", code: 0 }));
+    await channel.backfill(sink);
+    expect(JSON.parse(readFileSync(join(dir, "channels", "discord.json"), "utf8"))).toMatchObject({ recovering: {}, ended: ["20"] });
+    const live = snowflake(Date.now());
+    await gateway([["MESSAGE_CREATE", message({ id: live })]]);
+    await channel.stop();
+
+    const again = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "discord:#20": `discord:#20/${live}` }, places: ["discord:#20"] });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(fake.requested("GET", "/channels/20/messages").map((request) => request.query.get("after"))).toEqual(["2000", live]);
+  });
+
+  it("writes nothing more once stopped, so a backfill still under way does not undo what the next start kept", async () => {
+    const { fake, channel, sink, dir } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    const kept = () => JSON.parse(readFileSync(join(dir, "channels", "discord.json"), "utf8")).recovering;
+    oneChannel(fake);
+    // The first reading of #general waits until the test lets it go; the readings after the stop fail.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    let stopped = false;
+    fake.route("GET", "/channels/20/messages", async () => {
+      if (first) {
+        first = false;
+        await held;
+        return [];
+      }
+      return stopped ? new Reply(400, { message: "Bad", code: 0 }) : [];
+    });
+    const old = channel.backfill(sink).catch(() => {});
+    await until(() => !first);
+    await channel.stop();
+    stopped = true;
+
+    const again = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(kept()).toEqual({ 20: "2000" });
+    release();
+    await old;
+    expect(kept()).toEqual({ 20: "2000" });
+  });
+
+  it("does not start when it cannot keep where the backfill starts", async () => {
+    const fake = await FakeDiscord.start();
+    const dir = mkdtempSync(join(tmpdir(), "pots-discord-"));
+    cleanup.push(async () => {
+      await fake.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    writeFileSync(join(dir, "discord.env"), "DISCORD_BOT_TOKEN=test-token\n");
+    writeFileSync(join(dir, "channels"), "not a folder");
+    const channel = new DiscordChannel("discord", join(dir, "discord.env"), { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    await expect(channel.start(memorySink({ lastAlive: Date.now() - 600_000 }).sink)).rejects.toThrow();
   });
 
   it("backfills every place from the old session's last event when a new session starts, also on the first run", { timeout: 20_000 }, async () => {

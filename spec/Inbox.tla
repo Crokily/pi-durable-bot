@@ -212,7 +212,10 @@ DecidedAreLogged == \A e \in decided : row[e] > 0
 \* with a new event in the group, so the wake had another ID.)
 WokenOnce == \A e \in Events : woken[e] <= 1
 
-\* Nothing acknowledged is lost: every acknowledged event is decided, and reaches the agent, in the end.
+\* Nothing acknowledged is lost: every acknowledged event is decided, and reaches the agent, in the end. Here every
+\* event wakes the agent; in the code, an event of the bot's own, one only logged, and one the judge said no to are
+\* decided without a wake. An event the adapter could not translate (gw_inbox state 'error') is not modelled: the
+\* gateway tries it again at its next start.
 NothingLost == \A e \in Events : (e \in acked) ~> (e \in decided /\ woken[e] = 1)
 
 =============================================================================

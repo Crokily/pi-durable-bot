@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, FiberHandle, FiberMap, Layer, Option, Semaphore } from "effect";
-import type { Sql, SqlExecutor } from "../core/sql.ts";
+import { addMissingColumns, type Sql, type SqlExecutor } from "../core/sql.ts";
 import { GatewayConfig, type RunCommand } from "./config.ts";
 import { BadName, BadRoutine, BadTime, DeliverError, type LogError, message } from "./errors.ts";
 import { db } from "./log.ts";
@@ -125,12 +125,10 @@ export class Timers extends Context.Service<
         const telemetry = yield* Telemetry;
         yield* db(async () => {
           await sql.exec(SCHEMA);
-          const columns = new Set((await sql.all<{ name: string }>("PRAGMA table_info(bot_timers)")).map((column) => column.name));
-          for (const [name, type] of ADDED_COLUMNS) if (!columns.has(name)) await sql.exec(`ALTER TABLE bot_timers ADD COLUMN ${name} ${type}`);
+          await addMissingColumns(sql, ADDED_COLUMNS.map(([name, type]) => ["bot_timers", name, type] as const));
           await sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS bot_timers_request ON bot_timers (request_id) WHERE request_id IS NOT NULL");
           await sql.exec(ROUTINES_SCHEMA);
-          const routineColumns = new Set((await sql.all<{ name: string }>("PRAGMA table_info(bot_routines)")).map((column) => column.name));
-          for (const [name, type] of ROUTINE_ADDED_COLUMNS) if (!routineColumns.has(name)) await sql.exec(`ALTER TABLE bot_routines ADD COLUMN ${name} ${type}`);
+          await addMissingColumns(sql, ROUTINE_ADDED_COLUMNS.map(([name, type]) => ["bot_routines", name, type] as const));
           // The fallback check-in of earlier versions comes no more.
           await sql.run("UPDATE bot_timers SET state = 'replaced' WHERE state = 'pending' AND set_by = 'fallback'");
         });

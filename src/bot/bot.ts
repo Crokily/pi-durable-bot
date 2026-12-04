@@ -26,6 +26,7 @@ import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts"
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
+import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
 import type { Judge } from "../core/judge.ts";
 import { formatTime } from "../core/time.ts";
@@ -99,9 +100,9 @@ CREATE TABLE IF NOT EXISTS bot_working (
 
 /** Columns added to tables of an earlier version. */
 const ADDED_COLUMNS = [
-  { table: "bot_wakes", column: "at_address", type: "TEXT" },
-  { table: "bot_wakes", column: "waited", type: "INTEGER NOT NULL DEFAULT 0" },
-  { table: "bot_working", column: "event_at", type: "INTEGER NOT NULL DEFAULT 0" },
+  ["bot_wakes", "at_address", "TEXT"],
+  ["bot_wakes", "waited", "INTEGER NOT NULL DEFAULT 0"],
+  ["bot_working", "event_at", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 /** The typing people wait to see for one submission. */
@@ -344,10 +345,7 @@ export class Bot implements WakeTarget {
     opened: (agent: Agent) => void,
   ): Promise<Bot> {
     await sql.exec(WAKES_SCHEMA);
-    for (const { table, column, type } of ADDED_COLUMNS) {
-      const columns = await sql.all<{ name: string }>(`PRAGMA table_info(${table})`);
-      if (!columns.some((each) => each.name === column)) await sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
+    await addMissingColumns(sql, ADDED_COLUMNS);
     // The version whose prompt the conversation shows.
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
 

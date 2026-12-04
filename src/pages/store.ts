@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Screen, ScreenLeases } from "../agent/screen.ts";
 import type { VncSetting } from "../bot/definition.ts";
 import { CLAIM_LINE, writeSecrets } from "../core/env-file.ts";
-import type { Sql } from "../core/sql.ts";
+import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { BotDesktop } from "./desktop.ts";
@@ -212,10 +212,7 @@ export class BotPages {
 
   static async open(options: BotPagesOptions): Promise<BotPages> {
     await options.sql.exec(SCHEMA);
-    for (const [table, name, type] of ADDED_COLUMNS) {
-      const columns = new Set((await options.sql.all<{ name: string }>(`PRAGMA table_info(${table})`)).map((column) => column.name));
-      if (!columns.has(name)) await options.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-    }
+    await addMissingColumns(options.sql, ADDED_COLUMNS);
     const desktop = await BotDesktop.open({
       sql: options.sql,
       dir: options.dir,

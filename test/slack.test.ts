@@ -802,6 +802,91 @@ describe("backfill", () => {
     expect(later.events.map((event) => event.id)).toEqual(["history:C0GENERAL:1793080300.000100:", "history:C0GENERAL:1793080400.000100:", `history:C0GENERAL:${live}:`]);
     expect(kept()).toEqual({});
   });
+
+  it("keeps the start of a place with nothing logged before the socket connects, so a stop before the backfill loses nothing", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const since = (lastAlive / 1000).toFixed(6);
+    const { fake, channel, deliver, dir } = await connect({ lastAlive });
+    // While the gateway was down, Alice wrote in the DM, which has nothing logged; then a live message came, and the
+    // channel stopped before its backfill ran.
+    const missed = (lastAlive / 1000 + 60).toFixed(6);
+    const live = (lastAlive / 1000 + 120).toFixed(6);
+    fake.post(DM.id, { user: ALICE.id, text: "while you were away", ts: missed });
+    fake.post(DM.id, { user: ALICE.id, text: "live", ts: live });
+    await deliver([message({ channel: DM.id, channel_type: "im", ts: live, event_ts: live })]);
+    await channel.stop();
+
+    const again = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "slack:#D0ALICE": `slack:#D0ALICE/${live}` } });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(fake.called("conversations.history").find((call) => call.params.channel === DM.id)!.params.oldest).toBe(since);
+    expect(later.events.map((event) => event.id)).toContain(`history:D0ALICE:${missed}:`);
+  });
+
+  it("reads the places of the pages it has when a later page of the list fails, and keeps the start of the places not found yet", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const { fake, channel, sink, dir } = await connect({ lastAlive });
+    fake.route("users.conversations", (params) =>
+      params.cursor ? { ok: false, error: "internal_error" } : { channels: [GENERAL], response_metadata: { next_cursor: "1" } },
+    );
+    await expect(channel.backfill(sink)).rejects.toThrow(/internal_error/);
+    expect(fake.called("conversations.history").map((call) => call.params.channel)).toEqual([GENERAL.id]);
+    expect(JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8"))).toEqual({ recovering: {}, fallback: (lastAlive / 1000).toFixed(6) });
+  });
+
+  it("drops the start of a place Slack says is not there for the bot, and keeps one whose reading failed for now", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const { fake, channel, sink, dir } = await connect({ lastAlive });
+    fake.route("conversations.history", (params) =>
+      params.channel === GENERAL.id ? { ok: false, error: "channel_not_found" } : params.channel === DM.id ? { ok: false, error: "internal_error" } : undefined,
+    );
+    await channel.backfill(sink);
+    expect(JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8"))).toEqual({ recovering: { [DM.id]: (lastAlive / 1000).toFixed(6) } });
+  });
+
+  it("writes nothing more once stopped, so a backfill still under way does not undo what the next start kept", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const { fake, channel, sink, dir } = await connect({ lastAlive, newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${TS}` } });
+    const kept = () => JSON.parse(readFileSync(join(dir, "channels", "slack.json"), "utf8")).recovering;
+    // The first reading of #general waits until the test lets it go; the readings of #general after the stop fail.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let first = true;
+    let stopped = false;
+    fake.route("conversations.history", async (params) => {
+      if (params.channel === GENERAL.id && first) {
+        first = false;
+        await held;
+        return undefined;
+      }
+      return stopped && params.channel === GENERAL.id ? { ok: false, error: "internal_error" } : undefined;
+    });
+    const old = channel.backfill(sink).catch(() => {});
+    await until(() => !first);
+    await channel.stop();
+    stopped = true;
+
+    const again = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => again.stop());
+    const later = memorySink({ lastAlive: Date.now(), newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${TS}` } });
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    // The first backfill had not found every place, so its fallback is #general's start too.
+    const since = (lastAlive / 1000).toFixed(6);
+    expect(kept()).toEqual({ [GENERAL.id]: since });
+    release();
+    await old;
+    expect(kept()).toEqual({ [GENERAL.id]: since });
+  });
+
+  it("does not start when it cannot keep where the backfill starts", async () => {
+    const { channel, dir } = await setUp();
+    writeFileSync(join(dir, "channels"), "not a folder");
+    const { sink } = memorySink({ lastAlive: Date.now() - 600_000 });
+    await expect(channel.start(sink)).rejects.toThrow();
+  });
 });
 
 describe("sending", () => {

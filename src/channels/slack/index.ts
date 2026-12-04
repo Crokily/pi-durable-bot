@@ -158,9 +158,12 @@ class SlackChannel implements ChannelAdapter {
   readonly #stateFile: string;
   /**
    * Where the backfill of each place starts, by channel ID, kept in the state file until that place's backfill ended:
-   * a backfill that failed or stopped starts there again next time.
+   * a backfill that failed or stopped starts there again next time. The fallback is the start of every place not
+   * found yet, kept until a backfill found them all.
    */
   #state: State;
+  /** Stopped when the channel stops: its backfill then writes nothing more. */
+  #stopping = new AbortController();
 
   constructor(id: string, secrets: string, env: ChannelEnv, apiUrl: string | undefined, requests: SlackRequests) {
     this.id = id;
@@ -184,17 +187,22 @@ class SlackChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     const tokens = readSecrets(this.#secrets, ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]);
     // Read and kept before the socket connects: a live message logged before the backfill runs must not move its start
-    // past messages that came while the gateway was down. An earlier start kept by a backfill that did not end wins.
-    // Overlap is harmless: the log keeps a message once.
-    const recovering = this.#state.recovering;
+    // past messages that came while the gateway was down. A place with nothing logged, or not known yet, starts at the
+    // last time the gateway ran. An earlier start kept by a backfill that did not end wins. Overlap is harmless: the
+    // log keeps a message once. A fallback kept by a backfill that did not find every place is the start of every place
+    // logged since: it may have been one of them. A start that cannot be kept fails the start.
+    this.#stopping = new AbortController();
+    const state = this.#state;
     for (const place of await sink.places()) {
       const newest = await sink.newestMessage(place);
       const parsed = newest ? this.#parse(newest) : undefined;
       if (!parsed || !("channel" in parsed) || !parsed.ts) continue;
-      const kept = recovering[parsed.channel];
-      if (!kept || parsed.ts < kept) recovering[parsed.channel] = parsed.ts;
+      keep(state.recovering, parsed.channel, parsed.ts);
+      if (state.fallback) keep(state.recovering, parsed.channel, state.fallback);
     }
-    this.#save();
+    const lastAlive = sink.lastAlive();
+    if (lastAlive) state.fallback = earlier(state.fallback, (lastAlive / 1000).toFixed(6));
+    writeState(this.#stateFile, state);
     const sdk = new GatewaySlackAdapter({
       mode: "socket",
       appToken: tokens.SLACK_APP_TOKEN!,
@@ -238,6 +246,7 @@ class SlackChannel implements ChannelAdapter {
   }
 
   async stop(): Promise<void> {
+    this.#stopping.abort();
     this.#typingClient = undefined;
     this.#sink = undefined;
     await this.#sdk?.disconnect().catch(() => {});
@@ -741,34 +750,48 @@ class SlackChannel implements ChannelAdapter {
    */
   async backfill(sink: ChannelSink): Promise<void> {
     const client = this.#client;
-    const lastAlive = sink.lastAlive();
-    const recovering = this.#state.recovering;
-    // Every place's start is kept before any place is read, and only a place read to the end drops it.
-    const places: string[] = [];
+    const stopping = this.#stopping.signal;
+    const state = this.#state;
+    const recovering = state.recovering;
+    let added = 0;
+    // Page by page, each place's start is kept before any place of the page is read, and only a place read to the end
+    // (or one Slack says is not there for the bot) drops it. The fallback stays until every page was read.
     for await (const conversation of paginate((cursor) =>
       client.users.conversations({ types: "public_channel,private_channel,im,mpim", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) }),
     )) {
+      if (stopping.aborted) return;
+      const places: string[] = [];
       for (const place of ((conversation as { channels?: { id?: string }[] }).channels ?? [])) {
         if (!place.id) continue;
-        if (!recovering[place.id] && lastAlive) recovering[place.id] = (lastAlive / 1000).toFixed(6);
+        if (!recovering[place.id] && state.fallback) recovering[place.id] = state.fallback;
         if (recovering[place.id]) places.push(place.id);
       }
-    }
-    this.#save();
-    let added = 0;
-    for (const channel of places) {
-      try {
-        added += await this.#backfillPlace(sink, channel, recovering[channel]!);
-        delete recovering[channel];
-        this.#save();
-      } catch (error) {
-        // One place that cannot be read (for example a DM whose history the bot may not see) does not stop the rest.
-        sink.log("backfill skipped a place", { channel, error: String(error) });
+      writeState(this.#stateFile, state);
+      for (const channel of places) {
+        if (stopping.aborted) return;
+        try {
+          added += await this.#backfillPlace(sink, channel, recovering[channel]!);
+          if (stopping.aborted) return;
+          delete recovering[channel];
+          this.#save();
+        } catch (error) {
+          if (stopping.aborted) return;
+          // One place that cannot be read (for example a DM whose history the bot may not see) does not stop the rest.
+          sink.log("backfill skipped a place", { channel, error: String(error) });
+          if (/channel_not_found|not_in_channel/.test(String(error))) {
+            delete recovering[channel];
+            this.#save();
+          }
+        }
       }
     }
+    if (stopping.aborted) return;
+    delete state.fallback;
+    this.#save();
     sink.log("backfill done", { messages: added });
   }
 
+  /** Keep what is no longer needed: a write that fails only means a place is read again. */
   #save(): void {
     try {
       writeState(this.#stateFile, this.#state);
@@ -1179,12 +1202,22 @@ function quietLogger(log: ChannelSink["log"]) {
 /** What the channel keeps across restarts, in its state file. */
 interface State {
   recovering: Record<string, string>;
+  fallback?: string;
+}
+
+/** The earlier of two Slack timestamps, which have the same number of digits. */
+function earlier(a: string | undefined, b: string): string {
+  return a !== undefined && a < b ? a : b;
+}
+
+function keep(recovering: Record<string, string>, channel: string, ts: string): void {
+  recovering[channel] = earlier(recovering[channel], ts);
 }
 
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {} };
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}) };
   } catch {
     return { recovering: {} };
   }

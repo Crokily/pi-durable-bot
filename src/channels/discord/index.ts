@@ -211,7 +211,8 @@ export class DiscordChannel implements ChannelAdapter {
   readonly #stateFile: string;
   /**
    * The message ID after which the backfill of each place starts, by channel ID, kept in the state file until that
-   * place's backfill ended: a backfill that failed or stopped starts there again next time.
+   * place's backfill ended: a backfill that failed or stopped starts there again next time. The fallback is the start of
+   * every place not found yet, kept until a backfill found them all.
    */
   #state: State;
   /** Servers the bot is in. A GUILD_CREATE for another one means the bot was added. */
@@ -253,15 +254,24 @@ export class DiscordChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, ["DISCORD_BOT_TOKEN"]);
     // Where the backfill starts in each known place, read and kept before the gateway connects: live messages logged
-    // after this must not move it past messages that came while the gateway was down. An earlier start kept by a
-    // backfill that did not end wins. Overlap is harmless: the log keeps a message once. On the first start there is
-    // nothing to fill.
-    for (const place of sink.lastAlive() === undefined ? [] : await sink.places()) {
-      const newest = await sink.newestMessage(place);
-      const parsed = newest ? this.#tryParse(newest) : undefined;
-      if (parsed && "message" in parsed && parsed.message) this.#keep(parsed.channel, parsed.message);
+    // after this must not move it past messages that came while the gateway was down. A place with nothing logged, or
+    // not known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end
+    // wins. Overlap is harmless: the log keeps a message once. A fallback kept by a backfill that did not find every
+    // place is the start of every place logged since: it may have been one of them. A start that cannot be kept fails
+    // the start. On the first start there is nothing to fill.
+    const lastAlive = sink.lastAlive();
+    if (lastAlive !== undefined) {
+      const state = this.#state;
+      for (const place of await sink.places()) {
+        const newest = await sink.newestMessage(place);
+        const parsed = newest ? this.#tryParse(newest) : undefined;
+        if (!parsed || !("message" in parsed) || !parsed.message) continue;
+        keep(state.recovering, parsed.channel, parsed.message);
+        if (state.fallback) keep(state.recovering, parsed.channel, state.fallback);
+      }
+      state.fallback = earlier(state.fallback, snowflakeAt(lastAlive));
+      writeState(this.#stateFile, state);
     }
-    this.#save();
     this.#running = new AbortController();
     const client = new Client({
       intents: [
@@ -324,9 +334,15 @@ export class DiscordChannel implements ChannelAdapter {
           for (const guild of d.guilds) this.#servers.add(guild.id);
           if (this.#readies++ > 0) {
             // A new session: what came after the old one's last event is lost. Fill it in every place, from a minute
-            // before that event, also on the first run, when there is no last time the gateway ran.
-            const since = snowflakeAt(previous - 60_000);
-            this.#refilling = this.#refilling.then(() => this.#backfill(sink, () => since)).catch((error) => sink.log("backfill failed", { error: String(error) }));
+            // before that event, also on the first run, when there is no last time the gateway ran. That start is kept
+            // at once, before live messages are logged, as the fallback of every place without a start of its own.
+            this.#state.fallback = earlier(this.#state.fallback, snowflakeAt(previous - 60_000));
+            try {
+              writeState(this.#stateFile, this.#state);
+            } catch (error) {
+              sink.log("could not keep where the backfill starts", { error: String(error) });
+            }
+            this.#refilling = this.#refilling.then(() => this.#backfill(sink)).catch((error) => sink.log("backfill failed", { error: String(error) }));
           }
           return;
         case "GUILD_CREATE":
@@ -920,19 +936,13 @@ export class DiscordChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
-    const since = snowflakeAt(lastAlive);
     // After the backfills under way: one at a time, so each place's kept start is dropped only by a backfill that read from it.
-    const run = this.#refilling.then(() => this.#backfill(sink, (place) => this.#state.recovering[place] ?? since));
+    const run = this.#refilling.then(() => this.#backfill(sink));
     this.#refilling = run.catch(() => {});
     await run;
   }
 
-  /** Keep where a place's backfill starts, unless an earlier start is kept. */
-  #keep(place: string, after: string): void {
-    const kept = this.#state.recovering[place];
-    if (!kept || BigInt(after) < BigInt(kept)) this.#state.recovering[place] = after;
-  }
-
+  /** Keep what is no longer needed: a write that fails only means a place is read again. */
   #save(): void {
     try {
       writeState(this.#stateFile, this.#state);
@@ -942,16 +952,17 @@ export class DiscordChannel implements ChannelAdapter {
   }
 
   /**
-   * since: the message ID after which a place's missed messages begin, unless an earlier start is kept for the place (by
-   * its channel ID). Every place's start is kept before any message is read, and only a place read to the end drops it.
+   * Each place starts after the message ID kept for it (by its channel ID), or else after the fallback. Every place's
+   * start is kept before any message is read, and only a place read to the end drops it. The fallback stays until every
+   * server was listed. After a stop it writes nothing more.
    */
-  async #backfill(sink: ChannelSink, since: (place: string) => string): Promise<void> {
-    const recovering = this.#state.recovering;
-    const startOf = (place: string) => {
-      const kept = recovering[place];
-      return kept && BigInt(kept) < BigInt(since(place)) ? kept : since(place);
-    };
+  async #backfill(sink: ChannelSink): Promise<void> {
+    const stopping = this.#running.signal;
+    const state = this.#state;
+    const recovering = state.recovering;
+    const startOf = (place: string): string | undefined => recovering[place] ?? state.fallback;
     const rest = this.#rest;
+    let found = true;
     const channels: ApiChannel[] = [];
     const parents: ApiChannel[] = [];
     for (const guild of await this.#myGuilds()) {
@@ -965,14 +976,17 @@ export class DiscordChannel implements ChannelAdapter {
         }
       } catch (error) {
         sink.log("backfill skipped a server", { server: guild, error: String(error) });
+        found = false;
       }
     }
     const known = new Set(channels.map((channel) => channel.id));
     const failed = new Set<string>();
     // A thread that got messages while the gateway was down may be archived by now, and then it is not active.
     for (const parent of parents) {
+      const start = startOf(parent.id);
+      if (!start) continue;
       try {
-        for (const thread of await this.#archivedSince(parent.id, timeOf(startOf(parent.id)))) {
+        for (const thread of await this.#archivedSince(parent.id, timeOf(start))) {
           if (known.has(thread.id)) continue;
           known.add(thread.id);
           channels.push(this.#remember({ ...thread, guild_id: parent.guild_id ?? thread.guild_id }));
@@ -993,20 +1007,30 @@ export class DiscordChannel implements ChannelAdapter {
     // A thread is read from the start of its place, the channel it is in.
     const placeOf = (channel: ApiChannel) => (THREADS.has(channel.type) && channel.parent_id ? channel.parent_id : undefined);
     const places = new Set([...parents.map((parent) => parent.id), ...channels.map((channel) => placeOf(channel) ?? channel.id)]);
-    for (const place of places) this.#keep(place, startOf(place));
-    this.#save();
+    for (const place of places) {
+      const start = startOf(place);
+      if (start) recovering[place] = start;
+    }
+    if (found) delete state.fallback;
+    if (stopping.aborted) return;
+    writeState(this.#stateFile, state);
     let added = 0;
     for (const channel of channels) {
       const parent = placeOf(channel);
+      const start = recovering[parent ?? channel.id];
+      if (stopping.aborted) return;
+      if (!start) continue;
       try {
-        added += await this.#backfillChannel(sink, channel, startOf(parent ?? channel.id), parent);
+        added += await this.#backfillChannel(sink, channel, start, parent);
       } catch (error) {
+        if (stopping.aborted) return;
         // A place the bot may not read has nothing to read: its backfill ended.
         if (noAccess(error)) continue;
         sink.log("backfill skipped a place", { channel: channel.id, error: String(error) });
         failed.add(parent ?? channel.id);
       }
     }
+    if (stopping.aborted) return;
     for (const place of places) if (!failed.has(place)) delete recovering[place];
     this.#save();
     sink.log("backfill done", { messages: added });
@@ -1337,12 +1361,22 @@ function noAccess(error: unknown): boolean {
 /** What the channel keeps across restarts, in its state file. */
 interface State {
   recovering: Record<string, string>;
+  fallback?: string;
+}
+
+/** The earlier of two message IDs. */
+function earlier(a: string | undefined, b: string): string {
+  return a !== undefined && BigInt(a) < BigInt(b) ? a : b;
+}
+
+function keep(recovering: Record<string, string>, place: string, after: string): void {
+  recovering[place] = earlier(recovering[place], after);
 }
 
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {} };
+    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}) };
   } catch {
     return { recovering: {} };
   }

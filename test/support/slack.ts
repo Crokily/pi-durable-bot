@@ -30,8 +30,8 @@ export interface FileRequest {
 
 export type SlackMessage = Record<string, any> & { ts: string };
 
-/** An answer to a Web API call. undefined: the next route answers, or the fake's own answer. */
-type Answer = (params: Record<string, string>, call: Call) => Record<string, unknown> | undefined;
+/** An answer to a Web API call. undefined: the next route answers, or the fake's own answer. A promise: a slow Slack. */
+type Answer = (params: Record<string, string>, call: Call) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
 
 /** A file on the file host: its content and type, or a redirect to another URL. */
 type HostedFile = { content: string; type: string } | { redirect: string };
@@ -238,24 +238,24 @@ export class FakeSlack {
     if (failure && failure.left > 0) {
       failure.left--;
       if (failure.status === "taken" || failure.status === "dropped") {
-        this.#answer(call);
+        await this.#answer(call);
         if (failure.status === "dropped") response.socket?.destroy();
         return;
       }
       if (failure.status !== "silent") response.writeHead(failure.status, failure.retryAfter === undefined ? {} : { "retry-after": String(failure.retryAfter) }).end();
       return;
     }
-    const result = this.#answer(call);
+    const result = await this.#answer(call);
     // The Web API answers 200 also for an error, with ok false.
     response.writeHead(200, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(result));
   }
 
-  #answer(call: Call): Record<string, unknown> {
+  async #answer(call: Call): Promise<Record<string, unknown>> {
     const wanted = call.method === "apps.connections.open" ? APP_TOKEN : BOT_TOKEN;
     if (call.auth !== `Bearer ${wanted}`) return { ok: false, error: call.auth ? "invalid_auth" : "not_authed" };
     for (const route of this.#routes) {
       if (route.method !== call.method) continue;
-      const answer = route.answer(call.params, call);
+      const answer = await route.answer(call.params, call);
       if (answer) return { ok: true, ...answer };
     }
     return this.#own(call.method, call.params);

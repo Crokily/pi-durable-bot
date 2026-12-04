@@ -1,6 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  // The CLI comes from `bin` in package.json. What else runs is loaded by path, so knip cannot follow it:
+  // The CLI, src/cli/pots.ts, comes from the `start` and `pots` scripts in package.json (`bin` names the built file,
+  // which knip does not map back). What else runs is loaded by path, so knip cannot follow it:
   // each channel's index.ts (src/channels/load.ts), the scripts, the page kit's browser scripts (served as files)
   // and the skills' scripts (run by bots with node).
   "entry": ["src/channels/*/index.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}"],

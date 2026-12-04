@@ -6,7 +6,7 @@ import type { ChannelSink } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
 import { MessageLog } from "../src/gateway/log.ts";
-import { Waker } from "../src/gateway/waker.ts";
+import { DELIVER_RETRY_MS, Waker } from "../src/gateway/waker.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import type { Happening } from "../src/core/channel.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
@@ -350,6 +350,59 @@ describe("at once", () => {
           { reason: "mention", texts: ["@bot the first request"], at: 3_000 },
           { reason: "mention", texts: ["@bot and a follow-up"], at: 3_000 },
         ]);
+      }),
+    ));
+
+  it.effect("a wake the bot did not take goes over again with its ID, without a restart; the place's next group comes after it", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        yield* connect;
+        const bot = recorder.target();
+        const tries: string[] = [];
+        // The first two hand-overs fail; the second one after the bot took the wake.
+        const deliver = bot.deliver;
+        bot.deliver = async (wake, caller) => {
+          tries.push(wake.id);
+          if (tries.length === 1) throw new Error("the bot is starting");
+          const delivered = await deliver(wake, caller);
+          if (tries.length === 2) throw new Error("the bot took it, then failed");
+          return delivered;
+        };
+        (yield* Waker).setTarget(bot);
+        const first = yield* arrive("dm-alice", "are you there?");
+        yield* arrive("dm-alice", "hello?");
+        yield* advance(DELIVER_RETRY_MS[0]);
+        assert.deepStrictEqual(seen(recorder), [{ reason: "dm", texts: ["are you there?"], at: DELIVER_RETRY_MS[0] }]);
+        yield* advance(DELIVER_RETRY_MS[1]);
+        yield* settleUntil(() => recorder.wakes.length === 3);
+        // The same ID each time: the bot (pi-durable) takes it once.
+        const id = `dm:mem:#dm-alice:${first.id}`;
+        assert.deepStrictEqual(tries.slice(0, 3), [id, id, id]);
+        assert.deepStrictEqual(seen(recorder).length, 3);
+        assert.deepStrictEqual(seen(recorder).slice(1), [
+          { reason: "dm", texts: ["are you there?"], at: DELIVER_RETRY_MS[0] + DELIVER_RETRY_MS[1] },
+          { reason: "dm", texts: ["hello?"], at: DELIVER_RETRY_MS[0] + DELIVER_RETRY_MS[1] },
+        ]);
+        assert.deepStrictEqual(yield* (yield* MessageLog).pendingWakes, []);
+      }),
+    ));
+
+  it.effect("when the waker stops, a wake the bot did not take stops trying and waits for the next start", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        yield* connect;
+        const bot = recorder.target();
+        bot.deliver = async () => {
+          throw new Error("the bot is down");
+        };
+        const waker = yield* Waker;
+        waker.setTarget(bot);
+        const event = yield* arrive("dm-alice", "are you there?");
+        yield* waker.stop;
+        assert.deepStrictEqual(
+          (yield* (yield* MessageLog).pendingWakes).map((wake) => wake.id),
+          [`dm:mem:#dm-alice:${event.id}`],
+        );
       }),
     ));
 

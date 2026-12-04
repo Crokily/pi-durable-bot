@@ -46,10 +46,15 @@ const VALUE_OPTIONS = new Set(["--log-level", "--completions"]);
 
 /**
  * Whether a command line runs `pots start`: an argument that is the pots command (pots, pots.js, pots.ts or pots.cmd,
- * as the bin, the package or the Windows shim), and then start as the first argument that is not an option.
+ * as the bin, the package or the Windows shim), and then start as the first argument that is not an option. The bin
+ * without an extension counts only as a path, as node gets it: macOS's ps joins the arguments with spaces, so a text
+ * argument "pots start" of another program comes back as the two words.
  */
 export function gatewayCommand(args: readonly string[]): boolean {
-  const entry = args.findIndex((arg) => /^pots(?:\.[cm]?[jt]s|\.cmd)?$/i.test(arg.split(/[\\/]/).pop()!));
+  const entry = args.findIndex((arg) => {
+    const name = arg.split(/[\\/]/).pop()!;
+    return /^pots(?:\.[cm]?[jt]s|\.cmd)$/i.test(name) || (/^pots$/i.test(name) && name !== arg);
+  });
   if (entry < 0) return false;
   for (let i = entry + 1; i < args.length; i++) {
     const arg = args[i]!;

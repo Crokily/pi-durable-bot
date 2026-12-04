@@ -374,6 +374,9 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "status"])).toBe(false);
     expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "send", "test:#general", "start"])).toBe(false);
     expect(gatewayCommand(["node", "-e", "", "pots start"])).toBe(false);
+    // As macOS's ps gives that one: the arguments joined with spaces, then split.
+    expect(gatewayCommand(["node", "-e", "", "pots", "start"])).toBe(false);
+    expect(gatewayCommand(["node", "pots.js", "start"])).toBe(true);
     expect(gatewayCommand(["node", "/home/a/spots", "start"])).toBe(false);
   });
 

@@ -22,33 +22,59 @@ export const PID_FILE = join(POTS_HOME, "gateway.pid");
 
 /**
  * The process ID in the pid file, when that process is still running and is a gateway. After a crash, the file is left,
- * and its process ID may be another program's by now.
+ * and its process ID may be another program's by now. Checked holds the answers for process IDs checked before, for a
+ * caller that asks again and again; reading a command line on Windows starts PowerShell.
  */
-export function runningGateway(): number | undefined {
+export function runningGateway(checked?: Map<number, boolean>): number | undefined {
   if (!existsSync(PID_FILE)) return undefined;
   const pid = Number(readFileSync(PID_FILE, "utf8").trim());
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
   if (!processRunning(pid)) return undefined;
   if (pid === process.pid) return pid;
-  const command = commandLine(pid)?.trim();
-  // A command line that cannot be read counts as a gateway's.
-  return !command || gatewayCommand(command) ? pid : undefined;
+  let gateway = checked?.get(pid);
+  if (gateway === undefined) {
+    const args = commandLine(pid);
+    // A command line that cannot be read counts as a gateway's.
+    gateway = args === undefined || args.length === 0 || gatewayCommand(args);
+    checked?.set(pid, gateway);
+  }
+  return gateway ? pid : undefined;
 }
 
-/** Whether a command line runs `pots start`: the pots command (pots, pots.js or pots.ts) and then start. */
-export function gatewayCommand(command: string): boolean {
-  return /(?:^|[\\/\s"'])pots(?:\.[cm]?[jt]s)?["']?\s+start(?:["'\s]|$)/.test(command);
+/** The global options of the pots command that take a value in the next argument. */
+const VALUE_OPTIONS = new Set(["--log-level", "--completions"]);
+
+/**
+ * Whether a command line runs `pots start`: an argument that is the pots command (pots, pots.js, pots.ts or pots.cmd,
+ * as the bin, the package or the Windows shim), and then start as the first argument that is not an option.
+ */
+export function gatewayCommand(args: readonly string[]): boolean {
+  const entry = args.findIndex((arg) => /^pots(?:\.[cm]?[jt]s|\.cmd)?$/i.test(arg.split(/[\\/]/).pop()!));
+  if (entry < 0) return false;
+  for (let i = entry + 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith("-")) return arg === "start";
+    if (VALUE_OPTIONS.has(arg)) i++;
+  }
+  return false;
 }
 
-/** A process's command line, or undefined when it cannot be read. */
-function commandLine(pid: number): string | undefined {
+/**
+ * A process's arguments, or undefined when they cannot be read. Linux keeps them apart; macOS's ps and Windows give one
+ * line, which is split at spaces outside double quotes.
+ */
+function commandLine(pid: number): string[] | undefined {
   try {
-    if (process.platform === "linux") return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ");
-    if (process.platform === "win32") {
-      const script = `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`;
-      return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15_000, windowsHide: true });
-    }
-    return execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf8", timeout: 5_000 });
+    if (process.platform === "linux") return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+    const line =
+      process.platform === "win32"
+        ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], {
+            encoding: "utf8",
+            timeout: 15_000,
+            windowsHide: true,
+          })
+        : execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf8", timeout: 5_000 });
+    return [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2]!);
   } catch {
     return undefined;
   }

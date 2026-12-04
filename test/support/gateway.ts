@@ -134,13 +134,13 @@ export class TestGateway {
     writeFileSync(join(this.home, "pi", "models.json"), JSON.stringify(models, null, 2));
   }
 
-  /** Start the gateway and wait until the bot runs. */
-  async start(): Promise<void> {
+  /** Start the gateway and wait until the bot runs. Args: the words after pots, which may put options before start. */
+  async start(args: readonly string[] = ["start"]): Promise<void> {
     if (this.#process) throw new Error("already running");
     const from = this.output.length;
     const env: Record<string, string | undefined> = { ...process.env, POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", ...this.#env };
     for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
-    const child = spawn(process.execPath, [POTS, "start"], {
+    const child = spawn(process.execPath, [POTS, ...args], {
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });

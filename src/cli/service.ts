@@ -403,18 +403,20 @@ export const restarted = (before: BeforeRestart) =>
   Effect.gen(function* () {
     const deadline = Date.now() + RESTART_WAIT_MS;
     const logs = "pots service logs";
-    let pid = runningGateway();
+    // Each process ID's command line is read once while this waits.
+    const checked = new Map<number, boolean>();
+    let pid = runningGateway(checked);
     while (pid === undefined || pid === before.pid) {
       if (Date.now() > deadline) return yield* Effect.fail(userError(`the gateway of ${POTS_HOME} did not start again within ${RESTART_WAIT_MS / 1000} seconds; see ${logs}`));
       yield* Effect.sleep("500 millis");
-      pid = runningGateway();
+      pid = runningGateway(checked);
     }
     const bots = listBots();
     let running = new Map<string, string | undefined>();
     let failed = new Map<string, string>();
     for (;;) {
       // A gateway that ended while it started, and was started again by the service: what the first one said is gone.
-      const now = runningGateway();
+      const now = runningGateway(checked);
       if (now !== undefined && now !== pid) {
         pid = now;
         running = new Map();

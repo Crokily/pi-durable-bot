@@ -1,10 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/whatsapp/index.ts";
 import type { ChannelAdapter, ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
-import { APP_SECRET, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, fakeWhatsApp, imageMessage, reactionMessage, signature, textMessage, webhook } from "./support/whatsapp.ts";
+import { MessageLog } from "../src/gateway/log.ts";
+import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, fakeWhatsApp, imageMessage, reactionMessage, signature, textMessage, webhook } from "./support/whatsapp.ts";
 
 // The WhatsApp channel against a small Graph API server and webhook deliveries in Meta's shape: what it stores and
 // when, what it makes of each message, and what it sends.
@@ -149,11 +152,18 @@ describe("the webhook", () => {
     expect(store.stored[0]!.eventId).toBe(store.stored[1]!.eventId);
   });
 
-  it("leaves a delivery for another number of the same Meta app to that number's channel", async () => {
+  it("keeps a message for another number of the same Meta app, and answers it from that number, as Meta sends it nowhere else", async () => {
     const { page, store } = await started();
-    expect((await page.post(webhook([textMessage("hello")], "999999999999999"))).status).toBe(200);
-    expect(store.stored).toEqual([]);
-    expect(store.logs.some((line) => line.includes("another number"))).toBe(true);
+    const other = "999999999999999";
+    expect((await page.post(webhook([textMessage("hello")], other))).status).toBe(200);
+    expect((await page.post(webhook([textMessage("again", { id: "wamid.in.2" })], other))).status).toBe(200);
+    expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa:wamid.in.1", "wa:wamid.in.2"]);
+    // Told once, in the gateway's output.
+    expect(store.logs.filter((line) => line.includes("another number"))).toHaveLength(1);
+    const [happening] = await channel.translate(store.stored[0]!.raw);
+    expect(happening).toMatchObject({ place: { address: `whatsapp:#${other}/${WA}` }, message: `whatsapp:#${other}/${WA}/wamid.in.1` });
+    await channel.send(happening!.message!, "hi", "send-o");
+    expect(graph.calls.at(-1)).toMatchObject({ method: "POST", path: `/v25.0/${other}/messages`, body: { to: WA, context: { message_id: "wamid.in.1" } } });
   });
 
   it("fails the request when the store fails, so Meta sends the event again", async () => {
@@ -198,18 +208,35 @@ describe("what the bot sees", () => {
     const [added] = await channel.translate({ ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID });
     expect(added).toMatchObject({ kind: "reaction_added", message: message("wamid.in.1"), text: "👍", place: { address: place, kind: "dm" } });
     const [removed] = await channel.translate({ ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID });
-    expect(removed).toMatchObject({ kind: "reaction_removed", text: "" });
+    expect(removed).toMatchObject({ kind: "reaction_removed", text: "👍" });
+    // A removal of an emoji the channel never saw: a removal all the same.
+    const [unknown] = await channel.translate({ ...reactionMessage("wamid.in.0", ""), phoneNumberId: PHONE_ID });
+    expect(unknown).toMatchObject({ kind: "reaction_removed", message: message("wamid.in.0"), text: "" });
   });
 
-  it("takes the old reaction away when a person replaces it or clears it", async () => {
-    const store = sink();
-    const prior = { message: { id: "wamid.in.0", from: WA, timestamp: "1793080300", type: "reaction", reaction: { message_id: "wamid.in.1", emoji: "👍" } }, contact: { wa_id: WA }, phoneNumberId: PHONE_ID };
-    store.logged = async () => [prior];
-    await started(store);
-    const replaced = await channel.translate({ ...reactionMessage("wamid.in.1", "👎"), phoneNumberId: PHONE_ID });
-    expect(replaced.map((h) => [h.kind, h.text])).toEqual([["reaction_removed", "👍"], ["reaction_added", "👎"]]);
-    const cleared = await channel.translate({ ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID });
-    expect(cleared.map((h) => [h.kind, h.text])).toEqual([["reaction_removed", "👍"]]);
+  it("takes the old reaction away when a person replaces it or clears it, also after a restart", async () => {
+    const kinds = (happenings: Happening[]) => happenings.map((h) => [h.kind, h.text]);
+    expect(kinds(await channel.translate({ ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID }))).toEqual([["reaction_added", "👍"]]);
+    expect(kinds(await channel.translate({ ...reactionMessage("wamid.in.1", "👎"), phoneNumberId: PHONE_ID }))).toEqual([["reaction_removed", "👍"], ["reaction_added", "👎"]]);
+    // The same reaction translated again, as after a crash before the log kept it, gives the same events.
+    expect(kinds(await channel.translate({ ...reactionMessage("wamid.in.1", "👎"), phoneNumberId: PHONE_ID }))).toEqual([["reaction_removed", "👍"], ["reaction_added", "👎"]]);
+    // Another channel on the same folder, as after a restart, knows the emoji from the state file, which only this user reads.
+    await channel.stop();
+    await started();
+    expect(kinds(await channel.translate({ ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID }))).toEqual([["reaction_removed", "👎"]]);
+    const state = join(dir, "channels", "whatsapp.json");
+    expect(JSON.parse(readFileSync(state, "utf8")).reactions[message("wamid.in.1")]).toMatchObject({ emoji: "", replaced: "👎" });
+    if (process.platform !== "win32") expect(statSync(state).mode & 0o777).toBe(0o600);
+  });
+
+  it("drops a reaction older than the one it knows, which Meta delivered late", async () => {
+    const at = (emoji: string, id: string, timestamp: string) => ({
+      message: { id, from: WA, timestamp, type: "reaction", reaction: { message_id: "wamid.in.1", emoji } },
+      contact: { wa_id: WA },
+      phoneNumberId: PHONE_ID,
+    });
+    expect((await channel.translate(at("👎", "wamid.r.2", "1793080500"))).map((h) => h.text)).toEqual(["👎"]);
+    expect(await channel.translate(at("👍", "wamid.r.1", "1793080400"))).toEqual([]);
   });
 
   it("gives an image as a file with its caption, fetched by the adapter later", async () => {
@@ -257,6 +284,164 @@ describe("what the bot sees", () => {
   });
 });
 
+describe("people with a username, by their business-scoped user ID (Meta's payloads)", () => {
+  /** Meta's example of a text from a person with a username whose phone number it may not show (business-scoped-user-ids). */
+  const hidden = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        id: "102290129340398",
+        changes: [
+          {
+            value: {
+              messaging_product: "whatsapp",
+              metadata: { display_phone_number: "15550783881", phone_number_id: PHONE_ID },
+              contacts: [{ profile: { name: "Sheena Nelson", username: "realsheenanelson" }, user_id: "US.13491208655302741918", parent_user_id: "US.ENT.11815799212886844830" }],
+              messages: [
+                {
+                  from_user_id: "US.13491208655302741918",
+                  from_parent_user_id: "US.ENT.11815799212886844830",
+                  id: "wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQTRBNjU5OUFFRTAzODEwMTQ0RgA=",
+                  timestamp: "1749416383",
+                  type: "text",
+                  text: { body: "Does it come in another color?" },
+                },
+              ],
+            },
+            field: "messages",
+          },
+        ],
+      },
+    ],
+  };
+  const sheena = "US.13491208655302741918";
+  const dm = `whatsapp:#${PHONE_ID}/${sheena}`;
+
+  it("puts a person without a phone number in their own DM, by the BSUID, and answers with recipient", async () => {
+    const { page, store } = await started();
+    expect((await page.post(hidden)).status).toBe(200);
+    const [happening] = await channel.translate(store.stored[0]!.raw);
+    expect(happening).toEqual({
+      kind: "message",
+      at: 1749416383000,
+      place: { address: dm, kind: "dm", name: "Sheena Nelson" },
+      person: { address: `whatsapp:@${sheena}`, name: "realsheenanelson", realName: "Sheena Nelson" },
+      message: `${dm}/wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQTRBNjU5OUFFRTAzODEwMTQ0RgA=`,
+      fromMe: false,
+      text: "Does it come in another color?",
+    });
+    const sent = await channel.send(happening!.message!, "Yes, in blue.", "send-b");
+    expect(sent.place).toBe(dm);
+    const body = graph.calls.at(-1)!.body;
+    expect(body).toMatchObject({ recipient: sheena, type: "text", context: { message_id: "wamid.HBgLMTY1MDM4Nzk0MzkVAgASGBQzQTRBNjU5OUFFRTAzODEwMTQ0RgA=" } });
+    expect(body).not.toHaveProperty("to");
+    await channel.send(`whatsapp:@${sheena}`, "And in red.", "send-c");
+    expect(graph.calls.at(-1)!.body).toMatchObject({ recipient: sheena });
+    await channel.react(happening!.message!, "👍", false);
+    expect(graph.calls.at(-1)!.body).toMatchObject({ recipient: sheena, type: "reaction" });
+    expect(graph.calls.at(-1)!.body).not.toHaveProperty("to");
+  });
+
+  it("keys a person by the BSUID also when WhatsApp gives the phone number, so a hidden number later keeps the same DM", async () => {
+    const { page, store } = await started();
+    const shown = textMessage("hi", { id: "wamid.in.p" });
+    const payload = webhook([{ message: { ...shown.message, from_user_id: BSUID }, contact: { wa_id: WA, user_id: BSUID, profile: { name: "Alice" } } }]);
+    expect((await page.post(payload)).status).toBe(200);
+    const later = webhook([{ message: { id: "wamid.in.h", from_user_id: BSUID, timestamp: "1793080500", type: "text", text: { body: "me again" } }, contact: { user_id: BSUID, profile: { name: "Alice", username: "alice" } } }]);
+    expect((await page.post(later)).status).toBe(200);
+    const places = await Promise.all(store.stored.map(async (entry) => (await channel.translate(entry.raw))[0]!.place!.address));
+    expect(places).toEqual([`whatsapp:#${PHONE_ID}/${BSUID}`, `whatsapp:#${PHONE_ID}/${BSUID}`]);
+  });
+
+  it("gives each message of a delivery its own person's name, and none that is not theirs", async () => {
+    const { page, store } = await started();
+    const payload = webhook([]);
+    payload.entry[0]!.changes[0]!.value = {
+      ...payload.entry[0]!.changes[0]!.value,
+      contacts: [
+        { profile: { name: "Ana" }, user_id: "BR.111" },
+        { profile: { name: "Bo" }, user_id: "BR.222" },
+      ],
+      messages: [
+        { id: "wamid.a", from_user_id: "BR.222", timestamp: "1793080400", type: "text", text: { body: "from Bo" } },
+        { id: "wamid.b", from_user_id: "BR.333", timestamp: "1793080400", type: "text", text: { body: "from someone else" } },
+      ],
+    } as unknown as typeof payload.entry[0]["changes"][0]["value"];
+    expect((await page.post(payload)).status).toBe(200);
+    const [bo] = await channel.translate(store.stored[0]!.raw);
+    expect(bo).toMatchObject({ person: { address: "whatsapp:@BR.222", name: "Bo" } });
+    const [other] = await channel.translate(store.stored[1]!.raw);
+    expect(other!.person).toEqual({ address: "whatsapp:@BR.333" });
+  });
+
+  it("gives nothing for a message that names nobody, never a DM of everyone so", async () => {
+    await started();
+    expect(await channel.translate({ message: { id: "wamid.n", timestamp: "1793080400", type: "text", text: { body: "?" } }, phoneNumberId: PHONE_ID })).toEqual([]);
+  });
+
+  it("puts a send WhatsApp could not deliver to a BSUID in that person's DM", async () => {
+    const { page, store } = await started();
+    const payload = webhook([]);
+    payload.entry[0]!.changes[0]!.value = {
+      ...payload.entry[0]!.changes[0]!.value,
+      contacts: undefined,
+      messages: undefined,
+      statuses: [{ id: "wamid.out.7", status: "failed", timestamp: "1750030073", recipient_user_id: sheena, errors: [{ code: 131047, title: "Re-engagement message" }] }],
+    } as unknown as typeof payload.entry[0]["changes"][0]["value"];
+    expect((await page.post(payload)).status).toBe(200);
+    const [happening] = await channel.translate(store.stored[0]!.raw);
+    expect(happening).toMatchObject({ kind: "system", place: { address: dm }, message: `${dm}/wamid.out.7` });
+  });
+
+  it("stores a message sent with call to a BSUID in that person's DM, and one to a written-out phone number in theirs", async () => {
+    const { store } = await started();
+    await channel.call("messages", { messaging_product: "whatsapp", recipient: sheena, type: "text", text: { body: "from a script" } });
+    expect(store.sendingTo).toEqual([dm]);
+    expect(store.stored.map((entry) => entry.eventId)).toEqual(["call:wamid.out.1"]);
+    expect((await channel.translate(store.stored[0]!.raw))[0]).toMatchObject({ place: { address: dm }, fromMe: true, text: "from a script" });
+    await channel.call("messages", { messaging_product: "whatsapp", to: "+55 11 99999-9999", type: "text", text: { body: "by number" } });
+    expect(store.sendingTo.at(-1)).toBe(`whatsapp:#${PHONE_ID}/5511999999999`);
+  });
+
+  it("puts a changed number's notice in the DM the person had, and says where they write now", async () => {
+    await started();
+    const change = (type: string, system: Record<string, string>, from?: string) => ({
+      message: { ...(from ? { from } : {}), id: `wamid.sys.${type}`, timestamp: "1793080400", type: "system", system: { type, ...system } },
+      phoneNumberId: PHONE_ID,
+    });
+    const [number] = await channel.translate(
+      change("user_changed_number", { body: "User A changed from 5511999999999 to 5511888888888", wa_id: "5511888888888", user_id: "BR.999", previous_user_id: BSUID }, WA),
+    );
+    expect(number).toMatchObject({ kind: "system", place: { address: `whatsapp:#${PHONE_ID}/${BSUID}` } });
+    expect(number!.text).toBe(`User A changed from 5511999999999 to 5511888888888; their messages come in whatsapp:#${PHONE_ID}/BR.999 from now on`);
+    const [id] = await channel.translate(change("user_changed_user_id", { body: `User changed from ${BSUID} to BR.999`, user_id: "BR.999", previous_user_id: BSUID }));
+    expect(id).toMatchObject({ place: { address: `whatsapp:#${PHONE_ID}/${BSUID}` }, text: `User changed from ${BSUID} to BR.999; their messages come in whatsapp:#${PHONE_ID}/BR.999 from now on` });
+  });
+});
+
+describe("reactions in the log", () => {
+  it("leaves the log with the emoji the person has now, after a replace and a removal", async () => {
+    const page = fakeHttp();
+    channel = make(page.http);
+    await channel.start(sink());
+    const sql = await openDatabase(":memory:");
+    try {
+      const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+      const target = message("wamid.in.1");
+      const apply = async (id: string, raw: unknown) => {
+        await Effect.runPromise(log.apply("whatsapp", id, await channel.translate(raw)));
+        return (await Effect.runPromise(log.reactions([target]))).map((reaction) => [reaction.emoji, reaction.person]);
+      };
+      expect(await apply("e0", { ...textMessage("plan"), phoneNumberId: PHONE_ID })).toEqual([]);
+      expect(await apply("e1", { ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID })).toEqual([["👍", person]]);
+      expect(await apply("e2", { ...reactionMessage("wamid.in.1", "🎉"), phoneNumberId: PHONE_ID })).toEqual([["🎉", person]]);
+      expect(await apply("e3", { ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID })).toEqual([]);
+    } finally {
+      await sql.close();
+    }
+  });
+});
+
 describe("sending", () => {
   let store: ReturnType<typeof sink>;
   beforeEach(async () => {
@@ -282,6 +467,8 @@ describe("sending", () => {
   it("writes Markdown as WhatsApp's, and leaves a fenced block alone", async () => {
     await channel.send(place, "**bold** and [the page](https://example.com)\n```\n**not bold** [not a link](x)\n```", "send-f");
     expect(graph.calls.at(-1)!.body.text.body).toBe("*bold* and the page (https://example.com)\n```\n**not bold** [not a link](x)\n```");
+    await channel.send(place, "# Plan\n*soon*, **now** and _later_\n* one\n* two\n2 * 3 * 4", "send-g");
+    expect(graph.calls.at(-1)!.body.text.body).toBe("*Plan*\n_soon_, *now* and _later_\n* one\n* two\n2 * 3 * 4");
   });
 
   it("quotes the message it answers", async () => {

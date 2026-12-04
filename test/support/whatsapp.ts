@@ -8,8 +8,9 @@ export const TOKEN = "EAAG-test-token-that-must-not-leak";
 export const APP_SECRET = "test-app-secret";
 export const PHONE_ID = "123456789012345";
 export const VERIFY_TOKEN = "test-verify-token";
-/** The person the tests talk to. */
+/** The person the tests talk to: their phone number, and their business-scoped user ID (BSUID). */
 export const WA = "5511999999999";
+export const BSUID = "BR.13491208655302741918";
 
 export interface Call {
   method: string;
@@ -32,8 +33,15 @@ export async function fakeWhatsApp() {
     if (next) return next;
     const pathname = call.path.split("?")[0]!;
     if (call.method === "GET" && pathname === `/v25.0/${PHONE_ID}`) return { json: { id: PHONE_ID, display_phone_number: "+55 11 99999-9999", verified_name: "Pots" } };
-    if (call.method === "POST" && pathname === `/v25.0/${PHONE_ID}/messages`) {
-      if (call.body.type === "text") return { json: { messaging_product: "whatsapp", contacts: [{ input: call.body.to, wa_id: call.body.to }], messages: [{ id: `wamid.out.${nextMessage++}` }] } };
+    // Any number of the app sends.
+    if (call.method === "POST" && /^\/v25\.0\/\d+\/messages$/.test(pathname)) {
+      // A message goes to a phone number in "to" or to a BSUID in "recipient"; Meta's answer names the one it used.
+      const to = call.body.to ?? call.body.recipient;
+      if (typeof call.body.type === "string" && call.body.status === undefined && (typeof to !== "string" || !/^(\+?[\d\s().-]+|[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]+)$/.test(to))) {
+        return { status: 400, json: { error: { message: "(#100) Invalid parameter", code: 100, error_data: { details: "Missing or invalid recipient" } } } };
+      }
+      const contact = call.body.to !== undefined ? { input: to, wa_id: to } : { input: to, user_id: to };
+      if (call.body.type === "text") return { json: { messaging_product: "whatsapp", contacts: [contact], messages: [{ id: `wamid.out.${nextMessage++}` }] } };
       if (call.body.type === "reaction") return { json: { messaging_product: "whatsapp", messages: [{ id: `wamid.reaction.${nextMessage++}` }] } };
       if (call.body.status === "read") return { json: { success: true } };
       if (typeof call.body.type === "string") return { json: { messaging_product: "whatsapp", messages: [{ id: `wamid.out.${nextMessage++}` }] } };

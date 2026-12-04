@@ -1,4 +1,6 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type {
@@ -20,13 +22,19 @@ import { expandHome, readSecrets } from "../../core/env-file.ts";
 // The WhatsApp channel, through Meta's WhatsApp Business Cloud API.
 //
 // Addresses (only this file parses them):
-//   place    <id>:#<phone number ID>/<wa_id>              whatsapp:#1234567890/5511999999999
-//   message  <id>:#<phone number ID>/<wa_id>/<wamid>      whatsapp:#1234567890/5511999999999/wamid.HBgM…
-//   person   <id>:@<wa_id>                                whatsapp:@5511999999999
+//   place    <id>:#<phone number ID>/<user>              whatsapp:#1234567890/US.13491208655302741918
+//   message  <id>:#<phone number ID>/<user>/<wamid>      whatsapp:#1234567890/US.13491208655302741918/wamid.HBgM…
+//   person   <id>:@<user>                                whatsapp:@US.13491208655302741918
 //
-// WhatsApp has no channels or groups here: every conversation is one person's DM with the business number, so a place
+// <user> is the person's business-scoped user ID (BSUID): a country code, a dot and up to 128 letters and digits. Every
+// webhook has carried it since April 2026, also for a person who hides their phone number behind a username, and a
+// message goes to it with "recipient". Only where WhatsApp gives no BSUID is <user> the phone number (wa_id, digits),
+// and a message goes to it with "to". A person who changes their phone number gets a new BSUID, so a new DM.
+//
+// WhatsApp has no channels or groups here: every conversation is one person's DM with a business number, so a place
 // is the DM of one person and a "thread" does not exist. A reply quotes a message (replyTo), and the bot's answers go to
-// the same place.
+// the same place, from the number the person wrote to: a Meta app can have several numbers, and its webhook brings
+// the messages of each one that has no callback of its own.
 //
 // The platform pushes events to a webhook on the page server, so the computer needs a public address (settings.json's
 // publicUrl). Each event is stored before it is acknowledged; Meta sends an event again when the answer is not 200, for
@@ -44,11 +52,18 @@ const MAX_TEXT = 4096;
 const TYPING_MS = 25_000;
 /** The hosts WhatsApp gives media URLs on; the token goes to these, over HTTPS, and the Graph API's own host, nowhere else. */
 const MEDIA_HOSTS = [/^([a-z0-9-]+\.)*fbcdn\.net$/i, /^([a-z0-9-]+\.)*fbsbx\.com$/i];
+/** A business-scoped user ID, or a parent one (with ENT): US.13491208655302741918, US.ENT.11815799212886844830. */
+const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
+/** How many messages' reactions the state file keeps, the newest. */
+const KEPT_REACTIONS = 1000;
 
 /** The raw payload of a webhook delivery, as much of it as this channel reads. */
 interface WaMessage {
   id: string;
-  from: string;
+  /** The person's phone number; WhatsApp leaves it out for a person with a username it may not show. */
+  from?: string;
+  /** The person's BSUID. */
+  from_user_id?: string;
   timestamp: string;
   type: string;
   context?: { id?: string };
@@ -67,7 +82,8 @@ interface WaMessage {
     list_reply?: { id?: string; title?: string };
   };
   contacts?: { name?: { formatted_name?: string }; phones?: { phone?: string }[] }[];
-  system?: { body?: string };
+  /** A notice, such as a changed number: the person's new phone number and BSUID, and the BSUID they had before. */
+  system?: { body?: string; type?: string; wa_id?: string; user_id?: string; previous_user_id?: string };
 }
 
 /** A delivery status of a message the bot sent; only a failed one is stored. */
@@ -75,7 +91,10 @@ interface WaStatus {
   id: string;
   status: string;
   timestamp: string;
-  recipient_id: string;
+  /** The phone number the message went to; absent for one sent to a BSUID when WhatsApp may not show the number. */
+  recipient_id?: string;
+  /** The BSUID; absent in a failed status of a message sent to a phone number. */
+  recipient_user_id?: string;
   errors?: WaError[];
 }
 
@@ -96,7 +115,8 @@ interface WaMedia {
 
 interface WaContact {
   wa_id?: string;
-  profile?: { name?: string };
+  user_id?: string;
+  profile?: { name?: string; username?: string };
 }
 
 interface WaWebhook {
@@ -119,8 +139,17 @@ type Raw =
   | { status: WaStatus; phoneNumberId: string }
   | { sent: { id: string; to: string; text: string; at: number }; sendId?: string };
 
-/** The parts of an address this file made. */
-type Parsed = { kind: "place"; phone: string; wa: string } | { kind: "message"; phone: string; wa: string; message: string } | { kind: "person"; wa: string };
+/** The parts of an address this file made: the business number's ID, and the person's BSUID or phone number. */
+type Parsed = { kind: "place"; phone: string; user: string } | { kind: "message"; phone: string; user: string; message: string } | { kind: "person"; user: string };
+
+/** What the channel keeps in its state file. */
+interface State {
+  /**
+   * The person's reaction on each message, by the message's address, the newest last: its emoji ("" once taken away),
+   * the reaction's wamid and time, and the emoji it replaced. WhatsApp sends no removal when a person replaces an emoji.
+   */
+  reactions: Record<Address, { id: string; emoji: string; replaced: string; at: number }>;
+}
 
 /**
  * apiUrl and apiVersion: the Graph API. Only tests give another URL, a fake server; the shapes of the calls are Meta's.
@@ -129,7 +158,7 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "
   if (typeof config.secrets !== "string") {
     throw new Error(`channel ${config.id}: "secrets" must name the env file with WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_VERIFY_TOKEN`);
   }
-  return new WhatsAppChannel(config.id, expandHome(config.secrets), apiUrl, apiVersion, env.http);
+  return new WhatsAppChannel(config.id, expandHome(config.secrets), apiUrl, apiVersion, env);
 }
 
 class WhatsAppChannel implements ChannelAdapter {
@@ -145,15 +174,19 @@ class WhatsAppChannel implements ChannelAdapter {
   #me?: PersonInfo;
   #route?: { path: string; close(): void };
   #sink?: ChannelSink;
-  /** The other numbers of the same Meta app whose deliveries this channel has seen and left to their own channel. */
-  readonly #foreign = new Set<string>();
+  readonly #stateFile: string;
+  #state: State;
+  /** The other numbers of the same Meta app whose messages came here, told once each in the gateway's output. */
+  readonly #others = new Set<string>();
 
-  constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, http: ChannelEnv["http"]) {
+  constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, env: ChannelEnv) {
     this.id = id;
     this.#secrets = secrets;
     this.#apiUrl = apiUrl.replace(/\/+$/, "");
     this.#apiVersion = apiVersion;
-    this.#http = http;
+    this.#http = env.http;
+    this.#stateFile = join(env.botDir, "channels", `${id}.json`);
+    this.#state = readState(this.#stateFile);
   }
 
   get me(): PersonInfo | undefined {
@@ -205,31 +238,30 @@ class WhatsAppChannel implements ChannelAdapter {
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
     if (parsed.kind === "person") return undefined;
-    return this.place(parsed.phone, parsed.wa);
+    return this.place(parsed.phone, parsed.user);
   }
 
-  place(phone: string, wa: string): Address {
-    return `${this.id}:#${phone}/${wa}`;
+  place(phone: string, user: string): Address {
+    return `${this.id}:#${phone}/${user}`;
   }
 
-  message(phone: string, wa: string, message: string): Address {
-    return `${this.id}:#${phone}/${wa}/${message}`;
+  message(phone: string, user: string, message: string): Address {
+    return `${this.id}:#${phone}/${user}/${message}`;
   }
 
-  person(wa: string): Address {
-    return `${this.id}:@${wa}`;
+  person(user: string): Address {
+    return `${this.id}:@${user}`;
   }
 
   #parse(address: Address): Parsed {
     if (!this.owns(address)) throw new Error(`not a ${this.id} address: ${address}`);
     const rest = address.slice(this.id.length + 1);
-    if (/^@[^/]+$/.test(rest)) return { kind: "person", wa: rest.slice(1) };
+    if (/^@[^/]+$/.test(rest)) return { kind: "person", user: rest.slice(1) };
     if (rest.startsWith("#")) {
-      // A wamid is base64 and may hold a "/": everything after the second one is the message. A person is a wa_id,
-      // which is not always a phone number once WhatsApp gives people usernames.
-      const [, phone, wa, message] = /^#(\d+)\/([^/]+)(?:\/(.+))?$/.exec(rest) ?? [];
-      if (!phone || !wa) throw new Error(`not a ${this.id} address: ${address}`);
-      return message === undefined ? { kind: "place", phone, wa } : { kind: "message", phone, wa, message };
+      // A wamid is base64 and may hold a "/": everything after the second one is the message.
+      const [, phone, user, message] = /^#(\d+)\/([^/]+)(?:\/(.+))?$/.exec(rest) ?? [];
+      if (!phone || !user) throw new Error(`not a ${this.id} address: ${address}`);
+      return message === undefined ? { kind: "place", phone, user } : { kind: "message", phone, user, message };
     }
     throw new Error(`not a ${this.id} address: ${address}`);
   }
@@ -244,7 +276,7 @@ class WhatsAppChannel implements ChannelAdapter {
         {
           kind: "message",
           at: sent.at,
-          place: { address: this.place(parsed.phone, parsed.wa), kind: "dm" },
+          place: { address: this.place(parsed.phone, parsed.user), kind: "dm" },
           message: sent.to,
           fromMe: true,
           text: sent.text,
@@ -255,82 +287,105 @@ class WhatsAppChannel implements ChannelAdapter {
     if ("status" in raw) {
       const { status, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
       const at = Number(status.timestamp) * 1000;
-      if (!Number.isFinite(at)) return [];
+      // The BSUID when the message went to one, the phone number when it went to that: the place it was sent in.
+      const user = status.recipient_user_id || status.recipient_id;
+      if (!Number.isFinite(at) || !user) return [];
       const reasons = (status.errors ?? []).map(describe).join("; ");
       return [
         {
           kind: "system",
           at,
-          place: { address: this.place(phoneNumberId, status.recipient_id), kind: "dm" },
-          message: this.message(phoneNumberId, status.recipient_id, status.id),
+          place: { address: this.place(phoneNumberId, user), kind: "dm" },
+          message: this.message(phoneNumberId, user, status.id),
           fromMe: false,
           text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`,
         },
       ];
     }
     const { message, contact, phoneNumberId } = raw as Extract<Raw, { message: WaMessage }>;
-    const wa = message.from;
+    const system = message.type === "system" ? message.system : undefined;
+    // A changed number gives the person a new BSUID: the notice goes to the DM they had, and says where they are now.
+    const user = system?.previous_user_id || message.from_user_id || contact?.user_id || system?.user_id || message.from || contact?.wa_id;
     const at = Number(message.timestamp) * 1000;
-    if (!Number.isFinite(at)) return [];
-    const place: PlaceInfo = { address: this.place(phoneNumberId, wa), kind: "dm", ...(contact?.profile?.name ? { name: contact.profile.name } : {}) };
-    const person: PersonInfo = { address: this.person(wa), ...(contact?.profile?.name ? { name: contact.profile.name } : {}) };
-    const replyTo = message.context?.id ? this.message(phoneNumberId, wa, message.context.id) : undefined;
+    if (!user || !Number.isFinite(at)) return [];
+    const shown = contact?.profile?.name;
+    const handle = contact?.profile?.username;
+    const name = handle ?? shown;
+    const place: PlaceInfo = { address: this.place(phoneNumberId, user), kind: "dm", ...(shown ?? handle ? { name: shown ?? handle } : {}) };
+    const person: PersonInfo = { address: this.person(user), ...(name ? { name } : {}), ...(shown && shown !== name ? { realName: shown } : {}) };
+    const replyTo = message.context?.id ? this.message(phoneNumberId, user, message.context.id) : undefined;
     const base = { at, place, fromMe: false, person, ...(replyTo ? { replyTo } : {}) };
 
     if (message.type === "reaction" && message.reaction) {
       const emoji = message.reaction.emoji ?? "";
       const reacted = message.reaction.message_id;
       if (!reacted) return [];
-      const address = this.message(phoneNumberId, wa, reacted);
-      const previous = await this.#previousReaction(address, message, wa);
+      const address = this.message(phoneNumberId, user, reacted);
+      const previous = this.#reacted(address, message.id, emoji, at);
+      // A reaction older than the one kept, which Meta delivered late: the newer one replaced it already.
+      if (previous === undefined) return [];
       const happenings: Happening[] = [];
       // WhatsApp keeps one reaction per person and message: a new emoji replaces the old one and the webhook sends no
       // removal for it, and an empty emoji takes it away. The log keeps one reaction per emoji, so the old one is taken
       // away here, as a removal its reducer can match.
-      if (previous !== undefined && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
+      if (previous && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
       if (emoji) happenings.push({ ...base, kind: "reaction_added", message: address, text: emoji });
-      else if (previous === undefined) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
+      else if (!previous) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
       return happenings;
     }
-    if (message.type === "system") return [{ ...base, kind: "system", message: this.message(phoneNumberId, wa, message.id), text: message.system?.body ?? "[system message]" }];
+    if (message.type === "system") {
+      const now = system?.user_id || system?.wa_id;
+      const moved = now && now !== user ? `; their messages come in ${this.place(phoneNumberId, now)} from now on` : "";
+      return [{ ...base, kind: "system", message: this.message(phoneNumberId, user, message.id), text: `${system?.body ?? "[system message]"}${moved}` }];
+    }
     if (message.type === "location" && message.location) {
       const { latitude, longitude, name, address } = message.location;
       const lines = [name, address].filter(Boolean).join(", ");
-      return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), text: `${latitude},${longitude}${lines ? ` — ${lines}` : ""}` }];
+      return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: `${latitude},${longitude}${lines ? ` — ${lines}` : ""}` }];
     }
     const reply = message.interactive?.button_reply ?? message.interactive?.list_reply;
     if (message.type === "interactive" && reply) {
-      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, wa, message.id), text: reply.title ?? reply.id ?? "" }];
+      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, user, message.id), text: reply.title ?? reply.id ?? "" }];
     }
     if (message.type === "button" && message.button) {
-      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, wa, message.id), text: message.button.text ?? message.button.payload ?? "" }];
+      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, user, message.id), text: message.button.text ?? message.button.payload ?? "" }];
     }
     if (message.type === "contacts" && message.contacts) {
       const text = message.contacts.map((entry) => [entry.name?.formatted_name, ...(entry.phones ?? []).map((phone) => phone.phone)].filter(Boolean).join(" ")).join("\n");
-      return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), text }];
+      return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text }];
     }
     const media = message.image ?? message.video ?? message.audio ?? message.document ?? message.sticker;
     if (media?.id) {
       const type = media.mime_type ?? (message.type === "sticker" ? "image/webp" : undefined);
       const file: FileInfo = { url: `${this.id}-file:${media.id}`, ...(type ? { type } : {}), ...(media.filename ? { name: media.filename } : {}) };
-      return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), ...(media.caption ? { text: media.caption } : {}), files: [file] }];
+      return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), ...(media.caption ? { text: media.caption } : {}), files: [file] }];
     }
-    return [{ ...base, kind: "message", message: this.message(phoneNumberId, wa, message.id), text: message.text?.body || `[${message.type} message]` }];
+    return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: message.text?.body || `[${message.type} message]` }];
   }
 
   /**
-   * The emoji this person last kept on a message, from the raws the log has (newest first); undefined when they had
-   * none, or had already taken it away. A reaction the log has not kept yet is the one being translated, and is skipped.
+   * Keep a person's reaction on a message, and give the emoji it replaced ("" for none, or none known). The same
+   * reaction translated again, after a crash, gives what it replaced the first time; one older than the reaction kept
+   * gives undefined. The state file is written before the reaction is logged, so a restart knows it.
    */
-  async #previousReaction(message: Address, current: WaMessage, wa: string): Promise<string | undefined> {
-    for (const raw of (await this.#sink?.logged(message)) ?? []) {
-      if (!raw || typeof raw !== "object" || !("message" in raw)) continue;
-      const prior = (raw as { message: WaMessage }).message;
-      if (prior.type !== "reaction" || prior.reaction?.message_id !== current.reaction?.message_id) continue;
-      if (prior.from !== wa || prior.id === current.id) continue;
-      return prior.reaction?.emoji || undefined;
+  #reacted(message: Address, id: string, emoji: string, at: number): string | undefined {
+    const known = this.#state.reactions[message];
+    if (known?.id === id) return known.replaced;
+    if (known && known.at > at) return undefined;
+    const replaced = known?.emoji ?? "";
+    const reactions = { ...this.#state.reactions };
+    delete reactions[message];
+    reactions[message] = { id, emoji, replaced, at };
+    const keys = Object.keys(reactions);
+    for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_REACTIONS))) delete reactions[key];
+    this.#state = { ...this.#state, reactions };
+    try {
+      writeState(this.#stateFile, this.#state);
+    } catch (error) {
+      // The reaction is still logged; only a restart would not know what it replaced.
+      this.#sink?.log("whatsapp state not written", { file: this.#stateFile, error: String(error) });
     }
-    return undefined;
+    return replaced;
   }
 
   /** Why WhatsApp would refuse this text, before the outbox records the send: over 4096 characters it is refused, never cut. */
@@ -343,21 +398,21 @@ class WhatsAppChannel implements ChannelAdapter {
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const parsed = this.#parse(to);
     const phone = parsed.kind === "person" ? this.#phoneNumberId! : parsed.phone;
-    await this.#sink?.sending(this.place(phone, parsed.wa));
+    await this.#sink?.sending(this.place(phone, parsed.user));
     const reply = parsed.kind === "message" ? parsed.message : undefined;
     const answer = await this.#graph<{ messages?: { id?: string }[] }>(`/${phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      to: parsed.wa,
+      ...recipient(parsed.user),
       ...(reply ? { context: { message_id: reply } } : {}),
       type: "text",
       text: { preview_url: false, body: this.#outgoing(text) },
     });
     const id = answer.messages?.[0]?.id;
     if (!id) throw new Error("WhatsApp did not give the sent message an ID");
-    const address = this.message(phone, parsed.wa, id);
+    const address = this.message(phone, parsed.user, id);
     // The outbox stores this raw as the bot's own message, under the send ID it gave.
-    return { message: address, place: this.place(phone, parsed.wa), raw: { sent: { id, to: address, text, at: Date.now() }, sendId } satisfies Raw };
+    return { message: address, place: this.place(phone, parsed.user), raw: { sent: { id, to: address, text, at: Date.now() }, sendId } satisfies Raw };
   }
 
   /** WhatsApp cannot look a message up by an ID of the bot's own: the Cloud API has no such search. */
@@ -372,7 +427,7 @@ class WhatsAppChannel implements ChannelAdapter {
     await this.#graph(`/${parsed.phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
-      to: parsed.wa,
+      ...recipient(parsed.user),
       type: "reaction",
       reaction: { message_id: parsed.message, emoji: remove ? "" : emoji },
     });
@@ -393,7 +448,9 @@ class WhatsAppChannel implements ChannelAdapter {
       return this.#graph(query ? `${path}${path.includes("?") ? "&" : "?"}${query}` : path, undefined, "GET");
     }
     const phone = /^\/(\d+)\/messages$/.exec(path)?.[1];
-    const to = typeof params.to === "string" && /^[^/]+$/.test(params.to) ? params.to : undefined;
+    // The person, as a place names them: the BSUID in "recipient", or the phone number in "to", as digits.
+    const named = [params.recipient, params.to].find((value): value is string => typeof value === "string" && /^[^/]+$/.test(value));
+    const to = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : named;
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
     const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
     const id = answer?.messages?.[0]?.id;
@@ -453,19 +510,20 @@ class WhatsAppChannel implements ChannelAdapter {
       for (const change of entry.changes ?? []) {
         if (change.field !== "messages") continue;
         const phoneNumberId = change.value?.metadata?.phone_number_id ?? this.#phoneNumberId!;
-        // A Meta app may serve several numbers, and every one of its webhooks carries all of them. A delivery for another
-        // number belongs to that number's own channel; this one would answer from the wrong number.
-        if (phoneNumberId !== this.#phoneNumberId) {
-          if (!this.#foreign.has(phoneNumberId)) {
-            this.#foreign.add(phoneNumberId);
-            this.#sink?.log("whatsapp delivery for another number, left to its channel", { phoneNumberId });
-          }
-          continue;
+        // A Meta app may have several numbers, and its callback gets the messages of each one that has no callback of
+        // its own. They are kept, and answered from the number they came to, which their address holds: Meta sends them
+        // nowhere else.
+        if (phoneNumberId !== this.#phoneNumberId && !this.#others.has(phoneNumberId)) {
+          this.#others.add(phoneNumberId);
+          this.#sink?.log("whatsapp messages for another number of the Meta app come here too; give that number a callback of its own for another bot", { phoneNumberId });
         }
         // Stored before the answer: Meta sends the event again when it does not get a 200, for up to 7 days.
+        const contacts = change.value?.contacts ?? [];
         for (const message of change.value?.messages ?? []) {
-          const contact = change.value?.contacts?.find((item) => item.wa_id === message.from) ?? change.value?.contacts?.[0];
-          await this.#sink?.receive(`wa:${message.id}`, { message, contact, phoneNumberId } satisfies Raw);
+          const contact =
+            contacts.find((item) => (message.from_user_id && item.user_id === message.from_user_id) || (message.from && item.wa_id === message.from)) ??
+            (contacts.length === 1 ? contacts[0] : undefined);
+          await this.#sink?.receive(`wa:${message.id}`, { message, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
         }
         // A send WhatsApp took and then could not deliver, such as one outside the 24-hour window. Sent, delivered and
         // read say nothing the bot needs.
@@ -495,7 +553,7 @@ class WhatsAppChannel implements ChannelAdapter {
 
   /**
    * Markdown for WhatsApp: *bold*, _italic_, ~strike~ and ```mono```, a link as its text and address, a heading as a
-   * bold line. WhatsApp shows no tables, headings or lists as such.
+   * bold line. WhatsApp shows lists and quotes as Markdown writes them, and no tables or headings.
    */
   #outgoing(markdown: string): string {
     // A fenced block is code: what is inside it is written to the person as it is, never read as Markdown.
@@ -505,6 +563,8 @@ class WhatsAppChannel implements ChannelAdapter {
         index % 2 === 1
           ? part
           : part
+              // *italic* first, as WhatsApp would show it bold; a bullet ("* ") and arithmetic ("2 * 3") are not italic.
+              .replace(/(^|[^*\w])\*(?![\s*])([^*\n]+?)(?<![\s*])\*(?![*\w])/gm, "$1_$2_")
               .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
               .replace(/\*\*(.+?)\*\*/g, "*$1*")
               .replace(/__(.+?)__/g, "*$1*")
@@ -570,4 +630,31 @@ function sentText(params: Record<string, unknown>): string {
 /** The digits of a phone number, as a person address uses them. */
 function digits(phone: string): string {
   return phone.replace(/\D/g, "");
+}
+
+/** Who a message goes to, in the Graph API's words: a BSUID as "recipient", a phone number as "to". */
+function recipient(user: string): { recipient: string } | { to: string } {
+  return BSUID.test(user) ? { recipient: user } : { to: user };
+}
+
+function readState(file: string): State {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
+    return { reactions: value.reactions && typeof value.reactions === "object" ? value.reactions : {} };
+  } catch {
+    return { reactions: {} };
+  }
+}
+
+/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
+function writeState(file: string, state: State): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+  try {
+    writeFileSync(part, `${JSON.stringify(state)}\n`, { mode: 0o600 });
+    renameSync(part, file);
+  } catch (error) {
+    rmSync(part, { force: true });
+    throw error;
+  }
 }

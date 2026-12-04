@@ -1,16 +1,27 @@
 ---
 name: whatsapp-channel
-description: WhatsApp for a Pots bot, through Meta's WhatsApp Business Cloud API. How to connect it yourself (a Meta app, the phone number ID, the tokens, the callback address and its verify token, bot.json), what WhatsApp can and cannot do (one DM per person, no groups or history, a 24-hour window, 4096 characters), and how to send files and reactions. Use when you connect WhatsApp, or need more from it than plain text.
+description: WhatsApp for a Pots bot, through Meta's WhatsApp Business Cloud API. What Meta's terms allow a bot to be there, how to connect it yourself (a Meta app, the phone number ID, the tokens, the callback address and its verify token, bot.json), what WhatsApp can and cannot do (one DM per person, no groups or history, a 24-hour window, 4096 characters), how people are known (business-scoped user IDs), and how to send files and reactions. Use when you connect WhatsApp, or need more from it than plain text.
 ---
 
 # WhatsApp
+
+WhatsApp is a preview in Pots: tested against a fake of Meta's API, not yet live.
+
+## First: what Meta allows
+
+Since 15 January 2026, the WhatsApp Business Solution Terms ("AI Providers", https://www.whatsapp.com/legal/business-solution-terms/) bar general-purpose AI assistants from the WhatsApp Business Platform when the assistant is the main thing the number offers. The only exceptions are users in the European Economic Area, Brazil and Türkiye, where the law makes Meta allow it, and Meta charges for those messages in some of them (https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing/ai-providers). Meta may suspend a number at once for a breach.
+
+- Allowed: a business's bot that answers its own customers or its own team about that business.
+- Not allowed elsewhere: a general personal assistant, which anyone can ask anything.
+
+Tell the person this before they make the Meta app, and let them decide whether their use fits.
 
 ## Connect
 
 WhatsApp pushes messages to a webhook, so the computer needs a public address. In Pots that is `settings.json`'s `publicUrl`: a name that stays the same, such as a domain or a named tunnel. A Quick Tunnel's address changes, and Meta's callback would stop reaching the bot.
 
-1. The person makes a Meta app at [developers.facebook.com/apps](https://developers.facebook.com/apps): **Create App** → **Business**, then **Add product** → **WhatsApp**. A business phone number that is not registered in the WhatsApp app is needed; a person's own WhatsApp number cannot be used while it stays in the app.
-2. In **WhatsApp → API Setup**, copy the **Phone Number ID** and the **Access Token**. That token lasts 24 hours; for a bot that stays, make a **System User** token in **Business settings → Users → System users**, with the `whatsapp_business_messaging` permission, and use that. In **App settings → Basic**, copy the **App Secret**.
+1. The person registers as a Meta developer with a Facebook account, then makes a Meta app at [developers.facebook.com/apps](https://developers.facebook.com/apps): **Create App**, a name, the use case **Connect with customers through WhatsApp**, and a business portfolio (an existing one, or a new one made there). Then **Start using the API**: in **API Setup**, connect a WhatsApp Business account; a new portfolio may have one already. Meta gives a free test number there at once, which is enough to try the bot. A real business number must not be in the WhatsApp app; a person's own WhatsApp number cannot be used while it stays in the app.
+2. In **API Setup**, copy the **Phone Number ID** and make an **Access Token**. That token expires within hours; for a bot that stays, make a **System User** token in **Business settings → Users → System users**: give the system user the app and the WhatsApp account, and the token the `whatsapp_business_messaging` and `whatsapp_business_management` permissions. In **App settings → Basic**, copy the **App Secret**.
 3. Choose a verify token yourself: a random string, such as the output of `openssl rand -hex 16`. Meta sends it back when it checks the callback, and Pots compares it.
 4. Ask for the four values with ask-secret, in one file of your own in the secrets folder, so they never pass through a message or a log. For the bot `ada` the file is `whatsapp-ada.env`:
    ```sh
@@ -25,11 +36,17 @@ WhatsApp pushes messages to a webhook, so the computer needs a public address. I
    ```
    It connects within a few seconds, and the gateway's output prints the webhook's path, `endpoint` when `publicUrl` is set, and a `problem` when it is not. `pots status` lists the channel.
 6. In the Meta app, **WhatsApp → Configuration → Webhook**: the **Callback URL** is that endpoint, and the **Verify token** is the same string as `WHATSAPP_VERIFY_TOKEN`. Press **Verify and save**; Meta asks the bot's address with a GET, and Pots answers with the challenge when the token matches. Then subscribe to the **messages** field.
-7. While the app is in development, only the numbers added under **API Setup → To** can write to the bot, and each must join with the code Meta gives. For everyone, the app goes through Meta's review and the business verification.
+7. The test number sends only to the numbers added under **API Setup → To**, each confirmed with a code Meta sends to that WhatsApp. A real number writes to anyone who wrote to it in the last 24 hours.
+
+A Meta app can have several numbers, and its callback gets the messages of every one of them that has no callback of its own. This channel keeps them all and answers each person from the number they wrote to; the gateway's output says when another number's messages come. For another bot on another number of the same app, give that number a callback of its own, with that bot's endpoint and verify token, and Meta checks it with a GET first:
+`call whatsapp /<that phone number ID> {"webhook_configuration": {"override_callback_uri": "https://…/channel/<bot>/whatsapp", "verify_token": "…"}}`
+The same call with your own number's ID points it at a new address, for example after `publicUrl` changed; `call whatsapp "GET /<phone number ID>" {"fields": "webhook_configuration"}` shows where it points.
 
 ## What WhatsApp is here
 
 Every conversation is one person's DM with the business number. There are no channels or groups: a "place" is that DM, and a `send` to a person apart goes to their DM. A reply quotes a message when it answers one; the reply reaches the person with the quoted message above it.
+
+A person is known by their business-scoped user ID (BSUID), such as `US.13491208655302741918`: a country code, a dot and digits, the same for them with every number of the business. WhatsApp gives it for everyone, also for a person who shows a username instead of their phone number, and the place and person addresses hold it (the phone number only where WhatsApp gives no BSUID). In a `call`, a BSUID goes in `"recipient"` and a phone number in `"to"`. A person who changes their phone number gets a new BSUID, so a new DM; a notice in the old DM says where they write now.
 
 WhatsApp has no history a bot can read: `backfill` does nothing. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
 
@@ -53,16 +70,16 @@ WhatsApp has no history a bot can read: `backfill` does nothing. A message that 
 
 The files of a message are saved for you, and the wake gives their paths. The log keeps each file as `whatsapp-file:<media ID>`, without the token. Pots downloads them from WhatsApp's own hosts only, over HTTPS, with the token.
 
-To send a file, WhatsApp needs a public HTTPS address for it, or a media ID. With an address, such as a page's link (the pages skill): `call whatsapp messages {"messaging_product": "whatsapp", "to": "5511999999999", "type": "document", "document": {"link": "https://…/report.pdf", "filename": "report.pdf"}}`; an image is `{"type": "image", "image": {"link": "…", "caption": "…"}}`. A media ID comes from uploading the bytes with a multipart `POST /<phone number ID>/media`, which `call` does not do: it sends JSON only.
+To send a file, WhatsApp needs a public HTTPS address for it, or a media ID. With an address, such as a page's link (the pages skill): `call whatsapp messages {"messaging_product": "whatsapp", "recipient": "US.13491208655302741918", "type": "document", "document": {"link": "https://…/report.pdf", "filename": "report.pdf"}}`; an image is `{"type": "image", "image": {"link": "…", "caption": "…"}}`. A media ID comes from uploading the bytes with a multipart `POST /<phone number ID>/media`, which `call` does not do: it sends JSON only.
 
 ## Reactions and buttons
 
 React with `react`, a message address and an emoji: WhatsApp keeps one reaction per person per message, and an empty emoji takes it away. Names such as `:eyes:` are not resolved here; use the emoji itself.
 
 WhatsApp takes at most three reply buttons on a message, and they are sent with `call` as an interactive message:
-`call whatsapp messages {"messaging_product": "whatsapp", "to": "5511999999999", "type": "interactive", "interactive": {"type": "button", "body": {"text": "Where should we deploy?"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "deploy:test", "title": "Test"}}, {"type": "reply", "reply": {"id": "deploy:prod", "title": "Production"}}]}}}`
+`call whatsapp messages {"messaging_product": "whatsapp", "recipient": "US.13491208655302741918", "type": "interactive", "interactive": {"type": "button", "body": {"text": "Where should we deploy?"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "deploy:test", "title": "Test"}}, {"type": "reply", "reply": {"id": "deploy:prod", "title": "Production"}}]}}}`
 A press comes back as an `interaction` event with the button's title, and wakes you at once. Button titles are at most 20 characters. WhatsApp shows no forms: ask one question, or write a page (the pages skill).
 
 ## call
 
-`call` reaches the Graph API with the token kept in the adapter. A method is a path under the number (`messages`, `media`), or a path from the API's version (`/123456789012345/message_templates?fields=name`), and its params are the JSON body. A `messages` body always carries `"messaging_product": "whatsapp"`. Write `GET <path>` as the method for an endpoint that needs a GET. The API reference is Meta's: https://developers.facebook.com/documentation/business-messaging/whatsapp/
+`call` reaches the Graph API with the token kept in the adapter. A method is a path under the number (`messages`, `media`), or a path from the API's version (`/123456789012345/message_templates?fields=name`), and its params are the JSON body. A `messages` body always carries `"messaging_product": "whatsapp"`, and the person as `"recipient"` (a BSUID) or `"to"` (a phone number), as their place's address has them. Write `GET <path>` as the method for an endpoint that needs a GET. The API reference is Meta's: https://developers.facebook.com/documentation/business-messaging/whatsapp/

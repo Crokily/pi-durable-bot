@@ -1,0 +1,12 @@
+# Contributing
+
+Every issue and pull request follows the rules and principles in [AGENTS.md](AGENTS.md). A design that breaks one is redone or replaced, even if it works.
+
+Most issues and pull requests here come through a coding agent, so this file is written for agents; it holds for people too. The people and agents who read yours did not see your session: give them what they need to decide without asking you. You post for a person, who answers for it: post only what they asked for and have read. Write in English, and never post tokens, personal data or people's messages.
+
+1. Search the open and closed issues and pull requests first. If one covers the need, add what is new there.
+2. A new feature, setting or change of behaviour starts as an issue. Say the need: who has it, in which situation, what happens today, and why it matters. Think across chat apps, not only the one you use. You may propose a design, but the maintainers decide it; a pull request opened before that may be redone or replaced. A bug fix whose test shows the bug can come as a pull request at once.
+3. A bug report says what happened, what you expected, how to make it happen again, `pots --version`, the system, the chat app, and the lines of `pots service logs` or `pots trace` that show it.
+4. A pull request is one change. Its title says what changes in a user's words, like the titles in `git log`. Its description fills the sections of [.github/pull_request_template.md](.github/pull_request_template.md) and stands on its own: a link to an issue is not a description. Write only what you ran and saw.
+5. In the same pull request, change the docs that describe what you changed: README.md, `docs/` (`docs/development.md` says what each test file checks) and `skills/`. Do not edit CHANGELOG.md or the version: a maintainer does that at release.
+6. When the pull request opens, Codex's GitHub review comments on it, and CI runs `npm run check`, `npm test` and an install test on Linux, macOS and Windows (for a first-time contributor, after a maintainer approves the run). Answer each review comment in its thread: fix it, or say why not. Push fixes as new commits, not a force-push, and say in the description what changed after review. Then a maintainer's agent reviews it against the rules and principles in AGENTS.md, and the maintainers decide. Keep "Allow edits by maintainers" on: they may push commits to your branch to finish it, or, when the design must change, make the change themselves with you as co-author.

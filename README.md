@@ -454,7 +454,7 @@ npm test                  # tests, including a real gateway with a fake model
 npm run tla               # the TLA+ models of the inbox, outbox, waker and a model that fails (needs Java and tla2tools.jar)
 ```
 
-`npm run build` writes the JavaScript that the npm package ships to `dist/`. Set `POTS_HOME` to try things without touching `~/.pots/`. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the gateway also sends its traces to any OpenTelemetry tool (Jaeger, Grafana Tempo, Honeycomb). Tests, the TLA+ models and traces in detail: [docs/development.md](docs/development.md). Coding agents: read [AGENTS.md](AGENTS.md). Agents that set Pots up for someone: read [docs/for-agents.md](docs/for-agents.md).
+`npm run build` writes the JavaScript that the npm package ships to `dist/`. Set `POTS_HOME` to try things without touching `~/.pots/`. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the gateway also sends its traces to any OpenTelemetry tool (Jaeger, Grafana Tempo, Honeycomb). Tests, the TLA+ models and traces in detail: [docs/development.md](docs/development.md). Coding agents: read [AGENTS.md](AGENTS.md); to open an issue or a pull request, also [CONTRIBUTING.md](CONTRIBUTING.md). Agents that set Pots up for someone: read [docs/for-agents.md](docs/for-agents.md).
 
 ## Star history
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -229,17 +230,44 @@ export class TestGateway {
   }
 
   /**
+   * Run a pots command against this home, and return what it printed, as pots() does. It does not block, so the fake model
+   * in this process keeps answering meanwhile: use it for a check that is polled while the bot works.
+   */
+  async command(...args: string[]): Promise<string> {
+    const result = await this.run(args);
+    if (result.status !== 0) throw new Error(`pots ${args.join(" ")} failed (${result.status}): ${result.stderr}`);
+    // What it wrote to stderr still shows, as with pots().
+    if (result.stderr) process.stderr.write(result.stderr);
+    return result.stdout;
+  }
+
+  /**
    * Run a pots command, also one that fails, with this standard input, environment and folder. It does not block, so the fake
-   * model in this process keeps answering while the command waits for the bot.
+   * model in this process keeps answering while the command waits for the bot. In a check of waitFor, the command is
+   * killed when the wait ends first, and this rejects once it is gone. It rejects too when the command cannot start.
    */
   run(args: readonly string[], options: { input?: string; env?: Record<string, string>; cwd?: string } = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
-    const child = spawn(process.execPath, [POTS, ...args], { env: { ...process.env, POTS_HOME: this.home, NO_COLOR: "1", ...options.env }, ...(options.cwd ? { cwd: options.cwd } : {}) });
+    const signal = waiting.getStore();
+    const child = spawn(process.execPath, [POTS, ...args], {
+      env: { ...process.env, POTS_HOME: this.home, NO_COLOR: "1", ...options.env },
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      ...(signal ? { signal } : {}),
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.stdin.on("error", () => {}); // a command that ended before it read its input
     child.stdin.end(options.input ?? "");
-    return new Promise((resolve) => child.once("close", (status) => resolve({ status, stdout, stderr })));
+    return new Promise((resolve, reject) => {
+      let failed: Error | undefined;
+      child.once("error", (error) => {
+        failed = error;
+        // A process that never started has nothing to wait for; one that was killed is waited for until it is gone.
+        if (child.pid === undefined) reject(error);
+      });
+      child.once("close", (status) => (failed ? reject(failed) : resolve({ status, stdout, stderr })));
+    });
   }
 
   /** Make the gateway die right after the bot takes its next wake, before the gateway records that. */
@@ -327,12 +355,35 @@ export class TestGateway {
   }
 }
 
-/** Poll until the check returns true. A check that throws ends the wait with its error. */
-export async function waitFor(check: () => boolean, options: { timeout?: number; what?: string } = {}): Promise<void> {
+/** The signal of the waitFor whose check runs: run() kills its command when that wait ends. */
+const waiting = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Poll until the check returns true; an async check is awaited before the next poll. A check that throws ends the wait
+ * with its error. The time limit holds also while an async check runs: then the pots commands it started are killed, and
+ * the wait ends once they are gone.
+ */
+export async function waitFor(check: () => boolean | Promise<boolean>, options: { timeout?: number; what?: string } = {}): Promise<void> {
   const deadline = Date.now() + (options.timeout ?? 15_000);
+  const timedOut = () => new Error(`timed out waiting for ${options.what ?? "a condition"}`);
   for (;;) {
-    if (check()) return;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${options.what ?? "a condition"}`);
+    const controller = new AbortController();
+    const checked = Promise.resolve().then(() => waiting.run(controller.signal, check));
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), Math.max(0, deadline - Date.now()))));
+    let result: boolean | "late";
+    try {
+      result = await Promise.race([checked, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (result === "late") {
+      controller.abort();
+      await checked.catch(() => {});
+      throw timedOut();
+    }
+    if (result) return;
+    if (Date.now() > deadline) throw timedOut();
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }

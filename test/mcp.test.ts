@@ -10,7 +10,7 @@ import { AgentDoc, type ConversationId, configure, createRegistry, defineExtensi
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, startFakeModel } from "./support/fake-model.ts";
+import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel } from "./support/fake-model.ts";
 import { ME, TestGateway, waitFor } from "./support/gateway.ts";
 
 // Code mode and MCP servers from outside: a real gateway with a fake model, pi's mcp.json in the gateway's own pi folder
@@ -57,7 +57,6 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled|could not/i.test(String(line.message)))).toEqual([]);
 });
 
-const isChild = (request: FakeRequest) => request.system.includes("You are a child agent of");
 const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
 /** The first result of a child's tool call that contains `text`. */
 const childResult = (text: string) =>
@@ -66,7 +65,7 @@ const childResult = (text: string) =>
     .flatMap((request) => request.messages.filter((message) => message.role === "tool" && message.content.includes(text)))
     .at(0);
 /** Wait until the child c1 ended its last work: called once its work started, so an earlier end does not count. */
-const reported = () => waitFor(() => /^c1 "[^"]*": ended/m.test(gateway.pots("children")), { what: "the child's end" });
+const reported = () => waitFor(async () => /^c1 "[^"]*": ended/m.test(await gateway.command("children")), { what: "the child's end" });
 
 /**
  * Give the children of the stopped gateway's bot the extensions as pots 0.8.7 stored them: a list of names, with one

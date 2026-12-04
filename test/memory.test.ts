@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { forkRefusal, type MemoryFolders, tidyDue, withAgeNote } from "../src/agent/memory.ts";
 import { cutIndex, indexStatus, listMemoryFiles, loadIndex } from "../src/bot/memory.ts";
 import { type PromptFacts, renderExtraction, renderTidy } from "../src/bot/prompt.ts";
-import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isTidy, isMemoryPass, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
+import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, isTidy, isMemoryPass, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 // The memory from outside, and the parts of it that code must hold. Their failures would be silent: a fork whose request
@@ -397,7 +397,7 @@ describe("memory", { timeout: 90_000 }, () => {
   it("counts a memory change once for each agent that changed a memory folder between two ends of a main run, however it wrote", async () => {
     const script = (request: FakeRequest): FakeReply => {
       const last = request.messages.at(-1)!;
-      const child = request.system.includes("You are a child agent of");
+      const child = isChild(request);
       const memory = child ? /Contents of (\S+)[\\/]MEMORY\.md \(the memory of/.exec(request.system)![1]! : /Your memory is at `(\S+)\/`/.exec(request.system)?.[1];
       const ran = request.messages.filter((message) => message.role === "tool").length;
       if (child) return last.role === "user" ? { call: { name: "bash", arguments: { command: `echo '- [Bob](bob.md) — likes coffee' >> '${join(memory!, "MEMORY.md")}'` } } } : { text: "noted" };

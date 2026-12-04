@@ -162,6 +162,11 @@ export function isMemoryPass(request: FakeRequest): boolean {
   return lastUser(request).startsWith("You are now acting as the memory extraction subagent");
 }
 
+/** A request of a child agent, which the task tool started. */
+export function isChild(request: FakeRequest): boolean {
+  return request.system.includes("You are a child agent of");
+}
+
 /** A tidy: a fork of the main conversation, asked to tidy the memory. */
 export function isTidy(request: FakeRequest): boolean {
   return lastUser(request).startsWith("# Memory tidy");

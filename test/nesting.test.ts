@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, startFakeModel, wakeLine } from "./support/fake-model.ts";
+import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel, wakeLine } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 // Children that start children, from outside: a real gateway whose fake main agent starts a lead child, and the lead
@@ -16,7 +16,6 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
 
-const isChild = (request: FakeRequest) => request.system.includes("You are a child agent of");
 /** Whether a person put the file go in the workspace. */
 const go = () => existsSync(join(gateway.botDir, "workspace", "go"));
 const putGo = () => writeFileSync(join(gateway.botDir, "workspace", "go"), "");
@@ -142,7 +141,7 @@ async function mainResult(start: string, after = 0): Promise<string> {
   return next()!;
 }
 /** The lead's answer: its last request's answer is what it got from its last step. */
-const leadAnswer = () => new RegExp(`^c1 "lead": ended`, "m").test(gateway.pots("children"));
+const leadAnswer = async () => new RegExp(`^c1 "lead": ended`, "m").test(await gateway.command("children"));
 /** The lead's requests, oldest first: c1's, or another lead's. */
 const leadRequests = (id = "c1") => model.requests.filter((request) => isChild(request) && request.messages[0]?.content.startsWith(`[brief from the main agent; you are child ${id}]`));
 /** Whether the gateway printed this line. */
@@ -163,12 +162,15 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("starts children from a script and waits for all of them; their results go to it, and the main agent sees the tree", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead fan out`);
-    await waitFor(() => /^c2 "one": ended/m.test(gateway.pots("children")) && /^c3 "two": working/m.test(gateway.pots("children")), { what: "the grandchildren" });
+    await waitFor(async () => {
+      const children = await gateway.command("children");
+      return /^c2 "one": ended/m.test(children) && /^c3 "two": working/m.test(children);
+    }, { what: "the grandchildren" });
     // A child has the task tool; its children start with a brief from it, for its place.
     expect(leadRequests()[0]!.tools).toContain("task");
     const grandchild = model.requests.find((request) => request.messages[0]?.content.startsWith("[brief from child c1"))!;
     expect(grandchild.messages[0]!.content).toMatch(/^\[brief from child c1; you are child c[23]\]\n/);
-    expect(gateway.pots("children")).toMatch(/^c2 "one": ended .* ago, waits for a message, started by c1, for test:#general/m);
+    expect(await gateway.command("children")).toMatch(/^c2 "one": ended .* ago, waits for a message, started by c1, for test:#general/m);
     gateway.say("general", "alice", `@${ME} please list`);
     expect(await mainResult('c1 "lead"')).toMatch(/^c1 "lead": working, for .*\n {2}In codemode .*\n(?: {2}.*\n)*? {2}c2 "one": ended .*started by c1.*\n {2}c3 "two": working.*started by c1/);
 
@@ -185,11 +187,11 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("stops what a child started, and its children, when the main agent stops it", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead fan out`);
-    await waitFor(() => /^c3 "two": working/m.test(gateway.pots("children")), { what: "the grandchildren" });
+    await waitFor(async () => /^c3 "two": working/m.test(await gateway.command("children")), { what: "the grandchildren" });
     gateway.say("general", "alice", `@${ME} stop c1`);
     expect(await mainResult("Stopped c1")).toBe('Stopped c1 ("lead") and the children it started: c2, c3. Nothing comes back from them.');
-    expect(gateway.pots("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*started by c1[^\n]*\nc3 "two": stopped[^\n]*started by c1/);
     const before = model.requests.filter(isChild).length;
+    expect(await gateway.command("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*started by c1[^\n]*\nc3 "two": stopped[^\n]*started by c1/);
     putGo();
     await pause(2_000);
     expect(model.requests.filter(isChild).length).toBe(before);
@@ -224,7 +226,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
     it(`goes on waiting across a restart (${how})`, async () => {
       await setUp();
       gateway.say("general", "alice", `@${ME} please lead wait for all`);
-      await waitFor(() => leadRequests().length === 2 && /^c2 "one": working/m.test(gateway.pots("children")), { what: "the wait" });
+      await waitFor(async () => leadRequests().length === 2 && /^c2 "one": working/m.test(await gateway.command("children")), { what: "the wait" });
       await pause(500);
       await gateway[how]();
       putGo();
@@ -239,7 +241,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("gives each waiter the end of a child that two wait for: its parent and the main agent", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead wait for all`);
-    await waitFor(() => leadRequests().length === 2 && /^c2 "one": working/m.test(gateway.pots("children")), { what: "the lead's wait" });
+    await waitFor(async () => leadRequests().length === 2 && /^c2 "one": working/m.test(await gateway.command("children")), { what: "the lead's wait" });
     gateway.say("general", "alice", `@${ME} wait for c2`);
     await waitFor(() => model.requests.some((request) => !isChild(request) && String(request.messages.at(-1)?.content).includes("wait for c2")), { what: "the main agent's wait" });
     await pause(500);
@@ -252,21 +254,21 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("stops a child that waits for two children, with them", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead wait for two`);
-    await waitFor(() => leadRequests().length === 3 && /^c3 "two": working/m.test(gateway.pots("children")), { what: "the lead's wait" });
+    await waitFor(async () => leadRequests().length === 3 && /^c3 "two": working/m.test(await gateway.command("children")), { what: "the lead's wait" });
     await pause(500);
     gateway.say("general", "alice", `@${ME} stop c1`);
     expect(await mainResult("Stopped c1")).toBe('Stopped c1 ("lead") and the children it started: c2, c3. Nothing comes back from them.');
-    expect(gateway.pots("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*\nc3 "two": stopped/);
+    expect(await gateway.command("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*\nc3 "two": stopped/);
   });
 
   it("gives a wait the first end of each child, not the answer to a later message", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead again`);
-    await waitFor(() => leadRequests().length === 3 && /^c2 "one": ended/m.test(gateway.pots("children")), { what: "the lead's wait" });
+    await waitFor(async () => leadRequests().length === 3 && /^c2 "one": ended/m.test(await gateway.command("children")), { what: "the lead's wait" });
     await pause(500);
     gateway.say("general", "alice", `@${ME} tell c2: three`);
     await waitFor(() => model.requests.some((request) => isChild(request) && request.messages.at(-1)?.content === "[message from the main agent]\nthree"), { what: "c2's second answer" });
-    await waitFor(() => /^c2 "one": ended/m.test(gateway.pots("children")), { what: "c2's second end" });
+    await waitFor(async () => /^c2 "one": ended/m.test(await gateway.command("children")), { what: "c2's second end" });
     putGo();
     await waitFor(leadAnswer, { what: "the lead's end" });
     expect(await said("c1")).toMatch(/lead got: All of them ended: c2, c3\.\n\nc2 "one": ended [^\n]*\nIts final message:\none\n\nc3 "two": ended [^\n]*\nIts final message:\ntwo$/);
@@ -287,10 +289,10 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("shows each child of a batch as it ended, also one that works again since", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead again`);
-    await waitFor(() => leadRequests().length === 3 && /^c2 "one": ended/m.test(gateway.pots("children")), { what: "the lead's wait" });
+    await waitFor(async () => leadRequests().length === 3 && /^c2 "one": ended/m.test(await gateway.command("children")), { what: "the lead's wait" });
     await pause(500);
     gateway.say("general", "alice", `@${ME} tell c2: hold on`);
-    await waitFor(() => /^c2 "one": working/m.test(gateway.pots("children")), { what: "c2's new work" });
+    await waitFor(async () => /^c2 "one": working/m.test(await gateway.command("children")), { what: "c2's new work" });
     putGo();
     await waitFor(leadAnswer, { what: "the lead's end" });
     expect(await said("c1")).toMatch(/lead got: All of them ended: c2, c3\.\n\nc2 "one": ended [^\n]*\nIts final message:\none\n\nc3 "two": ended [^\n]*\nIts final message:\ntwo$/);
@@ -310,7 +312,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("gives a stopped child's answer to its waits when the stop came after the answer, before its reporter kept it", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead wait for all`);
-    await waitFor(() => leadRequests().length === 2 && /^c2 "one": working/m.test(gateway.pots("children")), { what: "the lead's wait" });
+    await waitFor(async () => leadRequests().length === 2 && /^c2 "one": working/m.test(await gateway.command("children")), { what: "the lead's wait" });
     hold("child-keep");
     putGo();
     await waitFor(() => printed("crash test: holding the child's end"), { what: "the held answer" });
@@ -336,13 +338,13 @@ describe("children that start children", { timeout: 90_000 }, () => {
         expect(leadRequests()[1]!.messages.at(-1)!.content).toBe("Not started: you were stopped.");
         release("after-child-stop");
         expect(await mainResult("Stopped c1")).toBe('Stopped c1 ("lead"). Nothing comes back from it.');
-        expect(gateway.pots("children")).not.toMatch(/^c2/m);
+        expect(await gateway.command("children")).not.toMatch(/^c2/m);
       } else {
         release("child-start");
-        await waitFor(() => /^c2 "one": working/m.test(gateway.pots("children")), { what: "the grandchild" });
+        await waitFor(async () => /^c2 "one": working/m.test(await gateway.command("children")), { what: "the grandchild" });
         gateway.say("general", "alice", `@${ME} stop c1`);
         expect(await mainResult("Stopped c1")).toBe('Stopped c1 ("lead") and the children it started: c2. Nothing comes back from them.');
-        expect(gateway.pots("children")).toMatch(/^c2 "one": stopped/m);
+        expect(await gateway.command("children")).toMatch(/^c2 "one": stopped/m);
       }
     });
   }
@@ -350,9 +352,9 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("stops from a child's commands only the children it started", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead start two`);
-    await waitFor(() => /^c3 "two": working/m.test(gateway.pots("children")), { what: "the first lead's children" });
+    await waitFor(async () => /^c3 "two": working/m.test(await gateway.command("children")), { what: "the first lead's children" });
     gateway.say("general", "alice", `@${ME} please lead start two`);
-    await waitFor(() => /^c6 "two": working/m.test(gateway.pots("children")), { what: "the second lead's children" });
+    await waitFor(async () => /^c6 "two": working/m.test(await gateway.command("children")), { what: "the second lead's children" });
     // As a child's commands have them: its ID and its bot.
     const as = { env: { POTS_BOT: "coworker", POTS_CHILD: "c4" } };
     expect((await gateway.run(["children", "--stop", "c2"], as)).stdout).toMatch(/No child c2 of yours/);
@@ -363,7 +365,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
       const result = await gateway.run(["children", "--bot", "coworker", ...stop], other);
       expect([result.status, result.stderr]).toEqual([1, expect.stringContaining("a child stops only children it started, in its own bot (elsewhere)")]);
     }
-    const children = gateway.pots("children");
+    const children = await gateway.command("children");
     expect(children).toMatch(/^c2 "one": working/m);
     expect(children).toMatch(/^c3 "two": working/m);
     expect(children).toMatch(/^c5 "one": stopped/m);
@@ -373,7 +375,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("tells the child that started it of a failure while that child works, and not the main agent", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead fail below`);
-    await waitFor(() => /^c2 "doomed": failed/m.test(gateway.pots("children")), { what: "the failure" });
+    await waitFor(async () => /^c2 "doomed": failed/m.test(await gateway.command("children")), { what: "the failure" });
     putGo();
     await waitFor(leadAnswer, { what: "the lead's end" });
     expect(await said("c1")).toMatch(/heard: \[your child c2 "doomed" failed: model_error: .*the login expired/);
@@ -387,7 +389,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("tells the child that started it of a failure also after its wait for that child ran out of time", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead fail after a wait`);
-    await waitFor(() => /^c2 "doomed": failed/m.test(gateway.pots("children")), { what: "the failure" });
+    await waitFor(async () => /^c2 "doomed": failed/m.test(await gateway.command("children")), { what: "the failure" });
     expect(leadRequests()[2]!.messages.at(-1)!.content).toBe("The time is up; c2 still works.");
     putGo();
     await waitFor(leadAnswer, { what: "the lead's end" });
@@ -399,7 +401,7 @@ describe("children that start children", { timeout: 90_000 }, () => {
   it("withdraws a failure's message that waits for the child that started it, when the failed child is stopped", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please lead fail below`);
-    await waitFor(() => /^c1 "lead": working[^\n]*\n(?: {2}.*\n)*? {2}1 message from you waits/m.test(gateway.pots("children")), { what: "the queued failure" });
+    await waitFor(async () => /^c1 "lead": working[^\n]*\n(?: {2}.*\n)*? {2}1 message from you waits/m.test(await gateway.command("children")), { what: "the queued failure" });
     gateway.say("general", "alice", `@${ME} stop c2`);
     await mainResult("Stopped c2");
     putGo();

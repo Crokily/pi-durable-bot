@@ -14,13 +14,30 @@ import { withCodexImages } from "./codex-images.ts";
  */
 export const piModule = (path: string) => new URL(path, import.meta.resolve("@earendil-works/pi-coding-agent")).href;
 
+/** The gateway's output: one line, with its data. */
+export type Log = (message: string, data?: Record<string, unknown>) => void;
+
+/** The features already said to be off in this process. */
+const featuresOff = new Set<string>();
+
+/**
+ * Say once per process that a feature is off because a module of pi that the package does not export, or something in it,
+ * was not found: as when a pi upgrade moved it. Pots goes on without the feature.
+ */
+export async function piFeatureOff(log: Log | undefined, feature: string, error: unknown): Promise<void> {
+  if (!log || featuresOff.has(feature)) return;
+  featuresOff.add(feature);
+  const pi = await import("@earendil-works/pi-coding-agent").then(({ VERSION }) => VERSION, () => undefined);
+  log(`${feature} is off: what it needs of pi was not found`, { pi, error: error instanceof Error ? error.message : String(error) });
+}
+
 /**
  * pi's own model layer, shared with the pi CLI: subscription logins and API keys in `~/.pi/agent/auth.json`,
  * OpenAI-compatible and local endpoints (Ollama, LM Studio, vLLM, proxies) in `~/.pi/agent/models.json`,
  * and the llama.cpp router after `pi /login llama.cpp`. Every model pi can use, the bot can use.
  * One per process; all bots share it.
  */
-export async function openModels(): Promise<Models> {
+export async function openModels(log?: Log): Promise<Models> {
   await usePiNetwork();
   // From pi's public entry. It also loads pi's terminal interface, which the bot does not use: about 0.3 seconds and
   // 20 MB more, once, when the gateway starts.
@@ -30,10 +47,10 @@ export async function openModels(): Promise<Models> {
   // models through /v1/systemone, chat models through next-token probabilities).
   const llama: { createLlamaProvider(): { provider: Provider } } = await import(piModule("./extensions/llama/provider.js"));
   models.registerNativeProvider(llama.createLlamaProvider().provider);
-  const codex = await piCodexProvider();
+  const codex = await piCodexProvider(log);
   if (codex) models.registerNativeProvider(withCodexImages(codex));
   await registerExtensionProviders(models);
-  return identify(await observeRequests(models));
+  return identify(await observeRequests(models, log));
 }
 
 /**
@@ -197,15 +214,16 @@ function identify(models: Models): Models {
 
 /**
  * pi's built-in openai-codex provider, made as ModelRuntime.create makes it: with the pi.dev catalog over the shipped
- * one. Undefined when pi's modules have moved; the bot then works without ChatGPT images.
+ * one. Undefined when pi's modules have moved; the bot then works without ChatGPT images, and log says so once.
  */
-export async function piCodexProvider(): Promise<Provider | undefined> {
+export async function piCodexProvider(log?: Log): Promise<Provider | undefined> {
   try {
     const { openaiCodexProvider } = await import("@earendil-works/pi-ai/providers/openai-codex");
     const { getBuiltinModelDataGeneratedAt } = await import("@earendil-works/pi-ai/providers/all");
     const catalog: { withRemoteCatalog(provider: Provider, catalogBaseUrl?: string, localGeneratedAt?: number): Provider } = await import(piModule("./core/remote-catalog-provider.js"));
     return catalog.withRemoteCatalog(openaiCodexProvider(), undefined, getBuiltinModelDataGeneratedAt());
-  } catch {
+  } catch (error) {
+    await piFeatureOff(log, "ChatGPT images (the openai-codex provider)", error);
     return undefined;
   }
 }
@@ -216,14 +234,15 @@ type Observe = (model: Parameters<Models["streamSimple"]>[0], options: { telemet
  * Model requests as spans (pi.ai.request: provider, model, tokens, cost; no content), under the span the request
  * options name, which pi-durable sets to the agent's task phase. pi-ai's own Models does this; pi's ModelRuntime does
  * not yet, so the same observer from pi-ai is added around it. pi-ai does not export it; when it cannot be found, the
- * models work as they are.
+ * models work as they are, and log says so once.
  */
-async function observeRequests(models: ModelRuntime): Promise<Models> {
+async function observeRequests(models: ModelRuntime, log: Log | undefined): Promise<Models> {
   let observe: Observe;
   try {
     ({ observeModelRequest: observe } = (await import(new URL("./telemetry.js", import.meta.resolve("@earendil-works/pi-ai")).href)) as { observeModelRequest: Observe });
-    if (typeof observe !== "function") return models;
-  } catch {
+    if (typeof observe !== "function") throw new Error("pi-ai's telemetry.js has no observeModelRequest");
+  } catch (error) {
+    await piFeatureOff(log, "the spans of model requests", error);
     return models;
   }
   // pi-durable's generations stream, compaction and the judge complete; both go through streamSimple.

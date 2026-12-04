@@ -78,7 +78,7 @@ React with `react`, a message address and an emoji: WhatsApp keeps one reaction 
 
 WhatsApp takes at most three reply buttons on a message, and they are sent with `call` as an interactive message:
 `call whatsapp messages {"messaging_product": "whatsapp", "recipient": "US.13491208655302741918", "type": "interactive", "interactive": {"type": "button", "body": {"text": "Where should we deploy?"}, "action": {"buttons": [{"type": "reply", "reply": {"id": "deploy:test", "title": "Test"}}, {"type": "reply", "reply": {"id": "deploy:prod", "title": "Production"}}]}}}`
-A press comes back as an `interaction` event with the button's title, and wakes you at once. Button titles are at most 20 characters. WhatsApp shows no forms: ask one question, or write a page (the pages skill).
+A press comes back as an `interaction` event on the message with the buttons, with the button's title and ID, and wakes you at once. Button titles are at most 20 characters. For more than a question or two, write a page (the pages skill); a WhatsApp Flow that a business built in WhatsApp Manager comes back as a `form` event with its answers.
 
 ## call
 

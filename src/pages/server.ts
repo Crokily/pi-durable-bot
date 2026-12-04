@@ -49,8 +49,8 @@ const DESKTOP_PATH = new RegExp(`^/d/(${TOKEN})(/.*)?$`);
 const DESKTOP_SOCKET = new RegExp(`^/d/(${TOKEN})/ws$`);
 const LOGIN_PATH = new RegExp(`^/g/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
-/** The largest request a chat platform sends a channel: an activity with a card is larger than a page's answers. */
-export const MAX_CHANNEL_BODY = 1024 * 1024;
+/** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
+export const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
 /** The largest message a desktop page's browser sends; noVNC's are small, a pasted text the largest. */
 const MAX_SOCKET_MESSAGE = 4 * 1024 * 1024;
 /** Tokens found, by the bot they belong to, so a request asks one bot's database, not all. */

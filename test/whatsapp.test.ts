@@ -2,11 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/whatsapp/index.ts";
 import type { ChannelAdapter, ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
+import { PageHost } from "../src/pages/host.ts";
 import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, fakeWhatsApp, imageMessage, reactionMessage, signature, textMessage, webhook } from "./support/whatsapp.ts";
 
 // The WhatsApp channel against a small Graph API server and webhook deliveries in Meta's shape: what it stores and
@@ -187,7 +188,8 @@ describe("what the bot sees", () => {
   });
 
   it("makes a text message a happening in the person's DM", async () => {
-    const [raw] = await channel.translate({ ...textMessage("when do we launch?"), phoneNumberId: PHONE_ID });
+    const stored = { ...textMessage("when do we launch?"), phoneNumberId: PHONE_ID };
+    const [raw] = await channel.translate(stored);
     expect(raw).toEqual({
       kind: "message",
       at: 1793080400000,
@@ -196,6 +198,8 @@ describe("what the bot sees", () => {
       message: message("wamid.in.1"),
       fromMe: false,
       text: "when do we launch?",
+      // The platform's data goes to the log with it, for the bot's details and calls.
+      raw: stored,
     });
   });
 
@@ -257,10 +261,25 @@ describe("what the bot sees", () => {
 
   it("gives a reply to a form, a number change and a sticker without a type, not nothing", async () => {
     const at = { from: WA, timestamp: "1793080400" };
-    const [flow] = await channel.translate({ message: { id: "wamid.f", ...at, type: "interactive", interactive: { type: "nfm_reply" } }, phoneNumberId: PHONE_ID });
-    expect(flow).toMatchObject({ kind: "message", text: "[interactive message]" });
-    const [button] = await channel.translate({ message: { id: "wamid.b", ...at, type: "interactive", interactive: { type: "button_reply", button_reply: { id: "deploy:prod", title: "Production" } } }, phoneNumberId: PHONE_ID });
-    expect(button).toMatchObject({ kind: "interaction", text: "Production" });
+    const [unknown] = await channel.translate({ message: { id: "wamid.i", ...at, type: "interactive", interactive: { type: "call_permission_reply" } }, phoneNumberId: PHONE_ID });
+    expect(unknown).toMatchObject({ kind: "message", text: "[interactive message]" });
+    // Meta's reply to a Flow: its answers as a JSON text, on the message that sent the Flow.
+    const answers = '{"flow_token":"t1","size":"M"}';
+    const [flow] = await channel.translate({
+      message: { id: "wamid.f", ...at, context: { from: "15550783881", id: "wamid.out.flow" }, type: "interactive", interactive: { type: "nfm_reply", nfm_reply: { name: "flow", body: "Sent", response_json: answers } } },
+      phoneNumberId: PHONE_ID,
+    });
+    expect(flow).toMatchObject({ kind: "form", message: message("wamid.out.flow"), text: `submitted flow: ${answers}` });
+    // A button press is about the message with the buttons, with the button's title and ID.
+    const [button] = await channel.translate({
+      message: { id: "wamid.b", ...at, context: { from: "15550783881", id: "wamid.out.ask" }, type: "interactive", interactive: { type: "button_reply", button_reply: { id: "deploy:prod", title: "Production" } } },
+      phoneNumberId: PHONE_ID,
+    });
+    expect(button).toMatchObject({ kind: "interaction", message: message("wamid.out.ask"), text: 'clicked button "Production" (id deploy:prod)' });
+    const [item] = await channel.translate({ message: { id: "wamid.l", ...at, type: "interactive", interactive: { type: "list_reply", list_reply: { id: "size:m", title: "Medium" } } }, phoneNumberId: PHONE_ID });
+    expect(item).toMatchObject({ kind: "interaction", message: message("wamid.l"), text: 'clicked list item "Medium" (id size:m)' });
+    const [quick] = await channel.translate({ message: { id: "wamid.q", ...at, context: { id: "wamid.out.t" }, type: "button", button: { text: "Stop promotions", payload: "stop" } }, phoneNumberId: PHONE_ID });
+    expect(quick).toMatchObject({ kind: "interaction", message: message("wamid.out.t"), text: 'clicked button "Stop promotions" (payload stop)' });
     const [system] = await channel.translate({ message: { id: "wamid.s", ...at, type: "system", system: { body: "Alice changed from 5511999999999 to 5511888888888" } }, phoneNumberId: PHONE_ID });
     expect(system).toMatchObject({ kind: "system", text: "Alice changed from 5511999999999 to 5511888888888" });
     const [sticker] = await channel.translate({ message: { id: "wamid.st", ...at, type: "sticker", sticker: { id: "MEDIA2" } }, phoneNumberId: PHONE_ID });
@@ -321,7 +340,9 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     const { page, store } = await started();
     expect((await page.post(hidden)).status).toBe(200);
     const [happening] = await channel.translate(store.stored[0]!.raw);
-    expect(happening).toEqual({
+    const { raw, ...common } = happening!;
+    expect(raw).toEqual(store.stored[0]!.raw);
+    expect(common).toEqual({
       kind: "message",
       at: 1749416383000,
       place: { address: dm, kind: "dm", name: "Sheena Nelson" },
@@ -351,6 +372,22 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     expect((await page.post(later)).status).toBe(200);
     const places = await Promise.all(store.stored.map(async (entry) => (await channel.translate(entry.raw))[0]!.place!.address));
     expect(places).toEqual([`whatsapp:#${PHONE_ID}/${BSUID}`, `whatsapp:#${PHONE_ID}/${BSUID}`]);
+  });
+
+  it("gives a lone contact to a lone message, and not to a message of another person beside it", async () => {
+    const { page, store } = await started();
+    const payload = webhook([]);
+    payload.entry[0]!.changes[0]!.value = {
+      ...payload.entry[0]!.changes[0]!.value,
+      contacts: [{ profile: { name: "Ana" }, user_id: "BR.111" }],
+      messages: [
+        { id: "wamid.a", from_user_id: "BR.111", timestamp: "1793080400", type: "text", text: { body: "from Ana" } },
+        { id: "wamid.b", from_user_id: "BR.222", timestamp: "1793080400", type: "text", text: { body: "from Bo" } },
+      ],
+    } as unknown as typeof payload.entry[0]["changes"][0]["value"];
+    expect((await page.post(payload)).status).toBe(200);
+    expect((await channel.translate(store.stored[0]!.raw))[0]!.person).toEqual({ address: "whatsapp:@BR.111", name: "Ana" });
+    expect((await channel.translate(store.stored[1]!.raw))[0]!.person).toEqual({ address: "whatsapp:@BR.222" });
   });
 
   it("gives each message of a delivery its own person's name, and none that is not theirs", async () => {
@@ -401,6 +438,28 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     expect((await channel.translate(store.stored[0]!.raw))[0]).toMatchObject({ place: { address: dm }, fromMe: true, text: "from a script" });
     await channel.call("messages", { messaging_product: "whatsapp", to: "+55 11 99999-9999", type: "text", text: { body: "by number" } });
     expect(store.sendingTo.at(-1)).toBe(`whatsapp:#${PHONE_ID}/5511999999999`);
+    // WhatsApp sends to "to" when both are given, and so the message is stored there.
+    await channel.call(`/${PHONE_ID}/messages?fields=id`, { messaging_product: "whatsapp", to: WA, recipient: sheena, type: "text", text: { body: "both" } });
+    expect(store.sendingTo.at(-1)).toBe(`whatsapp:#${PHONE_ID}/${WA}`);
+    expect((await channel.translate(store.stored.at(-1)!.raw))[0]).toMatchObject({ place: { address: `whatsapp:#${PHONE_ID}/${WA}` }, text: "both" });
+  });
+
+  it("writes to a person from the number they wrote to, when it is another number of the app", async () => {
+    const other = "999999999999999";
+    const known: string[] = [];
+    const store = sink();
+    store.places = async () => known;
+    await started(store);
+    await channel.send(`whatsapp:@${sheena}`, "hi", "send-p1");
+    expect(graph.calls.at(-1)!.path).toBe(`/v25.0/${PHONE_ID}/messages`);
+    known.push(`whatsapp:#${other}/${sheena}`, `whatsapp:#${PHONE_ID}/${WA}`);
+    const sent = await channel.send(`whatsapp:@${sheena}`, "hi", "send-p2");
+    expect(graph.calls.at(-1)!.path).toBe(`/v25.0/${other}/messages`);
+    expect(sent.place).toBe(`whatsapp:#${other}/${sheena}`);
+    // A DM with this channel's own number comes first.
+    known.push(dm);
+    await channel.send(`whatsapp:@${sheena}`, "hi", "send-p3");
+    expect(graph.calls.at(-1)!.path).toBe(`/v25.0/${PHONE_ID}/messages`);
   });
 
   it("puts a changed number's notice in the DM the person had, and says where they write now", async () => {
@@ -471,9 +530,10 @@ describe("sending", () => {
     expect(graph.calls.at(-1)!.body.text.body).toBe("*Plan*\n_soon_, *now* and _later_\n* one\n* two\n2 * 3 * 4");
   });
 
-  it("quotes the message it answers", async () => {
-    await channel.send(message("wamid.in.1"), "yes", "send-2");
+  it("quotes the message it answers, and the log has which", async () => {
+    const sent = await channel.send(message("wamid.in.1"), "yes", "send-2");
     expect(graph.calls.at(-1)!.body.context).toEqual({ message_id: "wamid.in.1" });
+    expect((await channel.translate(sent.raw))[0]).toMatchObject({ message: sent.message, replyTo: message("wamid.in.1"), fromMe: true });
   });
 
   it("refuses a text over WhatsApp's 4096 characters before it goes out", () => {
@@ -513,6 +573,28 @@ describe("sending", () => {
     await expect(channel.fetchFile!({ url: "whatsapp-file:../me" }, AbortSignal.timeout(5_000))).rejects.toThrow("not a WhatsApp file URL");
   });
 
+  it("downloads a file from WhatsApp's CDN over HTTPS with the token", async () => {
+    const real = globalThis.fetch;
+    const cdn: { url: string; authorization: string | null; redirect: RequestRedirect | undefined }[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname !== "lookaside.fbsbx.com") return real(input, init);
+      cdn.push({ url: url.href, authorization: new Headers(init?.headers).get("authorization"), redirect: init?.redirect });
+      return new Response(new Uint8Array([7, 8, 9]));
+    });
+    try {
+      graph.script({ json: { url: "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1&ext=2", mime_type: "image/jpeg", id: "MEDIA1" } });
+      const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, AbortSignal.timeout(5_000));
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Uint8Array);
+      expect(Buffer.concat(chunks)).toEqual(Buffer.from([7, 8, 9]));
+      // A redirect is refused, so the token goes to no host the URL did not name.
+      expect(cdn).toEqual([{ url: "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1&ext=2", authorization: `Bearer ${TOKEN}`, redirect: "error" }]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("downloads a file from WhatsApp's hosts with the token, and nowhere else", async () => {
     graph.file("MEDIA1", new Uint8Array([1, 2, 3]));
     const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1", type: "image/jpeg" }, AbortSignal.timeout(5_000));
@@ -526,6 +608,37 @@ describe("sending", () => {
   it("says what to do when the 24-hour window is closed", async () => {
     graph.script({ status: 400, json: { error: { message: "Re-engagement message", code: 131047, error_data: { details: "Message failed to send because more than 24 hours have passed" } } } });
     await expect(channel.send(place, "hello", "send-3")).rejects.toThrow(/24 hours/);
+  });
+});
+
+describe("through the page server", () => {
+  it("answers Meta's challenge as plain text, takes a signed delivery of 2 MB, and refuses one over 4 MB", async () => {
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ publicUrl: "https://pots.example.ts.net" }));
+    const host = new PageHost({ home: dir, settingsFile: join(dir, "settings.json"), binDir: join(dir, "bin"), print: () => {} });
+    await host.start();
+    try {
+      const store = sink();
+      channel = make(host.channelHttp("ada", "whatsapp"));
+      await channel.start(store);
+      const at = `http://127.0.0.1:${host.port}/channel/ada/whatsapp`;
+      const challenge = await fetch(`${at}?hub.mode=subscribe&hub.challenge=1158201444&hub.verify_token=${VERIFY_TOKEN}`);
+      expect(challenge.status).toBe(200);
+      expect(challenge.headers.get("content-type")).toMatch(/^text\/plain/);
+      expect(await challenge.text()).toBe("1158201444");
+      expect((await fetch(`${at}?hub.mode=subscribe&hub.challenge=1&hub.verify_token=wrong`)).status).toBe(403);
+      // Meta sends up to 3 MB at once.
+      const big = JSON.stringify(webhook([textMessage("x".repeat(2 * 1024 * 1024))]));
+      const posted = await fetch(at, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": signature(big) }, body: big });
+      expect(posted.status).toBe(200);
+      expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa:wamid.in.1"]);
+      const huge = JSON.stringify(webhook([textMessage("x".repeat(5 * 1024 * 1024))]));
+      expect((await fetch(at, { method: "POST", headers: { "x-hub-signature-256": signature(huge) }, body: huge })).status).toBe(413);
+      expect((await fetch(at, { method: "POST", headers: { "x-hub-signature-256": signature(big, "not-the-app-secret") }, body: big })).status).toBe(401);
+      expect(store.stored).toHaveLength(1);
+    } finally {
+      await channel.stop();
+      await host.stop();
+    }
   });
 });
 

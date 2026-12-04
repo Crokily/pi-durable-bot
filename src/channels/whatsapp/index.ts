@@ -79,7 +79,9 @@ interface WaMessage {
   interactive?: {
     type?: string;
     button_reply?: { id?: string; title?: string };
-    list_reply?: { id?: string; title?: string };
+    list_reply?: { id?: string; title?: string; description?: string };
+    /** A WhatsApp Flow the person completed: its answers, as a JSON text. */
+    nfm_reply?: { name?: string; body?: string; response_json?: string };
   };
   contacts?: { name?: { formatted_name?: string }; phones?: { phone?: string }[] }[];
   /** A notice, such as a changed number: the person's new phone number and BSUID, and the BSUID they had before. */
@@ -137,7 +139,7 @@ interface WaWebhook {
 type Raw =
   | { message: WaMessage; contact?: WaContact; phoneNumberId: string }
   | { status: WaStatus; phoneNumberId: string }
-  | { sent: { id: string; to: string; text: string; at: number }; sendId?: string };
+  | { sent: { id: string; to: string; text: string; at: number; replyTo?: string }; sendId?: string };
 
 /** The parts of an address this file made: the business number's ID, and the person's BSUID or phone number. */
 type Parsed = { kind: "place"; phone: string; user: string } | { kind: "message"; phone: string; user: string; message: string } | { kind: "person"; user: string };
@@ -278,9 +280,11 @@ class WhatsAppChannel implements ChannelAdapter {
           at: sent.at,
           place: { address: this.place(parsed.phone, parsed.user), kind: "dm" },
           message: sent.to,
+          ...(sent.replyTo ? { replyTo: sent.replyTo } : {}),
           fromMe: true,
           text: sent.text,
           ...(sendId ? { sendId } : {}),
+          raw,
         },
       ];
     }
@@ -299,6 +303,7 @@ class WhatsAppChannel implements ChannelAdapter {
           message: this.message(phoneNumberId, user, status.id),
           fromMe: false,
           text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`,
+          raw: status,
         },
       ];
     }
@@ -314,7 +319,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const place: PlaceInfo = { address: this.place(phoneNumberId, user), kind: "dm", ...(shown ?? handle ? { name: shown ?? handle } : {}) };
     const person: PersonInfo = { address: this.person(user), ...(name ? { name } : {}), ...(shown && shown !== name ? { realName: shown } : {}) };
     const replyTo = message.context?.id ? this.message(phoneNumberId, user, message.context.id) : undefined;
-    const base = { at, place, fromMe: false, person, ...(replyTo ? { replyTo } : {}) };
+    const base = { at, place, fromMe: false, person, ...(replyTo ? { replyTo } : {}), raw };
 
     if (message.type === "reaction" && message.reaction) {
       const emoji = message.reaction.emoji ?? "";
@@ -343,12 +348,19 @@ class WhatsAppChannel implements ChannelAdapter {
       const lines = [name, address].filter(Boolean).join(", ");
       return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: `${latitude},${longitude}${lines ? ` — ${lines}` : ""}` }];
     }
+    // A press is about the message with the buttons, which it quotes, as on the other platforms; its label and its ID.
+    const pressed = replyTo ?? this.message(phoneNumberId, user, message.id);
     const reply = message.interactive?.button_reply ?? message.interactive?.list_reply;
     if (message.type === "interactive" && reply) {
-      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, user, message.id), text: reply.title ?? reply.id ?? "" }];
+      const what = message.interactive?.list_reply ? "list item" : "button";
+      return [{ ...base, kind: "interaction", message: pressed, text: `clicked ${what} "${reply.title ?? ""}" (id ${reply.id ?? "none"})` }];
     }
     if (message.type === "button" && message.button) {
-      return [{ ...base, kind: "interaction", message: this.message(phoneNumberId, user, message.id), text: message.button.text ?? message.button.payload ?? "" }];
+      return [{ ...base, kind: "interaction", message: pressed, text: `clicked button "${message.button.text ?? ""}" (payload ${message.button.payload ?? "none"})` }];
+    }
+    const flow = message.interactive?.nfm_reply;
+    if (message.type === "interactive" && flow) {
+      return [{ ...base, kind: "form", message: pressed, text: `submitted ${flow.name ?? "a form"}: ${flow.response_json ?? flow.body ?? ""}` }];
     }
     if (message.type === "contacts" && message.contacts) {
       const text = message.contacts.map((entry) => [entry.name?.formatted_name, ...(entry.phones ?? []).map((phone) => phone.phone)].filter(Boolean).join(" ")).join("\n");
@@ -397,7 +409,7 @@ class WhatsAppChannel implements ChannelAdapter {
 
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const parsed = this.#parse(to);
-    const phone = parsed.kind === "person" ? this.#phoneNumberId! : parsed.phone;
+    const phone = parsed.kind === "person" ? await this.#numberOf(parsed.user) : parsed.phone;
     await this.#sink?.sending(this.place(phone, parsed.user));
     const reply = parsed.kind === "message" ? parsed.message : undefined;
     const answer = await this.#graph<{ messages?: { id?: string }[] }>(`/${phone}/messages`, {
@@ -412,7 +424,23 @@ class WhatsAppChannel implements ChannelAdapter {
     if (!id) throw new Error("WhatsApp did not give the sent message an ID");
     const address = this.message(phone, parsed.user, id);
     // The outbox stores this raw as the bot's own message, under the send ID it gave.
-    return { message: address, place: this.place(phone, parsed.user), raw: { sent: { id, to: address, text, at: Date.now() }, sendId } satisfies Raw };
+    const sent = { id, to: address, text, at: Date.now(), ...(reply ? { replyTo: to } : {}) };
+    return { message: address, place: this.place(phone, parsed.user), raw: { sent, sendId } satisfies Raw };
+  }
+
+  /**
+   * The number to write to a person from, when given the person and not their DM: this channel's own number when they
+   * have a DM with it or none, else the one other number of the Meta app they wrote to. WhatsApp's 24-hour window is
+   * per number.
+   */
+  async #numberOf(user: string): Promise<string> {
+    const numbers = new Set<string>();
+    for (const address of (await this.#sink?.places().catch(() => [])) ?? []) {
+      const parsed = this.owns(address) ? this.#parse(address) : undefined;
+      if (parsed?.kind === "place" && parsed.user === user) numbers.add(parsed.phone);
+    }
+    const [only] = numbers;
+    return numbers.size === 1 && only ? only : this.#phoneNumberId!;
   }
 
   /** WhatsApp cannot look a message up by an ID of the bot's own: the Cloud API has no such search. */
@@ -447,9 +475,10 @@ class WhatsAppChannel implements ChannelAdapter {
       const query = new URLSearchParams(Object.entries(params).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)])).toString();
       return this.#graph(query ? `${path}${path.includes("?") ? "&" : "?"}${query}` : path, undefined, "GET");
     }
-    const phone = /^\/(\d+)\/messages$/.exec(path)?.[1];
-    // The person, as a place names them: the BSUID in "recipient", or the phone number in "to", as digits.
-    const named = [params.recipient, params.to].find((value): value is string => typeof value === "string" && /^[^/]+$/.test(value));
+    const phone = /^\/(\d+)\/messages$/.exec(path.split("?")[0]!)?.[1];
+    // The person, as a place names them: the phone number in "to", as digits, or the BSUID in "recipient". WhatsApp
+    // takes "to" when both are given.
+    const named = [params.to, params.recipient].find((value): value is string => typeof value === "string" && /^[^/]+$/.test(value));
     const to = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : named;
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
     const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
@@ -522,7 +551,8 @@ class WhatsAppChannel implements ChannelAdapter {
         for (const message of change.value?.messages ?? []) {
           const contact =
             contacts.find((item) => (message.from_user_id && item.user_id === message.from_user_id) || (message.from && item.wa_id === message.from)) ??
-            (contacts.length === 1 ? contacts[0] : undefined);
+            // Meta lists the senders; a lone contact for a lone message is its sender, whatever it names.
+            (contacts.length === 1 && change.value?.messages?.length === 1 ? contacts[0] : undefined);
           await this.#sink?.receive(`wa:${message.id}`, { message, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
         }
         // A send WhatsApp took and then could not deliver, such as one outside the 24-hour window. Sent, delivered and

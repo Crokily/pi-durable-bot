@@ -143,6 +143,17 @@ DeliverWake(d) ==
     /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.step = "forget"]}
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, queue, batch, crashes>>
 
+\* target.deliver fails after the agent got the wake (a failure before it changes nothing here). The waker tries again
+\* with the same ID (DeliverWake), and the place's next group waits. When its tries run out or the gateway stops, the
+\* wake waits in pending for the next start, as after a crash (CrashAndRestart).
+DeliverFails(d) ==
+    /\ d \in deciding
+    /\ d.step = "deliver"
+    /\ d.id \notin wakes
+    /\ wakes' = wakes \cup {d.id}
+    /\ woken' = [e \in Events |-> IF e \in d.events THEN woken[e] + 1 ELSE woken[e]]
+    /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, queue, batch, deciding, crashes>>
+
 \* log.wakeDelivered: the bot has it.
 ForgetWake(d) ==
     /\ d \in deciding
@@ -166,7 +177,7 @@ Next ==
     \/ \E e \in Events : Deliver(e) \/ Store(e) \/ Ack(e)
     \/ Apply
     \/ Flush
-    \/ \E d \in deciding : RecordWake(d) \/ DeliverWake(d) \/ ForgetWake(d)
+    \/ \E d \in deciding : RecordWake(d) \/ DeliverWake(d) \/ DeliverFails(d) \/ ForgetWake(d)
     \/ CrashAndRestart
 
 \* The platform keeps delivering an event until it is acknowledged, and the gateway keeps working.

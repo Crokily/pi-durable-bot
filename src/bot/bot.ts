@@ -758,7 +758,10 @@ export class Bot implements WakeTarget {
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
-    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, wake.reason === "steer", caller, at);
+    // A wake handed over again (after a failed try, or at a start) steers when the agent works on its place by now, as
+    // the waker would decide now: a later wake of the place that steers must not reach the agent before it.
+    const steer = wake.reason === "steer" || this.isWorkingOn(wake.place.address);
+    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, steer, caller, at);
     if (event) {
       // People wait on the bot for this wake: while its model cannot answer, Pots tells them so.
       await this.#sql
@@ -767,7 +770,7 @@ export class Bot implements WakeTarget {
       // A steer goes into the run at its next step, which can be long in coming: it shows at once, unless the run waits
       // for its model, which is told instead.
       const waiting = this.#agent.retry !== undefined;
-      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, wake.reason === "steer" && !waiting);
+      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, steer && !waiting);
       if (waiting) this.#tellStuck();
     }
     return delivered;

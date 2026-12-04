@@ -109,8 +109,42 @@ const UPDATES = ["message", "edited_message", "channel_post", "edited_channel_po
 const POLL_SECONDS = 50;
 /** How many entries each memory of this adapter (topics, people, chats) keeps; the oldest go first. */
 const REMEMBER = 50_000;
+/** How often the same blocked sender/chat is logged, so spam does not flood gateway output. */
+const BLOCK_LOG_TTL_MS = 5 * 60_000;
 /** Bot API parameters that take a file, and the field of an InputMedia that does. */
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
+
+type PolicyMode = "allowlist" | "disabled" | "open";
+
+const POLICY_MODES = new Set<PolicyMode>(["allowlist", "disabled", "open"]);
+
+interface AccessControl {
+  readonly dmPolicy: PolicyMode;
+  readonly allowUsers: ReadonlySet<string>;
+  readonly groupPolicy: PolicyMode;
+  readonly allowChats: ReadonlySet<string>;
+  /** Undefined means any member of an allowed group or channel is seen, keeping full context. */
+  readonly groupAllowUsers: ReadonlySet<string> | undefined;
+  readonly leaveUnauthorizedGroups: boolean;
+  readonly outboundGuard: boolean;
+  /** True when no access rule was configured at all (legacy open behavior, warned at start). */
+  readonly unconfigured: boolean;
+}
+
+type UpdateDecision =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly reason: string;
+      readonly kind: string;
+      readonly chatId?: string;
+      readonly chatType?: string;
+      readonly userId?: string;
+      readonly username?: string;
+      readonly callbackQueryId?: string;
+      readonly answerCallback?: boolean;
+      readonly leaveChatId?: string;
+    };
 
 /**
  * A forum topic's name, where a message gives it: the service message that created the topic or renamed it, or one in
@@ -123,13 +157,14 @@ function topicName(m: TgMessage): string | undefined {
 /** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with TELEGRAM_BOT_TOKEN`);
-  return new TelegramChannel(config.id, expandHome(config.secrets), apiUrl);
+  return new TelegramChannel(config.id, expandHome(config.secrets), apiUrl, parseAccessControl(config));
 }
 
 class TelegramChannel implements ChannelAdapter {
   readonly id: string;
   readonly #secrets: string;
   readonly #apiUrl: string;
+  readonly #access: AccessControl;
   #token?: string;
   #bot?: TgBot;
   #sdk?: GatewayTelegramAdapter;
@@ -143,11 +178,16 @@ class TelegramChannel implements ChannelAdapter {
   readonly #people = new Map<string, TelegramUser>();
   readonly #usernames = new Map<string, string>();
   readonly #chats = new Map<string, TgChat>();
+  /** Supergroup IDs learned from upgrade notices of allowed groups during this run. */
+  readonly #migratedChats = new Set<string>();
+  /** Last log time (Unix ms) per blocked sender/chat key, to rate-limit logs. */
+  readonly #blockedLogs = new Map<string, number>();
 
-  constructor(id: string, secrets: string, apiUrl: string) {
+  constructor(id: string, secrets: string, apiUrl: string, access: AccessControl) {
     this.id = id;
     this.#secrets = secrets;
     this.#apiUrl = apiUrl;
+    this.#access = access;
   }
 
   get me(): PersonInfo | undefined {
@@ -169,6 +209,9 @@ class TelegramChannel implements ChannelAdapter {
     this.#bot = bot;
     this.#sink = sink;
     remember(this.#usernames, bot.username.toLowerCase(), String(bot.id));
+    if (this.#access.unconfigured) {
+      sink.log("telegram access control is not set: anyone can message this bot or add it to groups; set allowUsers / allowChats (or dmPolicy / groupPolicy) in bot.json");
+    }
     // getUpdates does not work while a webhook is set. The updates that wait are kept.
     await this.#api("deleteWebhook", { drop_pending_updates: false });
     const stopping = new AbortController();
@@ -209,6 +252,14 @@ class TelegramChannel implements ChannelAdapter {
       }
       try {
         for (const update of updates) {
+          const decision = this.#decideUpdate(update, sink);
+          if (!decision.allowed) {
+            this.#logBlocked(sink, decision);
+            if (decision.answerCallback && decision.callbackQueryId) this.#answerCallback(sink, decision.callbackQueryId);
+            if (decision.leaveChatId) await this.#leaveChat(sink, decision.leaveChatId);
+            offset = update.update_id + 1;
+            continue;
+          }
           await sink.receive(`update:${update.update_id}`, update);
           if (update.callback_query) this.#answerCallback(sink, update.callback_query.id);
           offset = update.update_id + 1;
@@ -276,6 +327,7 @@ class TelegramChannel implements ChannelAdapter {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
     const raw = value as Raw;
     if ("sent" in raw) return [this.#message(raw.sent.edit_date ? "edit" : "message", raw.sent, raw.sendId)];
+    if (!this.#decideUpdate(raw, this.#sink).allowed) return [];
     const posted = raw.message ?? raw.channel_post;
     if (posted) return this.#posted(posted);
     const edited = raw.edited_message ?? raw.edited_channel_post;
@@ -527,6 +579,8 @@ class TelegramChannel implements ChannelAdapter {
    * goes as a plain message with MarkdownV2, whose limit is lower. A text over the limit is refused, never cut.
    */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+    const parsed = this.#parse(to);
+    this.#assertOutboundChat("user" in parsed ? parsed.user : parsed.chat, "send");
     const target = await this.#target(to);
     await this.#lookUp(text, target.chat);
     const markdown = this.#outgoing(text);
@@ -590,6 +644,8 @@ class TelegramChannel implements ChannelAdapter {
   readonly working: WorkingSign = {
     every: 4_000,
     show: async (at) => {
+      const parsed = this.#parse(at);
+      if (this.#access.outboundGuard && !this.#isOutboundChatAllowed("user" in parsed ? parsed.user : parsed.chat)) return;
       const target = await this.#target(at);
       if (this.#chats.get(target.chat)?.type === "channel") return;
       await this.#api("sendChatAction", { chat_id: target.chat, action: "typing", ...(target.topic ? { message_thread_id: target.topic } : {}) }, undefined, false);
@@ -699,6 +755,7 @@ class TelegramChannel implements ChannelAdapter {
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
     if (!("chat" in parsed) || parsed.message === undefined) throw new Error(`not a message address: ${message}`);
+    this.#assertOutboundChat(parsed.chat, "react");
     const reaction = remove ? [] : [{ type: "emoji", emoji: toEmoji(emoji) }];
     try {
       await this.#api("setMessageReaction", { chat_id: parsed.chat, message_id: parsed.message, reaction });
@@ -723,6 +780,10 @@ class TelegramChannel implements ChannelAdapter {
    * bot's own, as Discord and Slack send theirs back; a store that fails is logged, and the call still succeeds.
    */
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.#access.outboundGuard) {
+      if (params.chat_id !== undefined && params.chat_id !== null) this.#assertOutboundChat(String(params.chat_id), `call ${method}`);
+      if (params.from_chat_id !== undefined && params.from_chat_id !== null) this.#assertOutboundChat(String(params.from_chat_id), `call ${method} (from_chat_id)`);
+    }
     const uploads = await withUploads(params);
     // A message the bot posts: the typing there stops first.
     const chat = /^send(?!ChatAction)/.test(method) ? String(params.chat_id ?? "") : "";
@@ -790,6 +851,312 @@ class TelegramChannel implements ChannelAdapter {
       await wait(error.retryAfter * 1000, undefined, signal ? { signal } : {});
     }
   }
+
+  // ---- Access control ----
+
+  #isDmUserAllowed(userId: string): boolean {
+    if (this.#access.dmPolicy === "open") return true;
+    if (this.#access.dmPolicy === "disabled") return false;
+    return this.#access.allowUsers.has(userId);
+  }
+
+  #isGroupChatAllowed(chatId: string): boolean {
+    if (this.#access.groupPolicy === "open") return true;
+    if (this.#access.groupPolicy === "disabled") return false;
+    return this.#access.allowChats.has(chatId) || this.#migratedChats.has(chatId);
+  }
+
+  #isGroupSenderAllowed(userId: string | undefined, senderChatId: string | undefined, chatType: string, isInteraction = false): boolean {
+    if (this.#access.groupAllowUsers === undefined) return true;
+    // Channels post as themselves without a `from` user, whereas button clicks always carry the clicking user.
+    if (chatType === "channel" && !isInteraction) return true;
+    return userId !== undefined && senderChatId === undefined && this.#access.groupAllowUsers.has(userId);
+  }
+
+  #isOutboundChatAllowed(chatId: string): boolean {
+    if (!/^-?[1-9]\d*$/.test(chatId)) return false;
+    return chatId.startsWith("-") ? this.#isGroupChatAllowed(chatId) : this.#isDmUserAllowed(chatId);
+  }
+
+  #assertOutboundChat(chatId: string, action: string): void {
+    if (!this.#access.outboundGuard) return;
+    if (!/^-?[1-9]\d*$/.test(chatId)) {
+      throw new Error(`channel ${this.id}: ${action} to non-numeric chat_id ${JSON.stringify(chatId)} is blocked by access control; use a numeric chat ID`);
+    }
+    if (chatId.startsWith("-")) {
+      if (!this.#isGroupChatAllowed(chatId)) throw new Error(`channel ${this.id}: ${action} to chat ${chatId} is blocked by access control`);
+    } else if (!this.#isDmUserAllowed(chatId)) {
+      throw new Error(`channel ${this.id}: ${action} to private chat ${chatId} is blocked by access control`);
+    }
+  }
+
+  /**
+   * When an allowed basic group upgrades to a supergroup, keep the new supergroup ID allowed for this session so
+   * messages are not dropped before bot.json is updated.
+   */
+  #trackMigration(m: TgMessage, sink?: ChannelSink): void {
+    if (this.#access.groupPolicy !== "allowlist") return;
+    let from: string | undefined;
+    let to: string | undefined;
+    if (m.migrate_to_chat_id !== undefined && this.#isGroupChatAllowed(String(m.chat.id))) {
+      from = String(m.chat.id);
+      to = String(m.migrate_to_chat_id);
+    } else if (m.migrate_from_chat_id !== undefined && this.#isGroupChatAllowed(String(m.migrate_from_chat_id))) {
+      from = String(m.migrate_from_chat_id);
+      to = String(m.chat.id);
+    }
+    if (!from || !to || this.#access.allowChats.has(to) || this.#migratedChats.has(to)) return;
+    this.#migratedChats.add(to);
+    sink?.log("allowed group upgraded to supergroup; temporarily allowing new chat ID until bot.json is updated", { from, to });
+  }
+
+  #decideUpdate(update: Update, sink?: ChannelSink): UpdateDecision {
+    const posted = update.message ?? update.edited_message ?? update.channel_post ?? update.edited_channel_post;
+    if (posted) {
+      const kind = update.message ? "message" : update.edited_message ? "edited_message" : update.channel_post ? "channel_post" : "edited_channel_post";
+      if (posted.chat.type !== "private") this.#trackMigration(posted, sink);
+      return this.#checkChatAccess({
+        kind,
+        chatId: String(posted.chat.id),
+        chatType: posted.chat.type,
+        ...(posted.from ? { userId: String(posted.from.id), ...(posted.from.username ? { username: posted.from.username } : {}) } : {}),
+        ...(posted.sender_chat ? { senderChatId: String(posted.sender_chat.id) } : {}),
+        checkSender: true,
+        skipSenderCheck: posted.migrate_to_chat_id !== undefined || posted.migrate_from_chat_id !== undefined,
+      });
+    }
+    if (update.message_reaction) {
+      const r = update.message_reaction;
+      return this.#checkChatAccess({
+        kind: "message_reaction",
+        chatId: String(r.chat.id),
+        chatType: r.chat.type,
+        ...(r.user ? { userId: String(r.user.id), ...(r.user.username ? { username: r.user.username } : {}) } : {}),
+        ...(r.actor_chat ? { senderChatId: String(r.actor_chat.id) } : {}),
+        checkSender: true,
+      });
+    }
+    if (update.my_chat_member) {
+      const m = update.my_chat_member;
+      return this.#checkChatAccess({
+        kind: "my_chat_member",
+        chatId: String(m.chat.id),
+        chatType: m.chat.type,
+        userId: String(m.from.id),
+        ...(m.from.username ? { username: m.from.username } : {}),
+        addedToGroup: m.chat.type !== "private" && isMember(m.new_chat_member) && !isMember(m.old_chat_member),
+      });
+    }
+    if (update.callback_query) {
+      const q = update.callback_query;
+      const userId = String(q.from.id);
+      const username = q.from.username;
+      const m = q.message;
+      if (!m) {
+        if (this.#isDmUserAllowed(userId)) return { allowed: true };
+        return {
+          allowed: false,
+          reason: this.#access.dmPolicy === "disabled" ? "private chats are disabled" : "user not in allowUsers",
+          kind: "callback_query",
+          userId,
+          ...(username ? { username } : {}),
+        };
+      }
+      return this.#checkChatAccess({
+        kind: "callback_query",
+        chatId: String(m.chat.id),
+        chatType: m.chat.type,
+        userId,
+        ...(username ? { username } : {}),
+        checkSender: true,
+        callbackQueryId: q.id,
+      });
+    }
+    return { allowed: true };
+  }
+
+  #checkChatAccess(opts: {
+    readonly kind: string;
+    readonly chatId: string;
+    readonly chatType: string;
+    readonly userId?: string;
+    readonly username?: string;
+    readonly senderChatId?: string;
+    readonly checkSender?: boolean;
+    readonly skipSenderCheck?: boolean;
+    readonly callbackQueryId?: string;
+    readonly addedToGroup?: boolean;
+  }): UpdateDecision {
+    const base = {
+      allowed: false as const,
+      kind: opts.kind,
+      chatId: opts.chatId,
+      chatType: opts.chatType,
+      ...(opts.userId ? { userId: opts.userId } : {}),
+      ...(opts.username ? { username: opts.username } : {}),
+    };
+    if (opts.chatType === "private") {
+      if (this.#isDmUserAllowed(opts.userId ?? opts.chatId)) return { allowed: true };
+      return { ...base, reason: this.#access.dmPolicy === "disabled" ? "private chats are disabled" : "user not in allowUsers" };
+    }
+    if (!this.#isGroupChatAllowed(opts.chatId)) {
+      return {
+        ...base,
+        reason: this.#access.groupPolicy === "disabled" ? "groups and channels are disabled" : "chat not in allowChats",
+        ...(opts.addedToGroup && this.#access.leaveUnauthorizedGroups ? { leaveChatId: opts.chatId } : {}),
+      };
+    }
+    if (!opts.skipSenderCheck && opts.checkSender && !this.#isGroupSenderAllowed(opts.userId, opts.senderChatId, opts.chatType, Boolean(opts.callbackQueryId))) {
+      return {
+        ...base,
+        reason: "sender not in groupAllowUsers",
+        ...(opts.callbackQueryId ? { callbackQueryId: opts.callbackQueryId, answerCallback: true } : {}),
+      };
+    }
+    return { allowed: true };
+  }
+
+  #logBlocked(sink: ChannelSink, decision: Exclude<UpdateDecision, { allowed: true }>): void {
+    const key = `${decision.chatId ?? ""}:${decision.userId ?? ""}:${decision.reason}`;
+    const now = Date.now();
+    const last = this.#blockedLogs.get(key);
+    if (last !== undefined && now - last < BLOCK_LOG_TTL_MS) return;
+    remember(this.#blockedLogs, key, now);
+    sink.log("update ignored by access control", {
+      kind: decision.kind,
+      reason: decision.reason,
+      ...(decision.chatId ? { chatId: decision.chatId } : {}),
+      ...(decision.chatType ? { chatType: decision.chatType } : {}),
+      ...(decision.userId ? { userId: decision.userId } : {}),
+      ...(decision.username ? { username: decision.username } : {}),
+    });
+  }
+
+  async #leaveChat(sink: ChannelSink, chatId: string): Promise<void> {
+    try {
+      await this.#api("leaveChat", { chat_id: chatId });
+      sink.log("left unauthorized chat", { chatId });
+    } catch (error) {
+      sink.log("could not leave unauthorized chat", { chatId, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}
+
+function isPolicyMode(value: unknown): value is PolicyMode {
+  return typeof value === "string" && POLICY_MODES.has(value as PolicyMode);
+}
+
+/**
+ * Parse and validate Telegram access control settings from the channel entry in bot.json.
+ * When any access rule is given, unmentioned scopes default to closed ("allowlist" / "disabled"); when none is given,
+ * both default to "open" for backward compatibility (and start() logs a warning).
+ */
+function parseAccessControl(config: ChannelConfig): AccessControl {
+  const { id } = config;
+  if (config.dmPolicy !== undefined && !isPolicyMode(config.dmPolicy)) {
+    throw new Error(`channel ${id}: "dmPolicy" must be "allowlist", "disabled" or "open"`);
+  }
+  if (config.groupPolicy !== undefined && !isPolicyMode(config.groupPolicy)) {
+    throw new Error(`channel ${id}: "groupPolicy" must be "allowlist", "disabled" or "open"`);
+  }
+  if (config.leaveUnauthorizedGroups !== undefined && typeof config.leaveUnauthorizedGroups !== "boolean") {
+    throw new Error(`channel ${id}: "leaveUnauthorizedGroups" must be true or false`);
+  }
+  if (config.outboundGuard !== undefined && typeof config.outboundGuard !== "boolean") {
+    throw new Error(`channel ${id}: "outboundGuard" must be true or false`);
+  }
+
+  const allowUsers = config.allowUsers === undefined ? new Set<string>() : parseIdList(id, config.allowUsers, "allowUsers", "user");
+  const allowChats = config.allowChats === undefined ? new Set<string>() : parseIdList(id, config.allowChats, "allowChats", "chat");
+  const groupAllowUsers = config.groupAllowUsers === undefined ? undefined : parseIdList(id, config.groupAllowUsers, "groupAllowUsers", "user");
+
+  const hasRule =
+    config.dmPolicy !== undefined ||
+    config.allowUsers !== undefined ||
+    config.groupPolicy !== undefined ||
+    config.allowChats !== undefined ||
+    config.groupAllowUsers !== undefined;
+
+  if (!hasRule) {
+    return {
+      dmPolicy: "open",
+      allowUsers,
+      groupPolicy: "open",
+      allowChats,
+      groupAllowUsers: undefined,
+      leaveUnauthorizedGroups: config.leaveUnauthorizedGroups === true,
+      outboundGuard: config.outboundGuard === true,
+      unconfigured: true,
+    };
+  }
+
+  const dmPolicy: PolicyMode = config.dmPolicy ?? (config.allowUsers !== undefined ? "allowlist" : "disabled");
+  const groupPolicy: PolicyMode = config.groupPolicy ?? (config.allowChats !== undefined ? "allowlist" : "disabled");
+
+  if (dmPolicy === "allowlist" && config.allowUsers === undefined) {
+    throw new Error(`channel ${id}: "allowUsers" is required when "dmPolicy" is "allowlist"`);
+  }
+  if (groupPolicy === "allowlist" && config.allowChats === undefined) {
+    throw new Error(`channel ${id}: "allowChats" is required when "groupPolicy" is "allowlist"`);
+  }
+  if (groupAllowUsers !== undefined && groupPolicy === "disabled") {
+    throw new Error(`channel ${id}: "groupAllowUsers" needs "allowChats" or "groupPolicy": "open"`);
+  }
+
+  const outboundGuard = typeof config.outboundGuard === "boolean" ? config.outboundGuard : dmPolicy !== "open" || groupPolicy !== "open";
+  return {
+    dmPolicy,
+    allowUsers,
+    groupPolicy,
+    allowChats,
+    groupAllowUsers,
+    leaveUnauthorizedGroups: config.leaveUnauthorizedGroups === true,
+    outboundGuard,
+    unconfigured: false,
+  };
+}
+
+function parseIdList(channelId: string, raw: unknown, field: string, kind: "user" | "chat"): ReadonlySet<string> {
+  if (!Array.isArray(raw)) {
+    throw new Error(`channel ${channelId}: "${field}" must be a list of Telegram ${kind === "user" ? "user" : "chat"} IDs`);
+  }
+  return new Set(raw.map((entry) => parseTelegramId(channelId, entry, field, kind)));
+}
+
+/** Accept numeric IDs or this channel's own address form (<id>:@123 / <id>:#-100123); refuse @usernames. */
+function parseTelegramId(channelId: string, raw: unknown, field: string, kind: "user" | "chat"): string {
+  let text: string;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw)) throw new Error(`channel ${channelId}: "${field}" entry ${String(raw)} is not a valid integer ID`);
+    text = String(raw);
+  } else if (typeof raw === "string") {
+    text = raw.trim();
+    const prefix = `${channelId}:${kind === "user" ? "@" : "#"}`;
+    if (text.startsWith(prefix)) text = text.slice(prefix.length);
+  } else {
+    throw new Error(`channel ${channelId}: "${field}" entries must be Telegram ${kind === "user" ? "user" : "chat"} IDs`);
+  }
+
+  if (text.startsWith("@")) {
+    throw new Error(
+      `channel ${channelId}: "${field}" entry ${JSON.stringify(raw)} must be a numeric Telegram ${kind === "user" ? "user" : "chat"} ID, not a @username, because usernames can change`,
+    );
+  }
+  if (kind === "user") {
+    if (!/^[1-9]\d*$/.test(text)) {
+      throw new Error(`channel ${channelId}: "${field}" entry ${JSON.stringify(raw)} must be a positive Telegram user ID (or "${channelId}:@<id>")`);
+    }
+    return text;
+  }
+  if (/^[1-9]\d*$/.test(text) || text.startsWith(`${channelId}:@`)) {
+    throw new Error(
+      `channel ${channelId}: "${field}" entry ${JSON.stringify(raw)} must be a negative Telegram group or channel ID (or "${channelId}:#-<id>"); use "allowUsers" for private chats`,
+    );
+  }
+  if (!/^-[1-9]\d*$/.test(text)) {
+    throw new Error(`channel ${channelId}: "${field}" entry ${JSON.stringify(raw)} must be a negative Telegram group or channel ID (or "${channelId}:#-<id>")`);
+  }
+  return text;
 }
 
 /** An error answer of the Bot API. */

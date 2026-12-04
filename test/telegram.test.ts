@@ -510,3 +510,200 @@ describe("typing", () => {
     expect(logged).toEqual(["telegram:#-100300/7"]);
   });
 });
+
+describe("access control", () => {
+  const extra: ChannelAdapter[] = [];
+  const make = (config: Record<string, unknown>) => {
+    const adapter = createChannel({ id: "telegram", type: "telegram", secrets: join(dir, "telegram.env"), ...config }, { botDir: dir, botName: "Pots", log: () => {} }, telegram.url);
+    extra.push(adapter);
+    return adapter;
+  };
+
+  afterEach(async () => {
+    while (extra.length) await extra.pop()!.stop();
+  });
+
+  it("validates access control config and refuses @usernames or positive chat IDs", () => {
+    expect(() => make({ dmPolicy: "maybe" })).toThrow('"dmPolicy" must be "allowlist", "disabled" or "open"');
+    expect(() => make({ groupPolicy: "closed" })).toThrow('"groupPolicy" must be "allowlist", "disabled" or "open"');
+    expect(() => make({ allowUsers: ["@alice"] })).toThrow("not a @username");
+    expect(() => make({ allowUsers: [0] })).toThrow("must be a positive Telegram user ID");
+    expect(() => make({ allowChats: [111] })).toThrow('use "allowUsers" for private chats');
+    expect(() => make({ allowChats: ["telegram:@111"] })).toThrow('use "allowUsers" for private chats');
+    expect(() => make({ dmPolicy: "allowlist" })).toThrow('"allowUsers" is required when "dmPolicy" is "allowlist"');
+    expect(() => make({ groupPolicy: "allowlist" })).toThrow('"allowChats" is required when "groupPolicy" is "allowlist"');
+    expect(() => make({ groupAllowUsers: [111] })).toThrow('"groupAllowUsers" needs "allowChats" or "groupPolicy": "open"');
+    expect(() => make({ leaveUnauthorizedGroups: "yes" })).toThrow('"leaveUnauthorizedGroups" must be true or false');
+    expect(() => make({ outboundGuard: "no" })).toThrow('"outboundGuard" must be true or false');
+  });
+
+  it("warns at startup when no access control is configured, and stays quiet when explicitly set", async () => {
+    const legacyLogs: string[] = [];
+    await channel.start(sink(undefined, legacyLogs));
+    expect(legacyLogs.some((line) => line.startsWith("telegram access control is not set"))).toBe(true);
+
+    // String IDs and address IDs work identically; when both dmPolicy and groupPolicy are open, no warning is logged.
+    const openLogs: string[] = [];
+    const open = make({ dmPolicy: "open", groupPolicy: "open", allowUsers: ["111"], allowChats: ["-100200"] });
+    await open.start(sink(undefined, openLogs));
+    expect(openLogs.some((line) => line.startsWith("telegram access control is not set"))).toBe(false);
+  });
+
+  it("supports dmPolicy: disabled with groupPolicy: open and inline callback queries without a message", { timeout: 10_000 }, async () => {
+    const stored: string[] = [];
+    const adapter = make({ dmPolicy: "disabled", groupPolicy: "open" });
+    const inlineAllowed = { update_id: 2040, callback_query: { id: "cb-inline", from: { id: 111, is_bot: false, first_name: "Alice" }, chat_instance: "1", data: "x" } };
+    await adapter.start(sink(async (id) => void stored.push(id)));
+    expect(await adapter.translate(inlineAllowed)).toEqual([]);
+    telegram.push(updates.dm, updates.group);
+    await vi.waitFor(() => expect(stored).toEqual(["update:1002"]), { timeout: 5_000 });
+
+    const dmOpenOnly = make({ dmPolicy: "allowlist", allowUsers: ["111"], groupPolicy: "disabled" });
+    await dmOpenOnly.start(sink());
+    expect(await dmOpenOnly.translate(inlineAllowed)).toHaveLength(1);
+    expect(await dmOpenOnly.translate({ ...inlineAllowed, callback_query: { ...inlineAllowed.callback_query, from: { id: 222, is_bot: false, first_name: "Bob" } } })).toEqual([]);
+  });
+
+  it("allows only configured DM users, closes groups by default, rate-limits blocked logs, and still advances offset", { timeout: 10_000 }, async () => {
+    const logs: string[] = [];
+    const stored: string[] = [];
+    const restricted = make({ allowUsers: ["telegram:@111"] });
+    const strangerDm = {
+      update_id: 2001,
+      message: { message_id: 1, from: { id: 333, is_bot: false, first_name: "Eve", username: "eve" }, chat: { id: 333, first_name: "Eve", type: "private" }, date: 1793080260, text: "hi" },
+    };
+    const strangerDm2 = {
+      update_id: 2002,
+      message: { message_id: 2, from: { id: 333, is_bot: false, first_name: "Eve", username: "eve" }, chat: { id: 333, first_name: "Eve", type: "private" }, date: 1793080261, text: "hi again" },
+    };
+    const strangerCallback = {
+      update_id: 2003,
+      callback_query: {
+        id: "cb-stranger",
+        from: { id: 333, is_bot: false, first_name: "Eve" },
+        message: { message_id: 3, from: BOT, chat: { id: 333, type: "private" }, date: 1793080262, text: "btn" },
+        chat_instance: "1",
+        data: "x",
+      },
+    };
+    telegram.push(strangerDm, strangerDm2, updates.group, strangerCallback, { ...updates.dm, update_id: 2004 });
+    await restricted.start(sink(async (id) => void stored.push(id), logs));
+
+    await vi.waitFor(() => expect(stored).toEqual(["update:2004"]), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("getUpdates").at(-1)!.params.offset).toBe(2005), { timeout: 5_000 });
+    expect(methods("answerCallbackQuery")).toEqual([]);
+    // The two DMs from 333 produce one rate-limited blocked log.
+    expect(logs.filter((line) => line === "update ignored by access control")).toHaveLength(2);
+    // translate() enforces the same policy as a fallback, while still translating the bot's own sent messages.
+    expect(await restricted.translate(strangerDm)).toEqual([]);
+    expect(await restricted.translate(updates.group)).toEqual([]);
+    expect(await restricted.translate({ sent: updates.dm.message, sendId: "s1" })).toHaveLength(1);
+  });
+
+  it("allows everyone in allowChats by default, handles channel posts, and leaves unauthorized groups only when asked", { timeout: 10_000 }, async () => {
+    const stored: string[] = [];
+    const groupChannel = make({ allowChats: ["telegram:#-100200", -100777], leaveUnauthorizedGroups: true });
+    const channelPost = {
+      update_id: 2010,
+      channel_post: { message_id: 1, chat: { id: -100777, title: "News", type: "channel" }, date: 1793080260, text: "release v2" },
+    };
+    const unauthorizedJoin = {
+      update_id: 2011,
+      my_chat_member: {
+        chat: { id: -100999, title: "Random", type: "supergroup" },
+        from: { id: 333, is_bot: false, first_name: "Eve" },
+        date: 1793080261,
+        old_chat_member: { user: BOT, status: "left" },
+        new_chat_member: { user: BOT, status: "member" },
+      },
+    };
+    telegram.push(updates.dm, updates.group, updates.mention, channelPost, unauthorizedJoin);
+    await groupChannel.start(sink(async (id) => void stored.push(id)));
+
+    await vi.waitFor(() => expect(methods("leaveChat")).toHaveLength(1), { timeout: 5_000 });
+    expect(stored).toEqual(["update:1002", "update:1003", "update:2010"]);
+    expect(methods("leaveChat")[0]!.params).toEqual({ chat_id: "-100999" });
+  });
+
+  it("filters group senders and inline button clicks with groupAllowUsers while still acknowledging allowed-group clicks", { timeout: 10_000 }, async () => {
+    const stored: string[] = [];
+    const team = { id: -100200, title: "Team", type: "supergroup" };
+    const strictGroup = make({ allowChats: [-100200, -100777], groupAllowUsers: [111] });
+    const bobReaction = {
+      update_id: 2020,
+      message_reaction: { chat: team, message_id: 20, user: { id: 222, is_bot: false, first_name: "Bob" }, date: 1793080260, old_reaction: [], new_reaction: [{ type: "emoji", emoji: "👍" }] },
+    };
+    const bobClick = {
+      update_id: 2021,
+      callback_query: {
+        id: "cb-bob",
+        from: { id: 222, is_bot: false, first_name: "Bob" },
+        message: { message_id: 40, from: BOT, chat: team, date: 1793080261, text: "Deploy?" },
+        chat_instance: "1",
+        data: "deploy:prod",
+      },
+    };
+    const anonMsg = {
+      update_id: 2022,
+      message: { message_id: 41, from: { id: 1087968824, is_bot: true, first_name: "Group" }, sender_chat: team, chat: team, date: 1793080262, text: "anon" },
+    };
+    const channelPost = {
+      update_id: 2023,
+      channel_post: { message_id: 1, chat: { id: -100777, title: "News", type: "channel" }, date: 1793080263, text: "broadcast" },
+    };
+    telegram.push(updates.group, updates.mention, bobReaction, bobClick, anonMsg, channelPost);
+    await strictGroup.start(sink(async (id) => void stored.push(id)));
+
+    await vi.waitFor(() => expect(stored).toEqual(["update:1002", "update:2023"]), { timeout: 5_000 });
+    // Bob's click in an allowed group gets an empty ack so the button stops spinning, without storing an interaction.
+    await vi.waitFor(() => expect(methods("answerCallbackQuery").map((call) => call.params)).toEqual([{ callback_query_id: "cb-bob" }]), { timeout: 5_000 });
+  });
+
+  it("keeps allowing a group after it upgrades to a supergroup", { timeout: 10_000 }, async () => {
+    const logs: string[] = [];
+    const stored: string[] = [];
+    const upgradedChannel = make({ allowChats: [-5500], groupAllowUsers: [111] });
+    const afterUpgrade = {
+      update_id: 2030,
+      message: { message_id: 2, from: { id: 111, is_bot: false, first_name: "Alice" }, chat: { id: -100500, title: "Old team", type: "supergroup" }, date: 1793080360, text: "new home" },
+    };
+    telegram.push(updates.upgradedGroup, updates.upgradedFrom, afterUpgrade);
+    await upgradedChannel.start(sink(async (id) => void stored.push(id), logs));
+
+    await vi.waitFor(() => expect(stored).toEqual(["update:1020", "update:1021", "update:2030"]), { timeout: 5_000 });
+    expect(logs).toContain("allowed group upgraded to supergroup; temporarily allowing new chat ID until bot.json is updated");
+    await upgradedChannel.send("telegram:#-100500", "works", "s1");
+    expect(methods("sendRichMessage")[0]!.params.chat_id).toBe("-100500");
+
+    // Also works when upgradedFrom arrives before upgradedGroup.
+    const reverse = make({ allowChats: [-5500] });
+    await reverse.start(sink());
+    expect(await reverse.translate(updates.upgradedFrom)).toHaveLength(1);
+    expect(await reverse.translate(afterUpgrade)).toHaveLength(1);
+  });
+
+  it("guards outbound send, react, call and typing unless outboundGuard is false", async () => {
+    const guarded = make({ allowUsers: [111], allowChats: [-100200] });
+    await guarded.start(sink());
+
+    await guarded.send("telegram:@111", "ok", "s1");
+    await guarded.send("telegram:#-100200", "ok", "s2");
+    await guarded.call("getMe", {});
+    await expect(guarded.send("telegram:@222", "nope", "s3")).rejects.toThrow("blocked by access control");
+    await expect(guarded.send("telegram:#-100999", "nope", "s4")).rejects.toThrow("blocked by access control");
+    await expect(guarded.react("telegram:#-100999/1", "👍", false)).rejects.toThrow("blocked by access control");
+    await expect(guarded.call("sendMessage", { chat_id: -100999, text: "nope" })).rejects.toThrow("blocked by access control");
+    await expect(guarded.call("sendMessage", { chat_id: "@somechannel", text: "nope" })).rejects.toThrow("non-numeric chat_id");
+    await expect(guarded.call("forwardMessage", { chat_id: 111, from_chat_id: -100999, message_id: 1 })).rejects.toThrow("call forwardMessage (from_chat_id) to chat -100999 is blocked by access control");
+    await guarded.working!.show("telegram:#-100999/1");
+    expect(methods("sendChatAction")).toEqual([]);
+    expect(methods("sendRichMessage")).toHaveLength(2);
+    expect(methods("sendMessage")).toEqual([]);
+    expect(methods("setMessageReaction")).toEqual([]);
+
+    const unguarded = make({ allowUsers: [111], outboundGuard: false });
+    await unguarded.start(sink());
+    await unguarded.send("telegram:@222", "allowed outbound", "s5");
+    expect(methods("sendRichMessage")).toHaveLength(3);
+  });
+});

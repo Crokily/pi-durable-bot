@@ -190,8 +190,8 @@ describe("children that start children", { timeout: 90_000 }, () => {
     await waitFor(async () => /^c3 "two": working/m.test(await gateway.command("children")), { what: "the grandchildren" });
     gateway.say("general", "alice", `@${ME} stop c1`);
     expect(await mainResult("Stopped c1")).toBe('Stopped c1 ("lead") and the children it started: c2, c3. Nothing comes back from them.');
-    expect(await gateway.command("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*started by c1[^\n]*\nc3 "two": stopped[^\n]*started by c1/);
     const before = model.requests.filter(isChild).length;
+    expect(await gateway.command("children")).toMatch(/^c1 "lead": stopped[^\n]*\nc2 "one": stopped[^\n]*started by c1[^\n]*\nc3 "two": stopped[^\n]*started by c1/);
     putGo();
     await pause(2_000);
     expect(model.requests.filter(isChild).length).toBe(before);

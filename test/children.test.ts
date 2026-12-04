@@ -26,16 +26,17 @@ afterEach(async () => {
  * tell", it wakes the main agent with pots wake first. "on <model>" starts the child on that model, and "please tell
  * <child> more" sends it a message. For "please probe" the child runs a command that hangs after one line of output,
  * from bash or from a script; the main agent sends it "wrap up" for "wrap up the probe", and interrupts it for
- * "interrupt the probe". For "please fail", the child runs a command, then its model fails for good; for "please retry",
- * its model fails once with an error that is retried, then answers. For a child's failure, the main agent passes on its
- * first line in the place.
+ * "interrupt the probe". For "please fail", the child runs a command, then its model fails for good, and for "please fail
+ * slowly" the same after it waited for go; for "please retry", its model fails once with an error that is retried, then
+ * answers. For "please hold", the main agent waits for go-main. For a child's failure, the main agent passes on its first
+ * line in the place.
  */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
   if (isChild(request)) {
     const brief = request.messages[0]?.content ?? "";
     const ran = request.messages.some((message) => message.role === "tool");
-    if (brief.includes("fail after a nap")) return ran ? { fail: { status: 401, message: "the login expired" } } : { call: { name: "bash", arguments: { command: "sleep 4" } } };
+    if (brief.includes("fail after go")) return ran ? { fail: { status: 401, message: "the login expired" } } : { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.2; done" } } };
     if (brief.includes("fail after a cut")) return ran ? { call: { name: "bash", arguments: { command: "echo never-ran" } }, finish: "content_filter" } : { call: { name: "bash", arguments: { command: "echo step one" } } };
     if (brief.includes("fail after a step")) return last?.role === "user" ? { call: { name: "bash", arguments: { command: "echo step one" } } } : { fail: { status: 401, message: "the login expired" } };
     if (brief.includes("flaky") && flaky++ === 0) return { fail: { status: 503, message: "overloaded" } };
@@ -79,8 +80,8 @@ function script(request: FakeRequest): FakeReply {
     return { call: { name: "task", arguments: { action: "start", title: "waiter", brief: `wait for go, then answer (${on ?? "no model"})`, ...choice } } };
   }
   if (last.content.includes("please write at length")) return { call: { name: "task", arguments: { action: "start", title: "long", brief: "answer at length" } } };
-  if (last.content.includes("please hold")) return { call: { name: "bash", arguments: { command: "sleep 10" } } };
-  if (last.content.includes("please fail slowly")) return { call: { name: "task", arguments: { action: "start", title: "doomed", brief: "fail after a nap" } } };
+  if (last.content.includes("please hold")) return { call: { name: "bash", arguments: { command: "until [ -e go-main ]; do sleep 0.2; done" } } };
+  if (last.content.includes("please fail slowly")) return { call: { name: "task", arguments: { action: "start", title: "doomed", brief: "fail after go" } } };
   if (last.content.includes("please fail cut off")) return { call: { name: "task", arguments: { action: "start", title: "doomed", brief: "fail after a cut" } } };
   if (last.content.includes("please fail")) return { call: { name: "task", arguments: { action: "start", title: "doomed", brief: "fail after a step" } } };
   if (last.content.includes("please retry")) return { call: { name: "task", arguments: { action: "start", title: "flaky", brief: "flaky, then answer" } } };
@@ -147,6 +148,8 @@ const hangRuns = () => {
     return false;
   }
 };
+/** A person puts the file go in the workspace. */
+const go = () => writeFileSync(join(gateway.botDir, "workspace", "go"), "");
 /** The main agent's requests. */
 const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
 
@@ -264,10 +267,11 @@ describe("children", { timeout: 90_000 }, () => {
   it("wakes the main agent once for a brief and a message that fail in one run, and again for a later failure", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please fail slowly`);
-    await waitFor(async () => /In bash for \d+ s: sleep 4/.test(await gateway.command("children")), { what: "the child's nap" });
+    await waitFor(async () => /In bash for \d+ s: until \[ -e go \]/.test(await gateway.command("children")), { what: "the child's wait" });
     // Taken between the child's steps: it joins the run that fails.
     gateway.say("general", "alice", `@${ME} please tell c1 more`);
     await waitFor(() => taskResult("Sent to c1") !== undefined, { what: "the send" });
+    go();
     await waitFor(() => reports().length === 1, { what: "the failure's report" });
     expect(model.requests.filter(isChild).at(-1)!.messages.at(-1)!.content).toBe("[message from the main agent]\nmore");
     await pause(2_000);
@@ -294,9 +298,11 @@ describe("children", { timeout: 90_000 }, () => {
   it("withdraws a failure wake that waits in the main agent's queue when the child is stopped", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please fail slowly`);
-    await waitFor(async () => /In bash for \d+ s: sleep 4/.test(await gateway.command("children")), { what: "the child's nap" });
+    await waitFor(async () => /In bash for \d+ s: until \[ -e go \]/.test(await gateway.command("children")), { what: "the child's wait" });
     // The main agent is busy when the failure comes, so its wake waits in the queue.
     gateway.say("general", "alice", `@${ME} please hold`);
+    await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.content.includes("please hold")), { what: "the main agent's hold" });
+    go();
     await waitFor(() => failureWakes().length === 1, { what: "the failure wake" });
     const wake = () => gateway.query<{ status: string; reason: string | null }>(`SELECT status, json_extract(record, '$.reason') AS reason FROM pi_submissions WHERE request_id LIKE 'child-end:%'`);
     expect(wake()).toEqual([{ status: "queued", reason: null }]);
@@ -304,6 +310,7 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(() => wake()[0]?.status === "unanswered", { what: "the withdrawn wake" });
     expect(wake()).toEqual([{ status: "unanswered", reason: "aborted" }]);
     // The main agent ends its command and never sees the wake.
+    writeFileSync(join(gateway.botDir, "workspace", "go-main"), "");
     await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-3)!.content.includes("please hold")), { what: "the end of the main agent's command", timeout: 20_000 });
     await pause(1_000);
     expect(mainRequests().some((request) => request.messages.some((message) => message.content.startsWith("[wake] your child")))).toBe(false);

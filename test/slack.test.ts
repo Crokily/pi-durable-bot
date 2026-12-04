@@ -833,6 +833,9 @@ describe("sending", () => {
     expect(posted()).toBe("两步都在这个链接里：<https://coly.example/d/abc/>");
     await channel.send("slack:#C0GENERAL", "见 https://example.com/a，看看 <slack:@U0BOB>：https://example.com/a|b。", "tool:2");
     expect(posted()).toBe("见 <https://example.com/a>，看看 <@U0BOB>：<https://example.com/a%7Cb>。");
+    // Slack ends a bare URL only at an ASCII space.
+    await channel.send("slack:#C0GENERAL", "见 https://example.com/c\u3000看看", "tool:5");
+    expect(posted()).toBe("见 <https://example.com/c>\u3000看看");
     // A URL with spaces around it, or in code, stays as it is.
     await channel.send("slack:#C0GENERAL", "见 https://example.com/a 看看 `：https://example.com/b`", "tool:3");
     expect(posted()).toBe("见 https://example.com/a 看看 `：https://example.com/b`");

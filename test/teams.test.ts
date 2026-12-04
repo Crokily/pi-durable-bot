@@ -507,6 +507,13 @@ describe("Teams: sending", () => {
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
       text: "见 [https://example.com/a](https://example.com/a)，看看。链接：[https://example.com/b](https://example.com/b)",
     });
+    // Not when the links make a text that fit too long: two URLs as two links take one byte more than as one.
+    const full = `${"x".repeat(27933)} https://e.co/a、https://e.co/b`;
+    expect(channel.checkText(`teams:#${CHAT}`, full)).toBeUndefined();
+    await channel.send(`teams:#${CHAT}`, full, "s2");
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
+      text: `${"x".repeat(27933)} [https://e.co/a、https://e.co/b](https://e.co/a、https://e.co/b)`,
+    });
   });
 
   it("refuses a text over the limit, never cuts it, and finds no sent message by its send ID", async () => {

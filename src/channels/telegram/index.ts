@@ -667,7 +667,7 @@ class TelegramChannel implements ChannelAdapter {
    * punctuation after a bare URL into it, so "https://…，看看" would link "，看看" too.
    */
   #outgoing(text: string): string {
-    const linked = linkBareUrls(text, (url, touch) => (touch.after ? `[${url.replace(/[\\`*_~|[\]$<>&]/g, "\\$&")}](${url.replace(/[\\()]/g, "\\$&")})` : undefined));
+    const linked = linkBareUrls(text, (url, touch) => (touch.after ? `[${url.replace(/[\\`*_~|[\]$<>]|&(?=#?\w+;)/g, "\\$&")}](${url.replace(/[\\()]|&(?=#?\w+;)/g, "\\$&")})` : undefined));
     const named = linked.replace(this.#named, (whole, sign: string, id: string) => {
       const user = sign === "@" && !id.startsWith("-") ? this.#people.get(id) : undefined;
       if (user) return user.username ? `@${user.username}` : `[${escapeMarkdown(fullName(user) || id)}](tg://user?id=${id})`;

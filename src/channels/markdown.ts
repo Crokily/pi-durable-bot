@@ -8,15 +8,17 @@ interface MarkdownNode {
   children?: MarkdownNode[];
 }
 
-/** Where a bare URL touches other text: right before it, or right after it. */
+/** How a bare URL touches the text around it. */
 export interface UrlTouch {
-  /** A character outside ASCII comes right before the URL, such as "：" in "链接：https://…". */
+  /** A character outside ASCII comes right before the URL (past * _ ~), such as "：" in "链接：https://…". */
   before: boolean;
   /**
-   * Right after the URL comes a character outside ASCII, such as "，" in "https://…，看看", or text that a reader who
-   * ends a URL only at a space would take into it.
+   * After the URL comes text outside ASCII that an app which ends a URL only at a space or < would take into it, such
+   * as "，看看" in "https://…，看看".
    */
   after: boolean;
+  /** The character right after the URL, or "" at the end of the text. */
+  next: string;
 }
 
 /**
@@ -26,94 +28,112 @@ export interface UrlTouch {
  * it, and also at punctuation, a symbol or a space outside ASCII, such as "，", "。", "）" or "、"; letters stay in
  * it, as in https://ja.wikipedia.org/wiki/東京, and so do the middle dots and hyphens of names (·, ・, ‐). `write` gives
  * the URL's new text, or undefined to leave it as it is. URLs in code, in links, next to HTML or with a backslash stay
- * as they are, and so does everything else in the text. If a new text would not read as one link, nothing changes.
+ * as they are, and so does everything else in the text. A URL whose new text would not read as one link stays too.
  */
 export function linkBareUrls(markdown: string, write: (url: string, touch: UrlTouch) => string | undefined): string {
   if (!/https?:\/\//i.test(markdown)) return markdown;
+  // Where each bare URL ends that GitHub's Markdown would go on with.
+  const cuts: number[] = [];
+  bareUrls(markdown, (from, to) => {
+    for (let i = markdown.indexOf("//", from) + 2; i < to; ) {
+      if (endsUrl(markdown, i)) cuts.push(i);
+      i += markdown.codePointAt(i)! > 0xffff ? 2 : 1;
+    }
+  });
+  // The text as GitHub's Markdown reads it with a space at each of those ends: its URLs, and the emphasis around them.
+  let probe = "";
+  let at = 0;
+  for (const cut of cuts) {
+    probe += `${markdown.slice(at, cut)} `;
+    at = cut;
+  }
+  probe += markdown.slice(at);
+  const original = (offset: number) => offset - cuts.filter((cut, k) => cut + k < offset).length;
   const edits: { from: number; to: number; text: string }[] = [];
-  // A part of the text, from `offset`, with the links GitHub's Markdown reads in it.
-  const scan = (source: string, offset: number) => {
-    const visit = (node: MarkdownNode) => {
-      if (node.type === "link" || node.type === "linkReference") return;
-      // Inline HTML, such as <code>…</code>, keeps the text between its tags as Markdown text.
-      if (node.children?.some((child) => child.type === "html")) return;
-      for (const child of node.children ?? []) {
-        if (child.type === "link") bare(child, source, offset);
-        else visit(child);
-      }
-    };
-    visit(parseMarkdown(source) as MarkdownNode);
-  };
-  const bare = (link: MarkdownNode, source: string, offset: number) => {
-    const start = link.position?.start.offset;
-    const end = link.position?.end.offset;
-    if (start === undefined || end === undefined) return;
-    const written = source.slice(start, end);
-    // A URL written as it is (not <url> or [text](url)), whose text is its address.
-    if (written !== link.url || !/^https?:\/\//i.test(written) || written.includes("\\")) return;
-    const from = offset + start;
-    let url = written;
-    let rest: number | undefined;
-    for (let i = written.indexOf("//") + 2; i < written.length; ) {
-      const c = written.codePointAt(i)!;
-      if (endsUrl(c)) {
-        rest = i;
-        break;
-      }
-      i += c > 0xffff ? 2 : 1;
-    }
-    if (rest !== undefined) {
-      // What GitHub's Markdown reads as a URL in the text before that character: without punctuation at its end.
-      const before = written.slice(0, rest).replace(/\|+$/, "");
-      const first = (parseMarkdown(before) as MarkdownNode).children?.[0]?.children?.[0];
-      if (first?.type !== "link" || first.position?.start.offset !== 0) return;
-      url = before.slice(0, first.position.end.offset);
-      // A *, _ or ~ there closes emphasis only when the line has one before the URL; else it is the URL's, as in "?key=abc_".
-      const line = markdown.slice(markdown.lastIndexOf("\n", from - 1) + 1, from);
-      while (url.length < before.length && "*_~".includes(before[url.length]!) && !line.includes(before[url.length]!)) url = before.slice(0, url.length + 1);
-    }
+  bareUrls(probe, (start, stop, parent) => {
+    const from = original(start);
+    let end = original(stop);
+    // GitHub's Markdown leaves a *, _ or ~ at the end out of a URL. It is the URL's, as in "?key=abc_", unless it
+    // closes emphasis, as in "**https://…**".
+    const marks = /^[*_~]+/.exec(markdown.slice(end))?.[0];
+    const closes = /^(emphasis|strong|delete)$/.test(parent.type) && /^[*_~]+$/.test(probe.slice(stop, parent.position?.end.offset));
+    if (marks && !closes) end += marks.length;
+    // A spoiler's || (Discord, Telegram) is not the URL's either.
+    while (markdown[end - 1] === "|") end--;
+    const url = markdown.slice(from, end);
     let previous = from - 1;
     while (previous >= 0 && "*_~".includes(markdown[previous]!)) previous--;
     const touch = {
       before: previous >= 0 && markdown.charCodeAt(previous) > 0x7f,
-      after: rest !== undefined || (from + url.length < markdown.length && markdown.charCodeAt(from + url.length) > 0x7f),
+      after: /^[^\s<]*[^\s\x00-\x7f]/.test(markdown.slice(end)),
+      next: [...markdown.slice(end, end + 2)][0] ?? "",
     };
     const text = write(url, touch);
-    if (text === undefined || text === url) return;
-    edits.push({ from, to: from + url.length, text });
-    // The text after the end that this URL now has may hold more URLs.
-    if (rest !== undefined) scan(written.slice(rest), from + rest);
-  };
-  scan(markdown, 0);
-  if (!edits.length) return markdown;
-  edits.sort((a, b) => a.from - b.from);
-  let out = "";
-  let at = 0;
-  const starts: [number, number][] = [];
-  for (const edit of edits) {
-    out += markdown.slice(at, edit.from);
-    starts.push([out.length, out.length + edit.text.length]);
-    out += edit.text;
-    at = edit.to;
+    if (text !== undefined && text !== url) edits.push({ from, to: end, text });
+  });
+  // Each new text must read as one link, in its place; one that does not stays as it was.
+  for (let tries = 0; edits.length && tries < 3; tries++) {
+    let out = "";
+    at = 0;
+    const spans: [number, number][] = [];
+    for (const edit of edits) {
+      out += markdown.slice(at, edit.from);
+      spans.push([out.length, out.length + edit.text.length]);
+      out += edit.text;
+      at = edit.to;
+    }
+    out += markdown.slice(at);
+    const links = new Set<string>();
+    const collect = (node: MarkdownNode) => {
+      if (node.type === "link") links.add(`${node.position?.start.offset}-${node.position?.end.offset}`);
+      node.children?.forEach(collect);
+    };
+    collect(parseMarkdown(out) as MarkdownNode);
+    const kept = edits.filter((_, i) => links.has(`${spans[i]![0]}-${spans[i]![1]}`));
+    if (kept.length === edits.length) return out;
+    edits.splice(0, edits.length, ...kept);
   }
-  out += markdown.slice(at);
-  // Each new text must read as one link, in its place.
-  const links = new Set<string>();
-  const collect = (node: MarkdownNode) => {
-    if (node.type === "link") links.add(`${node.position?.start.offset}-${node.position?.end.offset}`);
-    node.children?.forEach(collect);
-  };
-  collect(parseMarkdown(out) as MarkdownNode);
-  return starts.every(([from, to]) => links.has(`${from}-${to}`)) ? out : markdown;
+  return markdown;
 }
 
 /**
- * Whether a character ends a URL that GitHub's Markdown would go on with: punctuation, a symbol or a space outside
- * ASCII, but not the middle dot or hyphen inside a name (·, ・, ･, ‐, ‑).
+ * Each bare http(s) URL of the Markdown, in order: where it is, and the node it is in. Not those in links, next to
+ * inline HTML (which keeps the text between its tags, as in <code>…</code>), or with a backslash.
  */
-function endsUrl(c: number): boolean {
+function bareUrls(markdown: string, each: (from: number, to: number, parent: MarkdownNode) => void): void {
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "link" || node.type === "linkReference") return;
+    if (!FLOW.has(node.type) && node.children?.some((child) => child.type === "html")) return;
+    for (const child of node.children ?? []) {
+      if (child.type !== "link") {
+        visit(child);
+        continue;
+      }
+      const from = child.position?.start.offset;
+      const to = child.position?.end.offset;
+      if (from === undefined || to === undefined) continue;
+      const written = markdown.slice(from, to);
+      // A URL written as it is (not <url> or [text](url)): its text is its address.
+      if (written === child.url && /^https?:\/\//i.test(written) && !written.includes("\\")) each(from, to, node);
+    }
+  };
+  visit(parseMarkdown(markdown) as MarkdownNode);
+}
+
+/** Markdown nodes that hold blocks, not text: HTML in them is a block of its own. */
+const FLOW = new Set(["root", "blockquote", "list", "listItem", "footnoteDefinition", "table", "tableRow"]);
+
+/**
+ * Whether the character at `i` ends a URL that GitHub's Markdown would go on with: punctuation, a symbol or a space
+ * outside ASCII, but not the middle dot or hyphen inside a name (·, ・, ･, ‐, ‑), nor a dash between ASCII letters or
+ * digits, as in https://en.wikipedia.org/wiki/2024–25_NBA_season.
+ */
+function endsUrl(text: string, i: number): boolean {
+  const c = text.codePointAt(i)!;
   if (c <= 0x7f || c === 0xb7 || c === 0x30fb || c === 0xff65 || c === 0x2010 || c === 0x2011) return false;
-  return /[\p{P}\p{S}\p{Z}]/u.test(String.fromCodePoint(c));
+  const char = String.fromCodePoint(c);
+  if (/\p{Pd}/u.test(char) && /[A-Za-z0-9]/.test(text[i - 1] ?? "") && /[A-Za-z0-9]/.test(text[i + char.length] ?? "")) return false;
+  return /[\p{P}\p{S}\p{Z}]/u.test(char);
 }
 
 /**

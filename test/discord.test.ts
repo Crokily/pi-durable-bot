@@ -643,9 +643,9 @@ describe("Discord channel", () => {
     const content = () => fake.requested("POST", "/channels/\\d+/messages").at(-1)!.body.content;
     await channel.send("discord:#20", "见 https://example.com/a，看看。（https://example.com/b）", "s1");
     expect(content()).toBe("见 <https://example.com/a>，看看。（<https://example.com/b>）");
-    // Discord links a bare URL right after Chinese text itself, with its preview.
-    await channel.send("discord:#20", "链接：https://example.com/a", "s2");
-    expect(content()).toBe("链接：https://example.com/a");
+    // Discord links a bare URL right after Chinese text itself, with its preview, and ends it at any space.
+    await channel.send("discord:#20", "链接：https://example.com/a\u3000看看", "s2");
+    expect(content()).toBe("链接：https://example.com/a\u3000看看");
     // At the limit, the text goes as it is.
     const full = `${"x".repeat(1978)} https://example.com/。`;
     expect(full).toHaveLength(2000);

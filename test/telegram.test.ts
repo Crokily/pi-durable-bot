@@ -301,6 +301,9 @@ describe("sending", () => {
     telegram.script("sendRichMessage", { ok: false, error_code: 400, description: "Bad Request: RICH_MESSAGE_UNSUPPORTED" });
     await channel.send("telegram:#111", text, "s2");
     expect(methods("sendMessage")[0]!.params.text).toBe("见 [https://example\\.com/a\\_b](https://example.com/a_b)，看看。链接：[https://example\\.com/c](https://example.com/c)");
+    // An entity in the URL stays as it is written.
+    await channel.send("telegram:#111", "见 https://example.com/?q=A&copy;B&x=1。", "s3");
+    expect(methods("sendRichMessage")[2]!.params.rich_message).toEqual({ markdown: "见 [https://example.com/?q=A\\&copy;B&x=1](https://example.com/?q=A\\&copy;B&x=1)。" });
   });
 
   it("sends MarkdownV2 where Telegram does not take a rich message, with the lower limit of a plain message", async () => {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SlackAdapter, type SlackEvent } from "@chat-adapter/slack";
 import { slackMrkdwnToMarkdown } from "@chat-adapter/slack/format";
+import { ErrorCode, type RetryOptions, retryPolicies } from "@slack/web-api";
 import { convertEmojiPlaceholders, type Message } from "chat";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkGfm from "remark-gfm";
@@ -33,7 +34,9 @@ type Ack = (response?: Record<string, unknown>) => Promise<void>;
  * Changes to its behavior:
  * - Socket events, interactions and slash commands go to `onSocketEvent`, which stores them, before the ack. The SDK
  *   acks first and routes through Chat handlers; this bot does neither.
- * - Posts made inside `postWithSendId` carry the send ID as message metadata, so a send can be found again.
+ * - Posts made inside `postWithSendId` carry the send ID as message metadata, so a send can be found again. Such a post
+ *   is not tried again when Slack's answer did not come (no answer, a broken connection, an HTTP error): Slack may have
+ *   taken it. The channel looks for it by its send ID before it posts again. "Too many requests" is still tried again.
  * - Link previews are not awaited: the SDK waits for unfurls that only its own handlers would store.
  * - Slack's mrkdwn is read with emphasis next to CJK punctuation, as Slack shows it (markdownReader).
  * - A bare @name stays as written. The SDK makes it a Slack mention: of a person whose name it has seen, or else
@@ -46,7 +49,12 @@ export class GatewaySlackAdapter extends SlackAdapter {
   onSocketError?: (error: unknown) => void;
 
   constructor(config: ConstructorParameters<typeof SlackAdapter>[0]) {
-    super(config);
+    const retryConfig: RetryOptions = { ...(config?.webClientOptions?.retryConfig ?? retryPolicies.tenRetriesInAboutThirtyMinutes) };
+    // p-retry stops trying when this throws. The Slack SDK passes its retryConfig to p-retry as it is.
+    (retryConfig as { onFailedAttempt?: (error: { code?: string }) => void }).onFailedAttempt = (error) => {
+      if (pendingMetadata.getStore() && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
+    };
+    super({ ...config, webClientOptions: { ...config?.webClientOptions, retryConfig } });
     // The SDK's last step before a post: bare @names to <@name>, then emoji placeholders. Only the emoji are kept.
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
     // The SDK's reading of a message: its mrkdwn as Markdown, then parsed; here with the CJK rules.

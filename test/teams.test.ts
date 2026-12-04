@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, TeamsChannel, type TeamsEndpoints } from "../src/channels/teams/index.ts";
 import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
-import { FakeTeams, Reply } from "./support/teams.ts";
+import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 
 // The Teams adapter against a fake of Microsoft's services on this computer (Teams' Bot Connector, Microsoft Graph and a
 // file host), with Socket Mode's sockets replaced by fakes that the SDK drives as it drives real ones, and HTTP mode
@@ -535,6 +536,40 @@ describe("Teams: sending", () => {
     const error = await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure);
     expect(String(error)).toContain("Teams answered 403: BotNotInConversationRoster: The bot is not part of the conversation roster.");
     expect(String(error)).not.toContain("eyJ");
+  });
+
+  it("does not post a message again when Teams may have taken it, and says it may have been sent", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
+    const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
+    for (const [answer, said] of [
+      [NO_ANSWER, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
+      [DROPPED, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
+      [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; the message may have been sent, so it was not sent again$/],
+    ] as const) {
+      const before = posts();
+      fake.route("POST", "/teams/v3/conversations/.*/activities", () => answer);
+      const error = await channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+      expect(String(error)).toMatch(said);
+      expect(posts()).toBe(before + 1);
+    }
+    // Other requests are still tried again.
+    let tries = 0;
+    fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => (++tries < 2 ? NO_ANSWER : undefined));
+    await channel.react(`teams:#${CHAT}/1731800000005`, "👍", false);
+    expect(tries).toBe(2);
+  });
+
+  it("posts a message again when no connection to Teams was made, until the retry time", async () => {
+    // A port nothing listens on: each try is refused before it sends.
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    const { channel } = await connect({ endpoints: { serviceUrl: `http://127.0.0.1:${port}/teams`, timeouts: { request: 200, retry: 1500 } } });
+    const started = Date.now();
+    const error = await channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+    expect(String(error)).toMatch(/^Error: Teams did not answer: .*; tried for \d+ s, then gave up$/);
+    expect(Date.now() - started).toBeGreaterThan(1_000);
   });
 
   it("reacts with the reactions Teams takes, and refuses others", async () => {

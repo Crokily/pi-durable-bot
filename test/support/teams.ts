@@ -23,6 +23,10 @@ export class Reply {
   }
 }
 
+/** Answers after the request was taken, when its answer is lost: none until the client gives up, or the connection closed. */
+export const NO_ANSWER = Symbol("no answer");
+export const DROPPED = Symbol("connection dropped");
+
 type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 
 /**
@@ -94,6 +98,11 @@ export class FakeTeams {
         answer = route.answer(recorded, match);
         break;
       }
+    }
+    if (answer === NO_ANSWER) return;
+    if (answer === DROPPED) {
+      response.socket?.destroy();
+      return;
     }
     const reply = answer instanceof Reply ? answer : new Reply(200, answer);
     if (reply.body === undefined) {

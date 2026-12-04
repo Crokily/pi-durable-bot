@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
 import { GatewaySlackAdapter } from "../src/channels/slack/sdk.ts";
 import type { ChannelAdapter, ChannelSink, FormOpening, Happening } from "../src/core/channel.ts";
-import { APP_TOKEN, BOT_TOKEN, FakeSlack, VERIFICATION_TOKEN } from "./support/slack.ts";
+import { APP_TOKEN, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 
 // The Slack channel against a fake Slack on this computer (test/support/slack.ts): its Web API, Socket Mode and file
 // host, so the Chat SDK's Slack client connects for real. Events are shaped as Slack's docs show them.
@@ -957,6 +957,33 @@ describe("sending", () => {
     await expect(channel.call("pins.list", { channel: GENERAL.id })).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(fake.called("pins.list").length).toBeGreaterThan(1);
+  });
+
+  it("posts a send once when Slack took it but its answer was lost, and again when Slack did not take it", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 10, minTimeout: 20, maxTimeout: 20, maxRetryTime: 1_000 } });
+    const posts = async () => ((await channel.call("conversations.history", { channel: GENERAL.id, include_all_metadata: true })) as { messages: SlackMessage[] }).messages;
+    // Slack took the post: no answer, or the connection closed. It is found by its send ID, not posted again.
+    for (const [status, sendId] of [["taken", "tool:1"], ["dropped", "tool:2"]] as const) {
+      fake.fail("chat.postMessage", status, 1);
+      const sent = await channel.send("slack:#C0GENERAL", `hello ${status}`, sendId);
+      const [posted] = (await posts()).filter((message) => message.metadata?.event_payload?.send_id === sendId);
+      expect(sent).toMatchObject({ message: `slack:#C0GENERAL/${posted!.ts}`, place: "slack:#C0GENERAL" });
+      expect(await channel.translate(JSON.parse(JSON.stringify(sent.raw)))).toMatchObject([{ message: sent.message, fromMe: true, sendId, text: `hello ${status}` }]);
+    }
+    expect(fake.called("chat.postMessage")).toHaveLength(2);
+    // Slack did not take it: no answer, or an HTTP error. Not found, so posted again.
+    fake.fail("chat.postMessage", "silent", 1);
+    await channel.send("slack:#C0GENERAL", "hello silent", "tool:3");
+    fake.fail("chat.postMessage", 503, 1);
+    await channel.send("slack:#C0GENERAL", "hello 503", "tool:4");
+    expect(fake.called("chat.postMessage")).toHaveLength(6);
+    expect((await posts()).map((message) => message.text).reverse()).toEqual(["hello taken", "hello dropped", "hello silent", "hello 503"]);
+    // Slack never answers: the send ends after the retry time, and says how long it tried.
+    fake.fail("chat.postMessage", "silent");
+    const started = Date.now();
+    await expect(channel.send("slack:#C0GENERAL", "hello nobody", "tool:5")).rejects.toThrow(/^A request error occurred: timeout of 300ms exceeded; tried for \d+ s, then gave up$/);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect((await posts()).map((message) => message.text)).not.toContain("hello nobody");
   });
 
   it("gives a request that sends a file more time, by the file's size", async () => {

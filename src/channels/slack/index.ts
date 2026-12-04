@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { createMemoryState } from "@chat-adapter/state-memory";
 import type { SlackEvent } from "@chat-adapter/slack";
-import { LogLevel, WebClient } from "@slack/web-api";
+import { ErrorCode, LogLevel, WebClient } from "@slack/web-api";
 import { Chat, convertEmojiPlaceholders, defaultEmojiResolver, type Message } from "chat";
 import type {
   Address,
@@ -103,7 +104,8 @@ export type SlackRequests = Required<Pick<WebClientOptions, "retryConfig" | "tim
  * while it sends); one that sends a file gets more time, by its size (`uploadTime`). One that fails before Slack
  * answers (no answer, an HTTP error, too many requests) is tried again, until a try fails a minute or more after the
  * first began: about 2 minutes at most for a request without a file, plus what Slack asks to wait. The SDK's own
- * default retries for about 30 minutes, and a call, send or reaction held the bot's turn that long.
+ * default retries for about 30 minutes, and a call, send or reaction held the bot's turn that long. A send's post is
+ * tried again only after a look for it on Slack (`#post`).
  */
 const REQUESTS: SlackRequests = {
   timeout: 30_000,
@@ -806,7 +808,9 @@ class SlackChannel implements ChannelAdapter {
     if (refused) throw new Error(refused);
     const { channel, threadTs } = await this.#target(to);
     await this.#sink?.sending(this.place(channel));
-    const posted = await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
+    const posted = await this.#post(channel, threadTs, markdown, sendId);
+    // Found on Slack after a post whose answer did not come.
+    if ("place" in posted) return posted;
     const response = posted.raw as { channel?: string; message?: SlackMessage };
     const message: SlackMessage = {
       metadata: { event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } },
@@ -816,8 +820,35 @@ class SlackChannel implements ChannelAdapter {
     return { message: this.message(channel, message.ts!), place: this.place(channel), raw: { source: "sent", channel, message } satisfies Raw };
   }
 
+  /**
+   * Post once, and again only after a look on Slack by the send ID: a post whose answer did not come (no answer, a
+   * broken connection, an HTTP error) may have been taken. Found: that is the sent message. Tried again as other
+   * requests are, until a try fails after the retry time.
+   */
+  async #post(channel: string, threadTs: string | undefined, markdown: string, sendId: string) {
+    const { retries = 10, factor = 2, minTimeout = 1_000, maxTimeout = Number.POSITIVE_INFINITY, maxRetryTime = Number.POSITIVE_INFINITY } = this.#requests.retryConfig;
+    const started = Date.now();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
+      } catch (error) {
+        const code = (error as { code?: string } | undefined)?.code;
+        if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw error;
+        const found = await this.#findSent(channel, threadTs, sendId, started);
+        if (found) return found;
+        const left = maxRetryTime - (Date.now() - started);
+        if (attempt > retries || left <= 0) throw Object.assign(error as Error, { attemptNumber: attempt });
+        await sleep(Math.min(minTimeout * factor ** (attempt - 1), maxTimeout, left));
+      }
+    }
+  }
+
   async findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined> {
     const { channel, threadTs } = await this.#target(to);
+    return this.#findSent(channel, threadTs, sendId, since);
+  }
+
+  async #findSent(channel: string, threadTs: string | undefined, sendId: string, since: number): Promise<SentMessage | undefined> {
     const oldest = ((since - 60_000) / 1000).toFixed(6);
     const pages = threadTs
       ? paginate((cursor) => this.#client.conversations.replies({ channel, ts: threadTs, oldest, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }))

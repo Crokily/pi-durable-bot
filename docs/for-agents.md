@@ -108,7 +108,7 @@ A real example: on 2026-11-14, Probe, the bot that develops Pots, made Bloom, a 
 
 ## When something goes wrong
 
-- `pots status` shows whether the gateway runs and each bot's state. When the bot cannot use its model, which is usually a model login, it says "I could not work on this" in the place that woke it; `pots status` and `pots chat` show why.
+- `pots status` shows whether the gateway runs and each bot's state. When the bot cannot use its model, Pots posts one line for it where people wait on it: "I am stuck: …" after a minute while the run waits and tries again, or, when the run ends, a line that says why, such as "I cannot work: my model's provider refused my login" when a model login is refused. `pots status` shows the error and, while the bot waits, since when and the next try; `pots chat` shows the error of a run that ended. See [When the model cannot answer](when-the-model-cannot-answer.md).
 - `pots children` lists the children a bot started for longer work in the background, also those its children started, and `pots children --stop <id>` or `--stop-all` stops them, with what they started; a stopped child does nothing more.
 - If a bot's `bot.json` has an error, the reason is in `bot.json.error` next to it, and the old definition stays in use.
 - `pots service logs` and `pots trace` show what happened.

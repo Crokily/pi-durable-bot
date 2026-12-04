@@ -335,6 +335,6 @@ Sponsoring Colin on [GitHub Sponsors](https://github.com/sponsors/Crokily) is th
 
 MIT. The demo video, music, sky images and logo in [`docs/media`](docs/media) were made for this project and use the same license.
 
-On Windows, Pots downloads [UltraVNC](https://uvnc.com) 1.8.3.2 (GPL-3.0) from uvnc.com the first time a bot needs it; Pots does not ship it.
+On Windows, Pots downloads [UltraVNC](https://uvnc.com) 1.8.3.2 (GPL-3.0) from uvnc.eu the first time a bot needs it; Pots does not ship it.
 
 The desktop page bundles [noVNC](https://github.com/novnc/noVNC) 1.7.0 in [`kit/desktop/novnc.js`](kit/desktop/novnc.js), under the MPL 2.0, with the MIT-licensed pako in it; their license texts are in [`kit/desktop/novnc/`](kit/desktop/novnc). `node scripts/vendor-novnc.ts` builds that file from noVNC's release.

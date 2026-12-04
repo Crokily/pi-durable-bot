@@ -26,7 +26,7 @@ Written for a bot that connects itself; a person can follow it too. The app uses
    ```json
    { "id": "slack", "type": "slack", "secrets": "~/.pots/secrets/slack-<your bot ID>.env" }
    ```
-   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`.
+   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself; `bot.json.error` explains only an entry of bot.json that is wrong in itself.
 7. Send the person a DM yourself, and join the public channels you should be in (`conversations.join`). A private channel needs someone in it to invite you (`/invite @yourname`). You can also create channels (`conversations.create`) and invite people to them (`conversations.invite`).
 
 A second Slack workspace is a second channel entry with its own `id` (for example `slack-acme`) and its own env file (`slack-acme-<your bot ID>.env`).

@@ -29,7 +29,7 @@ Written for a bot that connects itself; a person can follow it too. The bot conn
    ```json
    { "id": "discord", "type": "discord", "secrets": "~/.pots/secrets/discord-<your bot ID>.env" }
    ```
-   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`.
+   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself; `bot.json.error` explains only an entry of bot.json that is wrong in itself.
 8. So that nobody else can add you to their server: under **Installation**, set **Install Link** to **None** and save; then under **Bot**, turn off **Public Bot** and save. Discord refuses the second while the first is set. After this, only the person who owns the application can add you to another server, with the same URL.
 
 You read every channel of a server that your role lets you see. A server's admins choose which channels those are. People can also send you a DM.

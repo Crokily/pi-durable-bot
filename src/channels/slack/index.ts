@@ -23,6 +23,7 @@ import type {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
+import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
 // Addresses (only this file parses them):
@@ -881,12 +882,20 @@ class SlackChannel implements ChannelAdapter {
     return { channel: parsed.channel, threadTs: first?.thread_ts ?? parsed.ts };
   }
 
-  /** Person and place addresses in angle brackets become Slack mentions, also when written with an extra @ (<@slack:@U0123>). */
+  /**
+   * Person and place addresses in angle brackets become Slack mentions, also when written with an extra @ (<@slack:@U0123>).
+   * A bare URL that touches other text goes in angle brackets: Slack links a bare URL only after a space or ASCII
+   * punctuation, and ends it only at an ASCII space ("链接：https://…" is no link, "https://…，看看" takes "，看看" in), and in
+   * brackets it reads | as the start of a label. Not when the brackets would make the text too long for Slack.
+   */
   #outgoing(text: string): string {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return text
-      .replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>")
-      .replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
+    const mentions = (markdown: string) =>
+      markdown.replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
+    const plain = mentions(text);
+    const touches = (touch: UrlTouch) => touch.before || touch.after || /[^\x00-\x7f]/.test(touch.next);
+    const linked = mentions(linkBareUrls(text, (url, touch) => (touches(touch) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}>` : undefined)));
+    return refusal(linked) && !refusal(plain) ? plain : linked;
   }
 
   react(message: Address, emoji: string, remove: boolean): Promise<void> {

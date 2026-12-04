@@ -26,6 +26,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 // Addresses (only this file parses them). Teams IDs have ":", "@" and ";" but no "/", so "/" separates the parts:
@@ -1026,10 +1027,23 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * The text as Teams takes it: Markdown through Chat SDK's converter, and each person address in angle brackets as a
-   * Teams mention, also when written with an extra @ (<@teams:@6f1c…>), with the person's name from what the channel has seen.
+   * The text as Teams takes it (#rendered), with each bare URL that has text right after it in angle brackets first:
+   * the converter, as GitHub's Markdown, ends a bare URL only at a space, so "https://…，看看" would link "，看看" too.
+   * Not when that makes the text too long.
    */
   #outgoing(text: string): { text: string; entities: Record<string, unknown>[] } {
+    const linked = linkBareUrls(text, (url, touch) => (touch.after ? `<${url.replaceAll(">", "%3E")}>` : undefined));
+    if (linked === text) return this.#rendered(text);
+    const plain = this.#rendered(text);
+    const explicit = this.#rendered(linked);
+    return refusal(explicit.text) && !refusal(plain.text) ? plain : explicit;
+  }
+
+  /**
+   * Markdown through Chat SDK's converter, and each person address in angle brackets as a Teams mention, also when
+   * written with an extra @ (<@teams:@6f1c…>), with the person's name from what the channel has seen.
+   */
+  #rendered(text: string): { text: string; entities: Record<string, unknown>[] } {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const people: string[] = [];
     const marked = text.replace(new RegExp(`<@?${prefix}:@([^>\\s/]+)>`, "g"), (_token, id: string) => `${people.push(id) - 1}`);

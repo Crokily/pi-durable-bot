@@ -1,0 +1,97 @@
+# How it works
+
+## How it decides to act
+
+```mermaid
+flowchart LR
+  E[New event] --> L[(Message log)]
+  E --> F{On its channel's<br/>wakeFrom, if set?}
+  F -- no --> X[Only logged:<br/>who, where, when]
+  F -- yes --> M{Mention or DM?}
+  M -- yes --> W[Wake the agent]
+  M -- no --> J{Judge, if set:<br/>about me?<br/>need to respond?}
+  J -- yes --> W
+  J -- no --> Q[Stay quiet, remember it]
+  T[Its own timers] --> W
+  W --> A{Agent reads the wake<br/>and decides}
+  A --> S[Speak, react or act]
+  A --> N[Do nothing]
+```
+
+- Who may wake it: a channel in `bot.json` can have `wakeFrom`, the addresses of the people, places and threads whose events wake the bot there. In a listed place everyone does; a listed person does anywhere. Anyone else's event is only logged, as `unlisted`, with who, where, when and its kind (and, for a join or a leave, who did it), but not its text, files or the platform's data: the bot reads its log, and that text comes from people it does not know. It reaches no judge and no wake, so a stranger who finds a public Telegram bot cannot make it act or see it react. Without `wakeFrom`, everyone's events go on as below. The bot adds people itself, such as the person who connects it, once they DM it and the log has their address.
+- A mention or a DM wakes it at once, with the messages of that place that were waiting. Other messages that arrive close together are grouped: it waits 3 seconds after the last one (20 seconds at most) before it decides.
+- If it is already working in a place, itself or with a child, new messages there are handed to it as it works, so it can change course.
+- While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram, Teams and WeChat the platform's typing, on WhatsApp the typing sign that also marks the person's message read; Feishu and Lark have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
+- The wake message says where, who, why and when, and gives each new message's text, the first message of its thread or the message it answers where the platform marks a reply, and its files. The gateway downloads files as soon as a message comes, into the bot's `files/tmp/`, so the wake gives their paths on the machine; it deletes them 30 days later, and the log keeps each file's name, type, size and URL, so the bot can download it again. A file over 10 MB is not downloaded, and a download that passes 10 MB, when the channel gave no size, stops and is deleted; the wake waits for the other downloads at most 10 seconds past the moment it would go out without them; for a file that is not saved, it gives the URL, and the bot downloads it itself if it needs it. Earlier messages and other details are in the log.
+
+## The layers and the bot's folder
+
+```mermaid
+flowchart LR
+  subgraph Adapters[Channel adapters]
+    S[Slack]
+    D[Discord]
+    TG[Telegram]
+    MT[Teams]
+    FS[Feishu / Lark]
+    WX[WeChat]
+    WA[WhatsApp]
+    T[Terminal]
+  end
+  subgraph Gateway[Gateway core, one per bot]
+    I[Inbox] --> G[(Message log)]
+    G --> K[Waker]
+    O[Outbox]
+  end
+  subgraph Bot[Bot]
+    P[Persona, responsibilities, notes, timers]
+    A[pi-durable agent<br/>read write edit bash screen<br/>send react call task codemode]
+    C[Children<br/>read write edit bash screen codemode]
+    A --> C
+  end
+  S --> I
+  D --> I
+  TG --> I
+  MT --> I
+  FS --> I
+  WX --> I
+  WA --> I
+  T --> I
+  K --> A
+  A --> O
+  O --> S
+  O --> D
+  O --> TG
+  O --> MT
+  O --> FS
+  O --> WX
+  O --> WA
+  O --> T
+```
+
+| Layer | Job |
+|---|---|
+| Channel adapter | One per channel account. Translates events in and actions out, backfills what it missed. Platform concepts never leave this layer. |
+| Gateway core | Inbox, message log, waker and outbox. The same for every platform. |
+| Bot | Identity, persona, responsibilities, notes, timers, workspace and one long conversation. |
+| Agent | [pi-durable](https://github.com/earendil-works/pi): runs the model, journals every step, owns the tools. |
+
+One gateway process runs every bot on the machine. Everything lives in `~/.pots/` (or `$POTS_HOME`): one folder per bot in `bots/`, channel tokens in `secrets/`, the memory the bots share about you in `memory/`, the gateway's output in `logs/` on macOS and Windows (on Linux, `pots service logs` reads the journal). Each bot folder holds:
+
+| File | What it is |
+|---|---|
+| `bot.json` | Name, model, thinking, judge, channel accounts (each with who may wake it there, `wakeFrom`), its screen and the VNC server that shows it, the lines Pots posts while its model cannot answer (`outage`), settings. Edits apply within seconds. |
+| `AGENTS.md` | Personality and voice, read the way pi reads AGENTS.md. The bot maintains it. |
+| `responsibilities.md` | What it is responsible for. The judge reads it. The bot maintains it. |
+| `notes.md` | Its handoff to the next page: what it is doing and what it promised. |
+| `workspace/` | Its working directory. |
+| `files/` | Files people sent in messages, in `files/tmp/`: one folder per message, and in it one numbered folder per file. Pots deletes them 30 days after they were saved, and nothing else in the bot folder; the bot moves or copies out of `files/tmp/` what it keeps. |
+| `terminal/` | Its terminal channel: what you and the bot say in `pots chat`. |
+| `memory/` | Its memory: one markdown file per memory, and `MEMORY.md`, their index. The bot maintains it. |
+| `bot.sqlite` | Message log, timers, routines and the agent's journal in one file. |
+
+The same `pots` command gives the bot (and its scripts and cron jobs) its actions from a shell: `pots send`, `pots react`, `pots call`, `pots wake`, `pots routine`, `pots context`, `pots turn-page`, `pots children`. Tokens stay inside the running gateway; the agent never sees them.
+
+The bot sends its whole conversation with each model request, so the provider's prompt cache matters: a request whose start the provider has cached costs a fraction. The system prompt holds only facts that stay the same, and the bot's own parts of it, its memory too, keep their text for the whole page; a change, such as a new `settings` value in `bot.json`, shows after the page turns, after pi compacts, or after an upgrade. What changes from one wake to the next, such as the time, the context use and the bot's own address in a channel, is in the wake. The main agent's requests ask for the provider's long cache entry (1 hour at Anthropic instead of 5 minutes) on models pi knows it for, as its wakes are often minutes to an hour apart; other models keep the provider's default. Children, memory passes and the judge, which rarely pause, keep the short one, also with pi's `PI_CACHE_RETENTION=long`. `pots trace` and `pots context` show how much of the input the cache served and what the requests that missed it cost.
+
+A cache entry lasts about 5 minutes, and the bot often waits longer: for a person's answer, or for a child's work. So Pots warms the cache as the pi command line does: shortly before the entry of the main agent's or a child's last request expires, it sends that request again with a one-token answer, but only when pi's numbers say the warm costs less than the miss it saves. It warms during a run for up to an hour after the request, and after the run for up to 30 minutes. pi's setting `cacheWarming` in `~/.pi/agent/settings.json` is the switch for both: `idle` (the default), `streaming` (only during a run) or `off`. Memory passes, compaction and the judge are not warmed. A warm is in `pots trace`, beside the request it repeats.

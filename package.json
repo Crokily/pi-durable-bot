@@ -30,7 +30,7 @@
     "skills",
     "kit",
     "pi-package",
-    "docs/for-agents.md",
+    "docs/*.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

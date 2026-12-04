@@ -4,7 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Screen, ScreenLeases } from "../agent/screen.ts";
 import type { VncSetting } from "../bot/definition.ts";
-import { CLAIM_LINE, writeSecrets } from "../core/env-file.ts";
+import { CLAIM_LINE, removeClaim, writeSecrets } from "../core/env-file.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
@@ -287,8 +287,10 @@ export class BotPages {
     await this.login.resume();
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
       // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
-      if (await this.#written(row)) await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
-      else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
+      if (await this.#written(row)) {
+        await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
+        this.#removeClaim(row.file, row.claim!);
+      } else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
     }
     await this.#wakePending();
   }
@@ -517,6 +519,7 @@ export class BotPages {
     }
     this.crashTests.afterSecretWrite();
     await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), claimed.id);
+    this.#removeClaim(claimed.file, claim);
     this.crashTests.afterSecretUsed();
     try {
       await this.#wakeSecret(claimed);
@@ -535,6 +538,15 @@ export class BotPages {
     await this.#options.wake(note, `secret:${id}`);
     await this.#sql.run("UPDATE bot_secret_links SET woken_at = ? WHERE id = ?", this.#clock(), row.id);
     this.#options.print("secret page used", { link: id, file: row.file, keys });
+  }
+
+  /** The link is marked used: its claim's line has done its work. A line left behind is only a comment. */
+  #removeClaim(file: string, claim: string): void {
+    try {
+      removeClaim(join(this.#options.secretsDir, file), claim);
+    } catch (error) {
+      this.#options.print("could not remove a password page's claim line", { file, error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /** Whether a claimed link's file was written by its claim: the file has the claim's own comment line. */

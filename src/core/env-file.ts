@@ -28,18 +28,32 @@ export const CLAIM_LINE = "# pots-secret-claim: ";
 /**
  * Set KEY=value lines in a file readable only by this user: keys already there are replaced, other lines are kept.
  * Written whole: to a part file next to it first, then renamed, so a crash leaves the old file or the new one. With a
- * claim, a comment line names it, in place of an earlier one, in the same write; readers skip comment lines.
+ * claim, a comment line names it in the same write; readers skip comment lines. The lines of other claims stay: another
+ * submission may not have recorded its outcome yet, and removes its own line once it has (removeClaim).
  */
 export function writeSecrets(path: string, values: Record<string, string>, claim?: string): void {
   const file = expandHome(path);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim()) : [];
   const kept = lines.filter((line) => {
-    if (claim !== undefined && line.startsWith(CLAIM_LINE)) return false;
     const key = /^\s*(?:export\s+)?([A-Za-z0-9_]+)\s*=/.exec(line)?.[1];
     return !(key && key in values);
   });
-  const text = [...kept, ...Object.entries(values).map(([key, value]) => `${key}=${value}`), ...(claim === undefined ? [] : [`${CLAIM_LINE}${claim}`])].join("\n");
+  writeWhole(file, [...kept, ...Object.entries(values).map(([key, value]) => `${key}=${value}`), ...(claim === undefined ? [] : [`${CLAIM_LINE}${claim}`])]);
+}
+
+/** Take a claim's comment line out of a file that writeSecrets wrote, once the claim's outcome is recorded. */
+export function removeClaim(path: string, claim: string): void {
+  const file = expandHome(path);
+  if (!existsSync(file)) return;
+  const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.trim());
+  const kept = lines.filter((line) => line !== `${CLAIM_LINE}${claim}`);
+  if (kept.length < lines.length) writeWhole(file, kept);
+}
+
+/** Write a file whole and readable only by this user: to a part file next to it, then renamed. */
+function writeWhole(file: string, lines: readonly string[]): void {
+  const text = lines.join("\n");
   const part = `${file}.${randomBytes(6).toString("hex")}.part`;
   try {
     writeFileSync(part, `${text}\n`, { mode: 0o600 });

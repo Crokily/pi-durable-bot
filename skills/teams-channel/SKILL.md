@@ -41,7 +41,7 @@ By default Teams sends you events over a socket that you open (Socket Mode), so 
    ```json
    { "id": "teams", "type": "teams", "secrets": "~/.pots/secrets/teams-<your bot ID>.env" }
    ```
-   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself; `bot.json.error` explains only an entry of bot.json that is wrong in itself.
+   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself. `bot.json.error` has the reason only when bot.json cannot be applied or the bot cannot start.
 7. **The install link.** `teams app get <teamsAppId> --install-link` prints it. Send it to the person. They open it in Teams and choose **Add to a team** (and a channel), **Add to a chat**, or **Add** for a DM with you. Teams asks them to allow what the app reads; they allow it. You get a `join` event: say hello there. For each other team or chat, they add the app there too; no more sign-in.
 8. **Sign the person out.** When the app works: `teams logout`. The CLI keeps the person's sign-in on this computer, for every bot here, and nothing else needs it. A later change to the app (a new permission, HTTP mode) needs a new device-code sign-in (step 2), then `teams logout` again.
 

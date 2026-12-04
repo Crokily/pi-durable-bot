@@ -28,7 +28,7 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
    ```json
    { "id": "wechat", "type": "wechat", "secrets": "~/.pots/secrets/wechat-<your bot ID>.env" }
    ```
-   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself; `bot.json.error` explains only an entry of bot.json that is wrong in itself.
+   It connects within a few seconds: the gateway's output (`pots service logs`) says `channel connected`. When it does not connect, a `channel connect failed` line there says why, and Pots tries again by itself. `bot.json.error` has the reason only when bot.json cannot be applied or the bot cannot start.
    Then ask the person, where you sent them the QR code, to write to you once in WeChat. Until their first message, WeChat may take what you send and still not show it to them: on 2026-12-04 a greeting sent right after binding got a message ID and never arrived.
 5. When WeChat ends the login (ret -14, "session timeout", in a send's error or in the gateway's output), the person binds again: run login.mjs with the same env file. The channel takes up the new login within seconds, with no restart.
 

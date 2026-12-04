@@ -1216,7 +1216,8 @@ export class TeamsChannel implements ChannelAdapter {
    * the first began. Each try, its token included, has REQUEST_TIMEOUT_MS. stop ends the request and its waits. The
    * error says what Teams answered, never the token. once: no second try. posts: the request posts a message, so once it
    * went out, it is tried again only when Teams surely did not take it (too many requests, or no connection made); a
-   * try with no answer or a 5xx answer ends the request with an error that says the message may have been sent.
+   * try with no answer, a 5xx answer or a stop while it is out ends the request with an error that says the message may have
+   * been sent.
    */
   async #fetch(kind: "bot" | "graph", method: string, url: string, body?: unknown, { once = false, posts = false } = {}): Promise<unknown> {
     const stopping = this.#stopping.signal;
@@ -1247,7 +1248,7 @@ export class TeamsChannel implements ChannelAdapter {
         wait = retryAfter(response.headers.get("retry-after")) ?? backoff(attempt);
       } catch (error) {
         if (error instanceof TeamsError) throw error;
-        if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped`);
+        if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped${posts && sent ? "; the message may have been sent" : ""}`);
         failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} did not answer: ${errorText(error)}`;
         if (posts && sent && !notConnected(error)) throw new TeamsError(`${failure}; the message may have been sent, so it was not sent again`);
         wait = backoff(attempt);
@@ -1497,10 +1498,18 @@ function backoff(attempt: number): number {
   return base + Math.floor(Math.random() * base * 0.5);
 }
 
+const CONNECT_FAILURES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
 /** A request that failed before its connection was made, so it sent nothing. */
 function notConnected(error: unknown): boolean {
-  const code = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
-  return typeof code === "string" && ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code);
+  return connectFailure((error as { cause?: unknown } | undefined)?.cause);
+}
+
+/** A failure to connect; Node gives an AggregateError when it tried several addresses, and each one failed. */
+function connectFailure(error: unknown): boolean {
+  if (error instanceof AggregateError) return error.errors.length > 0 && error.errors.every(connectFailure);
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" && CONNECT_FAILURES.has(code);
 }
 
 function errorText(error: unknown): string {

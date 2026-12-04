@@ -572,6 +572,36 @@ describe("Teams: sending", () => {
     expect(Date.now() - started).toBeGreaterThan(1_000);
   });
 
+  it("posts a message again when the connection failed with no route to Teams, also on every address Node tried", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 3000 } } });
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
+    const connectError = (code: string) => Object.assign(new Error(`connect ${code} 10.0.0.1:443`), { code });
+    const realFetch = globalThis.fetch;
+    const failing = vi.spyOn(globalThis, "fetch");
+    cleanup.push(async () => failing.mockRestore());
+    failing.mockImplementation(realFetch);
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: connectError("ENETUNREACH") }));
+    expect((await channel.send(`teams:#${CHAT}`, "hi", "s1")).message).toBe(`teams:#${CHAT}/1731800000200`);
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), connectError("EHOSTUNREACH")]) }));
+    expect((await channel.send(`teams:#${CHAT}`, "hi", "s2")).message).toBe(`teams:#${CHAT}/1731800000200`);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
+    // One address took the connection and then it broke: the message may have been sent.
+    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })]) }));
+    await expect(channel.send(`teams:#${CHAT}`, "hi", "s3")).rejects.toThrow(/may have been sent/);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
+  });
+
+  it("says a message may have been sent when the channel stops while its post is out", async () => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 5000, retry: 10000 } } });
+    fake.route("POST", "/teams/v3/conversations/.*/activities", () => NO_ANSWER);
+    const sending = channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
+    await until(() => fake.requested("POST", "/teams/v3/conversations/.*/activities").length === 1);
+    await channel.stop();
+    expect(String(await sending)).toBe("Error: channel teams stopped; the message may have been sent");
+    // A send after the stop sends nothing, and says only that.
+    expect(String(await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure))).not.toContain("may have been sent");
+  });
+
   it("reacts with the reactions Teams takes, and refuses others", async () => {
     const { channel, fake } = await connect();
     fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => undefined);

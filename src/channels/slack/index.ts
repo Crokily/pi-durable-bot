@@ -821,24 +821,41 @@ class SlackChannel implements ChannelAdapter {
   }
 
   /**
-   * Post once, and again only after a look on Slack by the send ID: a post whose answer did not come (no answer, a
-   * broken connection, an HTTP error) may have been taken. Found: that is the sent message. Tried again as other
-   * requests are, until a try fails after the retry time.
+   * Post once, and again only after a look on Slack by the send ID, right before the post: a post whose answer did not
+   * come (no answer, a broken connection, an HTTP error) may have been taken, also during the wait. Found: that is the
+   * sent message. A look that fails is tried again; only one that worked and found nothing lets the post go again.
+   * Tried as other requests are, until a try fails after the retry time; then a last look.
    */
   async #post(channel: string, threadTs: string | undefined, markdown: string, sendId: string) {
-    const { retries = 10, factor = 2, minTimeout = 1_000, maxTimeout = Number.POSITIVE_INFINITY, maxRetryTime = Number.POSITIVE_INFINITY } = this.#requests.retryConfig;
+    const { retries = 10, factor = 2, minTimeout = 1_000, maxTimeout = Number.POSITIVE_INFINITY, maxRetryTime = Number.POSITIVE_INFINITY, randomize = false } =
+      this.#requests.retryConfig;
     const started = Date.now();
+    const look = () => this.#findSent(channel, threadTs, sendId, started);
+    // A post went out with no answer, and no look since showed it missing.
+    let unclear = false;
     for (let attempt = 1; ; attempt++) {
       try {
+        if (unclear) {
+          const found = await look();
+          if (found) return found;
+          unclear = false;
+        }
         return await this.#sdk!.postWithSendId(this.#sdk!.threadIdFor(channel, threadTs), markdown, sendId);
       } catch (error) {
-        const code = (error as { code?: string } | undefined)?.code;
-        if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw error;
-        const found = await this.#findSent(channel, threadTs, sendId, started);
-        if (found) return found;
+        if (!unclear) {
+          const code = (error as { code?: string } | undefined)?.code;
+          if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw error;
+          unclear = true;
+        }
         const left = maxRetryTime - (Date.now() - started);
-        if (attempt > retries || left <= 0) throw Object.assign(error as Error, { attemptNumber: attempt });
-        await sleep(Math.min(minTimeout * factor ** (attempt - 1), maxTimeout, left));
+        if (attempt > retries || left <= 0) {
+          const found = await look().catch(() => undefined);
+          if (found) return found;
+          throw Object.assign(error as Error, { attemptNumber: attempt });
+        }
+        // As the Slack SDK's retries wait: up to twice as long at random when randomize is on.
+        const random = randomize ? 1 + Math.random() : 1;
+        await sleep(Math.min(Math.round(random * minTimeout * factor ** (attempt - 1)), maxTimeout, left));
       }
     }
   }

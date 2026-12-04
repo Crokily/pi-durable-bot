@@ -82,6 +82,9 @@ export class Outbox extends Context.Service<
           ({ release }) => Effect.sync(release),
         );
 
+      const lineOf = (to: Address) => placeOf(channels.list(), to).place ?? to;
+
+      /** A send, or the destination of the send ID's first call when that is in another line: the send goes there. */
       const send = (sendId: string, to: Address, text: string) =>
         Effect.gen(function* () {
           if (!text.trim()) return yield* Effect.fail(new BadSend({ message: "text is empty" }));
@@ -91,6 +94,8 @@ export class Outbox extends Context.Service<
             yield* Effect.annotateCurrentSpan({ result: "repeated", message: record.message! });
             return { message: record.message!, ...placeOf(channels.list(), record.message!), repeated: true };
           }
+          // A send ID is bound to its first call: a call again with it sends that text, to that destination, in its line.
+          if (record && lineOf(record.to_address) !== lineOf(to)) return { elsewhere: record.to_address };
           const adapter = yield* channels.adapterFor(record?.to_address ?? to);
           if (record) {
             const found = yield* platform(adapter.id, () => adapter.findSent(record.to_address, sendId, record.created_at)).pipe(
@@ -108,7 +113,7 @@ export class Outbox extends Context.Service<
             if (refused) return yield* Effect.fail(new BadSend({ message: refused }));
             yield* log.outboxStart(sendId, to, text);
           }
-          const sent = yield* platform(adapter.id, () => adapter.send(record?.to_address ?? to, text, sendId)).pipe(
+          const sent = yield* platform(adapter.id, () => adapter.send(record?.to_address ?? to, record?.text ?? text, sendId)).pipe(
             Effect.withSpan("channel.send", { attributes: { channel: adapter.id } }),
           );
           hooks.afterPlatformSend?.(sendId);
@@ -120,20 +125,23 @@ export class Outbox extends Context.Service<
 
       return Outbox.of({
         hooks,
-        send: (sendId, to, text, wakes = Effect.succeed([]), parent) =>
-          inLine(
-            placeOf(channels.list(), to).place ?? to,
-            Effect.flatMap(wakes, (spans) => {
-              const [first, ...rest] = parent ? [parent, ...spans] : spans;
-              return send(sendId, to, text).pipe(
-                Effect.withSpan("send", {
-                  attributes: { send: sendId, to },
-                  ...(first ? { parent: first } : {}),
-                  links: rest.map((span) => ({ span, attributes: {} })),
-                }),
-              );
-            }),
-          ),
+        send: (sendId, to, text, wakes = Effect.succeed([]), parent) => {
+          const attempt = (where: Address): Effect.Effect<SendResult, SendError> =>
+            inLine(
+              lineOf(where),
+              Effect.flatMap(wakes, (spans) => {
+                const [first, ...rest] = parent ? [parent, ...spans] : spans;
+                return send(sendId, where, text).pipe(
+                  Effect.withSpan("send", {
+                    attributes: { send: sendId, to: where },
+                    ...(first ? { parent: first } : {}),
+                    links: rest.map((span) => ({ span, attributes: {} })),
+                  }),
+                );
+              }),
+            ).pipe(Effect.flatMap((result) => (result.elsewhere === undefined ? Effect.succeed(result) : attempt(result.elsewhere))));
+          return attempt(to);
+        },
       });
     }),
   );

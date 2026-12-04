@@ -10,7 +10,7 @@ description: Telegram for a Pots bot. How to connect a Telegram bot yourself (Bo
 Written for a bot that connects itself; a person can follow it too. The bot gets its messages by long polling, so the computer needs no public address.
 
 1. The person makes the Telegram bot in their own Telegram app. Only a Telegram account can make a bot, and you cannot use theirs. Ask them to open a chat with [@BotFather](https://t.me/BotFather), send `/newbot`, and give a name (what people see, for example your name) and a username that ends in `bot`. BotFather answers with the token (`123456789:AA…`).
-2. In the same chat, ask them to send `/setprivacy`, choose the bot, and choose **Disable**. Without this, you get only the group messages that mention you, reply to you or are commands. The change counts only in groups the bot joins after it: in a group the bot is already in, they remove it and add it again.
+2. In the same chat, ask them to send `/setprivacy`, choose the bot, and choose **Disable**. Without this, you get only the group messages that mention you, reply to you or are commands. The change counts only in groups the bot joins after it: in a group the bot is already in, they remove it and add it again. If the bot should never be added to arbitrary groups by strangers, also send `/setjoingroups`, choose the bot, and choose **Disable**.
 3. Ask for the token with ask-secret in the terminal channel:
    `call <terminal channel id> ask-secret {"text": "…", "file": "telegram-<your bot ID>.env", "keys": ["TELEGRAM_BOT_TOKEN"]}`.
    `pots chat` writes it to `telegram-<your bot ID>.env` in the secrets folder (`~/.pots/secrets/`), readable only by this user, without showing it to you. Your bot ID is the name of your folder, so for the bot `ada` the file is `telegram-ada.env`. Other bots on this computer keep their tokens in the same folder, so never use a file that is not yours, such as a `telegram.env` that is already there:
@@ -18,11 +18,16 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
    TELEGRAM_BOT_TOKEN=123456789:AA...
    ```
    Do not put the token in a chat message, a log or any other file.
-4. Add the channel to `channels` in your `bot.json`:
+4. Ask the person for their numeric Telegram user ID (for example from `@userinfobot`, or by sending you one message after connecting and reading `userId` from `pots service logs`) and add the channel with access control to `channels` in your `bot.json`:
    ```json
-   { "id": "telegram", "type": "telegram", "secrets": "~/.pots/secrets/telegram-<your bot ID>.env" }
+   {
+     "id": "telegram",
+     "type": "telegram",
+     "secrets": "~/.pots/secrets/telegram-<your bot ID>.env",
+     "allowUsers": [123456789]
+   }
    ```
-   It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`. Only one process can get a bot's messages: when another one uses the same token, the gateway's output says so.
+   Anyone on Telegram can find a public `@username` bot and DM it, so always set `allowUsers` (and `allowChats` if it joins groups). It connects within a few seconds. `pots status` lists it; if it fails, the reason is in `bot.json.error`. Only one process can get a bot's messages: when another one uses the same token, the gateway's output says so.
 5. Ask the person to add you to their groups (the group's info → **Add members** → your username). To see reactions, you must be an admin of the group: Telegram sends reactions only to admins. To post in a Telegram channel, you must be an admin there.
 6. You can write to a person only after they started a chat with you: they open `https://t.me/<your username>` and press **Start**. Until then, a send to them fails.
 
@@ -33,6 +38,19 @@ In a group with topics, each topic is a thread. A reply to a message in a topic 
 Turning topics on makes a group a supergroup, which is a new chat with a new address. The log has a system event in each of the two chats that gives the other's address, and a send to the old address fails with an error that gives the new one.
 
 A second Telegram bot is a second channel entry with its own `id` (for example `telegram-shop`) and its own env file.
+
+## Access control
+
+Telegram bots are globally discoverable, so restrict who can reach you in `bot.json`:
+
+- `allowUsers`: positive numeric user IDs (or `"telegram:@<id>"`) allowed to DM the bot. `@username` is rejected because usernames can change.
+- `allowChats`: negative numeric group, supergroup, or channel IDs (or `"telegram:#-<id>"`) allowed to send events to the bot.
+- `dmPolicy` / `groupPolicy`: `"allowlist"`, `"disabled"`, or `"open"`. When you set any access field (`allowUsers`, `allowChats`, etc.), unmentioned scopes default to closed (`"allowlist"` if its list is given, otherwise `"disabled"`). When none is set, both default to `"open"` for backward compatibility and a warning is logged at startup.
+- `groupAllowUsers`: optional list of positive user IDs allowed to speak or click buttons inside allowed groups. Leave unset so you see everyone in an allowed group and keep full conversation context.
+- `leaveUnauthorizedGroups`: `true` makes the bot call `leaveChat` when added to a chat outside `allowChats` (default `false`: ignore and log).
+- `outboundGuard`: defaults to `true` whenever `dmPolicy` or `groupPolicy` is not `"open"`, blocking `send`, `react`, and `call` (`chat_id` / `from_chat_id`) to disallowed targets.
+
+Ignored updates still advance Telegram's `offset`, do not enter the message log or wake you, and are logged with their `chatId` and `userId` (rate-limited per sender/chat) in `pots service logs`. When an allowed group upgrades to a supergroup (`migrate_to_chat_id`), the new ID is temporarily allowed for the current session; update `allowChats` in `bot.json` with the new ID so it persists across restarts.
 
 ## call
 

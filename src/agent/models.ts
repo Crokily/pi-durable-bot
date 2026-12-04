@@ -28,7 +28,9 @@ export async function piFeatureOff(log: Log | undefined, feature: string, error:
   if (!log || featuresOff.has(feature)) return;
   featuresOff.add(feature);
   const pi = await import("@earendil-works/pi-coding-agent").then(({ VERSION }) => VERSION, () => undefined);
-  log(`${feature} is off: what it needs of pi was not found`, { pi, error: error instanceof Error ? error.message : String(error) });
+  // The first line only: Node puts a require stack with paths into the message of some import errors.
+  const text = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0];
+  log(`${feature} is off: what it needs of pi was not found`, { pi, error: text });
 }
 
 /**

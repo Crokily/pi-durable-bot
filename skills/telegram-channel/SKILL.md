@@ -26,6 +26,8 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
 5. Ask the person to add you to their groups (the group's info → **Add members** → your username). To see reactions, you must be an admin of the group: Telegram sends reactions only to admins. To post in a Telegram channel, you must be an admin there.
 6. You can write to a person only after they started a chat with you: they open `https://t.me/<your username>` and press **Start**. Until then, a send to them fails.
 
+Telegram does not give a bot other bots' messages until its Bot-to-Bot Communication Mode is on ([features](https://core.telegram.org/bots/features#bot-to-bot-communication)): `call telegram setMySettings {"can_communicate_with_bots": true}`, or the person turns it on in BotFather's Mini App. Then, with group privacy off, you get every message of other bots in your groups. Telegram asks bots that use it to keep exchanges between bots from looping.
+
 In a group with topics, each topic is a thread. A reply to a message in a topic stays in that topic. If that message was deleted, the reply can fail; then send to the topic or the group instead.
 
 Turning topics on makes a group a supergroup, which is a new chat with a new address. The log has a system event in each of the two chats that gives the other's address, and a send to the old address fails with an error that gives the new one.

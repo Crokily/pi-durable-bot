@@ -1,5 +1,6 @@
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Context } from "effect";
+import type { Address } from "../core/channel.ts";
 import type { Judge } from "../core/judge.ts";
 import type { Delivered } from "../core/wake.ts";
 import type { DueTimer } from "./timers.ts";
@@ -25,6 +26,11 @@ export interface GatewayOptions {
   /** The judge of events that do not mention the bot; undefined: every such event wakes the bot. */
   readonly judge: () => Judge | undefined;
   readonly settings: () => WakerSettings;
+  /**
+   * The addresses of the people, places and threads that may wake the bot on a channel account: its wakeFrom in
+   * bot.json. Undefined: the channel has no list, and everyone's events go to the waker.
+   */
+  readonly wakeFrom?: (channel: string) => ReadonlySet<Address> | undefined;
   /** Hand a due timer to the bot. Resolves once the wake is durable. caller: the wake's span. */
   readonly fireTimer: (timer: DueTimer, caller?: TelemetrySpan) => Promise<Delivered>;
   /** Run a routine's command as the bot's bash tool runs one, with env added. Without it, routines with --run fail to start. */

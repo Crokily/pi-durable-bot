@@ -16,6 +16,10 @@ export interface BotDefinition {
   thinking: Thinking;
   /** Who judges events that do not mention the bot: "off" (every event wakes it), a classifier "provider/modelId", or "main" (its own model). */
   judge: JudgeSetting;
+  /**
+   * The channel accounts. Each may have wakeFrom: the addresses of the people, places and threads whose events may wake
+   * the bot there; the others' are only logged, as unlisted. Without it, everyone's may.
+   */
   channels: ChannelConfig[];
   /**
    * The environment of the bot's screen, such as {"DISPLAY": ":99"}, which the screen tool runs with. The bot writes it
@@ -137,9 +141,14 @@ const Definition = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_JUDGE)),
   ),
   channels: Schema.Array(
-    Schema.StructWithRest(Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/)), type: Schema.String }), [
-      Schema.Record(Schema.String, Schema.Unknown),
-    ]),
+    Schema.StructWithRest(
+      Schema.Struct({
+        id: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/)),
+        type: Schema.String,
+        wakeFrom: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
   ),
   screen: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   vnc: Schema.optionalKey(
@@ -192,6 +201,7 @@ function problem(raw: unknown, issue: { message: string; path?: readonly (Proper
     case "channels":
       if (path.length === 1) return `"channels" must be a list`;
       if (path[2] === "type") return `channel ${String(channel?.id)} needs a "type"`;
+      if (path[2] === "wakeFrom") return `channel ${String(channel?.id)}: "wakeFrom" must be a list of addresses, such as ["${String(channel?.id)}:@123456789"]`;
       return `every channel needs an "id" of lowercase letters, digits and dashes`;
     default:
       return `${path.join(".")}: ${issue.message}`;
@@ -229,6 +239,13 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
   for (const channel of decoded.channels) {
     if (ids.has(channel.id)) throw new Error(`${file}: channel id ${channel.id} is used twice`);
     ids.add(channel.id);
+    // An address starts with its channel account's ID; anything else never matches an event.
+    const stranger = channel.wakeFrom?.find((address) => !address.startsWith(`${channel.id}:`) || address.length === channel.id.length + 1);
+    if (stranger !== undefined) {
+      throw new Error(
+        `${file}: channel ${channel.id}: ${JSON.stringify(stranger)} in "wakeFrom" is not an address of this channel; use the address the log gives, such as "${channel.id}:@123456789"`,
+      );
+    }
   }
   const notice = retiredNotice(raw);
   return {

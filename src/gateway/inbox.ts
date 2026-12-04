@@ -35,7 +35,8 @@ function withoutNulls(value: unknown): unknown {
  * log one at a time, in arrival order, so an edit never overtakes its message. A known event ID is a repeat and is
  * dropped. Events that a crash left unapplied are applied on the next start. The events of a channel that has not
  * connected yet (an adapter translates only once started) wait, in order, until it connects, and then go before its
- * later ones; the other channels' events do not wait for them.
+ * later ones; the other channels' events do not wait for them. With the channel's wakeFrom list, the log decides the
+ * happenings of people and places not on it as it writes them (unlisted), and they never reach the waker.
  */
 export class Inbox extends Context.Service<
   Inbox,
@@ -58,7 +59,7 @@ export class Inbox extends Context.Service<
       const log = yield* MessageLog;
       const channels = yield* Channels;
       const waker = yield* Waker;
-      const { print } = yield* GatewayConfig;
+      const { print, wakeFrom } = yield* GatewayConfig;
       const queue = yield* Queue.unbounded<Item>();
       const worker = yield* FiberHandle.make();
       let opened = false;
@@ -74,7 +75,7 @@ export class Inbox extends Context.Service<
           const happenings = yield* decodeHappenings(withoutNulls(translated)).pipe(
             Effect.mapError((error) => new BadHappening({ message: `${channel} gave a happening that does not fit: ${error.message}`, channel })),
           );
-          const events = yield* log.apply(channel, eventId, happenings);
+          const events = yield* log.apply(channel, eventId, happenings, wakeFrom?.(channel));
           yield* Effect.annotateCurrentSpan({ happenings: happenings.length, events: events.map((event) => event.id).join(",") });
           for (const event of events) yield* waker.add(event);
           // The bot's own messages, by any way it sent them: a send, or a platform call.

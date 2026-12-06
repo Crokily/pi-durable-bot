@@ -86,7 +86,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.2.0",
-    "@types/node": "26.6.10",
+    "@types/node": "26.6.11",
     "@types/ws": "8.18.2",
     "fast-check": "4.11.0",
     "knip": "6.51.0",

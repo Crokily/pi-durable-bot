@@ -73,7 +73,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     const definition = JSON.parse(text) as { channels: Record<string, unknown>[] };
     const broken = { ...definition, name: "Renamed", model: "fake/other", channels: [{ ...definition.channels[0], ...channel }] };
     writeFileSync(file, JSON.stringify(broken));
-    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
+    await waitFor(() => existsSync(errorFile) && gateway.output.some((line) => line.message === "applying bot.json failed"), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toContain(error);
     gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
 
@@ -88,9 +88,10 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(1);
   });
 
-  it("restores all previously changed channels and the model when a replacement cannot connect", async () => {
+  it("restores all previously changed channels and the model when a replacement cannot connect, and does not try the file again until it changes", async () => {
     model = await startFakeModel();
-    gateway = new TestGateway({ model, moreModels: true });
+    // A minute is 0.6 seconds here, so a file tried again on a timer would be tried at each look at the bot folders.
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     const file = join(gateway.botDir, "bot.json");
     const errorFile = join(gateway.botDir, "bot.json.error");
     const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: Record<string, unknown>[] };
@@ -115,7 +116,10 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
           { id: "second", type: "teams", mode: "http", playground: true, port },
         ],
       }));
-      await waitFor(() => existsSync(errorFile), { timeout: 10_000, what: "the connection error in bot.json.error" });
+      await waitFor(() => existsSync(errorFile) && gateway.output.some((line) => line.message === "applying bot.json failed"), {
+        timeout: 10_000,
+        what: "the connection error in bot.json.error",
+      });
       expect(readFileSync(errorFile, "utf8")).toContain("EADDRINUSE");
       gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) =>
         line.message !== "applying bot.json failed" && line.message !== "channel connect failed"));
@@ -126,6 +130,13 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
       await waitFor(() => gateway.sent().length === 1, { what: "a reply on the original channel" });
       expect(lastPrompt()).toContain("You are Coworker.");
       expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+
+      // Left in place, the file is not tried again: each try would stop the working channels again.
+      const connected = gateway.output.filter((line) => line.message === "channel connected").length;
+      await pause(12_000);
+      expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(connected);
+      expect(gateway.output.filter((line) => line.message === "applying bot.json failed" || line.message === "channel connect failed")).toEqual([]);
+
       writeFileSync(file, JSON.stringify(definition));
       await waitFor(() => !existsSync(errorFile), { what: "bot.json.error to go" });
     } finally {

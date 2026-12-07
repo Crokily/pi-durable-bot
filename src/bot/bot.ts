@@ -720,11 +720,16 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  /** Validate an edit without touching live adapters, then apply it. Restore the previous definition on failure. */
+  /**
+   * Apply a changed bot.json while running, and restore the previous definition when that fails. A channel that replaces
+   * a running one is checked first, so a wrong entry does not stop the running one. A new channel is not: one whose
+   * secrets file is not there yet keeps trying to connect, as at the start.
+   */
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
     for (const channel of next.channels) {
-      if (this.#live.channels.get(channel.id) !== liveChannel(channel, next.name)) await validateChannel(channel);
+      const running = this.#live.channels.get(channel.id);
+      if (running !== undefined && running !== liveChannel(channel, next.name)) await validateChannel(channel);
     }
     try {
       await this.#configureModel(next);

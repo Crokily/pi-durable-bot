@@ -736,7 +736,7 @@ function modified(file: string): number {
   }
 }
 
-/** The KEY=value lines of an env file, read once. */
+/** The login in the env file: all of it, or an error that names what is missing. */
 function readLogin(file: string): { token: string; bot: string; base: string } {
   const values = readEnv(file);
   const token = values.WECHAT_TOKEN?.trim();
@@ -748,6 +748,7 @@ function readLogin(file: string): { token: string; bot: string; base: string } {
   return { token, bot, base: baseUrl(values.WECHAT_BASE_URL?.trim(), file) };
 }
 
+/** The KEY=value lines of an env file, read once. */
 function readEnv(file: string): Record<string, string> {
   const values: Record<string, string> = {};
   for (const line of readFileSync(file, "utf8").split("\n")) {

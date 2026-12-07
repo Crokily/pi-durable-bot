@@ -136,10 +136,6 @@ function uploadTime(timeout: number): NonNullable<WebClientOptions["requestInter
   };
 }
 
-/**
- * apiUrl: Slack's Web API, by default https://slack.com/api/. Only tests give another one, a fake Slack, and other
- * requests, with shorter times.
- */
 const SECRET_KEYS = ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] as const;
 
 function secretsFile(config: ChannelConfig): string {
@@ -151,6 +147,10 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
+/**
+ * apiUrl: Slack's Web API, by default https://slack.com/api/. Only tests give another one, a fake Slack, and other
+ * requests, with shorter times.
+ */
 export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl?: string, requests: SlackRequests = REQUESTS): ChannelAdapter {
   return new SlackChannel(config.id, secretsFile(config), env, apiUrl, requests);
 }

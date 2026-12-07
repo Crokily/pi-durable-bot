@@ -139,7 +139,6 @@ function topicName(m: TgMessage): string | undefined {
   return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
 }
 
-/** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN"] as const;
 
 function secretsFile(config: ChannelConfig): string {
@@ -151,6 +150,7 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
+/** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
   return new TelegramChannel(config.id, secretsFile(config), apiUrl);
 }

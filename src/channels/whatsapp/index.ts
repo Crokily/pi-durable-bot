@@ -159,9 +159,6 @@ interface State {
   phones: Record<string, string>;
 }
 
-/**
- * apiUrl and apiVersion: the Graph API. Only tests give another URL, a fake server; the shapes of the calls are Meta's.
- */
 const SECRET_KEYS = ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_VERIFY_TOKEN"] as const;
 
 function secretsFile(config: ChannelConfig): string {
@@ -175,6 +172,9 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
+/**
+ * apiUrl and apiVersion: the Graph API. Only tests give another URL, a fake server; the shapes of the calls are Meta's.
+ */
 export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "https://graph.facebook.com", apiVersion = "v25.0"): ChannelAdapter {
   return new WhatsAppChannel(config.id, secretsFile(config), apiUrl, apiVersion, env);
 }

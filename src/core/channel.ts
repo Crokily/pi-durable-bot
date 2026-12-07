@@ -79,8 +79,26 @@ export const Happening = Schema.Struct({
   sendId: Schema.optional(Schema.String),
   /** The platform data this happening comes from. Kept in the log next to the common fields. */
   raw: Schema.optional(Schema.Unknown),
+  /**
+   * When raw holds a copy of another person's message, such as the one a reply answers: who wrote it (absent when the
+   * platform does not say, or when the copies are of more than one person), and raw with the copies cut to their ID,
+   * author and time. On a channel with wakeFrom, the log keeps this raw instead when that person, the place and the
+   * thread are all not on the list. The bot's own messages need no cut. See nestedOf.
+   */
+  nested: Schema.optional(Schema.Struct({ person: Schema.optional(Schema.String), raw: Schema.Unknown })),
 });
 export type Happening = typeof Happening.Type;
+
+/**
+ * A happening's nested field, from the authors of the copies of other people's messages that its raw data holds
+ * (undefined for one the platform does not name) and that raw data with them cut: none without copies, and a person
+ * only when they are all by one person.
+ */
+export function nestedOf(authors: readonly (Address | undefined)[], raw: unknown): { nested?: NonNullable<Happening["nested"]> } {
+  if (authors.length === 0) return {};
+  const [first] = authors;
+  return { nested: { ...(first !== undefined && authors.every((author) => author === first) ? { person: first } : {}), raw } };
+}
 
 /**
  * What a form opened for: the button that opened it, as common words. The adapter keeps it under an ID of its own, so

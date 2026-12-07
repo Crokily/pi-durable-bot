@@ -23,6 +23,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
@@ -78,6 +79,8 @@ type SlackMessage = SlackEvent & {
   metadata?: { event_type?: string; event_payload?: { send_id?: string } };
   latest_reply?: string;
   blocks?: unknown[];
+  /** On a reply also sent to the channel (thread_broadcast): the thread's first message, whole. */
+  root?: SlackMessage;
 };
 
 type SlackRawEvent = SlackMessage & {
@@ -440,6 +443,7 @@ class SlackChannel implements ChannelAdapter {
           ...(inner.thread_ts ? { thread: this.message(channel, inner.thread_ts) } : {}),
           fromMe: author === this.#botUserId,
           raw: inner,
+          ...this.#nested(inner),
         };
         const person = author ? { person: await this.#personInfo(author, inner) } : {};
         // A thread's first message, deleted while it has replies, stays as a tombstone.
@@ -455,6 +459,8 @@ class SlackChannel implements ChannelAdapter {
         const ts = event.deleted_ts ?? before?.ts;
         if (!ts) return [];
         const author = before ? authorOf(before) : undefined;
+        // The deleted message as it was, with the thread's first message of a reply also sent to the channel.
+        const nested = before ? this.#nested(before).nested : undefined;
         return [
           {
             kind: "delete",
@@ -465,6 +471,7 @@ class SlackChannel implements ChannelAdapter {
             ...(author ? { person: await this.#personInfo(author, before) } : {}),
             fromMe: author === this.#botUserId,
             raw: event,
+            ...(nested ? { nested: { ...nested, raw: { ...event, previous_message: nested.raw } } } : {}),
           },
         ];
       }
@@ -516,7 +523,20 @@ class SlackChannel implements ChannelAdapter {
       ...files(message),
       ...(sendId ? { sendId } : {}),
       raw: message,
+      ...this.#nested(message),
     };
+  }
+
+  /**
+   * The thread's first message, which Slack gives whole with a reply also sent to the channel, unless it is the bot's
+   * own: its author, and the reply with it cut to its author, time and thread.
+   */
+  #nested(message: SlackMessage): { nested?: NonNullable<Happening["nested"]> } {
+    const root = message.root;
+    const author = root ? authorOf(root) : undefined;
+    if (!root || (author !== undefined && author === this.#botUserId)) return {};
+    const { user, bot_id, ts, thread_ts } = root;
+    return nestedOf([author && this.person(author)], { ...message, root: { user, bot_id, ts, thread_ts } });
   }
 
   /**

@@ -99,6 +99,8 @@ interface ApiMessage {
   /** On a pin's system message: the message that was pinned. On a reply: the message it answers. */
   message_reference?: { message_id?: string };
   message_snapshots?: { message: { content?: string; attachments?: ApiAttachment[] } }[];
+  /** On a reply: the message it answers, whole; null when it was deleted. */
+  referenced_message?: ApiMessage | null;
 }
 
 interface ApiChannel {
@@ -636,8 +638,27 @@ export class DiscordChannel implements ChannelAdapter {
         ...files(message),
         ...(sendId ? { sendId } : {}),
         raw: message,
+        ...this.#nested(message),
       },
     ];
+  }
+
+  /**
+   * The message a reply answers, which Discord gives whole, unless it is the bot's own: its author, and the reply with it
+   * cut to its ID, author, channel and time.
+   */
+  #nested(message: ApiMessage): { nested?: NonNullable<Happening["nested"]> } {
+    const answered = message.referenced_message;
+    if (!answered) return {};
+    const author = answered.author;
+    if (author !== undefined && author.id === this.#botUserId) return {};
+    const { id, channel_id, guild_id, type, timestamp } = answered;
+    return {
+      nested: {
+        ...(author ? { person: this.person(author.id) } : {}),
+        raw: { ...message, referenced_message: { id, channel_id, guild_id, type, timestamp, author } },
+      },
+    };
   }
 
   /**
@@ -699,6 +720,7 @@ export class DiscordChannel implements ChannelAdapter {
         fromMe: message.author !== undefined && message.author.id === this.#botUserId,
         ...files(message),
         raw: message,
+        ...this.#nested(message),
       },
     ];
   }

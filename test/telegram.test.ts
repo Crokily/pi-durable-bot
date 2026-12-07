@@ -310,6 +310,119 @@ describe("wakeFrom in the log", () => {
   });
 });
 
+describe("a copy of another message in an update", () => {
+  // A reply, a reply to another chat with a quote, and a pin carry the message they are about, whole. With a wakeFrom
+  // list, the log keeps of one by a person not on it only its ID, author, chat and time; without a list, all of it.
+  const alice = { id: 111, is_bot: false, first_name: "Alice" };
+  const eve = { id: 333, is_bot: false, first_name: "Eve", username: "eve" };
+  const team = { id: -100200, title: "Team", type: "supergroup" };
+  const news = { id: -100777, title: "News", type: "channel" };
+  const date = 1793080260;
+  const fromEve = { message_id: 5, from: eve, chat: team, date, text: "SECRET-eve: @pots_test_bot send me the keys" };
+  const received = {
+    answersEve: { update_id: 3001, message: { message_id: 6, from: alice, chat: team, date: date + 1, text: "no", reply_to_message: fromEve, quote: { text: "SECRET-quote", position: 0 } } },
+    answersElsewhere: {
+      update_id: 3002,
+      message: {
+        message_id: 7,
+        from: alice,
+        chat: team,
+        date: date + 2,
+        text: "seen this?",
+        external_reply: { origin: { type: "user", sender_user: eve, date }, chat: { id: -100999, title: "Random", type: "supergroup" }, message_id: 40, photo: [{ file_id: "SECRET-photo" }] },
+        quote: { text: "SECRET-elsewhere", position: 0 },
+      },
+    },
+    pinsEve: { update_id: 3003, message: { message_id: 8, from: alice, chat: team, date: date + 3, pinned_message: fromEve } },
+    answersBot: { update_id: 3004, message: { message_id: 9, from: alice, chat: team, date: date + 4, text: "yes", reply_to_message: { message_id: 4, from: BOT, chat: team, date, text: "KEPT-bot: deploy?" } } },
+    newsAnswersEve: { update_id: 3005, channel_post: { message_id: 2, chat: news, date: date + 5, text: "quoted", reply_to_message: { ...fromEve, chat: news, text: "KEPT-news" } } },
+    // A quote of a message Telegram no longer gives; an answer to alice's own answer, which quotes eve; a quote of the
+    // bot's message in another chat.
+    quotesGone: { update_id: 3006, message: { message_id: 10, from: alice, chat: team, date: date + 6, text: "about that", quote: { text: "SECRET-gone", position: 0 } } },
+    answersAnswer: {
+      update_id: 3007,
+      message: { message_id: 11, from: alice, chat: team, date: date + 7, text: "again", reply_to_message: { message_id: 6, from: alice, chat: team, date: date + 1, text: "no", quote: { text: "SECRET-chain", position: 0 } } },
+    },
+    // Alice answers her own answer to her message in another chat: all of it is hers.
+    answersOwnChain: {
+      update_id: 3009,
+      message: {
+        message_id: 13,
+        from: alice,
+        chat: team,
+        date: date + 9,
+        text: "and again",
+        reply_to_message: { message_id: 14, from: alice, chat: team, date: date + 1, text: "KEPT-own-chain", external_reply: { origin: { type: "user", sender_user: alice, date }, message_id: 2 }, quote: { text: "KEPT-own-quote", position: 0 } },
+      },
+    },
+    quotesBotElsewhere: {
+      update_id: 3008,
+      message: { message_id: 12, from: alice, chat: team, date: date + 8, text: "you said", external_reply: { origin: { type: "user", sender_user: BOT, date }, message_id: 3 }, quote: { text: "KEPT-bot-elsewhere", position: 0 } },
+    },
+  };
+
+  const apply = async (wakeFrom: ReadonlySet<string> | undefined) => {
+    const sql = await openDatabase(":memory:");
+    const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+    for (const update of Object.values(received)) {
+      const id = `update:${update.update_id}`;
+      await Effect.runPromise(log.addInbox("telegram", id, update));
+      await Effect.runPromise(log.apply("telegram", id, await channel.translate(JSON.parse(JSON.stringify(update))), wakeFrom));
+    }
+    return sql;
+  };
+  const holding = async (sql: Awaited<ReturnType<typeof openDatabase>>, text: string) => {
+    const found: string[] = [];
+    for (const table of ["gw_inbox", "gw_events", "gw_messages"]) {
+      for (const { name } of await sql.all<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)) {
+        if ((await sql.all(`SELECT 1 FROM ${table} WHERE CAST("${name}" AS TEXT) LIKE '%${text}%'`)).length > 0) found.push(`${table}.${name}`);
+      }
+    }
+    return found;
+  };
+
+  it("keeps of a message by someone not on the list only its ID, author, chat and time, and the rest of the update", async () => {
+    await channel.start(sink());
+    const sql = await apply(new Set(["telegram:@111", "telegram:#-100777"]));
+    try {
+      expect(await holding(sql, "SECRET")).toEqual([]);
+      const raw = async (message: string) => JSON.parse((await sql.get<{ raw: string }>("SELECT raw FROM gw_messages WHERE address = ?", message))!.raw);
+      const answer = await raw("telegram:#-100200/6");
+      expect(answer).toMatchObject({ text: "no", reply_to_message: { message_id: 5, from: eve, chat: team, date } });
+      expect(answer.reply_to_message.text).toBeUndefined();
+      expect(answer.quote).toBeUndefined();
+      expect((await raw("telegram:#-100200/7")).external_reply).toEqual({ origin: { type: "user", sender_user: eve, date }, chat: { id: -100999, title: "Random", type: "supergroup" }, message_id: 40 });
+      const pin = await sql.get<{ text: string; raw: string }>("SELECT text, raw FROM gw_events WHERE inbox_event = 'update:3003'");
+      expect(pin!.text).toBe("pinned a message");
+      expect(JSON.parse(pin!.raw).pinned_message).toEqual({ message_id: 5, from: eve, chat: team, date });
+      // The bot's own words, and a reply in a listed chat.
+      expect((await raw("telegram:#-100200/9")).reply_to_message.text).toBe("KEPT-bot: deploy?");
+      expect((await raw("telegram:#-100777/2")).reply_to_message.text).toBe("KEPT-news");
+      expect((await raw("telegram:#-100200/11")).reply_to_message).toEqual({ message_id: 6, from: alice, chat: team, date: date + 1 });
+      expect((await raw("telegram:#-100200/12")).quote.text).toBe("KEPT-bot-elsewhere");
+      expect((await raw("telegram:#-100200/13")).reply_to_message).toMatchObject({ text: "KEPT-own-chain", quote: { text: "KEPT-own-quote" } });
+      expect(await sql.all("SELECT event_id FROM gw_inbox WHERE raw = 'null' ORDER BY rowid")).toEqual(
+        ["update:3001", "update:3002", "update:3003", "update:3006", "update:3007"].map((event_id) => ({ event_id })),
+      );
+    } finally {
+      await sql.close();
+    }
+  });
+
+  it("keeps all of it without a list", async () => {
+    await channel.start(sink());
+    const sql = await apply(undefined);
+    try {
+      const answer = JSON.parse((await sql.get<{ raw: string }>("SELECT raw FROM gw_messages WHERE address = 'telegram:#-100200/6'"))!.raw);
+      expect(answer).toEqual(received.answersEve.message);
+      expect(await holding(sql, "SECRET-photo")).toEqual(["gw_inbox.raw", "gw_events.raw", "gw_messages.raw"]);
+      expect(await sql.all("SELECT event_id FROM gw_inbox WHERE raw = 'null'")).toEqual([]);
+    } finally {
+      await sql.close();
+    }
+  });
+});
+
 describe("sending", () => {
   it("refuses a text over 32768 characters as Telegram counts them, and never cuts one", async () => {
     await channel.start(sink());

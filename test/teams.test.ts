@@ -357,6 +357,29 @@ describe("Teams: what each activity becomes", () => {
     const [reply, app] = await translated(channel, events);
     expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
     expect(reply!.thread).toBeUndefined();
+    // The quote cut to its ID, author and time, for a log that keeps no copy of its author's words; the plain text, which
+    // mixes the quote and the reply, left out.
+    const cut = JSON.stringify(reply!.nested!.raw);
+    expect(reply!.nested!.person).toBe("teams:@aad-bob");
+    expect(cut).not.toContain("ship it?");
+    expect((reply!.nested!.raw as { attachments: { content: string }[] }).attachments[0]!.content).toBe(
+      '<div><blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1731800000005"><strong itemprop="mri" itemid="8:orgid:aad-bob">Bob</strong>' +
+        '<span itemprop="time" itemid="1731800000005"></span></blockquote><p>yes, today</p></div>',
+    );
+    expect(JSON.stringify(reply!.raw)).toContain("ship it?");
+    // A quote as Teams gives it in an entity, with a preview: only its ID, author and time are left.
+    const entity = { type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", preview: "ship it?", time: "2024-11-17T00:00:00Z", isReplyDeleted: false } };
+    await sockets.send(activity({ id: "1731800000008", text: '<quoted messageId="1731800000005"/> no', entities: [entity], conversation: chat }));
+    // The same quote in the HTML and in an entity that does not name its author: one quote, by the author the HTML names.
+    const both = { type: "quotedReply", quotedReply: { messageId: "1731800000005", preview: "ship it?" } };
+    await sockets.send(activity({ id: "1731800000009", text: "ship it?yes", attachments: [{ contentType: "text/html", content: `<div>${quote}<p>yes</p></div>` }], entities: [both], conversation: chat }));
+    const [quotedInEntity, quotedTwice] = (await translated(channel, events)).slice(-2);
+    expect(quotedTwice!.nested!.person).toBe("teams:@aad-bob");
+    expect(JSON.stringify(quotedTwice!.nested!.raw)).not.toContain("ship it?");
+    expect(quotedInEntity!.nested).toEqual({
+      person: "teams:@29:bob",
+      raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
+    });
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
   });
@@ -800,7 +823,7 @@ describe("Teams: backfill", () => {
     const since = 1731800000000;
     const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHAT}`] });
     const quote = `<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="${since + 1}"><strong itemprop="mri">Bob</strong><p itemprop="preview">ship it?</p></blockquote>`;
-    const reference = { id: String(since + 1), contentType: "messageReference", contentUrl: null, content: JSON.stringify({ messageId: String(since + 1), messagePreview: "ship it?" }) };
+    const reference = { id: String(since + 1), contentType: "messageReference", contentUrl: null, content: JSON.stringify({ messageId: String(since + 1), messagePreview: "ship it?", messageSender: { user: { id: "aad-bob", displayName: "Bob" } } }) };
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
       value: [
         graphMessage(since + 3, { body: { contentType: "html", content: `<p></p>\n<attachment id="${since + 1}"></attachment>\nyes, today<p></p>` }, attachments: [reference] }),
@@ -813,6 +836,25 @@ describe("Teams: backfill", () => {
     expect(asked).toMatchObject({ message: `teams:#${CHAT}/${since + 1}`, person: { address: "teams:@app-ci", name: "CI", bot: true } });
     expect(quoted).toMatchObject({ message: `teams:#${CHAT}/${since + 2}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes", person: { bot: false } });
     expect(referenced).toMatchObject({ message: `teams:#${CHAT}/${since + 3}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes, today" });
+    // Either way the quote, cut for a log that keeps no copy of its author's words, has no text of it left.
+    expect(asked!.nested).toBeUndefined();
+    for (const each of [quoted, referenced]) {
+      expect(JSON.stringify(each!.raw)).toContain("ship it?");
+      expect(JSON.stringify(each!.nested!.raw)).not.toContain("ship it?");
+    }
+    expect(referenced!.nested).toMatchObject({ person: "teams:@aad-bob" });
+    // A quote in the body of another message than the attachment's: two authors, so none named.
+    fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
+      value: [graphMessage(since + 4, { body: { contentType: "html", content: `<div>${quote}<p>and this</p></div><attachment id="${since + 3}"></attachment>` }, attachments: [{ ...reference, id: String(since + 3) }] })],
+    }));
+    events.length = 0;
+    await channel.backfill(sink);
+    const [mixed] = await translated(channel, events);
+    expect(mixed!.nested!.person).toBeUndefined();
+    expect(JSON.stringify(mixed!.nested!.raw)).not.toContain("ship it?");
+    expect((referenced!.nested!.raw as { attachments: unknown[] }).attachments).toEqual([
+      { id: String(since + 1), contentType: "messageReference", content: JSON.stringify({ messageId: String(since + 1), messageSender: { user: { id: "aad-bob", displayName: "Bob" } } }) },
+    ]);
   });
 
   it("reads every page of a long backlog, so the next start does not begin past what was left", async () => {

@@ -139,10 +139,20 @@ function topicName(m: TgMessage): string | undefined {
   return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
 }
 
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN"] as const;
+
+function secretsFile(config: ChannelConfig): string {
+  if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with TELEGRAM_BOT_TOKEN`);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readSecrets(secretsFile(config), SECRET_KEYS);
+}
+
 /** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
-  if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with TELEGRAM_BOT_TOKEN`);
-  return new TelegramChannel(config.id, expandHome(config.secrets), apiUrl);
+  return new TelegramChannel(config.id, secretsFile(config), apiUrl);
 }
 
 class TelegramChannel implements ChannelAdapter {
@@ -175,7 +185,7 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   async start(sink: ChannelSink): Promise<void> {
-    this.#token = readSecrets(this.#secrets, ["TELEGRAM_BOT_TOKEN"]).TELEGRAM_BOT_TOKEN!;
+    this.#token = readSecrets(this.#secrets, SECRET_KEYS).TELEGRAM_BOT_TOKEN!;
     const bot = await this.#api<TgBot>("getMe").catch((error: unknown) => {
       // Telegram answers a token it does not know with 401 or 404.
       if (error instanceof TelegramError && (error.code === 401 || error.code === 404)) {

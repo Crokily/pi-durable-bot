@@ -136,13 +136,23 @@ function uploadTime(timeout: number): NonNullable<WebClientOptions["requestInter
   };
 }
 
+const SECRET_KEYS = ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] as const;
+
+function secretsFile(config: ChannelConfig): string {
+  if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with SLACK_APP_TOKEN and SLACK_BOT_TOKEN`);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readSecrets(secretsFile(config), SECRET_KEYS);
+}
+
 /**
  * apiUrl: Slack's Web API, by default https://slack.com/api/. Only tests give another one, a fake Slack, and other
  * requests, with shorter times.
  */
 export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl?: string, requests: SlackRequests = REQUESTS): ChannelAdapter {
-  if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with SLACK_APP_TOKEN and SLACK_BOT_TOKEN`);
-  return new SlackChannel(config.id, expandHome(config.secrets), env, apiUrl, requests);
+  return new SlackChannel(config.id, secretsFile(config), env, apiUrl, requests);
 }
 
 class SlackChannel implements ChannelAdapter {
@@ -188,7 +198,7 @@ class SlackChannel implements ChannelAdapter {
   }
 
   async start(sink: ChannelSink): Promise<void> {
-    const tokens = readSecrets(this.#secrets, ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]);
+    const tokens = readSecrets(this.#secrets, SECRET_KEYS);
     // Read and kept before the socket connects: a live message logged before the backfill runs must not move its start
     // past messages that came while the gateway was down. A place with nothing logged, or not known yet, starts at the
     // last time the gateway ran. An earlier start kept by a backfill that did not end wins. Overlap is harmless: the

@@ -134,9 +134,20 @@ const UNKNOWN_EMOJI_CODE = 231001;
 const NO_REACTION_CODE = 231011;
 const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce";
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
+
+function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with FEISHU_APP_ID and FEISHU_APP_SECRET`);
-  return new FeishuChannel(config.id, expandHome(config.secrets), baseUrl(config), env);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readSecrets(secretsFile(config), SECRET_KEYS);
+  baseUrl(config);
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+  return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env);
 }
 
 /** The OpenAPI's base: feishu (the default), lark, or the https URL of a private deployment. */
@@ -235,7 +246,7 @@ export class FeishuChannel implements ChannelAdapter {
    * returns once the event is stored.
    */
   async start(sink: ChannelSink): Promise<void> {
-    const secrets = readSecrets(this.#secrets, ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]);
+    const secrets = readSecrets(this.#secrets, SECRET_KEYS);
     this.#appId = secrets.FEISHU_APP_ID!.trim();
     this.#appSecret = secrets.FEISHU_APP_SECRET!;
     if (!/^cli_[0-9a-fA-F]{16}$/.test(this.#appId)) throw new Error(`FEISHU_APP_ID in ${this.#secrets} is not an app ID (cli_ and 16 hex digits)`);

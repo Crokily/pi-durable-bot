@@ -19,7 +19,8 @@ export function formatTime(ms: number): string {
 
 /**
  * Pots' own waits after a model request failed, and the gaps between its tries, are this much of their length: 1, but
- * less in tests (POTS_TEST_TIME_SCALE=0.01 makes a minute 0.6 seconds).
+ * less in tests (POTS_TEST_TIME_SCALE=0.01 makes a minute 0.6 seconds). So is the wait before a bot that failed to
+ * start is tried again.
  */
 export const TIME_SCALE = Number(process.env.POTS_TEST_TIME_SCALE) || 1;
 

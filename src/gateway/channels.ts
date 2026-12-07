@@ -43,8 +43,8 @@ export class Channels extends Context.Service<
      * connect, then backfill.
      */
     follow(adapter: ChannelAdapter, connected: Effect.Effect<boolean>, sink: (adapter: ChannelAdapter) => ChannelSink): Effect.Effect<void>;
-    /** Add a channel account while running. */
-    add(adapter: ChannelAdapter, sink: (adapter: ChannelAdapter) => ChannelSink): Effect.Effect<void, ChannelError>;
+    /** Add a channel account while running. A reload can require the first connection to succeed. */
+    add(adapter: ChannelAdapter, sink: (adapter: ChannelAdapter) => ChannelSink, requireConnected?: boolean): Effect.Effect<void, ChannelError>;
     remove(id: string): Effect.Effect<void, ChannelError>;
     /** Stop every adapter and its background task. */
     readonly stop: Effect.Effect<void>;
@@ -57,21 +57,21 @@ export class Channels extends Context.Service<
       const adapters = new Map<string, ChannelAdapter>();
       const tasks = yield* FiberMap.make<string>();
       /** The first connect of each adapter, which may go on after connect stopped waiting for it. */
-      const connecting = yield* FiberMap.make<string, boolean>();
+      const connecting = yield* FiberMap.make<string, ChannelError | null>();
       const connectedIds = new Set<string>();
       const listeners: ((id: string) => Effect.Effect<void>)[] = [];
 
-      const connectOne = (adapter: ChannelAdapter, sink: ChannelSink) => {
+      const connectOne = (adapter: ChannelAdapter, sink: ChannelSink, stopOnError = true) => {
         let starting: Promise<void> | undefined;
         return platform(adapter.id, () => (starting = adapter.start(sink))).pipe(
           Effect.tap(() => Effect.sync(() => print("channel connected", { channel: adapter.id, me: adapter.me?.address }))),
           Effect.tap(() => Effect.sync(() => connectedIds.add(adapter.id))),
           Effect.tap(() => Effect.forEach(listeners, (listener) => listener(adapter.id), { discard: true })),
-          Effect.as(true),
+          Effect.as(null),
           Effect.catch((error) =>
             Effect.sync(() => print("channel connect failed", { channel: adapter.id, error: error.message })).pipe(
-              Effect.andThen(Effect.promise(() => adapter.stop().catch(() => {}))),
-              Effect.as(false),
+              Effect.andThen(stopOnError ? Effect.promise(() => adapter.stop().catch(() => {})) : Effect.void),
+              Effect.as(error),
             ),
           ),
           // Stopped waiting, because the channel was removed or the gateway stops: the start itself goes on, and an
@@ -92,7 +92,7 @@ export class Channels extends Context.Service<
           let connected = yield* connection;
           for (let attempt = 1; !connected; attempt++) {
             yield* Effect.sleep(reconnectDelay(attempt));
-            connected = yield* connectOne(adapter, sink(adapter));
+            connected = (yield* connectOne(adapter, sink(adapter))) === null;
           }
           yield* backfill(adapter, sink(adapter));
         }).pipe(FiberMap.run(tasks, adapter.id), Effect.asVoid);
@@ -106,13 +106,25 @@ export class Channels extends Context.Service<
               Effect.gen(function* () {
                 const fiber = yield* FiberMap.run(connecting, adapter.id, connectOne(adapter, sink(adapter)));
                 // A time limit on the waiting only: the connect itself goes on.
-                const ended = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(CONNECT_WAIT_MS));
+                const connected = Fiber.join(fiber).pipe(Effect.map((error) => error === null));
+                const ended = yield* connected.pipe(Effect.timeoutOption(CONNECT_WAIT_MS));
                 if (Option.isSome(ended)) return Effect.succeed(ended.value);
                 print("channel still connecting; the bot starts without it", { channel: adapter.id, waitedSeconds: CONNECT_WAIT_MS / 1000 });
-                return Fiber.join(fiber);
+                return connected;
               }),
             { concurrency: "unbounded" },
           );
+        });
+
+      const remove = (id: string) =>
+        Effect.gen(function* () {
+          const adapter = adapters.get(id);
+          if (!adapter) return;
+          adapters.delete(id);
+          connectedIds.delete(id);
+          yield* FiberMap.remove(tasks, id);
+          yield* FiberMap.remove(connecting, id);
+          yield* platform(id, () => adapter.stop());
         });
 
       return Channels.of({
@@ -134,24 +146,26 @@ export class Channels extends Context.Service<
           }),
         connect,
         follow,
-        add: (adapter, sink) =>
+        add: (adapter, sink, requireConnected) =>
           Effect.gen(function* () {
             if (adapters.has(adapter.id)) {
               return yield* Effect.fail(ChannelError.from(adapter.id, `channel ${adapter.id} is already running`));
             }
-            const [connected] = yield* connect([adapter], sink);
-            yield* follow(adapter, connected!, sink);
+            if (!requireConnected) {
+              const [connected] = yield* connect([adapter], sink);
+              return yield* follow(adapter, connected!, sink);
+            }
+            adapters.set(adapter.id, adapter);
+            const fiber = yield* FiberMap.run(connecting, adapter.id, connectOne(adapter, sink(adapter), false));
+            const ended = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(CONNECT_WAIT_MS));
+            const error = Option.getOrElse(ended, () => ChannelError.from(adapter.id, `channel ${adapter.id} did not connect within ${CONNECT_WAIT_MS / 1_000} seconds`));
+            if (!error) return yield* follow(adapter, Effect.succeed(true), sink);
+            yield* remove(adapter.id).pipe(Effect.catch((cause) =>
+              Effect.sync(() => print("channel stop failed", { channel: adapter.id, error: cause.message })),
+            ));
+            return yield* Effect.fail(error);
           }),
-        remove: (id) =>
-          Effect.gen(function* () {
-            const adapter = adapters.get(id);
-            if (!adapter) return;
-            adapters.delete(id);
-            connectedIds.delete(id);
-            yield* FiberMap.remove(tasks, id);
-            yield* FiberMap.remove(connecting, id);
-            yield* platform(id, () => adapter.stop());
-          }),
+        remove,
         stop: Effect.gen(function* () {
           yield* FiberMap.clear(tasks);
           yield* FiberMap.clear(connecting);

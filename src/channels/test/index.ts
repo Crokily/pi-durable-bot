@@ -33,11 +33,19 @@ import { expandHome } from "../../core/env-file.ts";
  * `slowPosts` ({ <text>: ms }) makes the platform take that long to post a message with that text, as a real platform
  * sometimes takes longer for one post than for the next.
  */
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+function platformDir(config: ChannelConfig): string {
   if (typeof config.dir !== "string") throw new Error(`channel ${config.id}: "dir" must name the test platform directory`);
+  return expandHome(config.dir);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  platformDir(config);
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
   const every = typeof config.workingEvery === "number" ? config.workingEvery : 1_000;
   const slow = typeof config.slowPosts === "object" && config.slowPosts !== null ? (config.slowPosts as Record<string, number>) : {};
-  return new TestChannel(config.id, expandHome(config.dir), typeof config.me === "string" ? config.me : "bot", env, every, slow);
+  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, every, slow);
 }
 
 interface PlatformRecord {

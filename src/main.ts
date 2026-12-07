@@ -9,6 +9,7 @@ import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
 import { BIN_DIR, BOTS_DIR, gatewayPipe, PID_FILE, POTS_HOME, runningGateway } from "./core/home.ts";
+import { TIME_SCALE } from "./core/time.ts";
 import { PageHost } from "./pages/host.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
@@ -19,8 +20,8 @@ import type { PotsVnc } from "./windows/ultravnc.ts";
 // extension added to settings.json in the meantime is loaded first, so a bot can use its provider at once.
 
 const SCAN_MS = 5_000;
-/** A bot that failed to start or to apply bot.json is tried again after this long (for example while the network is not up yet). */
-const RETRY_MS = 60_000;
+/** A bot that failed to start is tried again after this long (for example while the network is not up yet). */
+const RETRY_MS = 60_000 * TIME_SCALE;
 /** The `pots` command line next to this file: src/cli/pots.ts, or dist/cli/pots.js in the built package. */
 const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
 
@@ -145,7 +146,9 @@ export async function runGateway(): Promise<void> {
         continue;
       }
       const failure = failed.get(id);
-      if (failure && failure.text === read.text && Date.now() - failure.at < RETRY_MS) continue;
+      // A running bot whose apply failed keeps its definition, and tries the file again when it changes: trying it on a
+      // timer would stop a working channel each time to try its replacement again.
+      if (failure && failure.text === read.text && (current || Date.now() - failure.at < RETRY_MS)) continue;
       try {
         if (current) {
           await current.bot.applyDefinition(read.definition);

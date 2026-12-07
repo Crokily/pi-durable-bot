@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, startFakeModel } from "./support/fake-model.ts";
@@ -57,31 +58,90 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(gateway.output.filter((line) => line.message === "definition applied")).toHaveLength(1);
   });
 
-  it("runs the file again after an apply that failed, also when it is put back as it was", async () => {
+  it.each([
+    { channel: { type: "tset" }, error: '"tset"' },
+    { channel: { type: "test", dir: null }, error: '"dir" must name the test platform directory' },
+    { channel: { type: "slack" }, error: '"secrets" must name the env file' },
+    { channel: { type: "slack", secrets: "missing-reload-test.env" }, error: "missing-reload-test.env" },
+  ])("keeps answering when a replacement fails validation ($channel)", async ({ channel, error }) => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, moreModels: true });
     await gateway.start();
     const file = join(gateway.botDir, "bot.json");
     const errorFile = join(gateway.botDir, "bot.json.error");
     const text = readFileSync(file, "utf8");
-    const definition = JSON.parse(text) as { channels: unknown[] };
-
-    // A new model, a new name for the test channel, and a channel that cannot be made: the apply fails after it changed
-    // the model and stopped the test channel.
-    const broken = { ...definition, name: "Renamed", model: "fake/other", channels: [{ id: "broken", type: "test" }, ...definition.channels] };
-    writeFileSync(file, `${JSON.stringify(broken, null, 2)}\n`);
-    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
-    expect(readFileSync(errorFile, "utf8")).toContain('"dir" must name the test platform directory');
-    expect((await status())[0]).not.toContain("channels test");
+    const definition = JSON.parse(text) as { channels: Record<string, unknown>[] };
+    const broken = { ...definition, name: "Renamed", model: "fake/other", channels: [{ ...definition.channels[0], ...channel }] };
+    writeFileSync(file, JSON.stringify(broken));
+    await waitFor(() => existsSync(errorFile) && gateway.output.some((line) => line.message === "applying bot.json failed"), { what: "bot.json.error" });
+    expect(readFileSync(errorFile, "utf8")).toContain(error);
     gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
 
-    // Put back as it was: the bot runs it, with its channel and its model.
+    gateway.say("general", "alice", `@${ME} still there before fixing the definition?`);
+    await waitFor(() => gateway.sent().length === 1, { timeout: 5_000, what: "the reply with the previous definition" });
+    expect(lastPrompt()).toContain("You are Coworker.");
+    expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+    expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(1);
+
     writeFileSync(file, text);
     await waitFor(() => !existsSync(errorFile), { what: "bot.json.error to go" });
-    expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test"]);
-    gateway.say("general", "alice", `@${ME} still there?`);
-    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+    expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(1);
+  });
+
+  it("restores all previously changed channels and the model when a replacement cannot connect, and does not try the file again until it changes", async () => {
+    model = await startFakeModel();
+    // A minute is 0.6 seconds here, so a file tried again on a timer would be tried at each look at the bot folders.
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    const file = join(gateway.botDir, "bot.json");
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: Record<string, unknown>[] };
+    definition.channels.push({ id: "second", type: "test", dir: join(gateway.home, "second-platform") });
+    writeFileSync(file, JSON.stringify(definition));
+    await gateway.start();
+
+    // A valid replacement can still fail at startup. Teams Playground binds only to loopback; keep its port in use.
+    const server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const port = (server.address() as AddressInfo).port;
+      writeFileSync(file, JSON.stringify({
+        ...definition,
+        name: "Renamed",
+        model: "fake/other",
+        channels: [
+          { ...definition.channels[0], dir: join(gateway.home, "replacement-platform") },
+          { id: "second", type: "teams", mode: "http", playground: true, port },
+        ],
+      }));
+      await waitFor(() => existsSync(errorFile) && gateway.output.some((line) => line.message === "applying bot.json failed"), {
+        timeout: 10_000,
+        what: "the connection error in bot.json.error",
+      });
+      expect(readFileSync(errorFile, "utf8")).toContain("EADDRINUSE");
+      gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) =>
+        line.message !== "applying bot.json failed" && line.message !== "channel connect failed"));
+
+      // The first channel changed successfully before the second failed. Both must be restored, not only the second.
+      expect(gateway.output.filter((line) => line.message === "channel connected").map((line) => line.channel).slice(2)).toEqual(["test", "test", "second"]);
+      gateway.say("general", "alice", `@${ME} still there after the failed swap?`);
+      await waitFor(() => gateway.sent().length === 1, { what: "a reply on the original channel" });
+      expect(lastPrompt()).toContain("You are Coworker.");
+      expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+
+      // Left in place, the file is not tried again: each try would stop the working channels again.
+      const connected = gateway.output.filter((line) => line.message === "channel connected").length;
+      await pause(12_000);
+      expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(connected);
+      expect(gateway.output.filter((line) => line.message === "applying bot.json failed" || line.message === "channel connect failed")).toEqual([]);
+
+      writeFileSync(file, JSON.stringify(definition));
+      await waitFor(() => !existsSync(errorFile), { what: "bot.json.error to go" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("wakes the bot only for the people and places in a channel's wakeFrom, keeps no text of the others, and applies a change without starting the channel again", async () => {

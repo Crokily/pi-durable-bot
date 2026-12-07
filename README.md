@@ -32,7 +32,7 @@ on the AI subscription you already pay for.
 
 ## Send it a job
 
-Ask from your phone. It does the legwork on its own computer and tells you what it found. 10+ companies use it too.
+Ask from your phone, and it only bothers you when it has to. 10+ companies use it too.
 
 ## The chat apps you already use
 
@@ -55,15 +55,19 @@ When it hits a step only you can do, like a code sent to your phone or a captcha
   <br><sub>A real recording of Pots 0.9 on a demo site.</sub>
 </p>
 
-## It works in group chats
+## A coworker in your group chat
 
-Give each bot its own job. With a [judge](#how-it-decides-to-act) set, a busy room barely touches your limits. On Slack, Discord and Feishu/Lark the bots also hear each other.
+It listens, and speaks up only when it should. With a [judge](#how-it-decides-to-act) set, a busy room barely touches your limits. On Slack, Discord and Feishu/Lark the bots also hear each other.
 
 <p align="center"><img src="docs/media/group-chats.webp" width="900" alt="A Slack channel with two people and two bots, Rex for dev and Ivy for marketing. Maya says signup is broken on mobile: that wakes Rex, who fixes and deploys it. Leo asks about lunch: that wakes no one. Leo asks for a changelog post: that wakes Ivy, who drafts it and waits for an OK. Beside it: a small, fast model reads each message and wakes only the bot it's for; one of our bots, in one week, 54 of 58 messages never woke it."></p>
 
-## It keeps going
+## More proactive and more useful than a cloud agent
 
-When its model hits a usage limit, it says when it'll be back and carries on by itself. Kill it mid-task, and it picks up where it stopped. When a job needs paying, it waits for your OK.
+Like an assistant you hired, it learns what you care about and gets on with it unasked. Living on your computer, it knows best what you want and can act right there, instead of just sorting your messages: cut the highlights from last night's game, or have a fix for today's pain point ready while you rest.
+
+## Solid foundations
+
+It picks up where it stopped after a crash, waits out outages and spent usage limits and carries on by itself, tells the people waiting why it paused, hands long jobs to background workers so it's always free to talk, and keeps one memory across every chat app. When a job needs paying, it waits for your OK.
 
 <p align="center"><img src="docs/media/keeps-going.webp" width="900" alt="Left: the bot says I am stuck: my model's usage limit is reached. I will carry on by myself at about 15:00 (GMT+11). After 15:00 it sends the weekly report. Right: at a $5.00 API top-up with Visa ending 4242, the bot asks OK to pay?, the person says ok, go, and it is paid after the OK."></p>
 

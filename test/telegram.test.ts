@@ -343,6 +343,18 @@ describe("a copy of another message in an update", () => {
       update_id: 3007,
       message: { message_id: 11, from: alice, chat: team, date: date + 7, text: "again", reply_to_message: { message_id: 6, from: alice, chat: team, date: date + 1, text: "no", quote: { text: "SECRET-chain", position: 0 } } },
     },
+    // Alice answers her own answer to her message in another chat: all of it is hers.
+    answersOwnChain: {
+      update_id: 3009,
+      message: {
+        message_id: 13,
+        from: alice,
+        chat: team,
+        date: date + 9,
+        text: "and again",
+        reply_to_message: { message_id: 14, from: alice, chat: team, date: date + 1, text: "KEPT-own-chain", external_reply: { origin: { type: "user", sender_user: alice, date }, message_id: 2 }, quote: { text: "KEPT-own-quote", position: 0 } },
+      },
+    },
     quotesBotElsewhere: {
       update_id: 3008,
       message: { message_id: 12, from: alice, chat: team, date: date + 8, text: "you said", external_reply: { origin: { type: "user", sender_user: BOT, date }, message_id: 3 }, quote: { text: "KEPT-bot-elsewhere", position: 0 } },
@@ -388,6 +400,7 @@ describe("a copy of another message in an update", () => {
       expect((await raw("telegram:#-100777/2")).reply_to_message.text).toBe("KEPT-news");
       expect((await raw("telegram:#-100200/11")).reply_to_message).toEqual({ message_id: 6, from: alice, chat: team, date: date + 1 });
       expect((await raw("telegram:#-100200/12")).quote.text).toBe("KEPT-bot-elsewhere");
+      expect((await raw("telegram:#-100200/13")).reply_to_message).toMatchObject({ text: "KEPT-own-chain", quote: { text: "KEPT-own-quote" } });
       expect(await sql.all("SELECT event_id FROM gw_inbox WHERE raw = 'null' ORDER BY rowid")).toEqual(
         ["update:3001", "update:3002", "update:3003", "update:3006", "update:3007"].map((event_id) => ({ event_id })),
       );

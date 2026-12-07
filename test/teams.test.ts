@@ -370,7 +370,12 @@ describe("Teams: what each activity becomes", () => {
     // A quote as Teams gives it in an entity, with a preview: only its ID, author and time are left.
     const entity = { type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", preview: "ship it?", time: "2024-11-17T00:00:00Z", isReplyDeleted: false } };
     await sockets.send(activity({ id: "1731800000008", text: '<quoted messageId="1731800000005"/> no', entities: [entity], conversation: chat }));
-    const quotedInEntity = (await translated(channel, events)).at(-1);
+    // The same quote in the HTML and in an entity that does not name its author: one quote, by the author the HTML names.
+    const both = { type: "quotedReply", quotedReply: { messageId: "1731800000005", preview: "ship it?" } };
+    await sockets.send(activity({ id: "1731800000009", text: "ship it?yes", attachments: [{ contentType: "text/html", content: `<div>${quote}<p>yes</p></div>` }], entities: [both], conversation: chat }));
+    const [quotedInEntity, quotedTwice] = (await translated(channel, events)).slice(-2);
+    expect(quotedTwice!.nested!.person).toBe("teams:@aad-bob");
+    expect(JSON.stringify(quotedTwice!.nested!.raw)).not.toContain("ship it?");
     expect(quotedInEntity!.nested).toEqual({
       person: "teams:@29:bob",
       raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
@@ -838,6 +843,15 @@ describe("Teams: backfill", () => {
       expect(JSON.stringify(each!.nested!.raw)).not.toContain("ship it?");
     }
     expect(referenced!.nested).toMatchObject({ person: "teams:@aad-bob" });
+    // A quote in the body of another message than the attachment's: two authors, so none named.
+    fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
+      value: [graphMessage(since + 4, { body: { contentType: "html", content: `<div>${quote}<p>and this</p></div><attachment id="${since + 3}"></attachment>` }, attachments: [{ ...reference, id: String(since + 3) }] })],
+    }));
+    events.length = 0;
+    await channel.backfill(sink);
+    const [mixed] = await translated(channel, events);
+    expect(mixed!.nested!.person).toBeUndefined();
+    expect(JSON.stringify(mixed!.nested!.raw)).not.toContain("ship it?");
     expect((referenced!.nested!.raw as { attachments: unknown[] }).attachments).toEqual([
       { id: String(since + 1), contentType: "messageReference", content: JSON.stringify({ messageId: String(since + 1), messageSender: { user: { id: "aad-bob", displayName: "Bob" } } }) },
     ]);

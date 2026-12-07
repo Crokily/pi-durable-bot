@@ -416,18 +416,19 @@ class TelegramChannel implements ChannelAdapter {
     const cut = (copy: Partial<TgMessage>) => Object.fromEntries(NESTED_KEPT.flatMap((key) => (copy[key] !== undefined ? [[key, copy[key]]] : [])));
     const { quote, ...rest } = m;
     const raw: Record<string, unknown> = { ...rest };
+    const byOrigin = (origin: MessageOrigin | undefined) => by(origin?.sender_user?.id ?? origin?.sender_chat?.id ?? origin?.chat?.id, origin?.sender_user);
     const inner = this.#answered(m) !== undefined ? m.reply_to_message : m.pinned_message;
     if (inner) {
       by(inner.sender_chat?.id ?? inner.from?.id, inner.sender_chat ? undefined : inner.from);
-      // What the copy quotes or answers in another chat, by someone it does not name.
-      if (inner.quote || inner.external_reply) authors.push(undefined);
+      // What the copy answers in another chat, and what it quotes of the message it answers, which it does not name.
+      if (inner.external_reply) byOrigin(inner.external_reply.origin);
+      else if (inner.quote) authors.push(undefined);
       raw[inner === m.reply_to_message ? "reply_to_message" : "pinned_message"] = cut(inner);
     }
     const external = m.external_reply;
     if (external) {
-      const origin = external.origin;
-      by(origin?.sender_user?.id ?? origin?.sender_chat?.id ?? origin?.chat?.id, origin?.sender_user);
-      raw.external_reply = { origin, chat: external.chat, message_id: external.message_id };
+      byOrigin(external.origin);
+      raw.external_reply = { origin: external.origin, chat: external.chat, message_id: external.message_id };
     }
     // A quote of a message Telegram no longer gives.
     if (quote && !inner && !external) authors.push(undefined);

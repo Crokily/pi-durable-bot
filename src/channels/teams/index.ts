@@ -667,11 +667,18 @@ export class TeamsChannel implements ChannelAdapter {
    * author and time. A plain text that holds an HTML quote, mixed with the reply's own words, goes; the HTML keeps them.
    */
   #nested(activity: Activity): { nested?: NonNullable<Happening["nested"]> } {
-    const authors: (Address | undefined)[] = [];
+    // The quotes by the quoted message's ID: the same quote in the HTML, the text and an entity is one, with the author
+    // that one of them names.
+    const quotes = new Map<string, string | undefined>();
+    const unnamed: (string | undefined)[] = [];
+    const quote = (id: string | undefined, mri: string | undefined) => {
+      if (id === undefined) unnamed.push(mri);
+      else quotes.set(id, quotes.get(id) ?? mri);
+    };
     const cut = (html: string) => {
-      const quotes = cutQuotes(html);
-      for (const mri of quotes?.mris ?? []) if (mri === undefined || mri !== this.#botId) authors.push(this.#quotedPerson(mri));
-      return quotes?.html;
+      const found = cutQuotes(html);
+      for (const each of found?.quotes ?? []) quote(each.id, each.mri);
+      return found?.html;
     };
     const raw: Activity = { ...activity };
     let inHtml = false;
@@ -689,10 +696,11 @@ export class TeamsChannel implements ChannelAdapter {
       raw.entities = activity.entities.map((entity: any) => {
         if (entity?.type !== "quotedReply" || !entity.quotedReply) return entity;
         const { messageId, senderId, senderName, time } = entity.quotedReply;
-        if (senderId === undefined || senderId !== this.#botId) authors.push(this.#quotedPerson(senderId));
+        quote(messageId === undefined ? undefined : String(messageId), senderId);
         return { ...entity, quotedReply: { messageId, senderId, senderName, time } };
       });
     }
+    const authors = [...quotes.values(), ...unnamed].filter((mri) => mri === undefined || mri !== this.#botId).map((mri) => this.#quotedPerson(mri));
     return nestedOf(authors, raw);
   }
 
@@ -863,8 +871,9 @@ export class TeamsChannel implements ChannelAdapter {
       return { id: file.id, contentType: file.contentType, ...(sender ? { content: JSON.stringify({ messageId: file.id, messageSender: sender }) } : {}) };
     });
     // A quote in the body that an attachment gives too is one copy, with the attachment's author.
-    if (!attachments?.some((file) => file.contentType === "messageReference")) {
-      for (const mri of quotes?.mris ?? []) if (mri === undefined || mri !== this.#botId) authors.push(this.#quotedPerson(mri));
+    const referenced = new Set(message.attachments?.flatMap((file) => (file.contentType === "messageReference" && file.id ? [file.id] : [])));
+    for (const { id, mri } of quotes?.quotes ?? []) {
+      if ((id === undefined || !referenced.has(id)) && (mri === undefined || mri !== this.#botId)) authors.push(this.#quotedPerson(mri));
     }
     return nestedOf(authors, { ...message, ...(quotes ? { body: { ...message.body, content: quotes.html } } : {}), ...(attachments ? { attachments } : {}) });
   }
@@ -1428,12 +1437,12 @@ function withoutQuote(html: string): { html: string; quoted?: string } {
 
 /**
  * The quotes of a reply in Teams' HTML cut to who wrote each quoted message and when: each blockquote keeps its item ID
- * and its author and time elements, without the quoted text. mris: each author's ID as Teams writes it, undefined where
- * the quote names none. Undefined when the HTML has no quote.
+ * and its author and time elements, without the quoted text. quotes: each quoted message's ID and its author's ID as
+ * Teams writes it, where the quote names them. Undefined when the HTML has no quote.
  */
-function cutQuotes(html: string): { html: string; mris: (string | undefined)[] } | undefined {
+function cutQuotes(html: string): { html: string; quotes: { id?: string; mri?: string }[] } | undefined {
   const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/gi;
-  const mris: (string | undefined)[] = [];
+  const quotes: { id?: string; mri?: string }[] = [];
   let out = "";
   let from = 0;
   for (let found = start.exec(html); found; found = start.exec(html)) {
@@ -1441,12 +1450,14 @@ function cutQuotes(html: string): { html: string; mris: (string | undefined)[] }
     const inside = html.slice(found.index + found[0].length, end === -1 ? undefined : end);
     const author = /<strong\b[^>]*itemprop="mri"[^>]*>[\s\S]*?<\/strong>/i.exec(inside)?.[0] ?? "";
     const time = /<span\b[^>]*itemprop="time"[^>]*>[\s\S]*?<\/span>/i.exec(inside)?.[0] ?? "";
-    mris.push(/\bitemid="([^"]+)"/.exec(author)?.[1]);
+    const id = /\bitemid="([^"]+)"/.exec(found[0])?.[1];
+    const mri = /\bitemid="([^"]+)"/.exec(author)?.[1];
+    quotes.push({ ...(id ? { id } : {}), ...(mri ? { mri } : {}) });
     out += html.slice(from, found.index) + found[0] + author + time + "</blockquote>";
     from = end === -1 ? html.length : end + "</blockquote>".length;
     start.lastIndex = from;
   }
-  return mris.length === 0 ? undefined : { html: out + html.slice(from), mris };
+  return quotes.length === 0 ? undefined : { html: out + html.slice(from), quotes };
 }
 
 /** Teams' HTML as Markdown, with the line breaks of its blocks kept; mentions as @name. */

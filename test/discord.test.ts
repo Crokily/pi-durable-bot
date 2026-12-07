@@ -335,15 +335,28 @@ describe("Discord channel", () => {
   it("gives the message a reply answers, the channel's topic, and whether a person is a bot", async () => {
     const { fake, gateway, translate } = await connect();
     fake.route("GET", "/channels/22", () => ({ ...textChannel("22", "releases"), guild_id: "10", topic: "Where we ship" }));
+    const answered = message({ id: "700", channel_id: "22", content: "v2 is out", attachments: [{ id: "1", filename: "notes.txt", url: "https://cdn.discordapp.com/notes.txt" }] });
+    const fromBot = message({ id: "702", channel_id: "22", author: BOT, content: "shall I ship v3?" });
+    const reference = (id: string) => ({ message_id: id, channel_id: "22", guild_id: "10" });
     const events = await gateway([
-      ["MESSAGE_CREATE", message({ id: "700", channel_id: "22", content: "v2 is out" })],
-      ["MESSAGE_CREATE", message({ id: "701", channel_id: "22", type: 19, author: { ...BOB, bot: true }, content: "congrats", message_reference: { message_id: "700", channel_id: "22", guild_id: "10" } })],
+      ["MESSAGE_CREATE", answered],
+      ["MESSAGE_CREATE", message({ id: "701", channel_id: "22", type: 19, author: { ...BOB, bot: true }, content: "congrats", message_reference: reference("700"), referenced_message: answered })],
+      ["MESSAGE_CREATE", message({ id: "703", channel_id: "22", type: 19, content: "yes", message_reference: reference("702"), referenced_message: fromBot })],
     ]);
-    const [first, reply] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    const [first, reply, toBot] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
     expect(first).toMatchObject({ place: { address: "discord:#22", description: "Where we ship" }, person: { address: "discord:@200", bot: false } });
     expect(first!.replyTo).toBeUndefined();
+    expect(first!.nested).toBeUndefined();
     expect(reply).toMatchObject({ message: "discord:#22/701", replyTo: "discord:#22/700", person: { address: "discord:@201", bot: true } });
     expect(reply!.thread).toBeUndefined();
+    // The message it answers, whole in raw, and cut to its ID, author, channel and time for a log that keeps no copy of
+    // its author's words; none for the bot's own.
+    expect((reply!.raw as { referenced_message: unknown }).referenced_message).toEqual(answered);
+    expect(reply!.nested).toEqual({
+      person: "discord:@200",
+      raw: { ...(reply!.raw as object), referenced_message: { id: "700", channel_id: "22", guild_id: "10", type: 0, timestamp: answered.timestamp, author: ALICE } },
+    });
+    expect(toBot!.nested).toBeUndefined();
   });
 
   it("makes a server's welcome message a join, once, and leaves out the bot's own", async () => {

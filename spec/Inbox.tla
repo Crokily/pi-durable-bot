@@ -20,8 +20,13 @@
 (* Some events the log decides as it writes them, with no wake (LogOnly): *)
 (* the bot's own, deletes, a click that opened a form, and the unlisted    *)
 (* ones, whose person, place and thread are not in their channel's        *)
-(* wakeFrom. Of an unlisted event the log keeps no text, and the inbox row *)
-(* loses its raw data in the same transaction (Unlisted).                  *)
+(* wakeFrom; an edit or another change to a message the log keeps is      *)
+(* judged by the list as it is then, as a new message is. Of an unlisted  *)
+(* event the log keeps no text, and the inbox row loses its raw data in   *)
+(* the same transaction (Unlisted). So does the inbox row of an event     *)
+(* whose platform data holds a copy of an unlisted person's message, such *)
+(* as the one a reply answers (Quoting); the log keeps that data with the *)
+(* copy cut, and the event goes on as any other.                          *)
 (*                                                                         *)
 (* Not modelled: what an event says. Apply writes every event; the log     *)
 (* code (src/gateway/log.ts) also drops a message it already has and an    *)
@@ -36,9 +41,10 @@ CONSTANTS
     MaxRepeats,  \* how often the platform may deliver an acknowledged event again (backfill, retries)
     MaxCrashes,
     LogOnly,     \* events the log decides as it writes them, with no wake
-    Unlisted     \* of those, the ones whose text the log keeps no copy of
+    Unlisted,    \* of those, the ones whose text the log keeps no copy of
+    Quoting      \* events whose platform data holds a copy of an unlisted person's message
 
-ASSUME Unlisted \subseteq LogOnly /\ LogOnly \subseteq Events
+ASSUME Unlisted \subseteq LogOnly /\ LogOnly \subseteq Events /\ Quoting \subseteq Events
 
 VARIABLES
     \* The platform and the adapter
@@ -53,7 +59,7 @@ VARIABLES
     nextRow,
     decided,     \* events whose gw_events.wake is set
     pending,     \* gw_pending_wakes: wakes decided, not yet known to be delivered, as [id, events]
-    text,        \* events whose text is on disk: gw_inbox.raw, and the log's rows
+    text,        \* events whose platform data is on disk whole: gw_inbox.raw, and the log's rows
     wakes,       \* wake IDs the agent got; pi-durable keeps one submission per ID
     woken,       \* in how many different wakes each event reached the agent
     \* In memory: lost in a crash
@@ -113,7 +119,8 @@ Ack(e) ==
 
 \* log.apply, one inbox event at a time: write the event and mark the inbox row done in one transaction, then give the
 \* new event to the waker. An event the log decides as it writes it is decided in that transaction and never reaches
-\* the waker; an unlisted one's raw data goes in it too.
+\* the waker; the raw data of an unlisted one, or of one that holds a copy of an unlisted person's message, goes in it
+\* too.
 Apply ==
     /\ queue # <<>>
     /\ LET e == Head(queue) IN
@@ -121,12 +128,12 @@ Apply ==
         /\ logged' = [logged EXCEPT ![e] = @ + 1]
         /\ row' = [row EXCEPT ![e] = nextRow]
         /\ nextRow' = nextRow + 1
+        /\ text' = IF e \in Unlisted \cup Quoting THEN text \ {e} ELSE text
         /\ IF e \in LogOnly
               THEN /\ decided' = decided \cup {e}
-                   /\ text' = IF e \in Unlisted THEN text \ {e} ELSE text
                    /\ UNCHANGED batch
               ELSE /\ batch' = batch \cup {e}
-                   /\ UNCHANGED <<decided, text>>
+                   /\ UNCHANGED decided
     /\ queue' = Tail(queue)
     /\ UNCHANGED <<acked, repeats, receiving, received, pending, wakes, woken, deciding, crashes>>
 
@@ -236,8 +243,9 @@ WokenOnce == \A e \in Events : woken[e] <= 1
 LogOnlyNotWoken == \A e \in LogOnly : woken[e] = 0
 
 \* Once an unlisted event is decided, no text of it is on disk: not even for a moment in the inbox row, also when the
-\* process dies at any point.
-UnlistedLeaveNoText == \A e \in Unlisted : inbox[e] = "done" => e \notin text
+\* process dies at any point. Nor, once logged, the whole data of an event that holds a copy of an unlisted person's
+\* message.
+UnlistedLeaveNoText == \A e \in Unlisted \cup Quoting : inbox[e] = "done" => e \notin text
 
 \* Nothing acknowledged is lost: every acknowledged event is decided in the end, and reaches the agent unless the log
 \* decided it as it wrote it. In the code, one the judge said no to is decided without a wake too. An event the adapter

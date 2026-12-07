@@ -357,6 +357,16 @@ describe("Teams: what each activity becomes", () => {
     const [reply, app] = await translated(channel, events);
     expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
     expect(reply!.thread).toBeUndefined();
+    // The quote cut to its ID, author and time, for a log that keeps no copy of its author's words; the plain text, which
+    // mixes the quote and the reply, left out.
+    const cut = JSON.stringify(reply!.nested!.raw);
+    expect(reply!.nested!.person).toBe("teams:@aad-bob");
+    expect(cut).not.toContain("ship it?");
+    expect((reply!.nested!.raw as { attachments: { content: string }[] }).attachments[0]!.content).toBe(
+      '<div><blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1731800000005"><strong itemprop="mri" itemid="8:orgid:aad-bob">Bob</strong>' +
+        '<span itemprop="time" itemid="1731800000005"></span></blockquote><p>yes, today</p></div>',
+    );
+    expect(JSON.stringify(reply!.raw)).toContain("ship it?");
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
   });
@@ -800,7 +810,7 @@ describe("Teams: backfill", () => {
     const since = 1731800000000;
     const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHAT}`] });
     const quote = `<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="${since + 1}"><strong itemprop="mri">Bob</strong><p itemprop="preview">ship it?</p></blockquote>`;
-    const reference = { id: String(since + 1), contentType: "messageReference", contentUrl: null, content: JSON.stringify({ messageId: String(since + 1), messagePreview: "ship it?" }) };
+    const reference = { id: String(since + 1), contentType: "messageReference", contentUrl: null, content: JSON.stringify({ messageId: String(since + 1), messagePreview: "ship it?", messageSender: { user: { id: "aad-bob", displayName: "Bob" } } }) };
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
       value: [
         graphMessage(since + 3, { body: { contentType: "html", content: `<p></p>\n<attachment id="${since + 1}"></attachment>\nyes, today<p></p>` }, attachments: [reference] }),
@@ -813,6 +823,16 @@ describe("Teams: backfill", () => {
     expect(asked).toMatchObject({ message: `teams:#${CHAT}/${since + 1}`, person: { address: "teams:@app-ci", name: "CI", bot: true } });
     expect(quoted).toMatchObject({ message: `teams:#${CHAT}/${since + 2}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes", person: { bot: false } });
     expect(referenced).toMatchObject({ message: `teams:#${CHAT}/${since + 3}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes, today" });
+    // Either way the quote, cut for a log that keeps no copy of its author's words, has no text of it left.
+    expect(asked!.nested).toBeUndefined();
+    for (const each of [quoted, referenced]) {
+      expect(JSON.stringify(each!.raw)).toContain("ship it?");
+      expect(JSON.stringify(each!.nested!.raw)).not.toContain("ship it?");
+    }
+    expect(referenced!.nested).toMatchObject({ person: "teams:@aad-bob" });
+    expect((referenced!.nested!.raw as { attachments: unknown[] }).attachments).toEqual([
+      { id: String(since + 1), contentType: "messageReference", content: JSON.stringify({ messageId: String(since + 1), messageSender: { user: { id: "aad-bob", displayName: "Bob" } } }) },
+    ]);
   });
 
   it("reads every page of a long backlog, so the next start does not begin past what was left", async () => {

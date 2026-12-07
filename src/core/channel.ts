@@ -79,6 +79,12 @@ export const Happening = Schema.Struct({
   sendId: Schema.optional(Schema.String),
   /** The platform data this happening comes from. Kept in the log next to the common fields. */
   raw: Schema.optional(Schema.Unknown),
+  /**
+   * When raw holds a copy of another person's message, such as the one a reply answers: who wrote it (absent when the
+   * platform does not say), and raw with that copy cut to its ID, author and time. On a channel with wakeFrom, the log
+   * keeps this raw instead when that person, the place and the thread are all not on the list.
+   */
+  nested: Schema.optional(Schema.Struct({ person: Schema.optional(Schema.String), raw: Schema.Unknown })),
 });
 export type Happening = typeof Happening.Type;
 

@@ -19,6 +19,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
@@ -402,28 +403,35 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * Another person's message that a message holds a copy of: the one it answers (also in another chat, with the part
-   * it quotes), or the one a pin is about. Not a topic's first message, which only names the topic, nor the bot's own.
-   * Its author, and the message with that copy cut to its ID, author, chat, topic and time.
+   * Other people's messages that a message holds a copy of: the one it answers (also in another chat), the part of it
+   * that it quotes, and the one a pin is about, with what that copy quotes in turn. Not a topic's first message, which
+   * only names the topic, nor the bot's own. Their authors, and the message with each copy cut to its ID, author, chat,
+   * topic and time.
    */
   #nested(m: TgMessage): { nested?: NonNullable<Happening["nested"]> } {
-    const inner = this.#answered(m) !== undefined ? m.reply_to_message : m.pinned_message;
-    const origin = m.external_reply?.origin;
-    if (!inner && !m.external_reply) return {};
-    const author = inner
-      ? (inner.sender_chat?.id ?? inner.from?.id)
-      : (origin?.sender_user?.id ?? origin?.sender_chat?.id ?? origin?.chat?.id);
-    if (inner && !inner.sender_chat && inner.from?.id === this.#bot!.id) return {};
-    const cut = (copy: Partial<TgMessage>) => Object.fromEntries(NESTED_KEPT.flatMap((key) => (copy[key] !== undefined ? [[key, copy[key]]] : [])));
-    const { quote: _quote, ...rest } = m;
-    const external = m.external_reply;
-    const raw = {
-      ...rest,
-      ...(inner && m.reply_to_message === inner ? { reply_to_message: cut(inner) } : {}),
-      ...(inner && m.pinned_message === inner ? { pinned_message: cut(inner) } : {}),
-      ...(external ? { external_reply: { origin: external.origin, chat: external.chat, message_id: external.message_id } } : {}),
+    const authors: (Address | undefined)[] = [];
+    const by = (id: number | undefined, user?: TelegramUser) => {
+      if (user?.id !== this.#bot!.id) authors.push(id === undefined ? undefined : this.person(String(id)));
     };
-    return { nested: { ...(author !== undefined ? { person: this.person(String(author)) } : {}), raw } };
+    const cut = (copy: Partial<TgMessage>) => Object.fromEntries(NESTED_KEPT.flatMap((key) => (copy[key] !== undefined ? [[key, copy[key]]] : [])));
+    const { quote, ...rest } = m;
+    const raw: Record<string, unknown> = { ...rest };
+    const inner = this.#answered(m) !== undefined ? m.reply_to_message : m.pinned_message;
+    if (inner) {
+      by(inner.sender_chat?.id ?? inner.from?.id, inner.sender_chat ? undefined : inner.from);
+      // What the copy quotes or answers in another chat, by someone it does not name.
+      if (inner.quote || inner.external_reply) authors.push(undefined);
+      raw[inner === m.reply_to_message ? "reply_to_message" : "pinned_message"] = cut(inner);
+    }
+    const external = m.external_reply;
+    if (external) {
+      const origin = external.origin;
+      by(origin?.sender_user?.id ?? origin?.sender_chat?.id ?? origin?.chat?.id, origin?.sender_user);
+      raw.external_reply = { origin, chat: external.chat, message_id: external.message_id };
+    }
+    // A quote of a message Telegram no longer gives.
+    if (quote && !inner && !external) authors.push(undefined);
+    return nestedOf(authors, raw);
   }
 
   /**

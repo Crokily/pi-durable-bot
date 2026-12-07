@@ -490,6 +490,10 @@ describe("translate", () => {
     const [reply] = await receive(message({ ts: "1793080262.000100", event_ts: "1793080262.000100", thread_ts: TS, user: BOB.id, text: "only here" }));
     expect(reply!.alsoInPlace).toBeUndefined();
     expect(reply!.nested).toBeUndefined();
+    // Its delete gives the reply as it was, with the thread's first message: cut the same way.
+    const [deleted] = await receive({ type: "message", subtype: "message_deleted", channel: GENERAL.id, ts: "1793080264.000100", event_ts: "1793080264.000100", deleted_ts: "1793080261.000100", previous_message: broadcast });
+    expect(deleted).toMatchObject({ kind: "delete", person: { address: "slack:@U0BOB" } });
+    expect(deleted!.nested).toEqual({ person: "slack:@U0ALICE", raw: { ...(deleted!.raw as object), previous_message: { ...broadcast, root: { user: ALICE.id, ts: TS, thread_ts: TS } } } });
     const fromBot = { ...root, user: BOT.user_id, bot_id: BOT.bot_id };
     const [toBot] = await receive(message({ ts: "1793080263.000100", event_ts: "1793080263.000100", subtype: "thread_broadcast", thread_ts: TS, user: BOB.id, text: "yes", root: fromBot }));
     expect(toBot!.nested).toBeUndefined();

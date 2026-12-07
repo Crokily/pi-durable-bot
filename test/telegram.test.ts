@@ -336,6 +336,17 @@ describe("a copy of another message in an update", () => {
     pinsEve: { update_id: 3003, message: { message_id: 8, from: alice, chat: team, date: date + 3, pinned_message: fromEve } },
     answersBot: { update_id: 3004, message: { message_id: 9, from: alice, chat: team, date: date + 4, text: "yes", reply_to_message: { message_id: 4, from: BOT, chat: team, date, text: "KEPT-bot: deploy?" } } },
     newsAnswersEve: { update_id: 3005, channel_post: { message_id: 2, chat: news, date: date + 5, text: "quoted", reply_to_message: { ...fromEve, chat: news, text: "KEPT-news" } } },
+    // A quote of a message Telegram no longer gives; an answer to alice's own answer, which quotes eve; a quote of the
+    // bot's message in another chat.
+    quotesGone: { update_id: 3006, message: { message_id: 10, from: alice, chat: team, date: date + 6, text: "about that", quote: { text: "SECRET-gone", position: 0 } } },
+    answersAnswer: {
+      update_id: 3007,
+      message: { message_id: 11, from: alice, chat: team, date: date + 7, text: "again", reply_to_message: { message_id: 6, from: alice, chat: team, date: date + 1, text: "no", quote: { text: "SECRET-chain", position: 0 } } },
+    },
+    quotesBotElsewhere: {
+      update_id: 3008,
+      message: { message_id: 12, from: alice, chat: team, date: date + 8, text: "you said", external_reply: { origin: { type: "user", sender_user: BOT, date }, message_id: 3 }, quote: { text: "KEPT-bot-elsewhere", position: 0 } },
+    },
   };
 
   const apply = async (wakeFrom: ReadonlySet<string> | undefined) => {
@@ -375,7 +386,11 @@ describe("a copy of another message in an update", () => {
       // The bot's own words, and a reply in a listed chat.
       expect((await raw("telegram:#-100200/9")).reply_to_message.text).toBe("KEPT-bot: deploy?");
       expect((await raw("telegram:#-100777/2")).reply_to_message.text).toBe("KEPT-news");
-      expect(await sql.all("SELECT event_id FROM gw_inbox WHERE raw = 'null' ORDER BY rowid")).toEqual([{ event_id: "update:3001" }, { event_id: "update:3002" }, { event_id: "update:3003" }]);
+      expect((await raw("telegram:#-100200/11")).reply_to_message).toEqual({ message_id: 6, from: alice, chat: team, date: date + 1 });
+      expect((await raw("telegram:#-100200/12")).quote.text).toBe("KEPT-bot-elsewhere");
+      expect(await sql.all("SELECT event_id FROM gw_inbox WHERE raw = 'null' ORDER BY rowid")).toEqual(
+        ["update:3001", "update:3002", "update:3003", "update:3006", "update:3007"].map((event_id) => ({ event_id })),
+      );
     } finally {
       await sql.close();
     }

@@ -367,6 +367,14 @@ describe("Teams: what each activity becomes", () => {
         '<span itemprop="time" itemid="1731800000005"></span></blockquote><p>yes, today</p></div>',
     );
     expect(JSON.stringify(reply!.raw)).toContain("ship it?");
+    // A quote as Teams gives it in an entity, with a preview: only its ID, author and time are left.
+    const entity = { type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", preview: "ship it?", time: "2024-11-17T00:00:00Z", isReplyDeleted: false } };
+    await sockets.send(activity({ id: "1731800000008", text: '<quoted messageId="1731800000005"/> no', entities: [entity], conversation: chat }));
+    const quotedInEntity = (await translated(channel, events)).at(-1);
+    expect(quotedInEntity!.nested).toEqual({
+      person: "teams:@29:bob",
+      raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
+    });
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
   });

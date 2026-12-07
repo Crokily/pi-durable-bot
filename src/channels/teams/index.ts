@@ -25,6 +25,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
@@ -656,32 +657,43 @@ export class TeamsChannel implements ChannelAdapter {
       mentions: mentioned.filter((entity: any) => entity.mentioned.id !== this.#botId).map((entity: any) => this.person(this.#personId(entity.mentioned))),
       ...activityFiles(activity),
       raw: activity,
-      ...this.#nested(activity, quoted),
+      ...this.#nested(activity),
     };
   }
 
   /**
-   * The message a reply with a quote answers, which Teams copies into the reply's HTML (and its plain text), unless it is
-   * the bot's own: its author, and the activity with the quote cut to its ID, author and time. A plain text that holds the
-   * quote, mixed with the reply's own words, goes; the HTML keeps the reply's words.
+   * The messages a reply with a quote answers, which Teams copies into the reply's HTML (and its plain text) or into a
+   * quotedReply entity, unless they are the bot's own: their authors, and the activity with each quote cut to its ID,
+   * author and time. A plain text that holds an HTML quote, mixed with the reply's own words, goes; the HTML keeps them.
    */
-  #nested(activity: Activity, quoted: string | undefined): { nested?: NonNullable<Happening["nested"]> } {
-    if (!quoted) return {};
-    let mri: string | undefined;
+  #nested(activity: Activity): { nested?: NonNullable<Happening["nested"]> } {
+    const authors: (Address | undefined)[] = [];
     const cut = (html: string) => {
-      const quote = cutQuote(html);
-      mri ??= quote?.mri;
-      return quote?.html ?? html;
+      const quotes = cutQuotes(html);
+      for (const mri of quotes?.mris ?? []) if (mri === undefined || mri !== this.#botId) authors.push(this.#quotedPerson(mri));
+      return quotes?.html;
     };
-    const attachments = (activity.attachments ?? []).map((attachment: any) =>
-      attachment?.contentType === "text/html" && typeof attachment.content === "string" ? { ...attachment, content: cut(attachment.content) } : attachment,
-    );
-    const { text, ...rest } = activity;
-    const quotedInText = typeof text === "string" && cutQuote(text) !== undefined;
-    const raw = { ...rest, ...(quotedInText ? { text: cut(text) } : {}), ...(activity.attachments ? { attachments } : {}) };
-    if (mri !== undefined && mri === this.#botId) return {};
-    const person = this.#quotedPerson(mri);
-    return { nested: { ...(person ? { person } : {}), raw } };
+    const raw: Activity = { ...activity };
+    let inHtml = false;
+    if (Array.isArray(activity.attachments)) {
+      raw.attachments = activity.attachments.map((attachment: any) => {
+        const html = attachment?.contentType === "text/html" && typeof attachment.content === "string" ? cut(attachment.content) : undefined;
+        inHtml ||= html !== undefined;
+        return html === undefined ? attachment : { ...attachment, content: html };
+      });
+    }
+    const text = typeof activity.text === "string" ? cut(activity.text) : undefined;
+    if (text !== undefined) raw.text = text;
+    else if (inHtml) delete raw.text;
+    if (Array.isArray(activity.entities)) {
+      raw.entities = activity.entities.map((entity: any) => {
+        if (entity?.type !== "quotedReply" || !entity.quotedReply) return entity;
+        const { messageId, senderId, senderName, time } = entity.quotedReply;
+        if (senderId === undefined || senderId !== this.#botId) authors.push(this.#quotedPerson(senderId));
+        return { ...entity, quotedReply: { messageId, senderId, senderName, time } };
+      });
+    }
+    return nestedOf(authors, raw);
   }
 
   /** The address of a quote's author, from the ID Teams writes in it: 8:orgid:<Entra object ID>, or a Teams ID. */
@@ -811,7 +823,6 @@ export class TeamsChannel implements ChannelAdapter {
     const quoted = quote.quoted ?? reference?.id;
     const content = reference?.id ? quote.html.replace(new RegExp(`<attachment id="${reference.id}"></attachment>`, "g"), "") : quote.html;
     const files = (message.attachments ?? []).filter((file) => file.contentType === "reference" && file.contentUrl);
-    const nested = quoted ? this.#nestedOfGraph(message, reference) : undefined;
     const common = {
       place,
       message: address,
@@ -823,7 +834,7 @@ export class TeamsChannel implements ChannelAdapter {
       mentions: (message.mentions ?? []).flatMap((mention) => (mention.mentioned?.user?.id ? [this.person(mention.mentioned.user.id)] : [])),
       ...(files.length ? { files: files.map((file) => ({ ...(file.name ? { name: file.name } : {}), url: file.contentUrl! })) } : {}),
       raw: message,
-      ...(nested ? { nested } : {}),
+      ...this.#nestedOfGraph(message),
     };
     const happenings: Happening[] = [{ kind: "message", at, ...common, ...(thread ? { thread, threadRoot: thread } : {}) }];
     const edited = Date.parse(message.lastEditedDateTime ?? "");
@@ -832,25 +843,30 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * The message a reply with a quote answers, as Graph copies it (a quote in the body, or an attachment with a preview of
-   * it), unless it is the bot's own: its author, and the message with the quote cut to its ID, author and time.
+   * The messages a reply with a quote answers, as Graph copies them (a quote in the body, or an attachment with a preview
+   * and who sent it), unless they are the bot's own: their authors, and the message with each quote cut to its ID,
+   * author and time.
    */
-  #nestedOfGraph(message: GraphMessage, reference: GraphAttachment | undefined): NonNullable<Happening["nested"]> | undefined {
-    let sender: { user?: { id?: string } | null; application?: { id?: string } | null } | undefined;
-    try {
-      sender = reference?.content ? (JSON.parse(reference.content) as { messageSender?: typeof sender }).messageSender : undefined;
-    } catch {
-      sender = undefined;
+  #nestedOfGraph(message: GraphMessage): { nested?: NonNullable<Happening["nested"]> } {
+    const authors: (Address | undefined)[] = [];
+    const quotes = message.body?.content ? cutQuotes(message.body.content) : undefined;
+    const attachments = message.attachments?.map((file) => {
+      if (file.contentType !== "messageReference") return file;
+      let sender: { user?: { id?: string } | null; application?: { id?: string } | null } | undefined;
+      try {
+        sender = file.content ? (JSON.parse(file.content) as { messageSender?: typeof sender }).messageSender : undefined;
+      } catch {
+        sender = undefined;
+      }
+      const app = sender?.application?.id;
+      if (app === undefined || app !== this.#clientId) authors.push(sender?.user?.id ? this.person(sender.user.id) : app ? this.person(app) : undefined);
+      return { id: file.id, contentType: file.contentType, ...(sender ? { content: JSON.stringify({ messageId: file.id, messageSender: sender }) } : {}) };
+    });
+    // A quote in the body that an attachment gives too is one copy, with the attachment's author.
+    if (!attachments?.some((file) => file.contentType === "messageReference")) {
+      for (const mri of quotes?.mris ?? []) if (mri === undefined || mri !== this.#botId) authors.push(this.#quotedPerson(mri));
     }
-    if (sender?.application?.id !== undefined && sender.application.id === this.#clientId) return undefined;
-    const quote = message.body?.content ? cutQuote(message.body.content) : undefined;
-    if (quote?.mri !== undefined && quote.mri === this.#botId) return undefined;
-    const person = sender?.user?.id ? this.person(sender.user.id) : sender?.application?.id ? this.person(sender.application.id) : this.#quotedPerson(quote?.mri);
-    const attachments = message.attachments?.map((file) =>
-      file === reference ? { id: file.id, contentType: file.contentType, ...(sender ? { content: JSON.stringify({ messageId: file.id, messageSender: sender }) } : {}) } : file,
-    );
-    const raw = { ...message, ...(quote ? { body: { ...message.body, content: quote.html } } : {}), ...(attachments ? { attachments } : {}) };
-    return { ...(person ? { person } : {}), raw };
+    return nestedOf(authors, { ...message, ...(quotes ? { body: { ...message.body, content: quotes.html } } : {}), ...(attachments ? { attachments } : {}) });
   }
 
   /** A message this channel posted: from send, with its send ID, or from call. */
@@ -1411,20 +1427,26 @@ function withoutQuote(html: string): { html: string; quoted?: string } {
 }
 
 /**
- * The quote of a reply in Teams' HTML cut to who wrote the quoted message and when: the blockquote keeps its item ID and
- * its author and time elements, without the quoted text. mri: the author's ID as Teams writes it. Undefined when the
- * HTML has no quote.
+ * The quotes of a reply in Teams' HTML cut to who wrote each quoted message and when: each blockquote keeps its item ID
+ * and its author and time elements, without the quoted text. mris: each author's ID as Teams writes it, undefined where
+ * the quote names none. Undefined when the HTML has no quote.
  */
-function cutQuote(html: string): { html: string; mri?: string } | undefined {
-  const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/i.exec(html);
-  if (!start) return undefined;
-  const end = html.indexOf("</blockquote>", start.index);
-  const inside = html.slice(start.index + start[0].length, end === -1 ? undefined : end);
-  const author = /<strong\b[^>]*itemprop="mri"[^>]*>[\s\S]*?<\/strong>/i.exec(inside)?.[0] ?? "";
-  const time = /<span\b[^>]*itemprop="time"[^>]*>[\s\S]*?<\/span>/i.exec(inside)?.[0] ?? "";
-  const mri = /\bitemid="([^"]+)"/.exec(author)?.[1];
-  const after = end === -1 ? "</blockquote>" : html.slice(end);
-  return { html: html.slice(0, start.index) + start[0] + author + time + after, ...(mri ? { mri } : {}) };
+function cutQuotes(html: string): { html: string; mris: (string | undefined)[] } | undefined {
+  const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/gi;
+  const mris: (string | undefined)[] = [];
+  let out = "";
+  let from = 0;
+  for (let found = start.exec(html); found; found = start.exec(html)) {
+    const end = html.indexOf("</blockquote>", found.index);
+    const inside = html.slice(found.index + found[0].length, end === -1 ? undefined : end);
+    const author = /<strong\b[^>]*itemprop="mri"[^>]*>[\s\S]*?<\/strong>/i.exec(inside)?.[0] ?? "";
+    const time = /<span\b[^>]*itemprop="time"[^>]*>[\s\S]*?<\/span>/i.exec(inside)?.[0] ?? "";
+    mris.push(/\bitemid="([^"]+)"/.exec(author)?.[1]);
+    out += html.slice(from, found.index) + found[0] + author + time + "</blockquote>";
+    from = end === -1 ? html.length : end + "</blockquote>".length;
+    start.lastIndex = from;
+  }
+  return mris.length === 0 ? undefined : { html: out + html.slice(from), mris };
 }
 
 /** Teams' HTML as Markdown, with the line breaks of its blocks kept; mentions as @name. */

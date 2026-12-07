@@ -23,6 +23,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
@@ -458,6 +459,8 @@ class SlackChannel implements ChannelAdapter {
         const ts = event.deleted_ts ?? before?.ts;
         if (!ts) return [];
         const author = before ? authorOf(before) : undefined;
+        // The deleted message as it was, with the thread's first message of a reply also sent to the channel.
+        const nested = before ? this.#nested(before).nested : undefined;
         return [
           {
             kind: "delete",
@@ -468,6 +471,7 @@ class SlackChannel implements ChannelAdapter {
             ...(author ? { person: await this.#personInfo(author, before) } : {}),
             fromMe: author === this.#botUserId,
             raw: event,
+            ...(nested ? { nested: { ...nested, raw: { ...event, previous_message: nested.raw } } } : {}),
           },
         ];
       }
@@ -529,11 +533,10 @@ class SlackChannel implements ChannelAdapter {
    */
   #nested(message: SlackMessage): { nested?: NonNullable<Happening["nested"]> } {
     const root = message.root;
-    if (!root) return {};
-    const author = authorOf(root);
-    if (author !== undefined && author === this.#botUserId) return {};
+    const author = root ? authorOf(root) : undefined;
+    if (!root || (author !== undefined && author === this.#botUserId)) return {};
     const { user, bot_id, ts, thread_ts } = root;
-    return { nested: { ...(author ? { person: this.person(author) } : {}), raw: { ...message, root: { user, bot_id, ts, thread_ts } } } };
+    return nestedOf([author && this.person(author)], { ...message, root: { user, bot_id, ts, thread_ts } });
   }
 
   /**

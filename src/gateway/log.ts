@@ -539,8 +539,8 @@ async function applyOne(
   // message the log keeps no row of.
   const known =
     h.message && h.kind !== "message"
-      ? await tx.get<{ thread: string | null; edited_at: number | null; from_me: number; person: string | null }>(
-          "SELECT thread, edited_at, from_me, person FROM gw_messages WHERE address = ?",
+      ? await tx.get<{ place: string | null; thread: string | null; edited_at: number | null; from_me: number; person: string | null }>(
+          "SELECT place, thread, edited_at, from_me, person FROM gw_messages WHERE address = ?",
           h.message,
         )
       : undefined;
@@ -550,12 +550,13 @@ async function applyOne(
   }
   const follows = known !== undefined && (h.kind === "edit" || h.kind === "delete" || h.kind === "update");
   const listed = (address: string | null | undefined) => address != null && wakeFrom !== undefined && wakeFrom.has(address);
-  // A change to a message: by who made it, or, when the platform names no one, by whose message it is.
+  // A change to a message: by who made it, or, when the platform names no one, by whose message it is; where it is.
   const by = h.person?.address ?? (follows ? known.person : undefined);
-  const unlisted = wakeFrom !== undefined && !h.fromMe && !(follows && known.from_me === 1) && ![by, h.place?.address, thread].some(listed);
+  const place = h.place?.address ?? known?.place;
+  const unlisted = wakeFrom !== undefined && !h.fromMe && !(follows && known.from_me === 1) && ![by, place, thread].some(listed);
   if (unlisted) return { id: await applyUnlisted(tx, channel, eventId, h, thread, now), dropsRaw: true };
   // A copy of an unlisted person's message in the platform's data, such as the one a reply answers.
-  const hidesNested = wakeFrom !== undefined && h.nested !== undefined && ![h.nested.person, h.place?.address, thread].some(listed);
+  const hidesNested = wakeFrom !== undefined && h.nested !== undefined && ![h.nested.person, place, thread].some(listed);
 
   if (h.place) await putPlace(tx, channel, h.place, now);
   if (h.person) await putPerson(tx, channel, h.person, now);

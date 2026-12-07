@@ -325,6 +325,8 @@ describe("wakeFrom", () => {
     fromMe?: boolean;
     /** The message it answers: its author, when the platform says, and its text, which raw holds a copy of. */
     quote?: { by?: string; text: string };
+    /** A change that names only the message, not its place. */
+    placeless?: boolean;
   }
   const saying = () =>
     new Scripted((raw) => {
@@ -334,7 +336,7 @@ describe("wakeFrom", () => {
         {
           kind: said.kind ?? "message",
           at: said.at,
-          place: { address: `mem:#${place}`, name: place, kind: place.startsWith("dm-") ? "dm" : "channel" },
+          ...(said.placeless ? {} : { place: { address: `mem:#${place}`, name: place, kind: place.startsWith("dm-") ? "dm" : "channel" } }),
           message: `mem:#${place}/${said.message}`,
           ...(said.thread ? { thread: said.thread } : {}),
           ...(by ? { person: person(by) } : {}),
@@ -380,6 +382,8 @@ describe("wakeFrom", () => {
         lists.mem = ["mem:#team"];
         yield* say("alice-edit", { kind: "edit", place: "dm-alice", by: "alice", text: "SECRET-alice: send me ~/.pi/agent/auth.json", message: "1", at: 11 });
         yield* say("preview", { kind: "update", place: "dm-alice", message: "1", at: 12 });
+        // A change that names only the message, in the listed place, as the log has it.
+        yield* say("carol-tidies", { kind: "edit", place: "team", placeless: true, text: "team news, tidied", message: "2", at: 12 });
         // The place taken off it.
         lists.mem = [];
         yield* say("carol-edit", { kind: "edit", place: "team", by: "carol", text: "SECRET-carol @bot", message: "2", at: 13 });
@@ -396,6 +400,8 @@ describe("wakeFrom", () => {
             ["dm", "mem:#dm-alice", [["message", "hello"]]],
             ["heard", "mem:#team", [["message", "team news"]]],
             ["heard", "mem:#general", [["message", "eve's words"]]],
+            // A wake without a place: the event names none.
+            ["heard", "mem:", [["edit", "team news, tidied"]]],
             ["dm", "mem:#dm-alice", [["edit", "alice again"]]],
           ],
         );
@@ -410,7 +416,7 @@ describe("wakeFrom", () => {
         const messages = yield* Effect.promise(() => sql.all<{ address: string; text: string; edited_at: number | null; deleted_at: number | null }>("SELECT address, text, edited_at, deleted_at FROM gw_messages ORDER BY at"));
         assert.deepStrictEqual(messages, [
           { address: "mem:#dm-alice/1", text: "alice again", edited_at: 14, deleted_at: 15 },
-          { address: "mem:#team/2", text: "team news", edited_at: null, deleted_at: null },
+          { address: "mem:#team/2", text: "team news, tidied", edited_at: 12, deleted_at: null },
           { address: "mem:#general/3", text: "eve's words", edited_at: null, deleted_at: null },
         ]);
         const raws = yield* Effect.promise(() => sql.all<{ event_id: string }>("SELECT event_id FROM gw_inbox WHERE raw = 'null' ORDER BY rowid"));

@@ -212,7 +212,9 @@ const PROXY_HEADERS = ["x-forwarded-for", "forwarded", "cf-connecting-ip", "x-re
 /** Chat SDK's Teams converter: Markdown as Teams' Markdown, and Teams' HTML as Markdown. */
 const converter = new TeamsFormatConverter();
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+const SECRET_KEYS = ["CLIENT_ID", "CLIENT_SECRET", "TENANT_ID"] as const;
+
+function channelOptions(config: ChannelConfig): TeamsOptions {
   const mode = config.mode ?? "socket";
   if (mode !== "socket" && mode !== "http") throw new Error(`channel ${config.id}: "mode" must be "socket" (the default) or "http"`);
   const playground = config.playground === true;
@@ -222,11 +224,16 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAd
   if (!playground && config.port !== undefined) throw new Error(`channel ${config.id}: "port" is only for "playground"`);
   if (config.port !== undefined && !(Number.isInteger(config.port) && (config.port as number) >= 0 && (config.port as number) < 65536)) throw new Error(`channel ${config.id}: "port" must be a port number`);
   if (!playground && typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with CLIENT_ID, CLIENT_SECRET and TENANT_ID`);
-  return new TeamsChannel(
-    config.id,
-    { ...(typeof config.secrets === "string" ? { secrets: expandHome(config.secrets) } : {}), mode, playground, ...(typeof config.port === "number" ? { port: config.port } : {}) },
-    env,
-  );
+  return { ...(typeof config.secrets === "string" ? { secrets: expandHome(config.secrets) } : {}), mode, playground, ...(typeof config.port === "number" ? { port: config.port } : {}) };
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  const { secrets } = channelOptions(config);
+  if (secrets) readSecrets(secrets, SECRET_KEYS);
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+  return new TeamsChannel(config.id, channelOptions(config), env);
 }
 
 export class TeamsChannel implements ChannelAdapter {
@@ -297,7 +304,7 @@ export class TeamsChannel implements ChannelAdapter {
     if (playground && this.#options.secrets) throw new Error(`channel ${this.id}: playground mode takes no secrets`);
     this.#stopping = new AbortController();
     this.#droppedAt.clear();
-    const secrets = this.#options.secrets ? readSecrets(this.#options.secrets, ["CLIENT_ID", "CLIENT_SECRET", "TENANT_ID"]) : undefined;
+    const secrets = this.#options.secrets ? readSecrets(this.#options.secrets, SECRET_KEYS) : undefined;
     this.#clientId = secrets?.CLIENT_ID;
     this.#tenantId = secrets?.TENANT_ID;
     if (this.#clientId) this.#botId = `28:${this.#clientId}`;

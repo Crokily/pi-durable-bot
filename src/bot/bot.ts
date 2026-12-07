@@ -21,7 +21,7 @@ import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
-import { loadChannel } from "../channels/load.ts";
+import { loadChannel, validateChannel } from "../channels/load.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
@@ -720,36 +720,78 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  /**
-   * Apply a changed bot.json while running. It compares with what runs, not with the last definition, so after a step
-   * that failed the next apply redoes what is left, also with the definition that ran before.
-   */
+  /** Validate an edit without touching live adapters, then apply it. Restore the previous definition on failure. */
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
-    const live = this.#live;
-    // Also for the children that have no model of their own: they use the main one.
-    if (live.model !== liveModel(next)) {
-      live.model = undefined;
-      await this.#agent.configure(next.model, next.thinking);
-      live.model = liveModel(next);
-    }
-    // The new lists, before a new adapter can bring an event: an adapter that does not change takes its list at once.
-    this.#wakeFrom = wakeFromSets(next);
-    // A channel stops before its new adapter is made, which may read the state the old one saved as it stopped.
-    for (const [channelId, config] of live.channels) {
-      if (next.channels.some((channel) => channel.id === channelId && liveChannel(channel, next.name) === config)) continue;
-      live.channels.delete(channelId);
-      await this.#gateway.removeChannel(channelId);
-    }
     for (const channel of next.channels) {
-      const config = liveChannel(channel, next.name);
-      if (live.channels.get(channel.id) === config) continue;
-      await this.#gateway.addChannel(await this.#loadChannel(channel, next.name));
-      live.channels.set(channel.id, config);
+      if (this.#live.channels.get(channel.id) !== liveChannel(channel, next.name)) await validateChannel(channel);
+    }
+    try {
+      await this.#configureModel(next);
+      // The new lists, before a new adapter can bring an event: an adapter that does not change takes its list at once.
+      this.#wakeFrom = wakeFromSets(next);
+      await this.#configureChannels(next);
+    } catch (error) {
+      this.#wakeFrom = wakeFromSets(before);
+      const restoreErrors = await this.#restoreDefinition(before);
+      if (restoreErrors.length) {
+        const detail = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+        throw new AggregateError([error, ...restoreErrors], `${detail(error)}; restoring the previous definition failed: ${restoreErrors.map(detail).join("; ")}`);
+      }
+      throw error;
     }
     this.#definition = next;
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);
     this.#print("definition applied", { name: next.name, model: next.model, judge: next.judge, channels: next.channels.map((channel) => channel.id) });
+  }
+
+  async #configureModel(definition: BotDefinition): Promise<void> {
+    const next = liveModel(definition);
+    if (this.#live.model === next) return;
+    this.#live.model = undefined;
+    // Also for the children that have no model of their own: they use the main one.
+    await this.#agent.configure(definition.model, definition.thinking);
+    this.#live.model = next;
+  }
+
+  async #configureChannels(definition: BotDefinition, restoring?: unknown[]): Promise<void> {
+    const live = this.#live.channels;
+    const desired = new Map(definition.channels.map((channel) => [channel.id, liveChannel(channel, definition.name)]));
+    const attempt = async (change: () => Promise<void>) => {
+      try {
+        await change();
+      } catch (error) {
+        if (!restoring) throw error;
+        restoring.push(error);
+      }
+    };
+    // Stop the old adapter before constructing its replacement, which may need the state it saved on stop.
+    for (const id of live.keys()) {
+      if (desired.has(id)) continue;
+      await attempt(async () => {
+        live.delete(id);
+        await this.#gateway.removeChannel(id);
+      });
+    }
+    for (const channel of definition.channels) {
+      const config = desired.get(channel.id)!;
+      if (live.get(channel.id) === config) continue;
+      await attempt(async () => {
+        if (live.delete(channel.id)) await this.#gateway.removeChannel(channel.id);
+        // Only replacements require a connection before committing. A newly added or restored channel keeps
+        // the gateway's normal background retries, as it does when a bot starts.
+        const replacing = !restoring && this.#definition.channels.some(({ id }) => id === channel.id);
+        await this.#gateway.addChannel(await this.#loadChannel(channel, definition.name), replacing);
+        live.set(channel.id, config);
+      });
+    }
+  }
+
+  async #restoreDefinition(definition: BotDefinition): Promise<unknown[]> {
+    const errors: unknown[] = [];
+    await this.#configureModel(definition).catch((error) => errors.push(error));
+    await this.#configureChannels(definition, errors);
+    return errors;
   }
 
   #loadChannel(config: ChannelConfig, botName = this.#definition.name): Promise<ChannelAdapter> {

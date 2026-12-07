@@ -203,8 +203,8 @@ export class Gateway {
   }
 
   /** Add a channel account while running. */
-  addChannel(adapter: ChannelAdapter): Promise<void> {
-    return this.#run(this.#channels.add(adapter, (each) => this.#sink(each)));
+  addChannel(adapter: ChannelAdapter, requireConnected = false): Promise<void> {
+    return this.#run(this.#channels.add(adapter, (each) => this.#sink(each), requireConnected));
   }
 
   removeChannel(id: string): Promise<void> {

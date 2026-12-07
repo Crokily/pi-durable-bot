@@ -117,9 +117,17 @@ const VOICE_FILE: Record<number, [string, string]> = {
   8: ["voice.ogg", "audio/ogg"],
 };
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv, cdn = DEFAULT_CDN): ChannelAdapter {
+function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file that the wechat-channel skill's login.mjs wrote`);
-  return new WeChatChannel(config.id, expandHome(config.secrets), cdn, env);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readLogin(secretsFile(config));
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv, cdn = DEFAULT_CDN): ChannelAdapter {
+  return new WeChatChannel(config.id, secretsFile(config), cdn, env);
 }
 
 /** An answer of the iLink API that is not a success: its ret or errcode, and errmsg. Never the token. */
@@ -198,12 +206,7 @@ class WeChatChannel implements ChannelAdapter {
    */
   #readLogin(): void {
     const stamp = modified(this.#secrets);
-    const values = readEnv(this.#secrets);
-    const token = values.WECHAT_TOKEN?.trim();
-    const bot = values.WECHAT_BOT_ID?.trim();
-    const missing = [...(token ? [] : ["WECHAT_TOKEN"]), ...(bot ? [] : ["WECHAT_BOT_ID"])];
-    if (missing.length) throw new Error(`${this.#secrets}: missing ${missing.join(", ")}`);
-    const base = baseUrl(values.WECHAT_BASE_URL?.trim(), this.#secrets);
+    const { token, bot, base } = readLogin(this.#secrets);
     this.#token = token;
     this.#botId = bot;
     this.#base = base;
@@ -734,6 +737,17 @@ function modified(file: string): number {
 }
 
 /** The KEY=value lines of an env file, read once. */
+function readLogin(file: string): { token: string; bot: string; base: string } {
+  const values = readEnv(file);
+  const token = values.WECHAT_TOKEN?.trim();
+  const bot = values.WECHAT_BOT_ID?.trim();
+  if (!token || !bot) {
+    const missing = [...(token ? [] : ["WECHAT_TOKEN"]), ...(bot ? [] : ["WECHAT_BOT_ID"])];
+    throw new Error(`${file}: missing ${missing.join(", ")}`);
+  }
+  return { token, bot, base: baseUrl(values.WECHAT_BASE_URL?.trim(), file) };
+}
+
 function readEnv(file: string): Record<string, string> {
   const values: Record<string, string> = {};
   for (const line of readFileSync(file, "utf8").split("\n")) {

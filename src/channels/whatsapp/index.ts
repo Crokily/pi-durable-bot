@@ -162,11 +162,21 @@ interface State {
 /**
  * apiUrl and apiVersion: the Graph API. Only tests give another URL, a fake server; the shapes of the calls are Meta's.
  */
-export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "https://graph.facebook.com", apiVersion = "v25.0"): ChannelAdapter {
+const SECRET_KEYS = ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_VERIFY_TOKEN"] as const;
+
+function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") {
     throw new Error(`channel ${config.id}: "secrets" must name the env file with WHATSAPP_ACCESS_TOKEN, WHATSAPP_APP_SECRET, WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_VERIFY_TOKEN`);
   }
-  return new WhatsAppChannel(config.id, expandHome(config.secrets), apiUrl, apiVersion, env);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readSecrets(secretsFile(config), SECRET_KEYS);
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "https://graph.facebook.com", apiVersion = "v25.0"): ChannelAdapter {
+  return new WhatsAppChannel(config.id, secretsFile(config), apiUrl, apiVersion, env);
 }
 
 class WhatsAppChannel implements ChannelAdapter {
@@ -202,7 +212,7 @@ class WhatsAppChannel implements ChannelAdapter {
   }
 
   async start(sink: ChannelSink): Promise<void> {
-    const secrets = readSecrets(this.#secrets, ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_VERIFY_TOKEN"]);
+    const secrets = readSecrets(this.#secrets, SECRET_KEYS);
     this.#token = secrets.WHATSAPP_ACCESS_TOKEN!;
     this.#appSecret = secrets.WHATSAPP_APP_SECRET!;
     this.#phoneNumberId = secrets.WHATSAPP_PHONE_NUMBER_ID!;

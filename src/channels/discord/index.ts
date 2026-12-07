@@ -187,9 +187,19 @@ const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 const converter = new DiscordFormatConverter();
 (converter as unknown as { convertMentionsToDiscord(text: string): string }).convertMentionsToDiscord = (text) => text;
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+const SECRET_KEYS = ["DISCORD_BOT_TOKEN"] as const;
+
+function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with DISCORD_BOT_TOKEN`);
-  return new DiscordChannel(config.id, expandHome(config.secrets), env);
+  return expandHome(config.secrets);
+}
+
+export function validateChannel(config: ChannelConfig): void {
+  readSecrets(secretsFile(config), SECRET_KEYS);
+}
+
+export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+  return new DiscordChannel(config.id, secretsFile(config), env);
 }
 
 export class DiscordChannel implements ChannelAdapter {
@@ -257,7 +267,7 @@ export class DiscordChannel implements ChannelAdapter {
    * backfill again.
    */
   async start(sink: ChannelSink): Promise<void> {
-    const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, ["DISCORD_BOT_TOKEN"]);
+    const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, SECRET_KEYS);
     // Where the backfill starts in each known place, read and kept before the gateway connects: live messages logged
     // after this must not move it past messages that came while the gateway was down. A place with nothing logged, or
     // not known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end

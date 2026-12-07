@@ -218,6 +218,8 @@ export interface WorkingSign {
 
 /** What a channel module exports: a factory from the channel's entry in bot.json. */
 export interface ChannelModule {
+  /** Validate local options without creating an adapter, touching its live state, or contacting the platform. */
+  validateChannel?(config: ChannelConfig): void;
   createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter | Promise<ChannelAdapter>;
 }
 

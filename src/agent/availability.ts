@@ -4,7 +4,6 @@ import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-s
 import { AssistantEntry, type EntryRecord } from "@earendil-works/pi-durable";
 import { type Cause, COSTLY_TRIES, GAVE_UP, TOO_SLOW } from "../core/outage.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { oneOffSessionId } from "./session.ts";
 
 // When a model request fails, the run that made it waits and tries again, as pi-durable's retry does, instead of ending
 // after a few tries: the wakes that come meanwhile queue behind it, and the run goes on where it stopped once the model
@@ -492,7 +491,6 @@ export class Availability {
             maxTokens: 16,
             maxRetries: 0,
             disableContinuation: true,
-            ...oneOffSessionId(model),
             ...(signal ? { signal } : {}),
             onResponse: (response) => {
               this.#learn(model, response);

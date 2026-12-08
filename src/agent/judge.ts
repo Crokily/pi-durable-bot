@@ -10,7 +10,6 @@ import {
 } from "@earendil-works/pi-ai";
 import { type Judge, type JudgeAnswer, type JudgeInput, JudgeRefused } from "../core/judge.ts";
 import { requireModel } from "./models.ts";
-import { oneOffSessionId } from "./session.ts";
 
 /** bot.json "judge": the bot's own model, no judge, or a classifier model "provider/modelId". */
 export type JudgeSetting = "main" | "off" | (string & {});
@@ -58,7 +57,6 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
         // The short prompt cache entry by name: a judgment runs once, and PI_CACHE_RETENTION=long would give it the long one.
         {
           cacheRetention: "short",
-          ...oneOffSessionId(model),
           onResponse: (response) => void responses.push(response),
           ...(reasoning ? { reasoning } : {}),
           ...(trace ? { telemetry: trace } : {}),

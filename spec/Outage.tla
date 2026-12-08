@@ -12,9 +12,11 @@
 (* answered: a failure whose response named a wait time (a 429 with a      *)
 (* reset) does not count toward the 24 hours, and a failure that may have  *)
 (* cost money counts toward the costly ones; a failure of a model whose    *)
-(* price is 0 never is one. At the 24 hours Pots turns the failure into    *)
-(* one pi-ai does not count as passing, and the run ends; a new wake later *)
-(* starts a run that makes one try. Past the costly limit the run waits on *)
+(* price is 0 never is one. At the 24 hours, and for a failure whose words    *)
+(* say the account has no usage left, Pots turns the failure into one         *)
+(* pi-ai does not count as passing, and the run ends: only a person or its    *)
+(* reset lifts such a limit. A new wake later starts a run that makes one     *)
+(* try. Past the costly limit the run waits on                                *)
 (* but sends nothing: Pots answers each try itself with a failure that     *)
 (* passes, until the model answers again, which a tiny request (a ping) or *)
 (* another request of the model in the process shows. That answer is kept *)
@@ -48,7 +50,7 @@ CONSTANTS
     Notice,       \* failures after which the failing is told (a minute)
     MaxCrashes
 
-Kinds == {"fail", "costly", "known"}   \* a failure, one that may have cost money, one whose response named a wait time
+Kinds == {"fail", "costly", "known", "spent"}   \* a failure, one that may have cost money, one whose response named a wait time, one whose words say the account has no usage left
 Lines == {"stuck", "paused", "ended"}
 Failed == Kinds \cup {"held", "stop"}   \* in the journal: also a try Pots answered itself, and a stop
 
@@ -102,12 +104,13 @@ Out(j) == ~Paused(j) \/ back \/ Stopped(j)
 \* A request that goes out past the costly limit, but a new run's first.
 Spend == spent' = IF Paused(journal) /\ ~Stopped(journal) THEN spent + 1 ELSE spent
 
-\* A try that went out fails. At the 24 hours, Pots' stop takes the failure's place and the run ends.
+\* A try that went out fails. At the 24 hours, and for a failure that says the account has no usage left, Pots' stop
+\* takes the failure's place and the run ends: no wait lifts such a limit.
 Fail(kind) ==
     /\ pc = "request"
     /\ tries < MaxTries
     /\ Out(journal)
-    /\ LET stop == kind # "known" /\ Unknown(journal) + 1 >= GiveUp
+    /\ LET stop == kind = "spent" \/ (kind # "known" /\ Unknown(journal) + 1 >= GiveUp)
        IN /\ journal' = Append(journal, IF stop THEN "stop" ELSE kind)
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
     /\ note' = FALSE

@@ -2,14 +2,15 @@ import { readFileSync } from "node:fs";
 import { type Api, type AssistantMessage, isRetryableAssistantError, type Model, type ModelCost, type Models, type ProviderResponse } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { AssistantEntry, type EntryRecord } from "@earendil-works/pi-durable";
-import { type Cause, COSTLY_TRIES, GAVE_UP, TOO_SLOW } from "../core/outage.ts";
+import { type Cause, COSTLY_TRIES, GAVE_UP, NO_USAGE, noUsageLeft, TOO_SLOW } from "../core/outage.ts";
 import { TIME_SCALE } from "../core/time.ts";
 
 // When a model request fails, the run that made it waits and tries again, as pi-durable's retry does, instead of ending
 // after a few tries: the wakes that come meanwhile queue behind it, and the run goes on where it stopped once the model
 // answers. This layer, one per process, sees every request of every bot and gives that waiting its limits: no request
-// to a model before the time its provider named, a stop after 24 hours without an answer when no time is known, and,
-// after a few requests that may have cost money, none of the run's requests until the model answers again.
+// to a model before the time its provider named, a stop at once when the provider's words say the account has no usage
+// left, a stop after 24 hours without an answer when no time is known, and, after a few requests that may have cost
+// money, none of the run's requests until the model answers again.
 
 const MINUTE = 60_000 * TIME_SCALE;
 /** The longest gap between two tries of a request that failed. */
@@ -113,6 +114,8 @@ export function mayHaveCost(message: AssistantMessage): boolean {
 /** Why a request failed, from its error and how long it was out. */
 export function causeOf(message: AssistantMessage): Cause {
   const text = message.errorMessage ?? "";
+  // Pots' own stop for a limit no wait lifts: the provider's words are gone with it, but the cause is the limit's.
+  if (text === NO_USAGE) return "limit";
   if (LIMIT.test(text)) return "limit";
   if (mayHaveCost(message)) return "slow";
   if (OVERLOADED.test(text)) return "overloaded";
@@ -567,6 +570,15 @@ export class Availability {
       const kept = failing === undefined ? this.#loose.get(loose) : undefined;
       if (kept) kept.stopped = true;
       return message;
+    }
+    // A limit that only a person or its reset lifts: pi-ai counts some of those words as not passing (a quota, a
+    // monthly limit) but not all of them (a 429 that says the account's usage limit is reached names no time), and the
+    // run would wait for it until the 24 hours, hundreds of requests into a limit that no wait can lift. Pots stops it
+    // now, as it does for a 402, and the line for it says what a person can do.
+    if (named === undefined && noUsageLeft(message.errorMessage)) {
+      const kept = failing === undefined ? this.#loose.get(loose) : undefined;
+      if (kept) kept.stopped = true;
+      return { ...message, errorMessage: NO_USAGE };
     }
     const now = this.#now();
     const marked: AssistantMessage = named === undefined ? message : { ...message, errorMessage: `${message.errorMessage ?? ""} ${waitMark(named)}` };

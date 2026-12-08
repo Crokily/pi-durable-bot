@@ -59,21 +59,38 @@ export function waitingLine(lines: OutageLines, cause: Cause, until: number | un
   return lines.waiting.replaceAll("{cause}", lines[cause]).replaceAll("{when}", when);
 }
 
+/**
+ * The error of a run that stopped because the provider says the account has no usage left, and named no time: pi-ai
+ * counts some of those failures as passing, so Pots ends the run itself. pi-ai does not count Pots' stops as passing.
+ */
+export const NO_USAGE = "Pots stopped trying: the model's account has no usage left.";
+
 /** The HTTP status at the start of an error, as pi-ai's providers give it: "401 …", "401: …". */
 const STATUS = /^(\d{3})\b/;
 /** What providers say when an account has no usage left: pi-ai's own limits that do not pass, and others. */
-const NO_USAGE = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage limit|plan limit/i;
+const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage limit|plan limit/i;
 /** What providers say when they refuse a login or a key; not a token count such as max_tokens. */
 const LOGIN = /authentication_error|permission_error|invalid_grant|unauthori[sz]ed|forbidden|(?:invalid|incorrect) (?:api key|x-api-key|access token|bearer token|credentials)|api key not valid|(?:token|login|session|credentials?) (?:has |have )?expired|not (?:logged|signed) in|no (?:api key|credentials)/i;
 /** What pi-durable puts before an error it passes on, such as "Compaction failed: Summarization failed: ". */
 const WRAPPED = /^(?:[A-Z][a-z]+ failed: )+/;
 
+/**
+ * Whether an error says the account has no usage left: the status first, then the words, also inside a compaction's
+ * failure. Such a limit names no time a run could wait for, and a person or its reset lifts it.
+ */
+export function noUsageLeft(error: string | undefined): boolean {
+  if (error === undefined) return false;
+  if (error.includes(NO_USAGE)) return true;
+  const status = Number(STATUS.exec(error.replace(WRAPPED, ""))?.[1]);
+  return status === 402 || NO_USAGE_WORDS.test(error);
+}
+
 /** How a run ended, from the error that ended it, also inside a compaction's failure. */
 export function endedBy(error: string): Ended {
   if (error.includes(TOO_SLOW)) return "tooSlow";
   if (error.includes(GAVE_UP)) return "gaveUp";
+  if (noUsageLeft(error)) return "noUsage";
   const status = Number(STATUS.exec(error.replace(WRAPPED, ""))?.[1]);
-  if (status === 402 || NO_USAGE.test(error)) return "noUsage";
   if (status === 401 || status === 403 || LOGIN.test(error)) return "login";
   return "refused";
 }

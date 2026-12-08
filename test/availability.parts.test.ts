@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Availability, causeOf, COSTLY_MS, type Failing, GIVE_UP_MS, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing } from "../src/agent/availability.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack } from "../src/bot/prompt.ts";
-import { carriesOn, endedBy, GAVE_UP, OUTAGE_LINES, outageLines, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
+import { carriesOn, endedBy, GAVE_UP, NO_USAGE, noUsageLeft, OUTAGE_LINES, outageLines, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
 import { formatClock } from "../src/core/time.ts";
 
 // Pots' watch on model requests (src/agent/availability.ts) and the lines it posts (src/core/outage.ts), on their own:
@@ -278,6 +278,36 @@ describe("Pots' watch on model requests", () => {
     expect(await run(since(now - GIVE_UP_MS, { costly: 2 }), timedOut)).toBe(GAVE_UP);
   });
 
+  it("ends a run at once when a 429 says the account's usage limit is reached and names no time, and waits for one that names a time", async () => {
+    // Ollama Cloud's 429, as pi-ai gives it with the status in front and no header.
+    const ollama = `429: {"message":"you (alice) have reached your session usage limit, upgrade for higher limits","type":"invalid_request_error"}`;
+    const run = async (reply: Parameters<typeof provider>[0]) => {
+      const { models, requests } = provider(reply);
+      const availability = new Availability({ now: clock });
+      const signal = new AbortController().signal;
+      availability.request(signal, undefined);
+      return { result: await ask(availability.wrap(models), model("opus"), signal), requests };
+    };
+    // No time named: the run ends now, as it does for a 402, instead of asking again until the 24 hours.
+    const spent = await run({ status: 429, message: { errorMessage: ollama } });
+    expect(spent.requests).toEqual(["anthropic/opus"]);
+    expect(spent.result.errorMessage).toBe(NO_USAGE);
+    expect(isRetryableAssistantError(spent.result)).toBe(false);
+    expect(endedBy(spent.result.errorMessage!)).toBe("noUsage");
+    expect(carriesOn("noUsage")).toBe(true);
+    // The provider named a time, as for a weekly limit: waited for as any 429's, and only that model is held.
+    const weekly = await run({ status: 429, headers: { "retry-after": String(3 * 24 * 3_600) }, message: { errorMessage: ollama } });
+    expect(weekly.result.errorMessage).toBe(`${ollama} (Pots: no request before ${new Date(now + 3 * 24 * 3_600_000).toISOString()})`);
+    expect(isRetryableAssistantError(weekly.result)).toBe(true);
+    // A compaction's summary has no conversation, and ends the same way: its next request is a new try.
+    const source = provider({ status: 429, message: { errorMessage: ollama } }, { status: 200, message: { stopReason: "stop" } });
+    const summaries = new Availability({ now: clock }).wrap(source.models);
+    const summary = async () => (await summaries.completeSimple(model("haiku"), { messages: [] }, { cacheRetention: "none" })).errorMessage;
+    expect(await summary()).toBe(NO_USAGE);
+    expect(await summary()).toBeUndefined();
+    expect(source.requests).toEqual(["anthropic/haiku", "anthropic/haiku"]);
+  });
+
   it("sends a run's requests past 3 that may have cost money only once the model answers again, and pings it every 5 minutes meanwhile", async () => {
     const down = { status: 503, message: { errorMessage: "503 overloaded" } };
     const works = { status: 200, message: { stopReason: "stop" as const } };
@@ -488,6 +518,16 @@ describe("the lines Pots posts while the model cannot answer", () => {
 
   it("say how a run ended, from the error that ended it", () => {
     expect(endedBy(GAVE_UP)).toBe("gaveUp");
+    // A 429 whose words say the account's usage limit is reached names no time to wait for: Pots ends the run, and the
+    // line for no usage left says what a person can do.
+    expect(endedBy(NO_USAGE)).toBe("noUsage");
+    expect(noUsageLeft('429: {"message":"you (alice) have reached your session usage limit, upgrade for higher limits","type":"invalid_request_error"}')).toBe(true);
+    expect(noUsageLeft("429: you have reached your weekly usage limit")).toBe(true);
+    // A rate limit is no such thing: it passes, and the run tries again.
+    expect(noUsageLeft("429 rate_limit_error")).toBe(false);
+    expect(noUsageLeft("429 too many requests")).toBe(false);
+    expect(noUsageLeft("429: Rate limit reached for the model, try again in 20ms")).toBe(false);
+    expect(noUsageLeft(`Compaction failed: ${NO_USAGE}`)).toBe(true);
     // Earlier versions' stop after requests that may have cost money: such a run goes on by itself now.
     expect(endedBy(TOO_SLOW)).toBe("tooSlow");
     expect(carriesOn("tooSlow")).toBe(true);

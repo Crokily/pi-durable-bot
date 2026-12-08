@@ -491,6 +491,7 @@ describe("routines", { timeout: 60_000 }, () => {
 
 describe("when the model cannot be used", { timeout: 60_000 }, () => {
   const LOGIN_LINE = "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.";
+  const NO_USAGE_LINE = "I cannot work: my model's account has no usage left. Someone must add usage, or sign in to another account with pots login, on the computer I run on. Then I carry on by myself.";
   const failedRuns = () => gateway.output.filter((line) => line.message === "agent run failed").length;
   // The runs that failed were the test's own.
   const forget = () => gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "agent run failed"));
@@ -700,6 +701,36 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(requests[1]!.at).toBeLessThan(reset * 1000 + 2_500);
     expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: no request before /);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+  });
+
+  it("ends a run at once when a 429 says its account's usage limit is reached and names no time, says so, and goes on by itself once the limit is gone", async () => {
+    let spent = true;
+    // Ollama Cloud's 429: the account's usage limit is reached, with no header that names a time.
+    model = await startFakeModel((request) => (spent ? { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } } : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 15_000 });
+    // One request, no stuck line before it, and the run ends: nothing waits on a limit that no wait lifts.
+    expect(gateway.sent()[0]!.text).toBe(NO_USAGE_LINE);
+    expect(agentRequests(model)).toHaveLength(1);
+    expect(failedRuns()).toBe(1);
+    expect(gateway.pots("status")).toMatch(/last failed run .*Pots stopped trying: the model's account has no usage left/);
+    await pause(2 * MINUTE);
+    expect(agentRequests(model)).toHaveLength(1);
+    expect(gateway.sent()).toHaveLength(1);
+
+    // The limit is gone: a new login, as an answer of its model would, brings the run back where it stopped.
+    spent = false;
+    signIn();
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer", timeout: 15_000 });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+    // The note the agent reads says the run ended for the limit, and which run.
+    expect(wakes(model).at(-1)).toMatch(
+      /: its usage limit was reached\. 1 request failed; the last error: Pots stopped trying: the model's account has no usage left\..*\nA run ended without an answer: .+ \(Pots stopped trying: the model's account has no usage left\)\./,
+    );
+    forget();
   });
 
   it("stops after 24 hours without an answer when no time is known, says so, and goes on by itself once its model answers", async () => {

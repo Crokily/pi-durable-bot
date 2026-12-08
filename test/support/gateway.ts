@@ -46,6 +46,11 @@ export interface BotOptions {
    * so the main agent asks for it. Unpriced: nothing is warmed. promptCacheSeconds goes first.
    */
   readonly longPromptCache?: boolean;
+  /**
+   * pi's model data gives the fake models a price, as a paid provider's have: a failed request may cost money. Without
+   * it or promptCacheSeconds they cost nothing, as a local model.
+   */
+  readonly priced?: boolean;
   /** Changes to the gateway's environment; undefined takes a variable out. */
   readonly env?: Record<string, string | undefined>;
   /**
@@ -108,9 +113,10 @@ export class TestGateway {
     // (the children's) and the long one (the main agent's) last as long here.
     const cache = options.promptCacheSeconds
       ? { promptCache: { short: options.promptCacheSeconds, long: options.promptCacheSeconds }, cost: { input: 1_000_000, output: 0, cacheRead: 1_000, cacheWrite: 0 } }
-      : options.longPromptCache
-        ? { promptCache: { short: 300, long: 3_600 } }
-        : {};
+      : {
+          ...(options.longPromptCache ? { promptCache: { short: 300, long: 3_600 } } : {}),
+          ...(options.priced ? { cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } : {}),
+        };
     // pi's model layer reads its endpoints from here instead of ~/.pi/agent.
     const models = {
       providers: {

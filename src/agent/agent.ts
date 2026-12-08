@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { ImageContent, Message, Models, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Message, Models, TextContent } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   configure,
@@ -67,7 +67,7 @@ import {
 } from "./children.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, readFailing } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -596,7 +596,7 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        const failing = await readFailing((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext));
+        const failing = await readFailing((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
         availability.request(signal, failing);
         if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
         const now = Date.now();
@@ -1245,7 +1245,7 @@ export class Agent {
 
   /** The main conversation's failed model requests since its model last answered; undefined when its last request worked. */
   failing(): Promise<Failing | undefined> {
-    return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context));
+    return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context), pricedIn(this.#models));
   }
 
   /** Why the main conversation's last run ended without an answer, until a run starts again. */
@@ -1350,6 +1350,11 @@ function stopOf(state: Readonly<ChildrenState>, record: Readonly<ChildRecord>): 
     conversationId: record.conversationId,
     live: Object.entries(state.live).flatMap(([reporter, child]) => (child === record.id ? [reporter] : [])),
   };
+}
+
+/** Whether pi's model data gives the model of a request a price, for the failures that may have cost money. */
+function pricedIn(models: Models): (message: AssistantMessage) => boolean {
+  return (message) => priced(models.getModel(message.provider, message.model));
 }
 
 /**

@@ -24,7 +24,7 @@ import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, validateChannel } from "../channels/load.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
-import { carriesOn, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
+import { carriesOn, COSTLY_TRIES, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
 import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
@@ -149,6 +149,11 @@ const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none f
 const NO_SKILLS = "Skills: none found.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
 const WORKING_RESPOND = 0.8;
+/**
+ * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run waits (stuck), once it sends nothing
+ * until its model answers again (paused), and when it ended (ended).
+ */
+const LINE_IDS = "(send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%')";
 
 /**
  * The event of a wake that people wait on the bot for, so they see it typing while it works: a DM, a mention, a use of
@@ -963,7 +968,8 @@ export class Bot implements WakeTarget {
    * The run waits for its model: once it has failed a minute or more, or its provider named a time a minute or more
    * away, one line in each place where people wait on a wake the run has or that waits behind it. Without its model,
    * the agent cannot say so itself; people would see only silence. The line says why in plain words, never the error,
-   * which can name the model's configuration in a place others share.
+   * which can name the model's configuration in a place others share. Once the run sends nothing more until its model
+   * answers again, after requests that may have cost money, one more line says so.
    */
   async #stuck(): Promise<void> {
     if (!this.#agent.retry) return;
@@ -971,15 +977,16 @@ export class Bot implements WakeTarget {
     if (!failing) return;
     const now = Date.now();
     const until = failing.until !== undefined && failing.until - now >= NOTICE_MS ? failing.until : undefined;
-    if (now - failing.since < NOTICE_MS && until === undefined) return;
+    const paused = failing.costly >= COSTLY_TRIES;
+    if (!paused && now - failing.since < NOTICE_MS && until === undefined) return;
     const places = await this.#waitedPlaces(await this.#agent.waitingInputs());
-    const text = waitingLine(this.#lines(), failing.cause, until, now);
+    const text = paused ? this.#lines().tooSlow : waitingLine(this.#lines(), failing.cause, until, now);
     // Still the same failing: the model may have answered meanwhile.
     if (!this.#agent.retry || (await this.#agent.failing())?.since !== failing.since) return;
     for (const place of places) {
       // The line says it, or one before it did: no typing there until the model answers.
       this.#stopTyping(place);
-      void this.#postLine(`stuck:${failing.since}:${place}`, place, text);
+      void this.#postLine(`${paused ? "paused" : "stuck"}:${failing.since}:${place}`, place, text);
     }
   }
 
@@ -1013,7 +1020,7 @@ export class Bot implements WakeTarget {
   async #postLineNow(sendId: string, place: Address, text: string, wakes: readonly string[]): Promise<void> {
     try {
       const before = await this.#sql.get<{ send_id: string; text: string; state: string; message: string | null; at: number }>(
-        "SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at FROM gw_outbox WHERE to_address = ? AND (send_id LIKE 'stuck:%' OR send_id LIKE 'ended:%') ORDER BY created_at DESC LIMIT 1",
+        `SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at FROM gw_outbox WHERE to_address = ? AND ${LINE_IDS} ORDER BY created_at DESC LIMIT 1`,
         place,
       );
       let id = sendId;
@@ -1082,7 +1089,7 @@ export class Bot implements WakeTarget {
   /** The note for the agent when its model answers again; undefined when the failing was too short to tell. */
   async #modelBack(failing: Failing, now: number): Promise<string | undefined> {
     const posted = await this.#sql.all<PostedLine>(
-      "SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE (o.send_id LIKE 'stuck:%' OR o.send_id LIKE 'ended:%') AND o.created_at >= ? ORDER BY o.created_at",
+      `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
     );
     if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0) return undefined;

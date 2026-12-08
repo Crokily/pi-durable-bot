@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
+import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { formatClock } from "../src/core/time.ts";
 
@@ -729,33 +729,83 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
-  it("stops after 3 requests that went out and got no answer in time, says so, and does not try again by itself", async () => {
+  const SLOW_LINE = "I am stuck: my model's provider does not answer in time. I will carry on by myself when it answers again.";
+  const PAUSED_LINE = "I paused: my model did not answer my last 3 requests in time, and each of them may cost money. I will carry on by myself when it answers again.";
+  /** A model that is down: each request is out more than a minute, so the provider may have worked on it, and then fails. */
+  const slowly = (up: () => boolean, scale = SCALE) => async (request: FakeRequest): Promise<FakeReply> => {
+    if (up()) return coworker(request);
+    await pause(Math.max(1_000, 60_000 * scale) + 300);
+    return { fail: { status: 504, message: "upstream request timeout" } };
+  };
+
+  it("after 3 requests that went out and got no answer in time, sends only a tiny request every 5 minutes, says so, and goes on by itself once the model answers", async () => {
     let down = true;
-    model = await startFakeModel(async (request) => {
-      if (!down) return coworker(request);
-      // Out for more than a minute: the provider may have worked on it.
-      await pause(MINUTE + 300);
-      return { fail: { status: 504, message: "upstream request timeout" } };
-    });
-    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    model = await startFakeModel(slowly(() => !down));
+    gateway = new TestGateway({ model, priced: true, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
     await gateway.start();
 
     gateway.say("dm-alice", "alice", "are you there?");
     await waitFor(() => gateway.sent().length === 2, { what: "the lines", timeout: 15_000 });
-    expect(gateway.sent()[0]!.text).toBe("I am stuck: my model's provider does not answer in time. I will carry on by myself when it answers again.");
-    expect(gateway.sent()[1]!.text).toBe(
-      "I stopped trying: my model did not answer my last 3 requests in time, and each of them may cost money. I will try again when a new message or task comes.",
-    );
+    expect(gateway.sent().map((line) => line.text)).toEqual([SLOW_LINE, PAUSED_LINE]);
     expect(agentRequests(model)).toHaveLength(3);
-    down = false;
-    signIn();
-    await pause(3 * MINUTE);
+    // Meanwhile the run waits, and only pings go to the model, 5 minutes apart: no conversation, an answer of a few tokens.
+    await pause(12 * MINUTE);
     expect(agentRequests(model)).toHaveLength(3);
+    const pings = model.requests.filter(isPing);
+    expect(pings.length).toBeGreaterThanOrEqual(2);
+    for (let each = 1; each < pings.length; each++) expect(pings[each]!.at - pings[each - 1]!.at).toBeGreaterThanOrEqual(5 * MINUTE - 50);
+    expect(pings[0]).toMatchObject({ maxTokens: 16, messages: [{ role: "user", content: "Reply with OK." }] });
+    expect(gateway.sent()).toHaveLength(2);
+    expect(failedRuns()).toBe(0);
+    expect(gateway.pots("status")).toMatch(/waiting for its model since .+ \(my model's provider does not answer in time\)/);
 
-    // A new message makes one try, which works.
-    gateway.say("dm-alice", "alice", "and now?");
-    await waitFor(() => gateway.sent().length === 3, { what: "the answer" });
-    expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped trying: 3 requests since the model last answered went out and got no answer in time, and each may have cost money\)\. The wakes of that run are earlier/);
+    // The model answers a ping: the run goes on where it stopped, with no new message.
+    down = false;
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 15_000 });
+    expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
+    // The request after the 3 is the one that answered, with the note.
+    expect(agentRequests(model)[3]!.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again\n/);
+    expect(wakes(model).at(-1)).toMatch(/\nYour work waited, and goes on where it stopped\.\n(?:Pots posted for you in .+\n)*Pots posted for you in dm-alice .+: "I paused: /);
+  });
+
+  it("waits on for a model whose price is 0 when its requests get no answer in time, and goes on once it answers", async () => {
+    let down = true;
+    model = await startFakeModel(slowly(() => !down));
+    // pi gives the fake model, which has no cost in models.json, the price 0, as a local model.
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => agentRequests(model).length >= 5, { what: "the requests after the third", timeout: 20_000 });
+    expect(gateway.sent().map((line) => line.text)).toEqual([SLOW_LINE]);
+    expect(model.requests.filter(isPing)).toHaveLength(0);
+    expect(failedRuns()).toBe(0);
+
+    down = false;
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer", timeout: 15_000 });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+  });
+
+  it("stops after 24 hours without an answer also once it sends only pings", async () => {
+    // A minute is 6 ms: the 24 hours are 8.64 seconds; a request may have cost money once it was out a second.
+    model = await startFakeModel(slowly(() => false, 0.0001));
+    gateway = new TestGateway({ model, priced: true, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 3, { what: "the lines", timeout: 30_000 });
+    expect(gateway.sent().map((line) => line.text)).toEqual([
+      SLOW_LINE,
+      PAUSED_LINE,
+      "I stopped trying: my model has not answered for 24 hours. I will carry on by myself when it answers again. The reason is in pots status on the computer I run on.",
+    ]);
+    expect(agentRequests(model)).toHaveLength(3);
+    expect(model.requests.filter(isPing).length).toBeGreaterThanOrEqual(1);
+    // From the first failed request, as the journal has its start.
+    const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
+    expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(8_640);
+    expect(failedRuns()).toBe(1);
+    expect(gateway.pots("status")).toMatch(/last failed run .*Pots stopped trying: the model has not answered for 24 hours/);
     forget();
   });
 });

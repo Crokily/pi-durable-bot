@@ -1,5 +1,7 @@
 <div align="center">
 
+**English** · [简体中文](https://github.com/Crokily/pi-durable-bot/blob/main/README.zh-CN.md)
+
 <img src="docs/media/logo.png" width="112" alt="Pots logo">
 
 # pi-durable-bot (Pots)
@@ -131,7 +133,7 @@ Being woken is not the same as speaking. Each time, the agent reads the log and 
 
 ### 💻 Its own computer
 
-It has a real machine with a shell, files, the internet, and a screen it uses like a person: the browser and the apps on it, with the mouse and keyboard. It does not wait for a plugin. It writes the script it needs, runs it, fixes it, and keeps the useful ones. That covers research, spreadsheets, reports, monitoring a web page, filling a form, or booking a flight, and also code.
+It has a real machine with a shell, files, the internet, and a screen it uses like a person: the browser and the apps on it, with the mouse and keyboard. It does not wait for a plugin. It writes the script it needs, runs it, fixes it, and keeps the useful ones. That covers research, spreadsheets, reports, monitoring a web page or filling a form, and also code.
 
 This is **code mode**: the agent gets a few general tools (`read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`) plus three channel actions (`send`, `react`, `call`), and builds the rest itself. One more tool, `task`, hands work to its helpers (below). With `codemode`, pi's code mode, it writes a JavaScript script that calls these tools and the tools of [MCP servers](docs/computer.md#mcp-servers) in a sandbox; only what the script returns comes back to it.
 

@@ -1,12 +1,13 @@
 import type { AnyModel, Api, Model, Models, Provider } from "@earendil-works/pi-ai";
 import { type LazyStreamObserver, lazyStream } from "@earendil-works/pi-ai/api/lazy";
-import { type ClientIdentity, mergeClientIdentity } from "@earendil-works/pi-ai/utils/identity";
+import { type ClientIdentity, type ClientIdentityTarget, mergeClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { POTS_HOME } from "../core/home.ts";
 import { localTime } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
+import { oneOffSessionId } from "./session.ts";
 
 /**
  * A module of pi-coding-agent that its package does not export. Only for what is not in its public entry; check each
@@ -200,16 +201,25 @@ export const POTS_IDENTITY: ClientIdentity = { attribution: { name: "Pots", url:
 
 /** The requests that pi-ai identifies to providers. */
 const IDENTIFIED = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple", "streamDeferred", "fetchDeferred", "cancelDeferred", "generateImages", "classify"]);
+/** The requests that start a new answer, and may come from outside a conversation: the judge, a login's check, a ping. */
+const STARTED = new Set<PropertyKey>(["stream", "complete", "streamSimple", "completeSimple", "generateImages", "classify"]);
 
-/** Every request names Pots, unless it names another app itself. Everything else is pi's ModelRuntime as it is. */
+/**
+ * Every request names Pots, unless it names another app itself. One without a session gets the session ID OpenCode
+ * requires. Everything else is pi's ModelRuntime as it is.
+ */
 function identify(models: Models): Models {
   return new Proxy(models, {
     get(target, property) {
       const value: unknown = Reflect.get(target, property, target);
       if (typeof value !== "function") return value;
       if (!IDENTIFIED.has(property)) return value.bind(target);
-      return (model: unknown, input: unknown, options?: { identity?: ClientIdentity }) =>
-        value.call(target, model, input, { ...options, identity: mergeClientIdentity(POTS_IDENTITY, options?.identity) });
+      return (model: ClientIdentityTarget, input: unknown, options?: { identity?: ClientIdentity; sessionId?: string }) =>
+        value.call(target, model, input, {
+          ...(STARTED.has(property) && options?.sessionId === undefined ? oneOffSessionId(model) : {}),
+          ...options,
+          identity: mergeClientIdentity(POTS_IDENTITY, options?.identity),
+        });
     },
   });
 }

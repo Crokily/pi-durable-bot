@@ -154,10 +154,16 @@ describe("why a request failed", () => {
 /** A provider whose next answers are these, in order, each with a status and headers; it counts its requests. */
 function provider(...answers: { status: number; headers?: Record<string, string>; message: Partial<AssistantMessage> }[]) {
   const requests: string[] = [];
+  const sessions: (string | undefined)[] = [];
   const models = {
-    streamSimple: (model: Model<Api>, _context: unknown, options?: { maxTokens?: number; onResponse?: (response: { status: number; headers: Record<string, string> }, model: Model<Api>) => Promise<void> }) => {
+    streamSimple: (
+      model: Model<Api>,
+      _context: unknown,
+      options?: { maxTokens?: number; sessionId?: string; onResponse?: (response: { status: number; headers: Record<string, string> }, model: Model<Api>) => Promise<void> },
+    ) => {
       // Pots' ping asks for an answer of a few tokens; the requests of a run do not here.
       requests.push(`${options?.maxTokens === undefined ? "" : "ping "}${model.provider}/${model.id}`);
+      sessions.push(options?.sessionId);
       const next = answers.shift() ?? { status: 200, message: { stopReason: "stop" } };
       const stream = new AssistantMessageEventStream();
       void (async () => {
@@ -170,7 +176,7 @@ function provider(...answers: { status: number; headers?: Record<string, string>
       return stream;
     },
   } as unknown as Models;
-  return { models, requests };
+  return { models, requests, sessions };
 }
 
 const model = (id: string, providerId = "anthropic") => ({ id, provider: providerId, api: "anthropic-messages" }) as unknown as Model<Api>;
@@ -312,6 +318,16 @@ describe("Pots' watch on model requests", () => {
     // An answer before the run's newest failure does not: a ping is not due yet.
     expect((await run(model("opus"), { last: now + 1 })).errorMessage).toBe(paused.errorMessage);
     expect(requests).toHaveLength(4);
+  });
+
+  it("gives an OpenCode Go ping the session ID its provider requires", async () => {
+    const { models, requests, sessions } = provider({ status: 503, message: { errorMessage: "503 overloaded" } });
+    const availability = new Availability({ now: clock });
+    const signal = new AbortController().signal;
+    availability.request(signal, { since: now - 10 * MINUTE, last: now - 1_000, failures: 3, costly: 3, unknownSince: now - 10 * MINUTE, cause: "slow", error: "", ended: [], stopped: false });
+    await ask(availability.wrap(models), model("deepseek-v4.1-flash", "opencode-go"), signal);
+    expect(requests).toEqual(["ping opencode-go/deepseek-v4.1-flash"]);
+    expect(sessions[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 
   it("goes on with a run past the cost limit once another request of its model answers, and stops it at the 24 hours", async () => {

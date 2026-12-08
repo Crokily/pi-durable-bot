@@ -7,6 +7,7 @@ import { POTS_HOME } from "../core/home.ts";
 import { localTime } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
+import { oneOffSessionId } from "./session.ts";
 
 /**
  * A module of pi-coding-agent that its package does not export. Only for what is not in its public entry; check each
@@ -319,7 +320,11 @@ export async function piSettings(): Promise<() => SettingsManager> {
 /** Ask the model for a word. The reason it cannot answer, or undefined when it can. */
 export async function modelProblem(models: Models, model: Model<Api>): Promise<string | undefined> {
   try {
-    const reply = await models.completeSimple(model, { messages: [{ role: "user", content: "Say OK.", timestamp: Date.now() }] }, { signal: AbortSignal.timeout(60_000) });
+    const reply = await models.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Say OK.", timestamp: Date.now() }] },
+      { signal: AbortSignal.timeout(60_000), ...oneOffSessionId(model) },
+    );
     return reply.stopReason === "error" || reply.stopReason === "aborted" ? (reply.errorMessage ?? reply.stopReason) : undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);

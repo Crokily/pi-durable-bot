@@ -1,6 +1,6 @@
 <div align="center">
 
-**English** · [简体中文](https://github.com/Crokily/pi-durable-bot/blob/main/README.zh-CN.md)
+**English** · [简体中文](https://github.com/Crokily/pi-durable-bot/blob/main/README.zh-CN.md) · [Português (Brasil)](https://github.com/Crokily/pi-durable-bot/blob/main/README.pt-BR.md)
 
 <img src="docs/media/logo.png" width="112" alt="Pots logo">
 

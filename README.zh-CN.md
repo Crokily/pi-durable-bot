@@ -1,6 +1,6 @@
 <div align="center">
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [Português (Brasil)](README.pt-BR.md)
 
 <img src="docs/media/logo.png" width="112" alt="Pots logo">
 

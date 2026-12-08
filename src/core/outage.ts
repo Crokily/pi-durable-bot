@@ -3,11 +3,17 @@ import { formatClock } from "./time.ts";
 /** Why model requests fail, in the words people get. */
 export type Cause = "limit" | "overloaded" | "network" | "slow" | "other";
 
-/** After this many requests that may have cost money since the model last answered, a run stops trying. */
+/**
+ * After this many requests that may have cost money since the model last answered, a run sends no more of its requests
+ * until the model answers again.
+ */
 export const COSTLY_TRIES = 3;
 /** The error of a run that stopped after 24 hours without an answer. pi-ai does not count it as passing, so the run ends. */
 export const GAVE_UP = "Pots stopped trying: the model has not answered for 24 hours.";
-/** The error of a run that stopped after COSTLY_TRIES requests that may have cost money. pi-ai does not count it as passing. */
+/**
+ * The error with which earlier versions stopped a run after COSTLY_TRIES requests that may have cost money. pi-ai does not
+ * count it as passing. Such a run goes on by itself now, as one that stopped at 24 hours does.
+ */
 export const TOO_SLOW = `Pots stopped trying: ${COSTLY_TRIES} requests since the model last answered went out and got no answer in time, and each may have cost money.`;
 
 // What Pots posts for a bot in a place where people wait on it, while its model cannot answer: the bot cannot speak
@@ -27,8 +33,8 @@ export const OUTAGE_LINES = {
   later: "when it answers again",
   /** The run ended: 24 hours without an answer, and no time known when it comes back. */
   gaveUp: "I stopped trying: my model has not answered for 24 hours. I will carry on by myself when it answers again. The reason is in pots status on the computer I run on.",
-  /** The run ended: 3 requests went out and got no answer in time, and each may have cost money. */
-  tooSlow: "I stopped trying: my model did not answer my last 3 requests in time, and each of them may cost money. I will try again when a new message or task comes.",
+  /** The run waits and sends nothing until its model answers again: 3 requests got no answer in time, and each may have cost money. */
+  tooSlow: "I paused: my model did not answer my last 3 requests in time, and each of them may cost money. I will carry on by myself when it answers again.",
   /** The run ended: the provider refused the login (401, 403). */
   login: "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.",
   /** The run ended: the account has no usage left (402, billing, quota). */
@@ -39,7 +45,7 @@ export const OUTAGE_LINES = {
 
 export type OutageLines = { readonly [key in keyof typeof OUTAGE_LINES]: string };
 export type OutageKey = keyof typeof OUTAGE_LINES;
-/** How a run that ended without an answer ended, as its line says. */
+/** How a run that ended without an answer ended, as its line says; tooSlow only in earlier versions. */
 export type Ended = "gaveUp" | "tooSlow" | "login" | "noUsage" | "refused";
 
 /** bot.json's "outage" over the defaults. */
@@ -74,5 +80,5 @@ export function endedBy(error: string): Ended {
 
 /** Whether the bot goes on by itself after such an end, once its model answers or pi's logins change. */
 export function carriesOn(ended: Ended): boolean {
-  return ended === "gaveUp" || ended === "login" || ended === "noUsage";
+  return ended !== "refused";
 }

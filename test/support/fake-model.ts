@@ -147,9 +147,14 @@ export function judgeRequests(model: FakeModel): FakeRequest[] {
   return model.requests.filter(isJudge);
 }
 
-/** Requests that came from the main agent or a child, not from the judge, a memory pass or a tidy. */
+/** Requests that came from the main agent or a child, not from the judge, a memory pass, a tidy or a ping. */
 export function agentRequests(model: FakeModel): FakeRequest[] {
-  return model.requests.filter((request) => !isJudge(request) && !isMemoryPass(request) && !isTidy(request));
+  return model.requests.filter((request) => !isJudge(request) && !isMemoryPass(request) && !isTidy(request) && !isPing(request));
+}
+
+/** Pots' tiny request to a model that runs wait for: no system prompt, no tools, one message. */
+export function isPing(request: FakeRequest): boolean {
+  return request.system === "" && request.tools.length === 0 && request.messages.length === 1;
 }
 
 /** The last message of a person or the bot's code: in a memory fork, its message, also after its tool calls. */

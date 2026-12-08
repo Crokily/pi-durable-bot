@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { type Api, type AssistantMessage, isRetryableAssistantError, type Model, type Models, type ProviderResponse } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessage, isRetryableAssistantError, type Model, type ModelCost, type Models, type ProviderResponse } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { AssistantEntry, type EntryRecord } from "@earendil-works/pi-durable";
 import { type Cause, COSTLY_TRIES, GAVE_UP, TOO_SLOW } from "../core/outage.ts";
@@ -8,8 +8,8 @@ import { TIME_SCALE } from "../core/time.ts";
 // When a model request fails, the run that made it waits and tries again, as pi-durable's retry does, instead of ending
 // after a few tries: the wakes that come meanwhile queue behind it, and the run goes on where it stopped once the model
 // answers. This layer, one per process, sees every request of every bot and gives that waiting its limits: no request
-// to a model before the time its provider named, a stop after 24 hours without an answer when no time is known, and a
-// stop after a few requests that may have cost money.
+// to a model before the time its provider named, a stop after 24 hours without an answer when no time is known, and,
+// after a few requests that may have cost money, none of the run's requests until the model answers again.
 
 const MINUTE = 60_000 * TIME_SCALE;
 /** The longest gap between two tries of a request that failed. */
@@ -29,6 +29,11 @@ export const COSTLY_MS = Math.max(1_000, MINUTE);
 const LONGEST_WAIT_MS = 8 * 24 * 60 * 60_000;
 /** While a wait time holds, one request to its model goes out this often all the same, in case the time is wrong. */
 const PROBE_MS = 60 * MINUTE;
+/**
+ * While runs wait past the cost limit for their model to answer again, a tiny request asks it this often: a ping, with
+ * no conversation and an answer of a few tokens.
+ */
+export const PING_MS = 5 * MINUTE;
 /** How often pi's logins are looked at for a change. */
 const LOGINS_MS = 30_000 * TIME_SCALE;
 
@@ -42,7 +47,10 @@ export interface Failing {
   /** When the newest one ended. */
   last: number;
   failures: number;
-  /** Of them, those that may have cost money, and the answers a restart cut off after they had begun. */
+  /**
+   * Of them, those that may have cost money, and the answers a restart cut off after they had begun; never those of a
+   * model that pi's model data gives no price.
+   */
   costly: number;
   /**
    * Since when no wait time is known: the first of the failures after the newest one that named a wait time; when the
@@ -70,6 +78,11 @@ const NETWORK = /connect|network|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|EC
 
 /** The start of the failure Pots gives a request it does not send, while a wait time holds. */
 const NOT_SENT = "Pots did not send this request";
+/**
+ * The failure Pots gives a request it does not send because the requests before it may have cost money and the model
+ * has not answered since. pi-ai counts it as passing, by its words.
+ */
+const PAUSED = `${NOT_SENT}: ${COSTLY_TRIES} requests since the model last answered went out and got no answer in time, and each may have cost money; repeat the request later, once the model answers again.`;
 /** A failure Pots made, not the provider: a request it did not send, or a run's stop. */
 const potsMade = (error: string | undefined) => error === GAVE_UP || error === TOO_SLOW || error?.startsWith(NOT_SENT) === true;
 
@@ -81,6 +94,15 @@ const held = (wait: Wait) => `${NOT_SENT}: the model's provider asked to wait (H
 
 /** When a failed request ended. */
 const endOf = (message: AssistantMessage) => message.timestamp + (message.durationMs ?? 0);
+
+/**
+ * Whether pi's model data gives the model a price. A model at 0 for input and output, such as a local one, costs
+ * nothing, so its failures never may have cost money. pi gives a model of models.json without a cost 0; a model pi does
+ * not know may cost.
+ */
+export function priced(model: { cost?: ModelCost } | undefined): boolean {
+  return model?.cost === undefined || model.cost.input > 0 || model.cost.output > 0;
+}
 
 /** Whether a failed request may have cost money: it was out a minute or more, or its answer had begun. */
 export function mayHaveCost(message: AssistantMessage): boolean {
@@ -110,9 +132,10 @@ export type EntryPages = (cursor: unknown) => Promise<{ items: readonly EntryRec
 /**
  * The conversation's failed requests since its model last answered, from its journal, newest first; undefined when the
  * last request worked. The note the main agent read when its model answered again, and the start of a new page, end
- * the search too. Each failure is an entry, so the search reads at most this many entries.
+ * the search too. Each failure is an entry, so the search reads at most this many entries. pricedBy: whether the model
+ * of a request has a price, for the requests that may have cost money.
  */
-export async function readFailing(pages: EntryPages, limit = 5_000): Promise<Failing | undefined> {
+export async function readFailing(pages: EntryPages, pricedBy: (message: AssistantMessage) => boolean = () => true, limit = 5_000): Promise<Failing | undefined> {
   let newest: AssistantMessage | undefined;
   let oldest: AssistantMessage | undefined;
   let failures = 0;
@@ -133,14 +156,14 @@ export async function readFailing(pages: EntryPages, limit = 5_000): Promise<Fai
       if (message?.role !== "assistant" || message.stopReason === "deferred") continue;
       // An answer a restart cut off: the request may have cost money, though the model did not fail.
       if (message.stopReason === "aborted") {
-        if (mayHaveCost(message)) costly++;
+        if (mayHaveCost(message) && pricedBy(message)) costly++;
         continue;
       }
       if (message.stopReason !== "error") break search;
       failures++;
       newest ??= message;
       oldest = message;
-      if (mayHaveCost(message)) costly++;
+      if (mayHaveCost(message) && pricedBy(message)) costly++;
       if (!isRetryableAssistantError(message)) ended.push({ at: endOf(message), error: message.errorMessage ?? "" });
       if (!named) {
         if (namedWait(message.errorMessage) === undefined) unknownFrom = message.timestamp;
@@ -228,14 +251,21 @@ function failed(model: Model<Api>, text: string): AssistantMessageEventStream {
   return stream;
 }
 
-/** The inner stream's events as they come, and its final answer as `settle` gives it. */
-function relay(model: Model<Api>, inner: AssistantMessageEventStream, settle: (message: AssistantMessage) => AssistantMessage): AssistantMessageEventStream {
+/**
+ * The inner stream's events as they come, and its final answer as `settle` gives it. The source may first give an
+ * answer made here instead of a stream, which ends it as it is.
+ */
+function relay(model: Model<Api>, source: () => Promise<AssistantMessageEventStream | AssistantMessage>, settle: (message: AssistantMessage) => AssistantMessage): AssistantMessageEventStream {
   const outer = new AssistantMessageEventStream();
   void (async () => {
     let final: AssistantMessage;
     try {
-      for await (const event of inner) if (event.type !== "done" && event.type !== "error") outer.push(event);
-      final = settle(await inner.result());
+      const inner = await source();
+      if ("role" in inner) final = inner;
+      else {
+        for await (const event of inner) if (event.type !== "done" && event.type !== "error") outer.push(event);
+        final = settle(await inner.result());
+      }
     } catch (error) {
       final = failure(model, error instanceof Error ? error.message : String(error));
     }
@@ -250,16 +280,23 @@ function relay(model: Model<Api>, inner: AssistantMessageEventStream, settle: (m
  * Pots' watch on the model requests of every bot in the process. It learns the wait time a failed response names, and
  * until then answers each request to that model at once, without sending it, with a failure pi-ai counts as passing:
  * one 429 is enough for every bot and child. A new login in pi's auth.json, a restart, or an answer of the model ends
- * the wait. It also ends a run's waiting: after 24 hours without an answer, when no time is known, and after a few
- * requests that may have cost money, it turns the failure into one that pi-ai does not count as passing.
+ * the wait. It also ends a run's waiting after 24 hours without an answer, when no time is known: it turns the failure
+ * into one that pi-ai does not count as passing. After a few requests that may have cost money, it answers the run's
+ * requests the same way until the model answers again: a tiny request asks it every few minutes, and any answer of the
+ * model in the process, such as another bot's, counts.
  */
 export class Availability {
   readonly #waits = new Map<string, Wait>();
   /**
    * For requests of no conversation: by kind (a compaction's summary, or another, such as a judge's) and model, since
-   * when they fail with no wait time known and how many may have cost money, in memory, until one of them works.
+   * when they fail with no wait time known, when the newest one ended, how many may have cost money, and whether Pots
+   * stopped the last one, in memory, until one of them works.
    */
-  readonly #loose = new Map<string, { since: number; costly: number; named: boolean }>();
+  readonly #loose = new Map<string, { since: number; last: number; costly: number; named: boolean; stopped: boolean }>();
+  /** When each model ("provider/model") last gave a whole answer in this process. */
+  readonly #answered = new Map<string, number>();
+  /** When each model was last pinged. */
+  readonly #pinged = new Map<string, number>();
   /** The models this watch wraps, so that a second wrap gives them back as they are. */
   readonly #wrapped = new WeakSet<object>();
   /** What each conversation's request that goes out next knows of its earlier failures, by its task's abort signal. */
@@ -370,24 +407,84 @@ export class Availability {
     const announced = options?.signal ? this.#requests.get(options.signal) : undefined;
     // pi-durable's compaction asks for its summary with no prompt cache: its failures are counted apart from the judge's.
     const loose = `${complete && options?.cacheRetention === "none" ? "summary" : "other"}:${model.provider}/${model.id}`;
-    // A run that reached the cost limit within itself, such as by an answer a restart cut off, sends nothing more. A new
-    // run after its stop makes one try.
-    if (announced && announced.costly >= COSTLY_TRIES && !announced.stopped) return failed(model, TOO_SLOW);
     // A new login ends a wait at once, also before the next look at pi's logins: a person who just signed in tries it.
     if (this.#holding(model, now)) this.checkLogins();
     const wait = this.#holding(model, now);
     if (wait && wait.probeAt > now) return failed(model, held(wait));
+    // The run, or the requests of this kind, reached the cost limit: nothing more goes out until the model answers
+    // again, and a ping asks it every few minutes. A new run after a stop makes one try.
+    const key = `${model.provider}/${model.id}`;
+    const kept = announced === undefined ? this.#loose.get(loose) : undefined;
+    const earlier = kept ?? (announced ? { since: announced.unknownSince, last: announced.last, costly: announced.costly, stopped: announced.stopped } : undefined);
+    let ping = false;
+    if (earlier && earlier.costly >= COSTLY_TRIES && !earlier.stopped && priced(model)) {
+      if (now - earlier.since >= GIVE_UP_MS) {
+        if (kept) kept.stopped = true;
+        return failed(model, GAVE_UP);
+      }
+      if ((this.#answered.get(key) ?? -Infinity) <= earlier.last) {
+        const pinged = this.#pinged.get(key);
+        if (pinged !== undefined && now - pinged < PING_MS) return failed(model, PAUSED);
+        this.#pinged.set(key, now);
+        ping = true;
+      }
+    }
     if (wait) wait.probeAt = now + PROBE_MS;
     // The wait time the response named, if it named one.
     let named: number | undefined;
-    const inner = models.streamSimple(model, context, {
-      ...options,
-      onResponse: async (response, responder) => {
-        named = this.#learn(model, response);
-        await options?.onResponse?.(response, responder);
+    const send = () =>
+      models.streamSimple(model, context, {
+        ...options,
+        onResponse: async (response, responder) => {
+          named = this.#learn(model, response);
+          await options?.onResponse?.(response, responder);
+        },
+      }) as AssistantMessageEventStream;
+    const settle = (message: AssistantMessage) => this.#settle(model, message, named, announced, loose);
+    if (!ping) return relay(model, async () => send(), settle);
+    return relay(
+      model,
+      async () => {
+        const pinged = await this.#ping(models, model, options?.signal);
+        if (pinged === "aborted") return { ...failure(model, "Request was aborted"), stopReason: "aborted" };
+        return pinged === "failed" ? failure(model, PAUSED) : send();
       },
-    }) as AssistantMessageEventStream;
-    return relay(model, inner, (message) => this.#settle(model, message, named, announced, loose));
+      settle,
+    );
+  }
+
+  /**
+   * A tiny request to a model that runs wait for: no conversation, an answer of a few tokens. "answered": the model
+   * answers again, as every answer tells. "refused": a failure that does not pass, such as a login the provider refuses:
+   * the request it was for goes, and shows it. "failed": one that may pass.
+   */
+  async #ping(models: Models, model: Model<Api>, signal: AbortSignal | undefined): Promise<"answered" | "refused" | "failed" | "aborted"> {
+    let message: AssistantMessage;
+    try {
+      message = await models
+        .streamSimple(
+          model,
+          { messages: [{ role: "user", content: "Reply with OK.", timestamp: this.#now() }] },
+          {
+            maxTokens: 16,
+            maxRetries: 0,
+            disableContinuation: true,
+            ...(signal ? { signal } : {}),
+            onResponse: (response) => {
+              this.#learn(model, response);
+            },
+          },
+        )
+        .result();
+    } catch {
+      return "failed";
+    }
+    if (message.stopReason === "aborted") return "aborted";
+    if (message.stopReason !== "error") {
+      this.#worked(model);
+      return "answered";
+    }
+    return isRetryableAssistantError(message) ? "failed" : "refused";
   }
 
   /** A classifier's judgment, such as Jev's: held as a chat model's request is, and its wait times learned. */
@@ -446,21 +543,28 @@ export class Availability {
     if (!isRetryableAssistantError(message)) return message;
     const now = this.#now();
     const marked: AssistantMessage = named === undefined ? message : { ...message, errorMessage: `${message.errorMessage ?? ""} ${waitMark(named)}` };
-    // A request of no conversation counts its model's failures in memory: a compaction's summary is retried as a run is.
-    let earlier: { since: number; costly: number };
-    if (failing === undefined) {
-      const kept = this.#loose.get(loose);
-      // As in a run's journal: no wait time is known from the first failure after the newest one that named one.
-      earlier = { since: !kept || kept.named ? message.timestamp : kept.since, costly: kept?.costly ?? 0 };
-      this.#loose.set(loose, { since: earlier.since, costly: earlier.costly + (mayHaveCost(message) ? 1 : 0), named: named !== undefined });
-    } else earlier = { since: failing?.unknownSince ?? now, costly: failing?.costly ?? 0 };
-    // The cost first: a run stopped for it does not go on by itself.
-    if (mayHaveCost(message) && earlier.costly + 1 >= COSTLY_TRIES) return { ...message, errorMessage: TOO_SLOW };
-    if (named === undefined && now - earlier.since >= GIVE_UP_MS) return { ...message, errorMessage: GAVE_UP };
-    return marked;
+    const since = failing === undefined ? this.#countLoose(loose, model, message, named) : (failing?.unknownSince ?? now);
+    if (named !== undefined || now - since < GIVE_UP_MS) return marked;
+    const kept = failing === undefined ? this.#loose.get(loose) : undefined;
+    if (kept) kept.stopped = true;
+    return { ...message, errorMessage: GAVE_UP };
+  }
+
+  /**
+   * A request of no conversation counts its model's failures in memory, as a run's journal does: a compaction's summary
+   * is retried as a run is. Returns since when no wait time is known: from the first failure after the newest one that
+   * named one.
+   */
+  #countLoose(loose: string, model: Model<Api>, message: AssistantMessage, named: number | undefined): number {
+    const kept = this.#loose.get(loose);
+    const since = !kept || kept.named ? message.timestamp : kept.since;
+    const costly = (kept?.costly ?? 0) + (mayHaveCost(message) && priced(model) ? 1 : 0);
+    this.#loose.set(loose, { since, last: endOf(message), costly, named: named !== undefined, stopped: false });
+    return since;
   }
 
   #worked(model: Model<Api>): void {
+    this.#answered.set(`${model.provider}/${model.id}`, this.#now());
     this.#waits.delete(model.provider);
     this.#waits.delete(`${model.provider}/${model.id}`);
     for (const listener of this.#works) {

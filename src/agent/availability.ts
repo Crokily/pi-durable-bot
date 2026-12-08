@@ -225,8 +225,11 @@ function waitOf(response: ProviderResponse, now: number): { until: number; all: 
   return { until, all: rejected && (claim === "five_hour" || claim === "seven_day") };
 }
 
-/** A failed answer made here, without a request. */
-function failure(model: Model<Api>, text: string): AssistantMessage {
+/**
+ * A failed answer made here. local: for a request Pots did not send, which took no time and cost nothing, the time its
+ * try began.
+ */
+function failure(model: Model<Api>, text: string, local?: { at: number }): AssistantMessage {
   return {
     role: "assistant",
     content: [],
@@ -236,14 +239,15 @@ function failure(model: Model<Api>, text: string): AssistantMessage {
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
     stopReason: "error",
     errorMessage: text,
-    timestamp: Date.now(),
+    timestamp: local?.at ?? Date.now(),
+    ...(local ? { durationMs: 0 } : {}),
   };
 }
 
-/** A stream that ends at once with a failed answer made here, without a request. */
-function failed(model: Model<Api>, text: string): AssistantMessageEventStream {
+/** A stream that ends at once with a failed answer made here, without a request, whose try began at `at`. */
+function failed(model: Model<Api>, text: string, at: number): AssistantMessageEventStream {
   const stream = new AssistantMessageEventStream();
-  const message = failure(model, text);
+  const message = failure(model, text, { at });
   queueMicrotask(() => {
     stream.push({ type: "error", reason: "error", error: message });
     stream.end(message);
@@ -407,24 +411,26 @@ export class Availability {
     const announced = options?.signal ? this.#requests.get(options.signal) : undefined;
     // pi-durable's compaction asks for its summary with no prompt cache: its failures are counted apart from the judge's.
     const loose = `${complete && options?.cacheRetention === "none" ? "summary" : "other"}:${model.provider}/${model.id}`;
+    const kept = announced === undefined ? this.#loose.get(loose) : undefined;
     // A new login ends a wait at once, also before the next look at pi's logins: a person who just signed in tries it.
     if (this.#holding(model, now)) this.checkLogins();
     const wait = this.#holding(model, now);
-    if (wait && wait.probeAt > now) return failed(model, held(wait));
-    // The run, or the requests of this kind, reached the cost limit: nothing more goes out until the model answers
-    // again, and a ping asks it every few minutes. A new run after a stop makes one try.
+    if (wait && wait.probeAt > now) return failed(model, this.#held(wait, kept), now);
+    // The run, or the requests of this kind, had requests that may have cost money (counted by the price of the model
+    // that took each): past the limit, nothing more goes out until the model answers again, and a ping asks it every
+    // few minutes. A new run after a stop makes one try.
     const key = `${model.provider}/${model.id}`;
-    const kept = announced === undefined ? this.#loose.get(loose) : undefined;
     const earlier = kept ?? (announced ? { since: announced.unknownSince, last: announced.last, costly: announced.costly, stopped: announced.stopped } : undefined);
     let ping = false;
-    if (earlier && earlier.costly >= COSTLY_TRIES && !earlier.stopped && priced(model)) {
-      if (now - earlier.since >= GIVE_UP_MS) {
+    if (earlier && earlier.costly >= COSTLY_TRIES && !earlier.stopped) {
+      // The 24 hours, unless the provider named a time, whose wait this is.
+      if (!wait && now - earlier.since >= GIVE_UP_MS) {
         if (kept) kept.stopped = true;
-        return failed(model, GAVE_UP);
+        return failed(model, GAVE_UP, now);
       }
       if ((this.#answered.get(key) ?? -Infinity) <= earlier.last) {
         const pinged = this.#pinged.get(key);
-        if (pinged !== undefined && now - pinged < PING_MS) return failed(model, PAUSED);
+        if (pinged !== undefined && now - pinged < PING_MS) return failed(model, PAUSED, now);
         this.#pinged.set(key, now);
         ping = true;
       }
@@ -446,11 +452,27 @@ export class Availability {
       model,
       async () => {
         const pinged = await this.#ping(models, model, options?.signal);
-        if (pinged === "aborted") return { ...failure(model, "Request was aborted"), stopReason: "aborted" };
-        return pinged === "failed" ? failure(model, PAUSED) : send();
+        if (pinged === "aborted") return { ...failure(model, "Request was aborted", { at: now }), stopReason: "aborted" };
+        // The ping's response named a time: the run waits for it, as for a 429 of its own.
+        const hold = this.#holding(model, this.#now());
+        if (hold) return failure(model, this.#held(hold, kept), { at: now });
+        // A ping refused for good, such as for a login, costs nothing: the run's request goes, and shows why.
+        return pinged === "failed" ? failure(model, PAUSED, { at: now }) : send();
       },
       settle,
     );
+  }
+
+  /**
+   * The failure of a request held until a wait time. A request of no conversation keeps that its newest failure named
+   * one, as a run's journal does: the 24 hours count from the wait's end.
+   */
+  #held(wait: Wait, kept: { since: number; named: boolean } | undefined): string {
+    if (kept) {
+      kept.named = true;
+      kept.since = wait.until;
+    }
+    return held(wait);
   }
 
   /**
@@ -540,7 +562,12 @@ export class Availability {
       }
       return message;
     }
-    if (!isRetryableAssistantError(message)) return message;
+    if (!isRetryableAssistantError(message)) {
+      // A new request of this kind after it is a new try, as a new run after a stop is.
+      const kept = failing === undefined ? this.#loose.get(loose) : undefined;
+      if (kept) kept.stopped = true;
+      return message;
+    }
     const now = this.#now();
     const marked: AssistantMessage = named === undefined ? message : { ...message, errorMessage: `${message.errorMessage ?? ""} ${waitMark(named)}` };
     const since = failing === undefined ? this.#countLoose(loose, model, message, named) : (failing?.unknownSince ?? now);

@@ -296,6 +296,8 @@ describe("Pots' watch on model requests", () => {
     expect(paused.errorMessage).toMatch(/^Pots did not send this request: 3 requests since the model last answered went out and got no answer in time/);
     expect(isRetryableAssistantError(paused)).toBe(true);
     expect(causeOf(paused)).toBe("other");
+    // Not sent: it took no time and cost nothing, however long the ping was out, and it is dated when the try began.
+    expect(paused).toMatchObject({ durationMs: 0, timestamp: now });
     expect(mayHaveCost(paused)).toBe(false);
     // No second ping within the 5 minutes, also for another run of the same model.
     expect((await run(model("opus"))).errorMessage).toBe(paused.errorMessage);
@@ -312,7 +314,7 @@ describe("Pots' watch on model requests", () => {
     expect(requests).toHaveLength(4);
   });
 
-  it("goes on with a run past the cost limit once another request of its model answers, never pauses a model whose price is 0, and stops at the 24 hours", async () => {
+  it("goes on with a run past the cost limit once another request of its model answers, and stops it at the 24 hours", async () => {
     const works = { status: 200, message: { stopReason: "stop" as const } };
     const { models, requests } = provider(works, works, works, works);
     const availability = new Availability({ now: clock });
@@ -327,9 +329,6 @@ describe("Pots' watch on model requests", () => {
     await ask(watched, model("opus"), new AbortController().signal);
     expect((await run(model("opus"))).stopReason).toBe("stop");
     expect(requests).toEqual(["anthropic/opus", "anthropic/opus"]);
-    // A model whose price is 0 sends its run's requests, whatever the journal counted.
-    expect((await run(free("qwen3:8b"))).stopReason).toBe("stop");
-    expect(requests.at(-1)).toBe("ollama/qwen3:8b");
     // A new run after a stop makes one try.
     expect((await run(model("sonnet"), { stopped: true })).stopReason).toBe("stop");
     expect(requests.at(-1)).toBe("anthropic/sonnet");
@@ -337,7 +336,39 @@ describe("Pots' watch on model requests", () => {
     const stopped = await run(model("haiku"), { unknownSince: now - GIVE_UP_MS });
     expect(stopped.errorMessage).toBe(GAVE_UP);
     expect(isRetryableAssistantError(stopped)).toBe(false);
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(3);
+  });
+
+  it("holds a run past the cost limit until the time its ping's response names, and says so in the run's failure", async () => {
+    const { models, requests } = provider({ status: 429, headers: { "retry-after": "600" }, message: { errorMessage: RATE_LIMIT } });
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    const run = async () => {
+      const signal = new AbortController().signal;
+      availability.request(signal, { since: now, last: now - 1_000, failures: 3, costly: 3, unknownSince: now, cause: "slow", error: "", ended: [], stopped: false });
+      return ask(watched, model("opus"), signal);
+    };
+    const first = await run();
+    expect(requests).toEqual(["ping anthropic/opus"]);
+    // The time goes into the run's journal, so the 24 hours count from it.
+    expect(first.errorMessage).toMatch(/^Pots did not send this request: the model's provider asked to wait \(HTTP 429\).*\(Pots: no request before /);
+    expect(isRetryableAssistantError(first)).toBe(true);
+    expect((await run()).errorMessage).toMatch(/\(Pots: no request before /);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("does not stop a compaction's summary past the cost limit at the 24 hours while its provider's named time holds", async () => {
+    const timedOut = () => ({ status: 504, message: { errorMessage: "504 gateway timeout", durationMs: COSTLY_MS, timestamp: now } });
+    const weekly = { status: 429, headers: { "retry-after": String(3 * 24 * 3_600) }, message: { errorMessage: RATE_LIMIT } };
+    const { models, requests } = provider(timedOut(), timedOut(), timedOut(), weekly, weekly);
+    const watched = new Availability({ now: clock }).wrap(models);
+    const summary = async () => (await watched.completeSimple(model("opus"), { messages: [] }, { cacheRetention: "none" })).errorMessage;
+    for (let each = 0; each < 3; each++) expect(await summary()).toBe("504 gateway timeout");
+    expect(await summary()).toMatch(/^Pots did not send this request: the model's provider asked to wait/);
+    // A day later the hourly request goes out, as a ping; the time still holds.
+    now += GIVE_UP_MS + 60 * MINUTE;
+    expect(await summary()).toMatch(/^Pots did not send this request: the model's provider asked to wait/);
+    expect(requests.filter((each) => each.startsWith("ping"))).toHaveLength(2);
   });
 
   it("lets a run's request go when its ping fails in a way that does not pass, so the run shows why", async () => {
@@ -354,7 +385,8 @@ describe("Pots' watch on model requests", () => {
     const timedOut = () => ({ status: 504, message: { errorMessage: "504 gateway timeout", durationMs: COSTLY_MS, timestamp: now } });
     const works = { status: 200, message: { stopReason: "stop" as const } };
     const down = { status: 503, message: { errorMessage: "503 overloaded" } };
-    const { models, requests } = provider(timedOut(), timedOut(), works, timedOut(), down, works, works, timedOut(), timedOut(), timedOut(), timedOut());
+    const refused = { status: 401, message: { errorMessage: "401 authentication_error: invalid x-api-key" } };
+    const { models, requests } = provider(timedOut(), timedOut(), works, timedOut(), down, works, works, ...[1, 2, 3, 4].map(timedOut), timedOut(), timedOut(), timedOut(), refused, timedOut());
     const watched = new Availability({ now: clock }).wrap(models);
     // pi-durable's compaction asks with no prompt cache; a judge's answer that works ends nothing of the summary's.
     const summary = async (which = model("opus")) => (await watched.completeSimple(which, { messages: [] }, { cacheRetention: "none" })).errorMessage;
@@ -375,6 +407,15 @@ describe("Pots' watch on model requests", () => {
     const local = free("qwen3:8b");
     for (let each = 0; each < 4; each++) expect(await summary(local)).toBe("504 gateway timeout");
     expect(requests.filter((each) => each.startsWith("ollama/"))).toHaveLength(4);
+    // After a failure that does not pass, such as a refused login, the next summary makes one try, also past the 24 hours.
+    expect(await summary()).toBe("504 gateway timeout");
+    expect(await summary()).toBe("504 gateway timeout");
+    expect(await summary()).toBe("504 gateway timeout");
+    expect(await summary()).toMatch(/^401/);
+    now += GIVE_UP_MS;
+    const before = requests.length;
+    expect(await summary()).toBe(GAVE_UP);
+    expect(requests.slice(before)).toEqual(["anthropic/opus"]);
   });
 
   it("holds a model whose overloaded provider named a time, with a failure that passes and says so", async () => {

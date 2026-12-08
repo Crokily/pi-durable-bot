@@ -763,7 +763,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     down = false;
     await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 15_000 });
     expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
-    expect(agentRequests(model)).toHaveLength(4);
+    // The request after the 3 is the one that answered, with the note.
+    expect(agentRequests(model)[3]!.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again\n/);
     expect(wakes(model).at(-1)).toMatch(/\nYour work waited, and goes on where it stopped\.\n(?:Pots posted for you in .+\n)*Pots posted for you in dm-alice .+: "I paused: /);
   });
 
@@ -800,6 +801,9 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     ]);
     expect(agentRequests(model)).toHaveLength(3);
     expect(model.requests.filter(isPing).length).toBeGreaterThanOrEqual(1);
+    // From the first failed request, as the journal has its start.
+    const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
+    expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(8_640);
     expect(failedRuns()).toBe(1);
     expect(gateway.pots("status")).toMatch(/last failed run .*Pots stopped trying: the model has not answered for 24 hours/);
     forget();

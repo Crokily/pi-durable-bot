@@ -60,11 +60,12 @@ VARIABLES
     note,      \* in memory: the request that is out carries a note
     posting,   \* in memory: the lines whose post is on its way
     back,      \* in memory: the model answered (a ping, or another request) since the run's newest failure
-    answers,   \* how often the model answered so, for the checks
+    answers,   \* for the checks: how often the model answered so
+    spent,     \* for the checks: the requests that went out past the costly limit, but a new run's first
     tries,
     crashes
 
-vars == <<journal, platform, outbox, pc, note, posting, back, answers, tries, crashes>>
+vars == <<journal, platform, outbox, pc, note, posting, back, answers, spent, tries, crashes>>
 
 Init ==
     /\ journal = <<>>
@@ -75,6 +76,7 @@ Init ==
     /\ posting = {}
     /\ back = FALSE
     /\ answers = 0
+    /\ spent = 0
     /\ tries = 1
     /\ crashes = 0
 
@@ -97,6 +99,8 @@ Paused(j) == Costly(j) >= CostlyTries
 Stopped(j) == Len(j) > 0 /\ j[Len(j)] = "stop"
 \* The try goes out to the model.
 Out(j) == ~Paused(j) \/ back \/ Stopped(j)
+\* A request that goes out past the costly limit, but a new run's first.
+Spend == spent' = IF Paused(journal) /\ ~Stopped(journal) THEN spent + 1 ELSE spent
 
 \* A try that went out fails. At the 24 hours, Pots' stop takes the failure's place and the run ends.
 Fail(kind) ==
@@ -108,6 +112,7 @@ Fail(kind) ==
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
     /\ note' = FALSE
     /\ back' = FALSE
+    /\ Spend
     /\ UNCHANGED <<platform, outbox, posting, answers, tries, crashes>>
 
 \* Past the costly limit, while the model has not answered: Pots answers the try itself with a failure that passes; at
@@ -120,23 +125,24 @@ Hold ==
        IN /\ journal' = Append(journal, IF stop THEN "stop" ELSE "held")
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
     /\ note' = FALSE
-    /\ UNCHANGED <<platform, outbox, posting, back, answers, tries, crashes>>
+    /\ UNCHANGED <<platform, outbox, posting, back, answers, spent, tries, crashes>>
 
-\* Past the costly limit, the model answers a ping, or another request of it answers in the process.
+\* Past the costly limit, the model answers a ping, or another request of it answers in the process. A ping refused for
+\* good, such as for a login, counts too: the provider is there, and the request goes out to show why.
 Back ==
     /\ pc \in {"request", "sleep"}
     /\ Paused(journal)
     /\ ~back
     /\ back' = TRUE
     /\ answers' = answers + 1
-    /\ UNCHANGED <<journal, platform, outbox, pc, note, posting, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, posting, spent, tries, crashes>>
 
 \* After the sleep, the next try; a new wake starts a run after one that ended.
 Try ==
     /\ pc \in {"sleep", "ended"}
     /\ pc' = "request"
     /\ tries' = IF tries < MaxTries THEN tries + 1 ELSE tries
-    /\ UNCHANGED <<journal, platform, outbox, note, posting, back, answers, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, note, posting, back, answers, spent, crashes>>
 
 \* beforeRequest: the request carries a note when the failing is long enough to tell and the context has none for it.
 Carry ==
@@ -144,7 +150,7 @@ Carry ==
     /\ ~note
     /\ Len(Failures(journal)) > 0 /\ Told(journal)
     /\ note' = TRUE
-    /\ UNCHANGED <<journal, platform, outbox, pc, posting, back, answers, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, posting, back, answers, spent, tries, crashes>>
 
 \* The model answers. afterResponse keeps the note the request carried, in a commit before pi-durable keeps the answer.
 Answer ==
@@ -157,13 +163,14 @@ Answer ==
        ELSE /\ journal' = Append(journal, "answer")
             /\ pc' = "done"
     /\ note' = FALSE
+    /\ Spend
     /\ UNCHANGED <<platform, outbox, posting, back, answers, tries, crashes>>
 
 KeepAnswer ==
     /\ pc = "noted"
     /\ journal' = Append(journal, "answer")
     /\ pc' = "done"
-    /\ UNCHANGED <<platform, outbox, note, posting, back, answers, tries, crashes>>
+    /\ UNCHANGED <<platform, outbox, note, posting, back, answers, spent, tries, crashes>>
 
 \* The agent's answer goes out in the place, after the lines on their way there.
 Speak ==
@@ -171,7 +178,7 @@ Speak ==
     /\ "answer" \notin {platform[i] : i \in 1..Len(platform)}
     /\ posting = {}
     /\ platform' = Append(platform, "answer")
-    /\ UNCHANGED <<journal, outbox, pc, note, posting, back, answers, tries, crashes>>
+    /\ UNCHANGED <<journal, outbox, pc, note, posting, back, answers, spent, tries, crashes>>
 
 \* A line starts: the stuck one while the run sleeps and the failing is long enough, the paused one while it sleeps past
 \* the costly limit, the ended one once it stopped. One that a crash left unclear starts again only while the run still
@@ -184,7 +191,7 @@ StartLine(l) ==
     /\ l \notin posting
     /\ outbox' = [outbox EXCEPT ![l] = "sending"]
     /\ posting' = posting \cup {l}
-    /\ UNCHANGED <<journal, platform, pc, note, back, answers, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, pc, note, back, answers, spent, tries, crashes>>
 
 \* The chat app takes it; the outbox finds a post that is there already by its send ID, and does not post it again.
 Post(l) ==
@@ -192,7 +199,7 @@ Post(l) ==
     /\ platform' = IF l \in {platform[i] : i \in 1..Len(platform)} THEN platform ELSE Append(platform, l)
     /\ outbox' = [outbox EXCEPT ![l] = "sent"]
     /\ posting' = posting \ {l}
-    /\ UNCHANGED <<journal, pc, note, back, answers, tries, crashes>>
+    /\ UNCHANGED <<journal, pc, note, back, answers, spent, tries, crashes>>
 
 \* The process dies: what is in memory is gone, also that the model answered again. A try that was out counts as a
 \* failed one and is made again; a run that kept the note but not the answer asks the model again.
@@ -203,7 +210,7 @@ Crash ==
     /\ posting' = {}
     /\ back' = FALSE
     /\ pc' = IF pc = "noted" THEN "request" ELSE pc
-    /\ UNCHANGED <<journal, platform, outbox, answers, tries>>
+    /\ UNCHANGED <<journal, platform, outbox, answers, spent, tries>>
 
 Next ==
     \/ \E kind \in Kinds : Fail(kind)
@@ -224,6 +231,7 @@ TypeOK ==
     /\ posting \subseteq Lines
     /\ back \in BOOLEAN
     /\ answers \in Nat
+    /\ spent \in Nat
     /\ tries \in 1..MaxTries
     /\ crashes \in 0..MaxCrashes
 
@@ -249,8 +257,8 @@ NoteBeforeAnswer ==
 \* A run that waits has not reached the 24 hours: past them without a known time, it stopped.
 WaitsWithinLimits == pc = "sleep" => Unknown(journal) < GiveUp
 
-\* Past the costly limit, each request that may have cost money went out after the model answered again.
-CostlyAfterAnswers == Costly(journal) <= CostlyTries + answers
+\* Past the costly limit, each request that went out, but a new run's first, went out after the model answered again.
+SentAfterAnswers == spent <= answers
 
 \* The model's answer reaches the place in the end.
 Answered == <>(pc = "done" /\ "answer" \in {platform[i] : i \in 1..Len(platform)})

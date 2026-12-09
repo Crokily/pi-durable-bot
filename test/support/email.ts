@@ -34,12 +34,12 @@ export function resolver(keys: Record<string, string>, failing: Set<string> = ne
 /** An email, built with nodemailer's composer, signed by `signer` (a domain and its key) when given. */
 export async function email(
   fields: Record<string, unknown>,
-  signer?: { domain: string; privateKey: string; headers?: string },
+  signer?: { domain: string; privateKey: string; headers?: string; bodyLength?: number },
 ): Promise<Buffer> {
   const built = await new MailComposer({ date: new Date("2026-12-09T03:00:00Z"), ...fields } as ConstructorParameters<typeof MailComposer>[0]).compile().build();
   if (!signer) return built;
   const { signatures } = await dkimSign(built, {
-    signatureData: [{ signingDomain: signer.domain, selector: "s1", privateKey: signer.privateKey }],
+    signatureData: [{ signingDomain: signer.domain, selector: "s1", privateKey: signer.privateKey, ...(signer.bodyLength !== undefined ? { maxBodyLength: signer.bodyLength } : {}) }],
     ...(signer.headers ? { headerList: signer.headers } : {}),
   });
   return Buffer.concat([Buffer.from(signatures), built]);

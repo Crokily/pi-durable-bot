@@ -72,7 +72,15 @@ export type Resolver = (name: string, type: string) => Promise<unknown>;
  * later. own: the bot's own email, whose text is its plain part.
  */
 export async function readMail(source: Buffer, at: number, resolver?: Resolver, own = false): Promise<{ mail: Mail; temporary: boolean }> {
-  const parsed = await simpleParser(source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, skipTextLinks: true, keepCidLinks: true });
+  let parsed: Awaited<ReturnType<typeof simpleParser>>;
+  try {
+    parsed = await simpleParser(source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, skipTextLinks: true, keepCidLinks: true });
+  } catch (error) {
+    // An email no one can read still came: it is kept, with why, and not read again and again.
+    const id = `<${createHash("sha256").update(source).digest("hex").slice(0, 32)}@pots.invalid>`;
+    const why = error instanceof Error ? error.message : String(error);
+    return { mail: { id, at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] }, temporary: false };
+  }
   // What the reader sees: the HTML part when there is one, without what it hides, else the plain text part. A sender's
   // plain text part can carry text its HTML part hides. Of the bot's own email, the text it wrote: the plain part.
   const html = typeof parsed.html === "string" && parsed.html.trim() && !(own && parsed.text?.trim()) ? htmlText(parsed.html) : undefined;
@@ -82,13 +90,16 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
   let temporary = false;
   try {
     const checked = await dkimVerify(source, resolver ? { resolver: resolver as never } : {});
+    // One author: a From with more than one address speaks for no one in particular.
+    const oneAuthor = (checked as { headerFrom?: unknown[] }).headerFrom?.length === 1;
     signatures = checked.results.map((result) => {
-      const status = result.status as { result?: string; aligned?: string | false } | undefined;
+      const status = result.status as { result?: string; aligned?: string | false; underSized?: number } | undefined;
       const keys = (result as { signingHeaders?: { keys?: string } }).signingHeaders?.keys ?? "";
       return {
-        result: status?.result ?? "none",
+        // A signature of only the start of the body (l=) passes with text anyone added after it.
+        result: status?.underSized ? "partial" : (status?.result ?? "none"),
         ...((result as { signingDomain?: string }).signingDomain ? { domain: (result as { signingDomain?: string }).signingDomain!.toLowerCase() } : {}),
-        aligned: Boolean(status?.aligned),
+        aligned: oneAuthor && Boolean(status?.aligned),
         signed: keys
           .split(":")
           .map((key) => key.trim().toLowerCase())

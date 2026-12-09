@@ -59,7 +59,7 @@ export class Imap {
       auth: { user: server.user, pass: server.pass },
       logger: false,
       clientInfo: { name: "Pots" },
-      autoIdleDelay: 2_000,
+      autoIdleDelay: 1_000,
       maxIdleTime: POLL_MS,
       connectionTimeout: 30_000,
       greetingTimeout: 20_000,

@@ -202,23 +202,28 @@ Every app side by side, with what each one cannot do and how it connects: [docs/
 > [!IMPORTANT]
 > The bot gets full control of the computer it runs on, with no approval step. Give it a computer or VM of its own.
 
-You need [Node.js](https://nodejs.org) 24 or newer, on macOS, Linux or Windows (with [Git for Windows](https://git-scm.com/download/win)).
+On macOS or Linux, in a terminal:
 
 ```sh
-npm install -g pi-durable-bot
-pots init
+curl -fsSL https://pots.sh/install.sh | sh
 ```
 
-On Windows, run them in cmd, or in PowerShell as `npm.cmd` and `pots.cmd`: PowerShell's default policy refuses the `.ps1` scripts that npm makes for them.
+On Windows, in PowerShell:
 
-`pots init` asks four things:
+```powershell
+irm https://pots.sh/install.ps1 | iex
+```
 
-1. **Your bot's name.**
-2. **Its AI.** Sign in with a subscription you already pay for (ChatGPT, Claude, Google AI Pro or Ultra, GitHub Copilot, Grok, Kimi and more), use an API key, or point it at a local server (Ollama, LM Studio, llama.cpp).
-3. **Who decides on group messages that do not mention it.** By default the bot itself: every such message wakes it. Or Jev, a fast judge from TypeSafe, with your TypeSafe API key, or a judge model you already set up in pi; the bot then wakes only for the messages about its work.
-4. **In one sentence, what it is for.** Optional. The bot writes its own persona and responsibilities from it.
+The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run the same line again.
 
-Then the gateway starts as a background service (it starts again at login) and you are talking to your bot in the terminal. On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. The bot first checks that it can use the computer's screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Tell it which chat apps to join. It sets them up itself on its computer and signs in with what the computer has, such as your accounts in its browser and your password manager. It asks you only for what it cannot do, like a code that comes to your phone or an admin's approval. Leave with Ctrl+C; come back with `pots chat`.
+You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
+
+`pots init` asks two things, in the language of your computer (English, Chinese or Brazilian Portuguese):
+
+1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
+2. **Its name.**
+
+Then the gateway starts as a background service (it starts again at login). On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. Your bot then finishes the setup with you in the terminal, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It asks you only for what it cannot do, like a code that comes to your phone or an admin's approval. Leave with Ctrl+C; come back with `pots chat`. When the setup is done, it asks what you want it to do.
 
 It works in the places it is in, like a new hire who is added to the right channels. On Slack it can also join public channels and create channels itself; a private channel needs an invite.
 
@@ -238,13 +243,13 @@ To add another bot, ask a bot you have to make one, or run `pots bot new <name> 
 | `pots admin <command>` | Windows: run a command as administrator without Windows' prompt; `--check` says whether it works, `--setup` asks Windows for it once |
 | `pots children [--stop <id> \| --stop-all]` | The children a bot started for longer work, with each one's thinking level, the model the bot chose for it, and what each one that works does now, or stop them |
 
-To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`. To remove it, run `pots service uninstall`, then `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder.
+To upgrade, run the install line again. If you installed with npm, run `npm install -g pi-durable-bot@latest`, then `pots service restart`. To remove it, run `pots service uninstall`, then, if you installed with npm, `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder, and so does the Node.js that the install line put there.
 
 ### Choose the models
 
 `pots init` sets up the model, and `pots login` signs in to others or adds keys, one after another, for every bot on the computer. Each bot's `bot.json` names its model and, if you want one, a judge, and you can change them at any time; edits apply within seconds. Logins, API keys and local endpoints are stored in pi's files in `~/.pi/agent/`, so the [pi](https://github.com/earendil-works/pi) command line, if you use it, shares them.
 
-The bot's children, which do its longer work, have the bot's model unless it chooses another one for a child, by the work, with Pots' notes on the models signed in. At its first start it asks you which models you want for which work, and your answer comes first; sign in to those with `pots login` too.
+The bot's children, which do its longer work, have the bot's model unless it chooses another one for a child, by the work, with Pots' notes on the models signed in. When its setup is done, and you have two or more AIs signed in or a coding agent's command line such as Claude Code or Codex, it asks you which you want for which work, and your answer comes first; sign in to those with `pots login` too.
 
 More in [docs/models.md](docs/models.md): the fields of `bot.json` and the judges, a proxy, OpenAI-compatible and local endpoints, llama.cpp, providers from pi extensions, Gemini on a Google AI Pro or Ultra subscription, and images.
 

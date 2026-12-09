@@ -87,7 +87,7 @@ describe("describing a working child", () => {
       "  Its model is answering.",
       "  1 message from you waits until it answers, or until the tool calls of its next step end.",
     ]);
-    expect(described({ generation: { attempt: 3, retry: { at: NOW + 20_000, error: "429 rate limited:\ntry later" } } }).split("\n").slice(1)).toEqual([
+    expect(described({ generation: { attempt: 3, retry: { from: NOW, at: NOW + 20_000, error: "429 rate limited:\ntry later" } } }).split("\n").slice(1)).toEqual([
       "  Its model's last request failed (429 rate limited: try later); it tries again in 20 s.",
     ]);
     expect(described({ compactions: [{ taskId: task(3) as never, trigger: "threshold", blocking: true, attempt: 1 }] }).split("\n").slice(1)).toEqual([

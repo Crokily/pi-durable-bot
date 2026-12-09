@@ -16,7 +16,7 @@ import { piModule } from "./models.ts";
 /** The text of the mcp_servers section without servers, so the sections after it stay where they are. */
 const NO_SERVERS = "MCP servers whose tools are not declared to you: none.";
 /** Script globals that list or look up tools, so a script that uses one may call any tool (pi's codemode tool). */
-const DISCOVERY = /\b(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b/;
+const DISCOVERY = /\b(api\s*\(|(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b)/;
 /** The names of the servers' extensions: this prefix and the server's name. */
 const MCP_EXTENSION = "mcp:";
 /** The extension with pi's resource tools. It has the name of the one extension that had all MCP tools before pi 1.6. */
@@ -150,6 +150,8 @@ interface Server {
 }
 
 const enabled = (entry: McpServerEntry) => entry.config.enabled !== false;
+/** A name without case and punctuation, as code mode compares the names of tools and namespaces. */
+const comparable = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 const keyOf = (entry: McpServerEntry) => JSON.stringify([entry.source, entry.scope, entry.override, entry.config]);
 /** Characters of a server's summary in the codemode section, as pi allows in mcp_servers. */
 const MAX_SUMMARY_CHARS = 250;
@@ -291,14 +293,16 @@ export class Mcp {
 
   /**
    * Wait for the servers a script may call, as pi does: those whose namespace (mcp__<server>) it names, or all of them
-   * when it looks tools up or uses a resource tool. Returns whether it waited for any.
+   * when it looks tools up or uses a resource tool. Returns whether it waited for any. As code mode resolves names, a
+   * dotted chain is one name (`tools.mcp.docs.search` is `tools__mcp__docs__search`), and case and punctuation do not
+   * count (`tools.MCP__Docs__search`).
    */
   async ready(code: string, signal: AbortSignal | undefined): Promise<boolean> {
-    const words = DISCOVERY.test(code) ? undefined : (code.match(/\w+/g) ?? []);
-    const all = words === undefined || words.some((word) => RESOURCE_TOOLS.has(word));
+    const words = DISCOVERY.test(code) ? undefined : (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map((chain) => comparable(chain.replace(/\s*\.\s*/g, "__")));
+    const all = words === undefined || words.some((word) => [...RESOURCE_TOOLS].some((tool) => word.includes(comparable(tool))));
     const waiting = [...this.#servers.values()].filter((server) => {
       if (!server.ready || !enabled(server.entry)) return false;
-      const namespace = this.#pi.mcpNamespace(server.entry.name);
+      const namespace = comparable(this.#pi.mcpNamespace(server.entry.name));
       return all || words.some((word) => word.includes(namespace));
     });
     if (waiting.length === 0) return false;

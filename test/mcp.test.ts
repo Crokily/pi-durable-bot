@@ -23,6 +23,15 @@ const SERVER = fileURLToPath(new URL("./support/mcp-server.ts", import.meta.url)
 const SHOUT = 'const result = await tools.mcp__shouter__shout({ text: "hello" });\nreturn result.content[0].text;';
 /** A script that looks the test server up by its namespace, as pi names it. */
 const DESCRIBE = 'return JSON.stringify(await describeNamespace("mcp__shouter"));';
+/**
+ * Scripts that reach a server without its namespace as written: a search with api(), the namespace as members, and a
+ * tool name in another case. Each is for a server of its own, added right before, so the script runs while it connects.
+ */
+const REACH: Record<string, string> = {
+  find: 'return await api({ query: "capitals" });',
+  dot: 'const result = await tools.mcp.dotted.shout({ text: "dotted" });\nreturn result.content[0].text;',
+  case: 'const result = await tools.MCP__Cased__Shout({ text: "cased" });\nreturn result.content[0].text;',
+};
 /** A grey PNG of `width` x `height` pixels. */
 function png(width: number, height: number): Buffer {
   const chunk = (type: string, data: Buffer) => {
@@ -118,6 +127,8 @@ function script(request: FakeRequest): FakeReply {
   if (last.content.includes("please shout")) return { call: { name: "codemode", arguments: { code: SHOUT } } };
   if (last.content.includes("please draw")) return { call: { name: "codemode", arguments: { code: WIDE_IMAGE } } };
   if (last.content.includes("please describe")) return { call: { name: "codemode", arguments: { code: DESCRIBE } } };
+  const reach = /please reach (\w+)/.exec(last.content);
+  if (reach) return { call: { name: "codemode", arguments: { code: REACH[reach[1]!]! } } };
   const place = /\b[a-z0-9][a-z0-9-]*:#[\w-]+/.exec(last.content)![0];
   return { call: { name: "send", arguments: { to: place, text: "ack" } } };
 }
@@ -137,12 +148,11 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     const child = model.requests.find(isChild)!;
     expect(main!.tools).toEqual(MAIN_TOOLS);
     expect(child.tools).toEqual(CHILD_TOOLS);
-    // The codemode section lists the tools scripts can call: a child's has no channel action, and has the task tool.
-    expect(section(main!, "codemode")).toMatch(/^Tools scripts can call \(`await tools\.<name>\(args\)`\):/);
-    for (const tool of ["send", "react", "call", "task"]) expect(section(main!, "codemode")).toContain(`### \`${tool}\``);
-    for (const tool of ["send", "react", "call"]) expect(section(child, "codemode")).not.toContain(`### \`${tool}\``);
-    expect(section(child, "codemode")).toContain("### `task`");
-    expect(section(child, "codemode")).toContain("### `screen`");
+    // The codemode section says what the tools the model is offered resolve to in scripts, where that is not their text;
+    // their declarations are the tools'. Without a server it lists no namespace, and api() gives the rest.
+    expect(section(main!, "codemode")).toMatch(/^In scripts, the tools you are offered resolve to text, except: .*`tools\.bash\(\)`, `tools\.screen\(\)` to `\{ output, /);
+    expect(section(child, "codemode")).toBe(section(main!, "codemode"));
+    for (const tool of ["send", "react", "call", "task"]) expect(section(main!, "codemode")).not.toContain(`tools.${tool}(`);
     expect(section(main!, "mcp_servers")).toBe("MCP servers whose tools are not declared to you: none.");
     expect(section(child, "mcp_servers")).toBe("MCP servers whose tools are not declared to you: none.");
   });
@@ -174,7 +184,7 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     expect(requests.at(-1)!.system).toMatch(/<mcp_servers>\nMCP servers whose tools are not declared to you\. Call the tools of `codemode` servers from codemode scripts\.\n- mcp__shouter \(codemode\)/);
     // The server is a namespace of code mode: the codemode section names it, and a script finds its tools by it.
     // Its description there is pi's summary of it: without a configured description, the first line it sent.
-    expect(section(requests.at(-1)!, "codemode")).toContain("## mcp__shouter\nShouts text back in capitals.");
+    expect(section(requests.at(-1)!, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
     gateway.say("general", "alice", `@${ME} please describe`);
     const described = () => mainRequests().find((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes("mcp__shouter__shout"));
     await waitFor(() => described() !== undefined, { what: "the namespace" });
@@ -222,6 +232,17 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     expect(childResult("here it is")!.content).toContain("Resized from 3000x30 to 2000x20.");
   });
 
+  it("waits for a server that connects when a script looks tools up with api(), or names its tool as members or in another case", async () => {
+    await setUp();
+    const reached = (text: string) => mainRequests().find((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes(text));
+    for (const [server, verb, text] of [["found", "find", "tools.mcp__found__shout("], ["dotted", "dot", "DOTTED!"], ["cased", "case", "CASED!"]] as const) {
+      expect((await mcp("add", server, "--", process.execPath, SERVER, "--slow")).status).toBe(0);
+      gateway.say("general", "alice", `@${ME} please reach ${verb}`);
+      await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.role === "tool" && request.messages.some((message) => message.content.includes(`please reach ${verb}`))), { what: `the result of ${verb}` });
+      expect(reached(text), `the script for ${verb}`).toBeDefined();
+    }
+  });
+
   it("names a server to the model by pi's summary of it, never a hidden one, and not after it is removed", async () => {
     model = await startFakeModel(script);
     gateway = new TestGateway({ model, laterSystemMessages: true });
@@ -238,7 +259,7 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     const described = () => mainRequests().find((request) => request.messages.at(-1)?.role === "tool");
     await waitFor(() => described() !== undefined, { what: "the namespace" });
     const codemode = section(described()!, "codemode");
-    const summary = /## mcp__shouter\n(.*)/.exec(codemode)![1]!;
+    const summary = /^- mcp__shouter: (.*)$/m.exec(codemode)![1]!;
     expect(summary.startsWith("Shouts what you say. Loudly.")).toBe(true);
     expect(summary.endsWith("…")).toBe(true);
     expect([...summary]).toHaveLength(250);

@@ -18,6 +18,7 @@ com a assinatura de IA que você já paga.
 [![Plataformas: macOS, Linux e Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-1F7A70?style=flat-square)](#quick-start)
 [![Licença: MIT](https://img.shields.io/badge/license-MIT-1F7A70?style=flat-square)](LICENSE)
 [![Feito com pi-durable](https://img.shields.io/badge/built%20on-pi--durable-1F7A70?style=flat-square)](https://github.com/earendil-works/pi)
+[![Entre no Discord do Pots](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xuEDHaRts3)
 [![Node 24+](https://img.shields.io/badge/node-24%2B-1F7A70?style=flat-square)](https://nodejs.org)
 
 ⭐ Se o Pots for útil pra você, dê uma estrela para ajudar outras pessoas a encontrá-lo.
@@ -221,6 +222,8 @@ irm https://pots.sh/install.ps1 | iex
 ```
 
 Se você não tem Node.js, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
+
+Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). Um bot Pots também responde lá.
 
 Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
 

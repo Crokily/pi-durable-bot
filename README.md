@@ -18,6 +18,7 @@ on the AI subscription you already pay for.
 [![Platforms: macOS, Linux, Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-1F7A70?style=flat-square)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1F7A70?style=flat-square)](LICENSE)
 [![Built on pi-durable](https://img.shields.io/badge/built%20on-pi--durable-1F7A70?style=flat-square)](https://github.com/earendil-works/pi)
+[![Join the Pots Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/xuEDHaRts3)
 [![Node 24+](https://img.shields.io/badge/node-24%2B-1F7A70?style=flat-square)](https://nodejs.org)
 
 ⭐ If Pots is useful to you, a star helps other people find it.
@@ -215,6 +216,8 @@ irm https://pots.sh/install.ps1 | iex
 ```
 
 The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run the same line again.
+
+Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
 

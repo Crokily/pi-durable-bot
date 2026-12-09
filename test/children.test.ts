@@ -435,7 +435,7 @@ describe("children", { timeout: 90_000 }, () => {
     expect(model.requests.filter(isChild)).toHaveLength(1);
     expect(reports()[0]!.text).toBe("report: [wake] your child c1 failed: model_error: Pots stopped asking fake/helper: its usage limit is reached.");
     expect(await gateway.command("children")).toMatch(/^c1 "research": failed \(model_error: Pots stopped asking fake\/helper: its usage limit is reached\.\) .* ago, waits for a message/m);
-    expect(gateway.pots("status")).toMatch(/\n {2}model fake\/helper: held, .+ \(my model's usage limit is reached\); next check .+; last error: 429: .*weekly usage limit.*; children stopped for it: c1/);
+    expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .+ \(my model's usage limit is reached\); next check .+; last error: 429: .*weekly usage limit.*; children stopped for it: coworker\/c1/);
 
     // Meanwhile a new child on that model is not started; the main agent learns why.
     const results = () => agentRequests(model).flatMap((request) => (request.messages.at(-1)?.role === "tool" ? [request.messages.at(-1)!.content] : []));
@@ -450,7 +450,7 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(() => wakes(model).some((wake) => wake.startsWith("[wake] fake/helper answers again")), { what: "the wake", timeout: 20_000 });
     const wake = wakes(model).find((each) => each.startsWith("[wake] fake/helper answers again"))!;
     expect(wake).toMatch(/\nYour children that stopped for fake\/helper, and wait for a message:\n- c1 "research", for test:#general, stopped at .+ \(model_error: Pots stopped asking fake\/helper: its usage limit is reached\)\n/);
-    expect(gateway.pots("status")).not.toMatch(/held/);
+    expect(gateway.pots("status")).not.toMatch(/\nmodel /);
     await pause(1_000);
     expect(wakes(model).filter((each) => each.startsWith("[wake] fake/helper answers again"))).toHaveLength(1);
     forgetFailures();

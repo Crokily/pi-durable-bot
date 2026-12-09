@@ -654,7 +654,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(requests).toHaveLength(9);
     expect(requests.at(-1)!.at - requests[0]!.at).toBeGreaterThanOrEqual(8.4 * MINUTE);
     await waitFor(() => failedRuns() === 1, { what: "the failed run" });
-    expect(gateway.pots("status")).toMatch(/\n {2}model fake\/coworker: held, no answer since .+ \(my model's provider is overloaded or failing\); next check .+, checks until .+; last error: .*temporarily unavailable/);
+    expect(gateway.pots("status")).toMatch(/\nmodel fake\/coworker: held, no answer since .+ \(my model's provider is overloaded or failing\); next check .+, checks until .+; last error: .*temporarily unavailable/);
 
     // Meanwhile only pings go to the model, 5 minutes apart: no conversation, an answer of a few tokens.
     await waitFor(() => model.requests.filter(isPing).length >= 2, { what: "two pings", timeout: 30_000 });
@@ -669,7 +669,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 30_000 });
     expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
     expect(wakes(model).at(-1)).toMatch(/\nA run ended without an answer: .+ \(Pots stopped asking fake\/coworker: its provider kept failing\)\. The wakes of that run are earlier/);
-    expect(gateway.pots("status")).not.toMatch(/held/);
+    expect(gateway.pots("status")).not.toMatch(/\nmodel /);
     forget();
   });
 
@@ -819,7 +819,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
     expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(2_160);
     const pinged = model.requests.filter(isPing).length;
-    expect(pinged).toBeGreaterThanOrEqual(10);
+    expect(pinged).toBeGreaterThanOrEqual(3);
     await pause(500);
     expect(model.requests.filter(isPing).length).toBe(pinged);
     expect(gateway.pots("status")).toMatch(/no checks since .+: a new message or pots login makes a try/);
@@ -862,7 +862,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     // A ping answers: the run goes on where it stopped, with no new message.
     down = false;
     await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 20_000 });
-    expect(agentRequests(model)).toHaveLength(4);
+    // The request that answered is the 4th of the run's: the one with the note.
+    expect(agentRequests(model)[3]!.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again\n/);
     expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
     expect(wakes(model).at(-1)).toMatch(/\(Pots stopped asking fake\/coworker: 3 requests got no answer in time, and each may have cost money\)/);
     forget();

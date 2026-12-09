@@ -88,13 +88,16 @@ Failures(j) ==
 Tried(j) == Count(Failures(j), Sent)
 Costly(j) == Count(Failures(j), {"costly"})
 Told(j) == Len(Failures(j)) >= Notice \/ "stop" \in Range(Failures(j))
+\* The newest failure ended a run: a try now is a new run's, which makes one.
+Stopped(j) == Len(j) > 0 /\ j[Len(j)] = "stop"
 
 \* A try goes out and fails. Pots' stop takes the failure's place, and holds the model, when the failure says the usage
-\* limit is reached, or is the StopTries-th failed try, or the CostlyTries-th that may have cost money.
+\* limit is reached, or is the StopTries-th failed try, or the CostlyTries-th that may have cost money, or is the one try
+\* of a new run after a stop.
 Fail(kind) ==
     /\ pc = "request"
     /\ tries < MaxTries
-    /\ LET stop == kind = "spent" \/ Tried(journal) + 1 >= StopTries \/ (kind = "costly" /\ Costly(journal) + 1 >= CostlyTries)
+    /\ LET stop == kind = "spent" \/ Stopped(journal) \/ Tried(journal) + 1 >= StopTries \/ (kind = "costly" /\ Costly(journal) + 1 >= CostlyTries)
        IN /\ journal' = Append(journal, IF stop THEN "stop" ELSE kind)
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
           /\ held' = (held \/ stop)
@@ -254,6 +257,9 @@ NoteBeforeAnswer ==
 \* No asking without end: a run that waits to try again has fewer failed tries than StopTries, and fewer that may have
 \* cost money than CostlyTries.
 WaitsWithinLimits == pc = "sleep" => Tried(journal) < StopTries /\ Costly(journal) < CostlyTries
+
+\* After a stop, until the model answers, no run waits to try again: a new run makes one try.
+OneTryAfterStop == pc = "sleep" => "stop" \notin Range(Failures(journal))
 
 \* The model's answer reaches the place in the end.
 Answered == <>(pc = "done" /\ "answer" \in Range(platform))

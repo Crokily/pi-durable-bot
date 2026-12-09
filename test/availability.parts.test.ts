@@ -447,13 +447,12 @@ describe("Pots' watch on model requests", () => {
     expect(availability.held("anthropic", "opus")).toBeUndefined();
   });
 
-  it("ends every wait and hold at a new login in auth.json or models.json, and tells who listens; the empty auth.json pi makes is none", async () => {
+  it("ends every wait and hold at a new login, and tells who listens; the empty auth.json pi makes is none", async () => {
     dir = mkdtempSync(join(tmpdir(), "pots-availability-"));
     const auth = join(dir, "auth.json");
-    const modelsFile = join(dir, "models.json");
     const refused = { status: 429, headers: { "retry-after": "86400" }, message: { errorMessage: RATE_LIMIT } };
     const { models, requests } = provider(refused, refused);
-    const availability = new Availability({ authFile: auth, modelsFile, now: clock });
+    const availability = new Availability({ authFile: auth, now: clock });
     const logins: number[] = [];
     availability.onLoginsChanged(() => logins.push(1));
     const watched = availability.wrap(models);
@@ -469,24 +468,110 @@ describe("Pots' watch on model requests", () => {
     await ask(watched, model("opus"));
     expect(requests).toHaveLength(2);
     expect(logins).toHaveLength(1);
-    // A change of models.json counts too.
     expect(availability.held("anthropic", "opus")).toBeDefined();
-    writeFileSync(modelsFile, JSON.stringify({ providers: {} }));
+    writeFileSync(auth, JSON.stringify({ anthropic: { type: "oauth", access: "newer" } }));
     availability.checkLogins();
     expect(availability.held("anthropic", "opus")).toBeUndefined();
     expect(availability.waitFor("anthropic", "opus")).toBeUndefined();
     expect(logins).toHaveLength(2);
   });
 
-  it("holds a model again that runs stopped for before a restart, and lets its next request out as a check", async () => {
-    const { models, requests } = provider();
+  it("checks a model that children stopped for before a restart with pings, the first at once, and lets its requests go out", async () => {
+    const { models, requests } = provider({ status: 429, message: { errorMessage: OLLAMA } });
     const availability = new Availability({ now: clock });
+    const works: string[] = [];
+    availability.onWorks((providerId, id, ended) => works.push(`${providerId}/${id}: ${ended.join(" ")}`));
     const watched = availability.wrap(models);
     availability.watch("agy", "neon", { cause: "limit", error: OLLAMA, since: now - 10 * MINUTE });
-    expect(availability.held("agy", "neon")).toMatchObject({ cause: "limit", since: now - 10 * MINUTE, next: now + PING_MS - MINUTE });
-    expect((await ask(watched, model("neon", "agy"))).stopReason).toBe("stop");
-    expect(requests).toEqual(["agy/neon"]);
+    // Not held: no new child is refused, and requests go out.
     expect(availability.held("agy", "neon")).toBeUndefined();
+    expect(availability.holds()).toMatchObject([{ model: "agy/neon", passive: true, next: now }]);
+    await availability.checkHolds();
+    expect(requests).toEqual(["ping agy/neon"]);
+    // A request of the model answers: the check ends, and who listens hears which.
+    expect((await ask(watched, model("neon", "agy"))).stopReason).toBe("stop");
+    expect(availability.holds()).toEqual([]);
+    expect(works).toEqual(["agy/neon: agy/neon"]);
+  });
+
+  it("makes one try for a new run after a stop for a usage limit, sends no 4th request that may have cost money after a restart, and keeps a near time of a stop", async () => {
+    const once = async (reply: Parameters<typeof provider>[0], failing: Failing) => {
+      const { models, requests } = provider(reply);
+      const availability = new Availability({ now: clock });
+      const result = await run(availability, availability.wrap(models), model("opus"), failing);
+      return { result, requests, held: availability.held("anthropic", "opus") };
+    };
+    const overloaded = { status: 503, message: { errorMessage: "503 overloaded" } };
+    // The stop replaced the only failure, so no try counts; the new run's try is its last.
+    const afterLimit = await once(overloaded, failingOf({ failures: 1, sent: 0, stopped: true, stopError: "Pots stopped asking anthropic/opus: its usage limit is reached." }));
+    expect(afterLimit.result.errorMessage).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
+    // After a refused login it is not: the run asks again.
+    expect((await once(overloaded, failingOf({ failures: 1, sent: 1, stopped: true, stopError: "401 invalid x-api-key" }))).result.errorMessage).toBe("503 overloaded");
+    // 3 requests that may have cost money, the 3rd cut off by a restart: no 4th goes out.
+    const costly = await once(overloaded, failingOf({ failures: 2, sent: 2, costly: 3 }));
+    expect(costly.requests).toEqual([]);
+    expect(costly.result.errorMessage).toBe("Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.");
+    expect(costly.held).toMatchObject({ cause: "slow" });
+    // The 9th try named a near time: the ping is a second after it.
+    const near = await once({ status: 503, headers: { "retry-after": "60" }, message: { errorMessage: "503 overloaded" } }, failingOf({ failures: 8, sent: 8 }));
+    expect(near.result.errorMessage).toBe(`Pots stopped asking anthropic/opus: its provider kept failing. (Pots: no request before ${iso(now + 60_000)})`);
+    expect(near.held).toMatchObject({ until: now + 60_000 });
+  });
+
+  it("holds the model for a 429 that pi-ai does not count as passing, also when its words are only a code, with the time it names", async () => {
+    for (const errorMessage of ['429: {"type":"GoUsageLimitError"}', "429: subscription_sharing_usage_limit_exceeded", '429 {"code":"1308","message":"limit"}']) {
+      const { models } = provider({ status: 429, message: { errorMessage } });
+      const availability = new Availability({ now: clock });
+      const result = await ask(availability.wrap(models), model("opus"));
+      expect(isRetryableAssistantError(result)).toBe(false);
+      expect(endedBy(result.errorMessage!)).toBe("noUsage");
+      expect(availability.held("anthropic", "opus")).toMatchObject({ cause: "limit" });
+    }
+    const { models } = provider({ status: 429, headers: { "retry-after": "3600" }, message: { errorMessage: "429 insufficient_quota" } });
+    const availability = new Availability({ now: clock });
+    await ask(availability.wrap(models), model("opus"));
+    expect(availability.held("anthropic", "opus")).toMatchObject({ until: now + 3_600_000 });
+  });
+
+  it("pings a held model every 5 minutes also while requests go out each minute, and stops at the 6 hours; a ping that learns an account's time holds the account", async () => {
+    const down = { status: 503, message: { errorMessage: "503 overloaded" } };
+    const { models, requests } = provider(...Array.from({ length: 600 }, () => down));
+    const availability = new Availability({ now: clock });
+    const unchecked: string[] = [];
+    availability.onUnchecked((providerId, id) => unchecked.push(`${providerId}/${id}`));
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"), failingOf({ failures: 8, sent: 8 }));
+    for (let minute = 1; minute <= 7 * 60; minute++) {
+      now += MINUTE;
+      await run(availability, watched, model("opus"), failingOf({ failures: 9, sent: 8, stopped: true, stopError: "Pots stopped asking anthropic/opus: its provider kept failing." }));
+      await availability.checkHolds();
+    }
+    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(Math.floor(CHECKS_MS / PING_MS) - 1);
+    expect(unchecked).toEqual(["anthropic/opus"]);
+    // A ping that learns an account's named time holds every model of the account until then.
+    const reset = now / 1000 + PING_MS / 1000 + 3_600;
+    const account = provider(
+      { status: 429, message: { errorMessage: OLLAMA } },
+      { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "five_hour" }, message: { errorMessage: RATE_LIMIT } },
+    );
+    const second = new Availability({ now: clock });
+    await run(second, second.wrap(account.models), model("opus"));
+    now += PING_MS;
+    await second.checkHolds();
+    expect(account.requests).toEqual(["anthropic/opus", "ping anthropic/opus"]);
+    expect(second.held("anthropic", "sonnet")).toMatchObject({ all: true, until: reset * 1000 });
+  });
+
+  it("counts a compaction's summary failures for each conversation", async () => {
+    const down = () => ({ status: 503, message: { errorMessage: "503 overloaded" } });
+    const { models } = provider(...Array.from({ length: 9 }, down), ...Array.from({ length: 9 }, down));
+    const watched = new Availability({ now: clock }).wrap(models);
+    const summary = async (sessionId: string) => (await watched.completeSimple(model("opus"), { messages: [] }, { cacheRetention: "none", sessionId })).errorMessage;
+    for (let each = 0; each < 8; each++) {
+      expect(await summary("a")).toBe("503 overloaded");
+      expect(await summary("b")).toBe("503 overloaded");
+    }
+    expect(await summary("a")).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
   });
 
   it("counts the failures of requests of no conversation in memory, a compaction's summary apart from a judge's, until one works", async () => {

@@ -99,12 +99,17 @@ export function endedLine(lines: OutageLines, ended: Ended, cause: Cause, until:
 
 /** The HTTP status at the start of an error, as pi-ai's providers give it: "401 …", "401: …". */
 const STATUS = /^(\d{3})\b/;
-/** What providers say when an account has no usage left: pi-ai's own limits that do not pass, and others. */
-const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage limit|plan limit/i;
+/** What providers say when an account has no usage left or its usage limit is reached: pi-ai's own limits that do not pass, and others. */
+const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage.?limit|plan limit|"code"\s*:\s*"?1308(?![0-9])/i;
 /** What providers say when they refuse a login or a key; not a token count such as max_tokens. */
 const LOGIN = /authentication_error|permission_error|invalid_grant|unauthori[sz]ed|forbidden|(?:invalid|incorrect) (?:api key|x-api-key|access token|bearer token|credentials)|api key not valid|(?:token|login|session|credentials?) (?:has |have )?expired|not (?:logged|signed) in|no (?:api key|credentials)/i;
 /** What pi-durable puts before an error it passes on, such as "Compaction failed: Summarization failed: ". */
 const WRAPPED = /^(?:[A-Z][a-z]+ failed: )+/;
+
+/** The HTTP status at the start of an error, also inside a compaction's failure; NaN when there is none. */
+export function httpStatus(error: string): number {
+  return Number(STATUS.exec(error.replace(WRAPPED, ""))?.[1]);
+}
 
 /**
  * Whether an error says the account has no usage left or its usage limit is reached: the status first, then the
@@ -112,8 +117,7 @@ const WRAPPED = /^(?:[A-Z][a-z]+ failed: )+/;
  */
 export function noUsageLeft(error: string | undefined): boolean {
   if (error === undefined) return false;
-  const status = Number(STATUS.exec(error.replace(WRAPPED, ""))?.[1]);
-  return status === 402 || NO_USAGE_WORDS.test(error);
+  return httpStatus(error) === 402 || NO_USAGE_WORDS.test(error);
 }
 
 /** How a run ended, from the error that ended it, also inside a compaction's failure. */
@@ -121,8 +125,9 @@ export function endedBy(error: string): Ended {
   const stop = stopOf(error);
   if (stop) return stop.cause === "limit" ? "noUsage" : "stopped";
   if (error.includes(TOO_SLOW) || error.includes(GAVE_UP)) return "stopped";
-  if (noUsageLeft(error)) return "noUsage";
-  const status = Number(STATUS.exec(error.replace(WRAPPED, ""))?.[1]);
+  // A 429 that ended a run is one pi-ai does not count as passing: a usage limit of a subscription or a plan.
+  const status = httpStatus(error);
+  if (status === 402 || status === 429 || NO_USAGE_WORDS.test(error)) return "noUsage";
   if (status === 401 || status === 403 || LOGIN.test(error)) return "login";
   return "refused";
 }

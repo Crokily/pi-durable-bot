@@ -58,9 +58,9 @@ export async function runGateway(): Promise<void> {
   const potsCommand = writePotsCommand();
   const log = print(undefined);
   // One watch on every model request of the process: a wait time a provider names, and a model Pots stopped asking,
-  // hold for every bot, child and judge, and a new login in pi's auth.json or models.json ends them.
+  // hold for every bot, child and judge, and a new login in pi's auth.json ends them.
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
-  const availability = new Availability({ authFile: join(getAgentDir(), "auth.json"), modelsFile: join(getAgentDir(), "models.json") });
+  const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();
   const models = availability.wrap(await openModels(log));
   // In the background: the bots start with the models pi has stored, and a pi extension's provider adds those it learns now.

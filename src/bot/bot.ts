@@ -674,11 +674,15 @@ export class Bot implements WakeTarget {
       }
       if (env.availability) {
         bot.#unlisten.push(
-          env.availability.onWorks((provider, _model, ended) => {
+          env.availability.onWorks((provider, model, ended) => {
             void bot!.#carryOn(provider);
-            if (ended.length > 0) void bot!.#childrenBack(provider, ended);
+            void bot!.#childrenBack(`${provider}/${model}`, ended);
           }),
-          env.availability.onLoginsChanged(() => void bot!.#carryOn()),
+          env.availability.onLoginsChanged(() => {
+            void bot!.#carryOn();
+            // The new login ended the checks of the models that children stopped for: they start again, at once.
+            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#definition.model), bot!.#definition.model);
+          }),
           env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
         );
         // The holds ended with the last process: a run that stopped makes one try now, and the models of the children
@@ -1122,25 +1126,29 @@ export class Bot implements WakeTarget {
   }
 
   /**
-   * Holds that an answer of a model of the provider ended (ended: "provider/modelId", or "provider" for all its models):
-   * the main agent is woken once for the children that stopped for such a model, unless it goes on itself now, for
-   * this answer, and its note names them.
+   * A model answered (answered: "provider/modelId"), and the holds that answer ended (ended: "provider/modelId", or
+   * "provider" for all its models): the main agent is woken once for the children that stopped for such a model and
+   * that it was not told of yet.
    */
-  async #childrenBack(provider: string, ended: readonly string[]): Promise<void> {
-    const back = stoppedChildren(this.#agent.children, this.#definition.model).filter(
-      ({ child, model }) => !this.#toldBack.has(`${child.id}@${child.endedAt}`) && !heldModel(this.#env.availability, model) && ended.some((key) => model === key || model.startsWith(`${key}/`)),
+  async #childrenBack(answered: string, ended: readonly string[]): Promise<void> {
+    const candidates = stoppedChildren(this.#agent.children, this.#definition.model).filter(
+      ({ model }) => !heldModel(this.#env.availability, model) && (model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`))),
     );
-    if (back.length === 0) return;
-    if (this.#mayCarryOn && provider === modelRef(this.#definition.model).provider && !this.#agent.runInputs && !heldModel(this.#env.availability, this.#definition.model)) return;
-    const told = back.map(({ child }) => `${child.id}@${child.endedAt}`);
-    for (const each of told) this.#toldBack.add(each);
-    const id = `model-back:${told.join(",")}`;
+    if (candidates.length === 0) return;
     try {
-      if (await this.#sql.get("SELECT 1 AS x FROM bot_wakes WHERE id = ?", id)) return;
+      const back = await untold(this.#sql, this.#toldBack, candidates);
+      if (back.length === 0) return;
+      const told = back.map(toldKey);
+      for (const each of told) this.#toldBack.add(each);
       const text = renderModelReturn(back, Date.now(), await this.#agent.contextStatus());
-      await this.#gateway.wake({ reason: "model", models: [...new Set(back.map((each) => each.model))].join(" ") }, (caller) => this.#submit(id, "model", undefined, text, false, caller));
+      const id = `model-back:|${told.join("|")}|`;
+      await this.#gateway
+        .wake({ reason: "model", models: [...new Set(back.map((each) => each.model))].join(" ") }, (caller) => this.#submit(id, "model", undefined, text, false, caller))
+        .catch((error: unknown) => {
+          for (const each of told) this.#toldBack.delete(each);
+          throw error;
+        });
     } catch (error) {
-      for (const each of told) this.#toldBack.delete(each);
       this.#print("could not tell that a model answers again", { error: String(error) });
     }
   }
@@ -1163,10 +1171,14 @@ export class Bot implements WakeTarget {
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
     );
-    // The children that stopped for their model since then, whose model is not held now.
-    const children = stoppedChildren(this.#agent.children, this.#definition.model).filter(({ child, model }) => child.endedAt! >= failing.since && !heldModel(this.#env.availability, model));
+    // The children that stopped for their model, whose model is not held now, that the agent was not told of yet.
+    const children = await untold(
+      this.#sql,
+      this.#toldBack,
+      stoppedChildren(this.#agent.children, this.#definition.model).filter(({ model }) => !heldModel(this.#env.availability, model)),
+    );
     if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
-    for (const { child } of children) this.#toldBack.add(`${child.id}@${child.endedAt}`);
+    for (const each of children) this.#toldBack.add(toldKey(each));
     return renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children);
   }
 
@@ -1481,7 +1493,7 @@ export class Bot implements WakeTarget {
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
         ...(this.#agent.runInputs ? await this.#waiting() : {}),
-        ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model), this.#definition.model),
+        ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
@@ -1501,6 +1513,27 @@ function stoppedChildren(children: readonly ChildInfo[], main: string): StoppedC
     if (!carriesOn(endedBy(detail))) return [];
     return [{ child, model: stopOf(detail)?.model ?? child.model ?? main }];
   });
+}
+
+/** A stopped child as the wakes that told the main agent of it name it: its ID and when it stopped. */
+const toldKey = ({ child }: StoppedChild) => `${child.id}@${child.endedAt}`;
+
+/**
+ * Of these stopped children, those the main agent was not told of yet: by a wake (its ID lists them), or by a note in
+ * this process (told).
+ */
+async function untold(sql: Database, told: Set<string>, children: readonly StoppedChild[]): Promise<StoppedChild[]> {
+  const left: StoppedChild[] = [];
+  for (const each of children) {
+    const key = toldKey(each);
+    if (told.has(key)) continue;
+    if (await sql.get("SELECT 1 AS x FROM bot_wakes WHERE reason = 'model' AND instr(id, ?) > 0", `|${key}|`)) {
+      told.add(key);
+      continue;
+    }
+    left.push(each);
+  }
+  return left;
 }
 
 /** Whether Pots holds a model, "provider/modelId", now. */
@@ -1525,18 +1558,14 @@ function watchChildren(availability: Availability, stopped: readonly StoppedChil
   }
 }
 
-/** For pots status: the held models of the main agent (main) and of the children that stopped for theirs, with those children. */
-function holdsNow(availability: Availability | undefined, lines: OutageLines, stopped: readonly StoppedChild[], main: string): { holds?: HeldModel[] } {
-  const models = new Map<string, string[]>([[main, []]]);
-  for (const { child, model } of stopped) models.set(model, [...(models.get(model) ?? []), child.id]);
-  const holds = new Map<string, HeldModel>();
-  for (const [model, children] of models) {
-    const hold = heldModel(availability, model);
-    if (!hold) continue;
-    const kept = holds.get(hold.model);
-    holds.set(hold.model, { ...hold, why: lines[hold.cause], children: [...(kept?.children ?? []), ...children] });
-  }
-  return holds.size === 0 ? {} : { holds: [...holds.values()] };
+/** For pots status: the models Pots holds or checks, in the whole gateway, each with this bot's children that stopped for it. */
+function holdsNow(availability: Availability | undefined, lines: OutageLines, stopped: readonly StoppedChild[]): { holds?: HeldModel[] } {
+  const holds = (availability?.holds() ?? []).map((hold) => ({
+    ...hold,
+    why: lines[hold.cause],
+    children: stopped.filter(({ model }) => model === hold.model || (hold.all && model.startsWith(`${hold.model.split("/")[0]}/`))).map(({ child }) => child.id),
+  }));
+  return holds.length === 0 ? {} : { holds };
 }
 
 /** Runs a routine's command as the bash tool runs one: the same shell, environment, working directory and scopes. */

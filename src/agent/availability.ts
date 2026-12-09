@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { type Api, type AssistantMessage, isRetryableAssistantError, type Model, type ModelCost, type Models, type ProviderResponse } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import { AssistantEntry, type EntryRecord } from "@earendil-works/pi-durable";
-import { type Cause, COSTLY_TRIES, GAVE_UP, MAX_TRIES, noUsageLeft, STOPPED, stopError, stopOf, TOO_SLOW } from "../core/outage.ts";
+import { type Cause, COSTLY_TRIES, GAVE_UP, httpStatus, MAX_TRIES, noUsageLeft, STOPPED, stopError, stopOf, TOO_SLOW } from "../core/outage.ts";
 import { TIME_SCALE } from "../core/time.ts";
 
 // When a model request fails, the run that made it asks again for a short while, as pi-durable's retry does, and
@@ -72,6 +72,8 @@ export interface Failing {
   ended: { at: number; error: string }[];
   /** The newest one ended a run: a request now is a new run's. */
   stopped: boolean;
+  /** Then, its error. */
+  stopError?: string;
 }
 
 /** "(Pots: no request before 2026-12-02T04:00:00.000Z)": in an error, the wait time its response named. */
@@ -194,14 +196,16 @@ export async function readFailing(pages: EntryPages, pricedBy: (message: Assista
     error: (given ?? newest).errorMessage ?? "",
     ended: ended.reverse(),
     stopped: !isRetryableAssistantError(newest),
+    ...(isRetryableAssistantError(newest) ? {} : { stopError: newest.errorMessage ?? "" }),
   };
 }
 
-/** A near wait time a provider named for a model, or for all of its models: requests wait for it in place. */
+/** A wait time a provider named for a model, or for all of its models (all): requests wait for a near one in place. */
 interface Wait {
   until: number;
   /** The HTTP status of the response that named it. */
   status: number;
+  all: boolean;
 }
 
 /** A wait time a failed response named. all: for every model of the provider, as an account's limit is. */
@@ -229,11 +233,15 @@ interface Hold {
   until?: number;
   /** With no time named, pings ask it until this time: 6 hours from when no time was known. */
   checksEnd: number;
-  /** When a request or a ping last went out to it. */
+  /** When a request of a run last went out to it, as a check: at most one a minute. */
   checked: number;
+  /** When a ping last went out to it, or the hold began: the next one is 5 minutes later. */
+  pinged: number;
   /** Past checksEnd without an answer: no more pings. */
   unchecked: boolean;
   pinging: boolean;
+  /** Only pinged, for children that stopped for the model before a restart or a new login: its requests go out. */
+  passive: boolean;
 }
 
 /** A held model, for pots status and the children's start. */
@@ -253,6 +261,8 @@ export interface HoldInfo {
   /** With no time named, the last ping is before this; unchecked: it has passed, and no ping goes out any more. */
   checksEnd?: number;
   unchecked: boolean;
+  /** Only checked with pings, for children that stopped for it earlier: its requests go out. */
+  passive: boolean;
 }
 
 /**
@@ -366,7 +376,7 @@ interface Loose {
  * at a usage limit, a wait time further away, the 9th failed try in a row or the 3rd that may have cost money, and
  * holds that model: every request to it then gets that stop at once, and a ping asks it, at the named time or every 5
  * minutes for up to 6 hours, until it answers. With no time named, one request goes out at most once a minute. A new
- * login in pi's auth.json or models.json, or an answer of the model, ends the waits and the holds, and the listeners
+ * login in pi's auth.json, or an answer of the model, ends the waits and the holds, and the listeners
  * hear of it: the bots go on by themselves.
  */
 export class Availability {
@@ -390,9 +400,9 @@ export class Availability {
   #pingTimer: NodeJS.Timeout | undefined;
   #started = false;
 
-  /** authFile, modelsFile: pi's auth.json and models.json, whose change is a new login. now: the clock, for tests. */
-  constructor(options: { authFile?: string; modelsFile?: string; now?: () => number } = {}) {
-    this.#files = [options.authFile, options.modelsFile].filter((file) => file !== undefined);
+  /** authFile: pi's auth.json, whose change is a new login. now: the clock, for tests. */
+  constructor(options: { authFile?: string; now?: () => number } = {}) {
+    this.#files = [options.authFile].filter((file) => file !== undefined);
     this.#now = options.now ?? Date.now;
     if (this.#files.length > 0) this.#stamp = this.#read();
   }
@@ -416,7 +426,7 @@ export class Availability {
     this.#pingTimer = undefined;
   }
 
-  /** A change of pi's auth.json or models.json is a new login: every wait and hold ends, and the listeners hear of it. */
+  /** A change of pi's auth.json is a new login: every wait and hold ends, and the listeners hear of it. */
   checkLogins(): void {
     if (this.#files.length === 0) return;
     const stamp = this.#read();
@@ -434,7 +444,7 @@ export class Availability {
     }
   }
 
-  /** What pi's logins are now: the files' texts, as pi creates auth.json empty ("{}") when there is none. */
+  /** What pi's logins are now: the file's text, as pi creates it empty ("{}") when there is none. */
   #read(): string {
     return JSON.stringify(
       this.#files.map((file) => {
@@ -488,7 +498,7 @@ export class Availability {
 
   /** Whether Pots holds this model's requests now, and how. */
   held(provider: string, model: string): HoldInfo | undefined {
-    const hold = this.#holds.get(provider) ?? this.#holds.get(`${provider}/${model}`);
+    const hold = [this.#holds.get(provider), this.#holds.get(`${provider}/${model}`)].find((each) => each !== undefined && !each.passive);
     return hold && this.#info(hold);
   }
 
@@ -498,15 +508,29 @@ export class Availability {
   }
 
   /**
-   * Hold a model that runs stopped for before a restart, which ended the holds of then: a stop of its own, without a
-   * request now. Nothing changes when it is held already or pi does not know it. Its next request goes out as a check.
+   * Check a model that children stopped for before a restart or a new login, which ended the holds of then: pings,
+   * the first now, until it answers, as for a hold, but its requests go out. Nothing changes when it is held already
+   * or pi does not know it.
    */
   watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
     const model = this.#models?.getModel(provider, modelId) as Model<Api> | undefined;
     if (!model || !this.#models || this.#holdOf(model)) return;
-    this.#hold(this.#models, model, { ...stop, checksFrom: stop.until ?? stop.since });
-    const hold = this.#holdOf(model);
-    if (hold) hold.checked = this.#now() - CHECK_GAP_MS;
+    const now = this.#now();
+    this.#holds.set(`${provider}/${modelId}`, {
+      key: `${provider}/${modelId}`,
+      model,
+      models: this.#models,
+      since: stop.since,
+      cause: stop.cause,
+      error: stop.error,
+      ...(stop.until !== undefined && stop.until > now ? { until: stop.until } : {}),
+      checksEnd: Math.max(stop.until ?? stop.since, now) + CHECKS_MS,
+      checked: now,
+      pinged: now - PING_MS,
+      unchecked: false,
+      pinging: false,
+      passive: true,
+    });
     this.#arm();
   }
 
@@ -523,6 +547,7 @@ export class Availability {
       ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
       ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
       unchecked: hold.unchecked,
+      passive: hold.passive,
     };
   }
 
@@ -550,22 +575,37 @@ export class Availability {
   #stream(models: Models, model: Model<Api>, context: Parameters<Models["streamSimple"]>[1], options: Parameters<Models["streamSimple"]>[2], complete = false): AssistantMessageEventStream {
     const now = this.#now();
     const announced = options?.signal ? this.#requests.get(options.signal) : undefined;
-    // pi-durable's compaction asks for its summary with no prompt cache: its failures are counted apart from the judge's.
-    const loose = `${complete && options?.cacheRetention === "none" ? "summary" : "other"}:${model.provider}/${model.id}`;
+    // pi-durable's compaction asks for its summary with no prompt cache, and the conversation's provider session: its
+    // failures are counted for each conversation, apart from the judge's.
+    const summary = complete && options?.cacheRetention === "none";
+    const loose = `${summary ? `summary:${options?.sessionId ?? ""}` : "other"}:${model.provider}/${model.id}`;
     const kept = announced === undefined ? this.#loose.get(loose) : undefined;
     // A new login ends a wait and a hold at once, also before the next look at pi's logins: a person who just signed in tries it.
     if (this.#holdOf(model) || this.#holding(model, now)) this.checkLogins();
     const hold = this.#holdOf(model);
-    if (hold) {
+    if (hold && !hold.passive) {
       // Held: Pots' stop at once, without a request. With no time named, one request goes out at most once a minute, so
       // a new message tries at once; its failure stops its run in turn.
-      if (hold.until !== undefined || now - hold.checked < CHECK_GAP_MS) {
+      if ((hold.until !== undefined && hold.until > now) || now - hold.checked < CHECK_GAP_MS) {
         if (kept) kept.stopped = true;
-        return failed(model, stopText(model, hold.cause, hold.until), now);
+        return failed(model, stopText(model, hold.cause, hold.until !== undefined && hold.until > now ? hold.until : undefined), now);
       }
       hold.checked = now;
     }
+    // A run that had 3 requests that may have cost money, but a new run after a stop, sends no more: such as one a
+    // restart cut off as its answer began.
+    if (announced && !announced.stopped && announced.costly >= COSTLY_TRIES) {
+      this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
+      return failed(model, stopText(model, "slow"), now);
+    }
     const wait = this.#holding(model, now);
+    // A time further away, as a ping's response or a judge's can name: the run stops, and the model is held until then.
+    if (wait && wait.until - now > SHORT_WAIT_MS) {
+      if (kept) kept.stopped = true;
+      const cause = wait.status === 429 ? "limit" : "overloaded";
+      this.#hold(models, model, { cause, error: `HTTP ${wait.status}`, since: announced?.since ?? kept?.since ?? now, checksFrom: wait.until, until: wait.until, all: wait.all });
+      return failed(model, stopText(model, cause, wait.until), now);
+    }
     if (wait) {
       // A request of no conversation keeps that its newest failure named a wait time, as a run's journal does.
       if (kept) {
@@ -626,7 +666,7 @@ export class Availability {
   #learn(model: Model<Api>, response: ProviderResponse): Named | undefined {
     if (response.status < 400) return undefined;
     const wait = waitOf(response, this.#now());
-    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status });
+    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status, all: wait.all });
     return wait;
   }
 
@@ -651,9 +691,12 @@ export class Availability {
     if (!isRetryableAssistantError(message)) {
       const kept = failing === undefined ? this.#loose.get(loose) : undefined;
       if (kept) kept.stopped = true;
-      // 402, billing, a quota or another limit pi-ai does not count as passing: the run ends with the provider's error,
+      // 402, billing, a quota or another limit pi-ai does not count as passing, such as a 429 of ChatGPT's or OpenCode
+      // Go's subscription: the run ends with the provider's error,
       // and the model is held. A refused login is not: a new login or the provider's next answer brings the run back.
-      if (noUsageLeft(error)) this.#hold(models, model, { cause: "limit", error, since: count.since, checksFrom: count.unknownSince });
+      if (noUsageLeft(error) || httpStatus(error) === 429) {
+        this.#hold(models, model, { cause: "limit", error, since: count.since, checksFrom: count.unknownSince, ...(named === undefined ? {} : { until: named.until, all: named.all }) });
+      }
       return message;
     }
     let stop: { cause: Cause; until?: number } | undefined;
@@ -661,8 +704,8 @@ export class Availability {
     // pi-ai counts some limits as passing, such as Ollama Cloud's 429 "you have reached your session usage limit",
     // which names no time: no try lifts it.
     else if (named === undefined && noUsageLeft(error)) stop = { cause: "limit" };
-    else if (count.costly >= COSTLY_TRIES) stop = { cause: "slow" };
-    else if (count.sent >= MAX_TRIES) stop = { cause: causeOf(message) };
+    else if (count.costly >= COSTLY_TRIES) stop = { cause: "slow", ...(named === undefined ? {} : { until: named.until }) };
+    else if (count.sent >= MAX_TRIES) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };
     if (stop === undefined) return named === undefined ? message : { ...message, errorMessage: `${error} ${waitMark(named.until)}` };
     const kept = failing === undefined ? this.#loose.get(loose) : undefined;
     if (kept) kept.stopped = true;
@@ -670,11 +713,16 @@ export class Availability {
     return { ...message, errorMessage: stopText(model, stop.cause, stop.until) };
   }
 
-  /** A conversation's failures with this one: since when, how many went out, how many may have cost money. */
+  /**
+   * A conversation's failures with this one: since when, how many went out, how many may have cost money. After Pots
+   * stopped the run for its model, or for a usage limit, a new run makes one try: its failure counts as the last.
+   */
   #count(failing: Failing | null, model: Model<Api>, message: AssistantMessage, named: Named | undefined): { since: number; sent: number; costly: number; unknownSince: number } {
     const costly = (failing?.costly ?? 0) + (mayHaveCost(message) && priced(model) ? 1 : 0);
     const unknownSince = named !== undefined ? named.until : failing && failing.until === undefined ? failing.unknownSince : message.timestamp;
-    return { since: failing?.since ?? message.timestamp, sent: (failing?.sent ?? 0) + 1, costly, unknownSince };
+    const stop = failing?.stopError;
+    const oneTry = stop !== undefined && (potsMade(stop) || noUsageLeft(stop) || httpStatus(stop) === 429);
+    return { since: failing?.since ?? message.timestamp, sent: oneTry ? Math.max(MAX_TRIES, (failing?.sent ?? 0) + 1) : (failing?.sent ?? 0) + 1, costly, unknownSince };
   }
 
   /**
@@ -706,6 +754,7 @@ export class Availability {
     const until = stop.until !== undefined && stop.until > now ? stop.until : undefined;
     const kept = this.#holds.get(key);
     if (kept) {
+      kept.passive = false;
       kept.cause = stop.cause;
       kept.error = stop.error;
       kept.since = Math.min(kept.since, stop.since);
@@ -721,17 +770,19 @@ export class Availability {
         ...(until === undefined ? {} : { until }),
         checksEnd: stop.checksFrom + CHECKS_MS,
         checked: now,
+        pinged: now,
         unchecked: false,
         pinging: false,
+        passive: false,
       });
     }
     this.#arm();
   }
 
-  /** When a hold's next ping is due: a second after its named time, or 5 minutes after the last request; none once unchecked. */
+  /** When a hold's next ping is due: a second after its named time, or 5 minutes after the last ping; none once unchecked. */
   #due(hold: Hold): number | undefined {
     if (hold.until !== undefined) return hold.until + SECOND;
-    return hold.unchecked ? undefined : hold.checked + PING_MS;
+    return hold.unchecked ? undefined : hold.pinged + PING_MS;
   }
 
   /** The timer for the next ping, while the watch runs. */
@@ -759,6 +810,12 @@ export class Availability {
     for (const hold of [...this.#holds.values()]) {
       const due = hold.pinging ? undefined : this.#due(hold);
       if (due === undefined || due > now) continue;
+      // The whole account waits for a time its provider named: no ping of one of its models before then.
+      const account = this.#holds.get(hold.model.provider);
+      if (account !== undefined && account !== hold && account.until !== undefined && account.until > now) {
+        hold.pinged = now;
+        continue;
+      }
       if (hold.until === undefined && now >= hold.checksEnd) {
         hold.unchecked = true;
         for (const listener of this.#unchecked) {
@@ -780,7 +837,7 @@ export class Availability {
   async #probe(hold: Hold): Promise<void> {
     const now = this.#now();
     hold.pinging = true;
-    hold.checked = now;
+    hold.pinged = now;
     // The time its provider named has come: from now on, with no new time, the 6 hours count from it.
     if (hold.until !== undefined && hold.until <= now) {
       hold.checksEnd = hold.until + CHECKS_MS;
@@ -789,7 +846,15 @@ export class Availability {
     const named = await this.#ping(hold.models, hold.model);
     hold.pinging = false;
     if (this.#holds.get(hold.key) !== hold) return;
-    if (named !== undefined && named.until > this.#now()) hold.until = named.until;
+    if (named !== undefined && named.until > this.#now()) {
+      hold.until = named.until;
+      // The time is the whole account's: every model of the provider is held until then.
+      if (named.all && hold.key !== hold.model.provider && !this.#holds.has(hold.model.provider)) {
+        this.#holds.delete(hold.key);
+        hold.key = hold.model.provider;
+        this.#holds.set(hold.key, hold);
+      }
+    }
     this.#arm();
   }
 

@@ -21,7 +21,7 @@ flowchart LR
 - Who may wake it: a channel in `bot.json` can have `wakeFrom`, the addresses of the people, places and threads whose events wake the bot there. In a listed place everyone does; a listed person does anywhere. Anyone else's event is only logged, as `unlisted`, with who, where, when and its kind (and, for a join or a leave, who did it), but not its text, files or the platform's data: the bot reads its log, and that text comes from people it does not know. It reaches no judge and no wake, so a stranger who finds a public Telegram bot cannot make it act or see it react. An edit or another change to a message is judged by the list as it is when it comes, by who made it, or else whose message it is: someone taken off the list cannot bring new words through an old message. Where a listed person's message carries a copy of an unlisted person's message, as a reply on Telegram, Discord or Teams carries the message it answers, the log keeps of that copy only its ID, author and time; what a listed person forwards or shares, and the preview of a link they post, are their own message. Without `wakeFrom`, everyone's events go on as below. The bot adds people itself, such as the person who connects it, once they DM it and the log has their address.
 - A mention or a DM wakes it at once, with the messages of that place that were waiting. Other messages that arrive close together are grouped: it waits 3 seconds after the last one (20 seconds at most) before it decides.
 - If it is already working in a place, itself or with a child, new messages there are handed to it as it works, so it can change course.
-- While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram, Teams and WeChat the platform's typing, on WhatsApp the typing sign that also marks the person's message read; Feishu and Lark have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
+- While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely must answer (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram, Teams and WeChat the platform's typing, on WhatsApp the typing sign that also marks the person's message read; Feishu, Lark and email have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
 - The wake message says where, who, why and when, and gives each new message's text, the first message of its thread or the message it answers where the platform marks a reply, and its files. The gateway downloads files as soon as a message comes, into the bot's `files/tmp/`, so the wake gives their paths on the machine; it deletes them 30 days later, and the log keeps each file's name, type, size and URL, so the bot can download it again. A file over 10 MB is not downloaded, and a download that passes 10 MB, when the channel gave no size, stops and is deleted; the wake waits for the other downloads at most 10 seconds past the moment it would go out without them; for a file that is not saved, it gives the URL, and the bot downloads it itself if it needs it. Earlier messages and other details are in the log.
 
 ## The layers and the bot's folder
@@ -36,6 +36,7 @@ flowchart LR
     FS[Feishu / Lark]
     WX[WeChat]
     WA[WhatsApp]
+    EM[Email]
     T[Terminal]
   end
   subgraph Gateway[Gateway core, one per bot]
@@ -56,6 +57,7 @@ flowchart LR
   FS --> I
   WX --> I
   WA --> I
+  EM --> I
   T --> I
   K --> A
   A --> O

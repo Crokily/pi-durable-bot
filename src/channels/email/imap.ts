@@ -1,0 +1,292 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { ImapFlow } from "imapflow";
+import nodemailer from "nodemailer";
+
+// The mailbox, through IMAP (imapflow) and SMTP (nodemailer). Only mechanics: watch INBOX, read messages by UID, look
+// in Sent, send. INBOX is opened read-only (EXAMINE) and read with BODY.PEEK, so the channel never marks a message
+// seen or changes it: people who use the same mailbox see it as they left it.
+
+/** Where a server is and how to sign in. secure: TLS from the start (993, 465); else STARTTLS, which must work. */
+export interface Server {
+  readonly host: string;
+  readonly port: number;
+  readonly secure: boolean;
+  readonly user: string;
+  readonly pass: string;
+  /** Plain TCP without TLS: only for a server on this computer, for tests. */
+  readonly plain?: boolean;
+}
+
+/** A message in INBOX: its source, its UID and when the mailbox got it. */
+export interface Fetched {
+  readonly uid: number;
+  readonly at: number;
+  readonly source: Buffer;
+}
+
+/** INBOX as one watch sees it. */
+export interface Inbox {
+  readonly uidValidity: number;
+  readonly uidNext: number;
+  /** The UIDs from this one on, in order. */
+  uidsFrom(uid: number): Promise<number[]>;
+  /** The UIDs of messages the mailbox got on or after this day. */
+  uidsSince(at: number): Promise<number[]>;
+  /** The messages with these UIDs, in order; one over the size limit comes with its header only. */
+  fetch(uids: readonly number[]): Promise<Fetched[]>;
+}
+
+/** Messages larger than this are read only as far as their header. */
+const MAX_SOURCE = 40 * 1024 * 1024;
+/** How often INBOX is read again when no IDLE news came, so a connection that died quietly is found. */
+const POLL_MS = 4 * 60_000;
+
+export class Imap {
+  readonly #server: Server;
+
+  constructor(server: Server) {
+    this.#server = server;
+  }
+
+  #client(): ImapFlow {
+    const server = this.#server;
+    return new ImapFlow({
+      host: server.host,
+      port: server.port,
+      secure: server.plain ? false : server.secure,
+      // STARTTLS where the connection does not start with TLS: the password never goes in clear.
+      ...(server.secure && !server.plain ? {} : { doSTARTTLS: !server.plain }),
+      auth: { user: server.user, pass: server.pass },
+      logger: false,
+      clientInfo: { name: "Pots" },
+      autoIdleDelay: 2_000,
+      maxIdleTime: POLL_MS,
+      connectionTimeout: 30_000,
+      greetingTimeout: 20_000,
+    } as ConstructorParameters<typeof ImapFlow>[0]);
+  }
+
+  /**
+   * Watch INBOX until the signal ends it: connect, open INBOX read-only, call pull, then call it again when the server
+   * says new mail came (IDLE), every few minutes, and after each new connection. A failed connection or pull is told
+   * to onError and tried again, the waits growing to 5 minutes. onConnected: each time INBOX is open.
+   */
+  async watch(pull: (inbox: Inbox) => Promise<void>, signal: AbortSignal, onConnected: () => void, onError: (error: unknown) => void): Promise<void> {
+    let failures = 0;
+    while (!signal.aborted) {
+      const client = this.#client();
+      let dirty = true;
+      let closed = false;
+      let wake = () => {};
+      client.on("exists", () => {
+        dirty = true;
+        wake();
+      });
+      client.on("close", () => {
+        closed = true;
+        wake();
+      });
+      // An error also closes the connection; the close is what the loop acts on.
+      client.on("error", () => {});
+      // A stop ends a connection that is still being made, too.
+      const stop = () => {
+        wake();
+        client.close();
+      };
+      signal.addEventListener("abort", stop);
+      try {
+        await client.connect();
+        const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
+        onConnected();
+        failures = 0;
+        while (!signal.aborted && !closed) {
+          if (dirty) {
+            dirty = false;
+            await pull(inboxOf(client, Number(mailbox.uidValidity), () => Number(client.mailbox && client.mailbox.uidNext)));
+            continue;
+          }
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              dirty = true;
+              resolve();
+            }, POLL_MS);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wake = () => {};
+        }
+        if (closed && !signal.aborted) throw new Error("the IMAP server closed the connection");
+      } catch (error) {
+        if (signal.aborted) break;
+        failures++;
+        onError(error);
+      } finally {
+        signal.removeEventListener("abort", stop);
+        await logout(client);
+      }
+      if (!signal.aborted) await sleep(Math.min(5 * 60_000, 2_000 * 2 ** Math.min(failures, 8)), undefined, { signal }).catch(() => {});
+    }
+  }
+
+  /** A short connection of its own, for work beside the watch: Sent, a file, a message's header. */
+  async session<T>(work: (client: ImapFlow) => Promise<T>): Promise<T> {
+    const client = this.#client();
+    client.on("error", () => {});
+    try {
+      await client.connect();
+      return await work(client);
+    } finally {
+      await logout(client);
+    }
+  }
+
+  /** The source of a message in INBOX, by UID, if INBOX still has that UIDVALIDITY. */
+  async source(uidValidity: number, uid: number): Promise<Buffer> {
+    return this.session(async (client) => {
+      const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
+      if (Number(mailbox.uidValidity) !== uidValidity) throw new Error(`INBOX was renumbered (UIDVALIDITY ${String(mailbox.uidValidity)}, not ${uidValidity}): the message is no longer known by its UID`);
+      const message = await client.fetchOne(String(uid), { uid: true, source: true }, { uid: true });
+      if (!message || !message.source) throw new Error(`INBOX has no message with UID ${uid}`);
+      return message.source;
+    });
+  }
+
+  /** The header of a message in INBOX, by UID. */
+  async header(uidValidity: number, uid: number): Promise<Buffer | undefined> {
+    return this.session(async (client) => {
+      const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
+      if (Number(mailbox.uidValidity) !== uidValidity) return undefined;
+      const message = await client.fetchOne(String(uid), { uid: true, headers: true }, { uid: true });
+      return message ? message.headers : undefined;
+    });
+  }
+
+  /** The Sent folder: the one marked \Sent, else one named so. */
+  async #sent(client: ImapFlow): Promise<string | undefined> {
+    const folders = await client.list();
+    return (
+      folders.find((folder) => folder.specialUse === "\\Sent")?.path ??
+      folders.find((folder) => /^(sent|sent items|sent messages|sent mail|已发送|已發送)$/i.test(folder.name))?.path
+    );
+  }
+
+  /** The message in Sent with this X-Pots-Send-Id, sent on or after `since`: its source. */
+  async findSent(sendId: string, since: number): Promise<Buffer | undefined> {
+    return this.session(async (client) => {
+      const sent = await this.#sent(client);
+      if (!sent) return undefined;
+      await client.mailboxOpen(sent, { readOnly: true });
+      const day = new Date(since - 24 * 60 * 60_000);
+      const uids = (await client.search({ since: day }, { uid: true })) || [];
+      for (let i = uids.length - 1; i >= 0; i -= 50) {
+        const batch = uids.slice(Math.max(0, i - 49), i + 1);
+        const messages = await client.fetchAll(batch.join(","), { uid: true, headers: true }, { uid: true });
+        const found = messages.find((message) => message.headers && sendIdOf(message.headers) === sendId);
+        if (found) return (await client.fetchOne(String(found.uid), { uid: true, source: true }, { uid: true }) || undefined)?.source ?? found.headers;
+      }
+      return undefined;
+    });
+  }
+
+  /** Put a copy of a message the bot sent into Sent, as mail clients do where the server keeps none. */
+  async keepSent(raw: Buffer): Promise<boolean> {
+    return this.session(async (client) => {
+      const sent = await this.#sent(client);
+      if (!sent) return false;
+      await client.append(sent, raw, ["\\Seen"]);
+      return true;
+    });
+  }
+
+  /** Sign in to the SMTP server, to find a wrong password or server before the first send. */
+  async verifySmtp(smtp: Server): Promise<void> {
+    const transport = transportOf(smtp);
+    try {
+      await transport.verify();
+    } finally {
+      transport.close();
+    }
+  }
+
+  /**
+   * Send a message as built, to the envelope's recipients, through SMTP. The answer's Message-ID when the server gave
+   * the message one of its own, as Amazon SES (AgentMail) and Microsoft do.
+   */
+  async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; response: string }> {
+    const transport = transportOf(smtp);
+    try {
+      const info = (await transport.sendMail({ envelope, raw })) as { response?: string; serverMessageId?: string };
+      const response = String(info.response ?? "");
+      const named = /<([^<>\s@]+@[^<>\s]+)>/.exec(response)?.[0];
+      const serverId = info.serverMessageId ?? named;
+      return { ...(serverId ? { serverId } : {}), response };
+    } finally {
+      transport.close();
+    }
+  }
+}
+
+/** nodemailer's SMTP transport for a server: TLS from the start, or STARTTLS that must work. */
+function transportOf(smtp: Server) {
+  return nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.plain ? false : smtp.secure,
+    ...(smtp.plain ? { ignoreTLS: true } : { requireTLS: !smtp.secure }),
+    auth: { user: smtp.user, pass: smtp.pass },
+    connectionTimeout: 30_000,
+    greetingTimeout: 20_000,
+    socketTimeout: 60_000,
+  });
+}
+
+function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): Inbox {
+  return {
+    uidValidity,
+    get uidNext() {
+      return uidNext();
+    },
+    uidsFrom: async (uid) => {
+      const found = (await client.search({ uid: `${uid}:*` }, { uid: true })) || [];
+      return found.filter((each) => each >= uid).sort((a, b) => a - b);
+    },
+    uidsSince: async (at) => {
+      const found = (await client.search({ since: new Date(at) }, { uid: true })) || [];
+      return found.sort((a, b) => a - b);
+    },
+    fetch: async (uids) => {
+      if (uids.length === 0) return [];
+      const sizes = await client.fetchAll(uids.join(","), { uid: true, size: true, internalDate: true }, { uid: true });
+      const small = sizes.filter((message) => (message.size ?? 0) <= MAX_SOURCE).map((message) => message.uid);
+      const large = sizes.filter((message) => (message.size ?? 0) > MAX_SOURCE).map((message) => message.uid);
+      const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
+      const heads = large.length ? await client.fetchAll(large.join(","), { uid: true, headers: true, internalDate: true }, { uid: true }) : [];
+      const fetched = [
+        ...whole.map((message) => ({ uid: message.uid, at: timeOf(message.internalDate), source: message.source ?? Buffer.alloc(0) })),
+        ...heads.map((message) => ({ uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers ?? Buffer.alloc(0), Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) })),
+      ];
+      return fetched.sort((a, b) => a.uid - b.uid);
+    },
+  };
+}
+
+function timeOf(value: Date | string | undefined): number {
+  const time = value instanceof Date ? value.getTime() : value ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(time) ? time : Date.now();
+}
+
+/** The X-Pots-Send-Id of a message's header lines. */
+function sendIdOf(headers: Buffer): string | undefined {
+  return /^x-pots-send-id:[ \t]*(.+?)\s*$/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
+}
+
+async function logout(client: ImapFlow): Promise<void> {
+  if (!client.usable) {
+    client.close();
+    return;
+  }
+  await Promise.race([client.logout().catch(() => {}), sleep(3_000)]);
+  client.close();
+}

@@ -67,7 +67,7 @@ async function must(command: string, args: readonly string[], env: NodeJS.Proces
 }
 
 // Runs a command in a pseudo-terminal. Each step waits until the screen shows a text, then, a moment later like a
-// person, types keys. Prints the screen.
+// person, types keys. Prints the screen, then how the command ended: <<exit 0>>.
 const DRIVER = `
 import json, os, pty, select, sys, time
 steps = json.loads(sys.argv[1])
@@ -75,20 +75,28 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[2], sys.argv[2:])
 screen = b""
+ended = False
 def read_until(text, seconds):
-    global screen
+    global screen, ended
     end = time.time() + seconds
-    while text.encode() not in screen and time.time() < end:
+    while not ended and text.encode() not in screen and time.time() < end:
         if select.select([fd], [], [], 0.1)[0]:
-            try: screen += os.read(fd, 65536)
-            except OSError: break
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk: ended = True
+            screen += chunk
 for wait, keys in steps:
     read_until(wait, 600)
+    if ended: break
     time.sleep(0.5)
     os.write(fd, keys.encode())
-read_until("<<never>>", 15)
-os.waitpid(pid, 0)
+read_until("<<never>>", 30)
+if not ended: os.kill(pid, 9)
+_, status = os.waitpid(pid, 0)
 sys.stdout.write(screen.decode(errors="replace"))
+sys.stdout.write("\\n<<exit %d>>" % os.waitstatus_to_exitcode(status))
 `;
 
 /** A command in a pseudo-terminal; the screen it showed, without colours. */
@@ -176,6 +184,7 @@ if (!windows) {
     ],
     chinese,
   );
+  check(screen.includes("<<exit 0>>"), "the script in the terminal did not end well");
   check(/✔ Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\/node\)/.test(screen), "the script did not install Node.js into ~/.pots/node");
   check(/✔ Pots v\d+\.\d+\.\d+/.test(screen), "the script did not install Pots");
   check(screen.includes("Pots：一个住在你电脑上的 AI 同事。"), "pots init did not speak Chinese");
@@ -185,7 +194,7 @@ if (!windows) {
   for (const file of [".profile", ".bashrc"]) check(readFileSync(join(homedir(), file), "utf8").includes('export PATH="$HOME/.pots/bin:$PATH"'), `~/${file} does not put ~/.pots/bin on PATH`);
   const login = spawnSync("bash", ["-lc", "command -v pots && pots --version"], { env: { ...clean, HOME: homedir() }, encoding: "utf8" });
   console.log(`\n$ bash -lc 'command -v pots && pots --version'\n${login.stdout}${login.stderr}`);
-  check(login.stdout.includes(join(potsDir, "bin", "pots")), "a new login shell does not find pots in ~/.pots/bin");
+  check(login.status === 0 && login.stdout.includes(join(potsDir, "bin", "pots")) && /pots v\d/.test(login.stdout), "a new login shell does not find and run pots in ~/.pots/bin");
   const pots = [join(potsDir, "bin", "pots")];
   await waitForBot(pots, clean, "pots");
   check(JSON.parse(readFileSync(join(potsDir, "bots", "pots", "bot.json"), "utf8")).judge === "off", "pots init set a judge");

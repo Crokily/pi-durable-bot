@@ -12,7 +12,7 @@ import { type Words, words } from "./words.ts";
 // PI_CODING_AGENT_DIR), so the pi command line and every bot on this machine share them.
 
 /** What a person chose in the first list: an AI that is ready, a subscription, the other subscriptions, a key or a server, or Done. */
-type Choice = { ready: string } | { subscription: string } | "more" | "keyOrLocal" | "done";
+type Choice = { ready: string; signedIn: boolean } | { subscription: string } | "more" | "keyOrLocal" | "done";
 
 /** What one way of getting an AI gave: a model to think with, the judges of a provider that has only judges, or why it failed. */
 type Outcome = { model: string } | { judges: string[] } | { failed: string };
@@ -80,14 +80,19 @@ const chooseAI = (models: Models, offerReady: boolean, message: string) =>
     const ready = offerReady ? [...new Set((yield* Effect.promise(() => models.getAvailable())).map((model) => model.provider))] : [];
     const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
     ready.sort((a, b) => rank(a) - rank(b));
+    // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person
+    // with a key in the environment can still choose to sign in with their subscription.
+    const signedIn = new Set<string>();
+    for (const id of ready) if ((yield* Effect.promise(() => models.checkAuth(id).catch(() => undefined)))?.type === "oauth") signedIn.add(id);
     const choices: { title: string; value: Choice; description?: string }[] = [];
     for (const id of ready) {
       const provider = providers.find((item) => item.id === id);
-      const title = main.find((item) => item.id === id)?.title ?? (provider ? nameOf(provider) : id);
-      choices.push({ title: provider?.auth.oauth ? w.signedIn(title) : w.setUp(title), value: { ready: id } });
+      const value = { ready: id, signedIn: signedIn.has(id) };
+      if (value.signedIn) choices.push({ title: w.signedIn(main.find((item) => item.id === id)?.title ?? (provider ? nameOf(provider) : id)), value });
+      else choices.push({ title: w.setUp(provider?.name ?? id), value });
     }
     for (const item of main) {
-      if (ready.includes(item.id)) continue;
+      if (signedIn.has(item.id)) continue;
       // Google AI's provider comes with pi-agy, which Pots adds when it is chosen.
       if (item.id !== AGY && !providers.some((provider) => provider.id === item.id && provider.auth.oauth)) continue;
       choices.push({ title: item.title, value: { subscription: item.id }, ...(item.description ? { description: item.description } : {}) });
@@ -114,8 +119,8 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
           Effect.catchTag("UserError", (error) => Effect.succeed({ failed: error.message })),
         );
         if (typeof chosen === "string") return { model: chosen };
-        // A login that expired or lost its access: sign in again, when the provider has a sign-in.
-        if (!models.getProvider(choice.ready)?.auth.oauth) return chosen;
+        // A sign-in that expired or lost its access: sign in again.
+        if (!choice.signedIn) return chosen;
         yield* Console.log(`${chosen.failed} ${w.signInAgain}`);
         return yield* signInTo(models, choice.ready, "oauth");
       }

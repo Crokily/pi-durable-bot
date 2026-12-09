@@ -233,6 +233,20 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     }
   });
 
+  it("init offers a subscription's sign-in also when its provider is set up with a key", () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    const screen = inTerminal(
+      ["init", "--no-service", "--no-chat"],
+      [
+        ["Continue?", "y"],
+        ["Which AI do you pay for?", "\x03"],
+        ["<<the command ends>>", null],
+      ],
+      { ANTHROPIC_API_KEY: "sk-ant-not-a-real-key" },
+    );
+    expect(screen).toMatch(/❯ Anthropic \(already set up\)\s+ChatGPT Plus or Pro\s+Claude Pro or Max/);
+  });
+
   it("init speaks the language of the computer, and the bot greets in it", async () => {
     home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
     const server = await fakeModel();

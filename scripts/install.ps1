@@ -35,11 +35,14 @@
     }
   }
 
-  # PATH as Windows has it now for new programs: the machine's, then the user's.
-  function Update-Path {
-    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+  # The folders that an installer added to PATH for new programs, such as Git's, at the end of this window's PATH.
+  function Add-NewPath {
+    $now = $env:Path -split ';'
+    foreach ($scope in 'Machine', 'User') {
+      foreach ($dir in ([string][Environment]::GetEnvironmentVariable('Path', $scope)) -split ';') {
+        if ($dir -and $now -notcontains $dir) { $env:Path = "$env:Path;$dir"; $now += $dir }
+      }
+    }
   }
 
   # Git Bash as pi finds it: Git for Windows in Program Files, or of the git on PATH.
@@ -55,8 +58,11 @@
     return Test-Path (Join-Path (Split-Path (Split-Path (Split-Path $shell))) 'bin\bash.exe')
   }
 
+  # From node --version, such as v24.23.0: Windows PowerShell passes no quotes inside an argument to a program.
   function Node-Major([string] $Node) {
-    try { return [int](& $Node -p 'process.versions.node.split(".")[0]' 2>$null) } catch { return 0 }
+    try { $version = & $Node --version } catch { return 0 }
+    if ($LASTEXITCODE -eq 0 -and "$version" -match '^v(\d+)\.') { return [int]$Matches[1] }
+    return 0
   }
 
   # Whether this user can make and write a folder: it, or the first folder above it that exists.
@@ -120,7 +126,7 @@
     if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Fail 'Pots needs Git for Windows. Install it from https://git-scm.com/download/win, then run this again.' }
     Say 'Installing Git for Windows with winget. Windows may ask you to allow it.'
     winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
-    Update-Path
+    Add-NewPath
     if (-not (Find-GitBash)) { Fail 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
   }
   Ok 'Git for Windows'
@@ -144,8 +150,10 @@
   Say "Installing $package..."
   if ($own) {
     $node = Join-Path $nodeDir 'node.exe'
+    # Pots' Node.js on PATH only while its npm runs: this window keeps the node and npm it had.
+    $saved = $env:Path
     $env:Path = "$nodeDir;$env:Path"
-    & (Join-Path $nodeDir 'npm.cmd') install --global --prefix $nodeDir --no-audit --no-fund --loglevel=error $package
+    try { & (Join-Path $nodeDir 'npm.cmd') install --global --prefix $nodeDir --no-audit --no-fund --loglevel=error $package } finally { $env:Path = $saved }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
   } else {
@@ -154,11 +162,14 @@
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $entry = Join-Path (& npm.cmd root -g) 'pi-durable-bot\dist\cli\pots.js'
   }
+  if (-not (Test-Path $entry)) { Fail "npm installed $package, but not in $entry" }
   # The pots command for this Node.js, first on PATH: pots.cmd as the gateway writes it at each start, and pots.ps1 for
   # PowerShell, where a .cmd asks "Terminate batch job?" after Ctrl+C.
   New-Item -ItemType Directory -Force $binDir | Out-Null
   [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
-  [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n")
+  # With a byte order mark: Windows PowerShell reads a script without one in the old code page, and the paths may have
+  # letters outside ASCII, such as a user's name.
+  [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n", (New-Object Text.UTF8Encoding $true))
   Add-ToPath $binDir
   # PowerShell's default policy on Windows runs no scripts, and so not pots.ps1. Where nothing else set it, this user's
   # policy becomes RemoteSigned, which runs the scripts on this computer. Where it stays so, pots.cmd is the command.
@@ -171,9 +182,15 @@
   if ($LASTEXITCODE -ne 0 -or -not $version) { Fail 'the pots command does not run' }
   Ok "Pots $version"
 
-  if (& $node $entry bot list) {
-    # An update: the bots are there, and the service runs the new version once it restarts.
-    if ((& $node $entry status) -match '^service: installed') { & $node $entry service restart }
+  $bots = & $node $entry bot list
+  if ($LASTEXITCODE -ne 0) { Fail 'pots bot list failed. Fix what it says above, then run this again.' }
+  if ($bots) {
+    # An update: the bots are there. The service is written again, for this node and this package, and restarted.
+    if ((& $node $entry status) -match '^service: installed') {
+      & $node $entry service install
+      if ($LASTEXITCODE -eq 0) { & $node $entry service restart }
+      if ($LASTEXITCODE -ne 0) { Fail 'Pots is updated, but its service did not start again. See pots service logs.' }
+    }
     Words updated $version
   } elseif ($env:POTS_NO_INIT) {
     Words next

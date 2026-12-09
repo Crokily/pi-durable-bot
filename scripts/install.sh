@@ -125,7 +125,16 @@ install_node() {
   trap - EXIT
 }
 
-# Add a folder to PATH for the shells to come: ~/.profile, and the startup files of bash, zsh and fish. Once.
+# Add a line that puts $dir first on PATH to a startup file, once.
+add_line() {
+  if ! grep -qsF "$dir" "$1"; then
+    # shellcheck disable=SC2016 # $PATH is for the startup file to expand
+    printf '\n# Pots\nexport PATH="%s:$PATH"\n' "$dir" >>"$1"
+  fi
+}
+
+# Add a folder to PATH for the shells to come: ~/.profile; the login file bash reads instead, if there is one; the
+# startup files of bash and zsh in a terminal; fish's. Once each.
 path_changed=
 add_to_path() {
   case ":$PATH:" in *":$1:"*) return ;; esac
@@ -134,28 +143,20 @@ add_to_path() {
     "$HOME"/*) dir="\$HOME/${1#"$HOME"/}" ;;
     *) dir=$1 ;;
   esac
-  zdot=${ZDOTDIR:-$HOME}
-  files="$HOME/.profile"
-  case $(basename "${SHELL:-sh}") in
-    bash)
-      files="$files $HOME/.bashrc"
-      if [ "$(uname -s)" = Darwin ]; then files="$files $HOME/.bash_profile"; fi
-      ;;
-    zsh) files="$files $zdot/.zshrc" ;;
-  esac
-  # A login bash reads .bash_profile instead of .profile when it has one; zsh users may have no zsh in $SHELL.
-  if [ -f "$HOME/.bash_profile" ]; then files="$files $HOME/.bash_profile"; fi
-  if [ -f "$zdot/.zshrc" ]; then files="$files $zdot/.zshrc"; fi
-  for file in $files; do
-    if ! grep -qsF "$dir" "$file"; then
-      # shellcheck disable=SC2016 # $PATH is for the startup file to expand
-      printf '\n# Pots\nexport PATH="%s:$PATH"\n' "$dir" >>"$file"
-    fi
-  done
-  if [ "$(basename "${SHELL:-sh}")" = fish ] || [ -d "$HOME/.config/fish" ]; then
+  add_line "$HOME/.profile"
+  # A login bash reads the first of these that exists, and then not .profile.
+  if [ -f "$HOME/.bash_profile" ]; then
+    add_line "$HOME/.bash_profile"
+  elif [ -f "$HOME/.bash_login" ]; then
+    add_line "$HOME/.bash_login"
+  fi
+  shell=$(basename "${SHELL:-sh}")
+  if [ "$shell" = bash ] || [ -f "$HOME/.bashrc" ]; then add_line "$HOME/.bashrc"; fi
+  if [ "$shell" = zsh ] || [ -f "${ZDOTDIR:-$HOME}/.zshrc" ]; then add_line "${ZDOTDIR:-$HOME}/.zshrc"; fi
+  if [ "$shell" = fish ] || [ -d "$HOME/.config/fish" ]; then
     mkdir -p "$HOME/.config/fish/conf.d"
     # shellcheck disable=SC2016 # $PATH is for fish to expand
-    printf '# Pots\ncontains %s $PATH; or set -gx PATH %s $PATH\n' "$1" "$1" >"$HOME/.config/fish/conf.d/pots.fish"
+    printf '# Pots\ncontains "%s" $PATH; or set -gx PATH "%s" $PATH\n' "$1" "$1" >"$HOME/.config/fish/conf.d/pots.fish"
   fi
   path_changed=1
 }
@@ -191,45 +192,55 @@ main() {
     ok "Node.js $("$node_dir/bin/node" --version) (installed in $node_dir)"
   fi
 
-  # Pots itself.
+  # Pots itself, and the pots command that runs it.
   say "Installing $package…"
   if [ -n "$own" ]; then
     PATH="$node_dir/bin:$PATH" "$node_dir/bin/npm" install --global --prefix "$node_dir" --no-audit --no-fund --loglevel=error "$package" ||
       fail "npm could not install $package"
-    node=$node_dir/bin/node
-    entry=$node_dir/lib/node_modules/pi-durable-bot/dist/cli/pots.js
-    # The pots command for this Node.js, as the gateway writes it at each start.
+    # As the gateway writes it at each start: this node and this package, whatever PATH has.
     mkdir -p "$pots_dir/bin"
-    printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node" "$entry" >"$pots_dir/bin/pots"
+    printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_dir/bin/node" "$node_dir/lib/node_modules/pi-durable-bot/dist/cli/pots.js" >"$pots_dir/bin/pots"
     chmod 755 "$pots_dir/bin/pots"
-    bin=$pots_dir/bin
+    pots=$pots_dir/bin/pots
+    add_to_path "$pots_dir/bin"
   else
     npm install --global --no-audit --no-fund --loglevel=error "$package" || fail "npm could not install $package"
-    node=$(command -v node)
     bin=$(npm prefix -g)/bin
-    entry=$(npm root -g)/pi-durable-bot/dist/cli/pots.js
-    # Version managers that put shims on PATH learn of new commands this way.
+    # Version managers that put shims on PATH (mise, asdf) learn of a new command this way; Volta makes its own.
+    hash -r 2>/dev/null || true
     if ! command -v pots >/dev/null 2>&1; then
       if command -v mise >/dev/null 2>&1; then mise reshim >/dev/null 2>&1 || true; fi
       if command -v asdf >/dev/null 2>&1; then asdf reshim nodejs >/dev/null 2>&1 || true; fi
     fi
+    pots=$(command -v pots 2>/dev/null || true)
+    # npm's own folder when PATH has no pots, or an older one first.
+    if [ -x "$bin/pots" ] && { [ -z "$pots" ] || [ "$("$pots" --version 2>/dev/null)" != "$("$bin/pots" --version 2>/dev/null)" ]; }; then
+      pots=$bin/pots
+      add_to_path "$bin"
+    fi
+    [ -n "$pots" ] || fail "npm installed $package, but made no pots command. See npm's settings, such as bin-links, and run this again."
   fi
-  run_pots() { PATH="$bin:$(dirname "$node"):$PATH" "$node" "$entry" "$@"; }
-  version=$(run_pots --version) || fail "the pots command does not run"
+  version=$("$pots" --version) || fail "the pots command does not run: $pots"
   version=${version#pots }
   ok "Pots $version"
-  if [ -n "$own" ] || ! command -v pots >/dev/null 2>&1; then add_to_path "$bin"; fi
 
-  if [ -n "$(run_pots bot list 2>/dev/null)" ]; then
-    # An update: the bots are there, and the service runs the new version once it restarts.
-    if run_pots status 2>/dev/null | grep -q '^service: installed'; then run_pots service restart || true; fi
+  bots=$("$pots" bot list) || fail "pots bot list failed. Fix what it says above, then run this again."
+  if [ -n "$bots" ]; then
+    # An update: the bots are there. The service is written again, for this node and this package, and restarted.
+    services=$("$pots" status | sed -n 's/^service: installed (\(.*\))$/\1/p')
+    if [ -n "$services" ]; then
+      scope=
+      if [ "$services" = systemd ]; then scope=--system; fi
+      # shellcheck disable=SC2015,SC2086 # either failing fails; no scope is no word
+      "$pots" service install $scope && "$pots" service restart || fail "Pots is updated, but its service did not start again. See pots service logs."
+    fi
     words updated "$version"
   elif [ -n "$no_init" ]; then
     words next
   elif (: </dev/tty) 2>/dev/null; then
     say "Starting pots init…"
     say ""
-    run_pots init </dev/tty || status=$?
+    "$pots" init </dev/tty || status=$?
   else
     words no-terminal
   fi

@@ -212,7 +212,13 @@ if (!windows) {
 } else {
   // ---- A computer without Node.js, and PowerShell that runs no scripts: install, no console for pots init ----
 
-  const powershell = (command: string, env: NodeJS.ProcessEnv) => must("powershell.exe", ["-NoProfile", "-Command", command], env);
+  // Windows PowerShell, as a person opens it: CI's steps run in PowerShell 7, whose PSModulePath would make Windows
+  // PowerShell load PowerShell 7's modules, which fail there.
+  const powershell = (command: string, env: NodeJS.ProcessEnv) => {
+    const own = { ...env };
+    for (const key of Object.keys(own)) if (key.toUpperCase() === "PSMODULEPATH") delete own[key];
+    return must("powershell.exe", ["-NoProfile", "-Command", command], own);
+  };
   await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
   const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean);
   check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");

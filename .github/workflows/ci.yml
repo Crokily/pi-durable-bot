@@ -102,6 +102,7 @@ jobs:
       - name: "Linux: clean Ubuntu, Debian and Fedora"
         if: runner.os == 'Linux'
         run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
           npm pack --pack-destination "$RUNNER_TEMP/pkg"
           for image in ubuntu:24.04 debian:12 fedora:42; do
             echo "::group::$image"

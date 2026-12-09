@@ -85,3 +85,7 @@ jobs:
           body_path: release-notes.md
           generate_release_notes: true
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
+          # The one-line install: pots.sh/install.sh and pots.sh/install.ps1 lead to these of the latest release.
+          files: |
+            scripts/install.sh
+            scripts/install.ps1

@@ -68,3 +68,47 @@ jobs:
       - name: "Linux: the same with a system service"
         if: runner.os == 'Linux'
         run: node scripts/install-test.ts --system
+
+  # The one-line install as a person runs it, curl … | sh or irm … | iex, on a computer without Node.js, in Chinese,
+  # with pots init in a terminal on Linux and macOS: scripts/install-script-test.ts. On Linux also in clean containers
+  # of three distributions, as root, where it only installs.
+  install-script:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: "Linux: a systemd user manager for the runner's user"
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          for i in $(seq 50); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.2; done
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+
+      - name: The one-line install on a computer without Node.js
+        run: node scripts/install-script-test.ts
+
+      - name: "Linux: clean Ubuntu, Debian and Fedora"
+        if: runner.os == 'Linux'
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP/pkg"
+          for image in ubuntu:24.04 debian:12 fedora:42; do
+            echo "::group::$image"
+            docker run --rm -v "$RUNNER_TEMP/pkg:/pkg:ro" -v "$PWD/scripts:/s:ro" "$image" sh -c '
+              set -e
+              if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null; fi
+              cd ~ && POTS_PACKAGE=$(ls /pkg/*.tgz) sh -c "curl --version >/dev/null && cat /s/install.sh | sh"
+              bash -lc "pots --version && pots status"'
+            echo "::endgroup::"
+          done

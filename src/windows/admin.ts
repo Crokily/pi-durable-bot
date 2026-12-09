@@ -334,7 +334,7 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
  * The shell the bot's bash runs, found as pi's getShellConfig finds it: Git Bash on Windows. Not pi's own function:
  * loading pi takes seconds, and pots admin runs often.
  */
-function findShell(): string {
+export function findShell(): string {
   if (process.platform !== "win32") return existsSync("/bin/bash") ? "/bin/bash" : "bash";
   const known = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean).map((dir) => join(dir!, "Git", "bin", "bash.exe"));
   const found = known.find((file) => existsSync(file));

@@ -64,8 +64,8 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 const env = () => ({ ...process.env, POTS_HOME: join(home, "pots"), PI_CODING_AGENT_DIR: join(home, "pi"), BROWSER: "true", DISPLAY: "" });
 
 /** A pots command in a pseudo-terminal; the screen it showed, without colours. */
-function inTerminal(args: string[], steps: Step[]): string {
-  const result = spawnSync("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, ...args], { env: env(), encoding: "utf8", timeout: 60_000 });
+function inTerminal(args: string[], steps: Step[], more: Record<string, string> = {}): string {
+  const result = spawnSync("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, ...args], { env: { ...env(), ...more }, encoding: "utf8", timeout: 60_000 });
   return result.stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
 
@@ -79,6 +79,13 @@ async function fakeModel(): Promise<{ url: string; stop(): void }> {
   });
   const url = await new Promise<string>((resolve) => server.stdout.once("data", (data) => resolve(String(data).trim())));
   return { url, stop: () => server.kill() };
+}
+
+/** A provider of pi's models.json whose model is the fake model. */
+function fakeAt(url: string): void {
+  mkdirSync(join(home, "pi"), { recursive: true });
+  const fake = { baseUrl: url, api: "openai-completions", apiKey: "fake", models: [{ id: "coworker", contextWindow: 128_000 }] };
+  writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: { fake } }));
 }
 
 /** pi's TypeSafe provider, pointed at the fake model's judge. */
@@ -104,9 +111,9 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        ["What is its name?", "\r"],
-        ["How should your bot get its AI?", "\r"],
-        ["Which subscription?", "\r"],
+        // ChatGPT, then Claude.
+        ["Which AI do you pay for?", DOWN],
+        ["Which AI do you pay for?", "\r"],
         ["login method", DOWN],
         ["login method", "\r"],
         ["Paste the code", "abc"],
@@ -123,14 +130,18 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        ["What is its name?", "\r"],
-        ["How should your bot get its AI?", "\r"],
-        ["Which subscription?", DOWN.repeat(4)],
-        ["Which subscription?", "\r"],
+        // The other ChatGPT sign-in, last of the other subscriptions.
+        ["Which AI do you pay for?", DOWN.repeat(3)],
+        ["Which AI do you pay for?", "\r"],
+        ["Which one?", UP],
+        ["Which one?", "\r"],
         ["paste the final redirect URL", ""],
       ],
     );
     expect(screen).not.toContain("requires a device ID");
+    // The other subscriptions start with those the first list names, and this ChatGPT sign-in says what it cannot do.
+    expect(screen).toMatch(/Which one\? ›\s+❯ GitHub Copilot\s+(SuperGrok or X Premium)\s+Kimi Code/);
+    expect(screen).toContain("ChatGPT, another way to sign in - Pots cannot make images with it");
     const deviceId = (JSON.parse(readFileSync(join(home, "pi", "settings.json"), "utf8")) as { deviceId: string }).deviceId;
     expect(screen).toContain(`ext_agent_host_id=urn%3Auuid%3A${deviceId}`);
     expect(screen).toContain("Complete login in your browser, or paste the final redirect URL here:");
@@ -142,17 +153,18 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        ["What is its name?", "\r"],
-        ["How should your bot get its AI?", "\r"],
-        ["Which subscription?", DOWN.repeat(4)],
-        ["Which subscription?", "\r"],
+        // The other ChatGPT sign-in, last of the other subscriptions.
+        ["Which AI do you pay for?", DOWN.repeat(3)],
+        ["Which AI do you pay for?", "\r"],
+        ["Which one?", UP],
+        ["Which one?", "\r"],
         ["paste the final redirect URL", { get: "http://127.0.0.1:1455/auth/callback?error=access_denied" }],
         // Ctrl+C at the question leaves.
-        ["Login failed", "\x03"],
+        ["did not work", "\x03"],
         ["<<the command ends>>", null],
       ],
     );
-    expect(screen).toMatch(/Login failed: ChatGPT authorization failed: access_denied\s+\? How should your bot get its AI\?/);
+    expect(screen).toMatch(/The sign-in did not work: ChatGPT authorization failed: access_denied\s+\? Which AI do you pay for\?/);
     expect(screen).toContain("<<exited>>");
     expect(existsSync(join(home, "pots", "bots"))).toBe(false);
   });
@@ -163,9 +175,11 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        ["What is its name?", "\r"],
-        ["How should your bot get its AI?", DOWN.repeat(2)],
-        ["How should your bot get its AI?", "\r"],
+        // ChatGPT, Claude, Google AI, the others, then a key or a local model.
+        ["Which AI do you pay for?", DOWN.repeat(4)],
+        ["Which AI do you pay for?", "\r"],
+        ["An API key, or a local model", DOWN],
+        ["An API key, or a local model", "\r"],
         ["Which server?", DOWN.repeat(3)],
         ["Which server?", "\r"],
         ["base URL", "\x7f".repeat(40) + "http://127.0.0.1:9/v1\r"],
@@ -182,37 +196,66 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     expect(screen).toContain("local/m does not answer:");
     // Back to the question, where the model pi now has is offered.
     expect(screen).toContain(`local/m does not answer. It stays in ${join(home, "pi", "models.json")}.`);
-    expect(screen).toMatch(/It stays in [^\n]*\.\s+\? How should your bot get its AI\?/);
-    expect(screen).toContain("A model you have already set up in pi (1)");
+    expect(screen).toMatch(/It stays in [^\n]*\.\s+\? Which AI do you pay for\?/);
+    expect(screen).toMatch(/❯ local \(already set up\)\s+ChatGPT Plus or Pro/);
     expect(screen).toContain("<<exited>>");
     expect(existsSync(join(home, "pots", "bots"))).toBe(false);
   });
 
-  it("init asks who decides on group messages that do not mention the bot, and leaves it to the bot by default", async () => {
+  it("init asks only for the AI, first the one that is set up already, and the name; the bot sets up the rest", async () => {
     home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
     const server = await fakeModel();
     try {
-      const url = server.url;
-      mkdirSync(join(home, "pi"), { recursive: true });
-      const fake = { baseUrl: url, api: "openai-completions", apiKey: "fake", models: [{ id: "coworker", contextWindow: 128_000 }] };
-      writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: { fake } }));
+      fakeAt(server.url);
       const screen = inTerminal(
         ["init", "--no-service", "--no-chat"],
         [
           ["Continue?", "y"],
-          ["What is its name?", "\r"],
-          ["How should your bot get its AI?", "\r"],
+          ["Which AI do you pay for?", "\r"],
           ["Which model should it think with?", "\r"],
-          ["does not mention it?", "\r"],
-          ["For example", "\r"],
+          ["What is its name?", "\r"],
           ["<<the command ends>>", null],
         ],
       );
-      expect(screen).toContain("3  Group messages that do not mention Pots");
-      expect(screen).toContain("Who decides whether Pots answers a group message that does not mention it?");
-      expect(screen).toContain("Jev, a fast judge from TypeSafe");
+      expect(screen).toContain("Pots uses the account that you are logged in with");
+      expect(screen).toMatch(/1 {2}Connect an AI\s+\? Which AI do you pay for\? ›\s+❯ fake \(already set up\)/);
+      expect(screen).toMatch(/✔ Which AI do you pay for\? …\s+fake \(already set up\)/);
+      expect(screen).toMatch(/2 {2}Give it a name\s+\? What is its name\?/);
+      expect(screen).not.toContain("Group messages");
+      expect(screen).toContain(`Created ${join(home, "pots", "bots", "pots")}`);
       expect(screen).toContain("<<exited>>");
       expect(JSON.parse(readFileSync(join(home, "pots", "bots", "pots", "bot.json"), "utf8"))).toMatchObject({ model: "fake/coworker", judge: "off" });
+      const wake = readFileSync(join(home, "pots", "bots", "pots", "first-wake.md"), "utf8");
+      expect(wake).toContain("This computer is set to English");
+      expect(wake).toContain("set up your judge");
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("init speaks the language of the computer, and the bot greets in it", async () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    const server = await fakeModel();
+    try {
+      fakeAt(server.url);
+      const screen = inTerminal(
+        ["init", "--no-service", "--no-chat"],
+        [
+          ["继续吗？", "y"],
+          ["用哪家的 AI？", "\r"],
+          ["用哪个模型？", "\r"],
+          ["叫它什么？", "\r"],
+          ["<<the command ends>>", null],
+        ],
+        { LC_ALL: "zh_CN.UTF-8" },
+      );
+      expect(screen).toContain("Pots：一个住在你电脑上的 AI 同事。");
+      expect(screen).toContain("Pots 会用你现在登录的电脑账户");
+      expect(screen).toMatch(/继续吗？ … 是/);
+      expect(screen).toMatch(/1 {2}接上 AI\s+\? 用哪家的 AI？选你已经付费的那家就行 ›\s+❯ fake（已设置）\s+ChatGPT Plus \/ Pro\s+Claude Pro \/ Max/);
+      expect(screen).toContain("2  起个名字");
+      expect(screen).toContain(`已创建 ${join(home, "pots", "bots", "pots")}`);
+      expect(readFileSync(join(home, "pots", "bots", "pots", "first-wake.md"), "utf8")).toContain("This computer is set to Simplified Chinese");
     } finally {
       server.stop();
     }
@@ -228,8 +271,10 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["login"],
         [
           // Nothing is set up yet, so the first choice is a subscription.
-          ["How should your bot get its AI?", DOWN.repeat(2)],
-          ["How should your bot get its AI?", "\r"],
+          ["Which AI do you pay for?", DOWN.repeat(4)],
+          ["Which AI do you pay for?", "\r"],
+          ["An API key, or a local model", DOWN],
+          ["An API key, or a local model", "\r"],
           ["Which server?", DOWN.repeat(3)],
           ["Which server?", "\r"],
           ["base URL", "\x7f".repeat(40) + `${server.url}\r`],
@@ -237,21 +282,22 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Model ID", "coworker\r"],
           ["context window", "\r"],
           // Back at the menu after the model.
-          ["What next?", DOWN],
+          ["What next?", DOWN.repeat(4)],
           ["What next?", "\r"],
+          ["An API key, or a local model", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "\r"],
           ["cannot be empty", "good-key\r"],
           // Done is the last choice, one up from the first.
           ["Ready as a judge", UP],
-          ["List what pi can use, and leave", "\r"],
+          ["Show what pi can use, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
-      expect(screen).not.toContain("already set up in pi");
+      expect(screen).not.toContain("already set up");
       expect(screen).toContain("Ready: local/coworker. A new bot can think with it: pots init --model local/coworker");
-      expect(screen).toContain("It cannot be empty: paste it, or press Ctrl+C to go back");
+      expect(screen).toContain("It cannot be empty. Paste it, or press Ctrl+C to go back.");
       expect(screen).toContain("Trying typesafe/jev-latest…");
       expect(screen).toContain("Ready as a judge: typesafe/jev-latest. A new bot can use it: pots init --judge typesafe/jev-latest");
       expect(screen).toMatch(/Done\s+Models \(for --model\):\s+local\/coworker\s+Judges \(for --judge\):\s+typesafe\/jev-latest\s+<<exited>>/);
@@ -273,14 +319,15 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       const screen = inTerminal(
         ["login"],
         [
-          ["How should your bot get its AI?", DOWN],
-          ["How should your bot get its AI?", "\r"],
+          ["Which AI do you pay for?", DOWN.repeat(4)],
+          ["Which AI do you pay for?", "\r"],
+          ["An API key, or a local model", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "\r"],
           ["cannot be empty", "\x03"],
           ["Cancelled.", UP],
-          ["List what pi can use, and leave", "\r"],
+          ["Show what pi can use, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
@@ -301,17 +348,18 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       const screen = inTerminal(
         ["login"],
         [
-          ["How should your bot get its AI?", DOWN],
-          ["How should your bot get its AI?", "\r"],
+          ["Which AI do you pay for?", DOWN.repeat(4)],
+          ["Which AI do you pay for?", "\r"],
+          ["An API key, or a local model", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "wrong-key\r"],
-          ["cannot be used as the judge", UP],
-          ["List what pi can use, and leave", "\r"],
+          ["cannot be the judge", UP],
+          ["Show what pi can use, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
-      expect(screen).toMatch(/typesafe\/jev-latest cannot be used as the judge: System One API error \(401\): .*Please check your API key.*\s+\? What next\?/);
+      expect(screen).toMatch(/typesafe\/jev-latest cannot be the judge: System One API error \(401\): .*Please check your API key.*\s+\? What next\?/);
       expect(screen).toContain("<<exited>>");
     } finally {
       server.stop();
@@ -328,7 +376,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     const screen = inTerminal(
       ["chat"],
       [
-        ["Ctrl+C to leave", "half a sen"],
+        ["press Ctrl+C", "half a sen"],
         ["half a sen", { file: platform, line: JSON.stringify(request) }],
         ["SLACK_BOT_TOKEN: ", "xoxb-wrong"],
         ["SLACK_BOT_TOKEN: ", "\x15xoxb-right\r"],

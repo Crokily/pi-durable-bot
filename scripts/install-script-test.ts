@@ -1,0 +1,249 @@
+// The one-line install as a person runs it (.github/workflows/ci.yml runs it on Linux, macOS and Windows): this
+// computer serves scripts/install.sh and scripts/install.ps1 over HTTP, and they run as the README says, curl … | sh
+// and irm … | iex, with no Node.js on PATH, as on a clean computer. They install the packed package (POTS_PACKAGE), not
+// the one on npm.
+//
+// Linux and macOS, in a pseudo-terminal from Python's pty module, with the computer set to Chinese: the script puts
+// Node.js into ~/.pots/node and the pots command into ~/.pots/bin, which a new login shell finds; pots init reads the
+// keyboard from the terminal, not from the pipe, and asks in Chinese only for the AI (the fake model of the tests, set up
+// already) and the name; the service starts, the bot runs, and Ctrl+C leaves the chat. The script again updates Pots and
+// restarts the service, and makes no second bot. Then, with the runner's Node.js 24 on PATH and another POTS_HOME, it
+// uses that Node.js, installs no other, and runs no pots init with --no-init.
+//
+// Windows, where CI has no console: the script installs Node.js and the pots command, puts ~\.pots\bin on the user's
+// PATH, sets this user's PowerShell policy so that pots.ps1 runs, and says that pots init did not run. A new PowerShell
+// and cmd find pots; pots init --yes makes a bot that runs as a service with that Node.js and answers. The script again
+// updates and restarts the service.
+//
+// It writes ~/.pots, ~/.pi/agent/models.json, the shell's startup files, the user's PATH, PowerShell's policy and a
+// service, so it runs only where the CI variable is set.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startFakeModel } from "../test/support/fake-model.ts";
+
+const windows = process.platform === "win32";
+const repo = fileURLToPath(new URL("..", import.meta.url));
+
+function fail(message: string): never {
+  console.error(`\nFAILED: ${message}`);
+  process.exit(1);
+}
+
+function check(ok: unknown, message: string): void {
+  if (!ok) fail(message);
+}
+
+if (!process.env.CI) fail("this installs Pots for the user who runs it, so it runs only where CI is set");
+
+/** Run a command to its end, without blocking: the fake model answers from this process. Its exit code and output. */
+function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string; quiet?: boolean } = {}): Promise<{ code: number | null; out: string }> {
+  if (!options.quiet) console.log(`\n$ ${command} ${args.join(" ")}`);
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env, cwd: work, stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    let out = "";
+    const show = (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      if (!options.quiet) process.stdout.write(chunk);
+    };
+    child.stdout!.on("data", show);
+    child.stderr!.on("data", show);
+    if (options.input !== undefined) child.stdin!.end(options.input);
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out }));
+  });
+}
+
+async function must(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string } = {}): Promise<string> {
+  const { code, out } = await run(command, args, env, options);
+  if (code !== 0) fail(`${command} ${args.join(" ")} exited with ${code}`);
+  return out;
+}
+
+// Runs a command in a pseudo-terminal. Each step waits until the screen shows a text, then, a moment later like a
+// person, types keys. Prints the screen.
+const DRIVER = `
+import json, os, pty, select, sys, time
+steps = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+screen = b""
+def read_until(text, seconds):
+    global screen
+    end = time.time() + seconds
+    while text.encode() not in screen and time.time() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            try: screen += os.read(fd, 65536)
+            except OSError: break
+for wait, keys in steps:
+    read_until(wait, 600)
+    time.sleep(0.5)
+    os.write(fd, keys.encode())
+read_until("<<never>>", 15)
+os.waitpid(pid, 0)
+sys.stdout.write(screen.decode(errors="replace"))
+`;
+
+/** A command in a pseudo-terminal; the screen it showed, without colours. */
+async function inTerminal(command: string[], steps: [string, string][], env: NodeJS.ProcessEnv): Promise<string> {
+  console.log(`\n$ ${command.join(" ")}   (in a terminal)`);
+  const { out } = await run("python3", ["-c", DRIVER, JSON.stringify(steps), ...command], env, { quiet: true });
+  const screen = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  console.log(screen);
+  return screen;
+}
+
+/** PATH without the folders that have a node, as on a computer without Node.js. */
+function withoutNode(path: string): string {
+  return path
+    .split(delimiter)
+    .filter((dir) => dir && !existsSync(join(dir, windows ? "node.exe" : "node")))
+    .join(delimiter);
+}
+
+/** An environment with this PATH, under one name: Windows has Path, and a copy of the environment keeps its case. */
+function withPath(env: NodeJS.ProcessEnv, path: string): NodeJS.ProcessEnv {
+  const result = { ...env };
+  for (const key of Object.keys(result)) if (key.toUpperCase() === "PATH") delete result[key];
+  result.PATH = path;
+  return result;
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---- The package, the scripts served as from pots.sh, and the fake model as the AI that is set up already ----
+
+const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "pots-install-script-"));
+const npm = windows ? "npm.cmd" : "npm";
+await must(npm, ["pack", "--pack-destination", work], process.env);
+const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
+if (!tarball) fail(`npm pack wrote no tarball to ${work}`);
+const pkg = join(work, tarball);
+
+const server = createServer((request, response) => {
+  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[request.url ?? ""];
+  if (!file) return void response.writeHead(404).end();
+  response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(readFileSync(join(repo, "scripts", file)));
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+const model = await startFakeModel();
+const piDir = join(homedir(), ".pi", "agent");
+const models = join(piDir, "models.json");
+if (existsSync(models)) fail(`${models} is there already; this needs a computer without pi's settings`);
+mkdirSync(piDir, { recursive: true });
+const fake = { baseUrl: model.url, api: "openai-completions", apiKey: "fake", compat: { supportsDeveloperRole: false, supportsReasoningEffort: false }, models: [{ id: "coworker", contextWindow: 128_000 }] };
+writeFileSync(models, JSON.stringify({ providers: { fake } }, null, 2));
+
+const potsDir = join(homedir(), ".pots");
+if (existsSync(potsDir)) fail(`${potsDir} is there already; this needs a computer without Pots`);
+const clean = withPath({ ...process.env, POTS_PACKAGE: pkg, NO_COLOR: "1" }, withoutNode(process.env.PATH ?? ""));
+for (const key of ["POTS_HOME", "PI_CODING_AGENT_DIR", "POTS_NO_INIT"]) delete clean[key];
+check(spawnSync(windows ? "where" : "sh", windows ? ["node"] : ["-c", "command -v node"], { env: clean }).status !== 0, "a node is still on the PATH without Node.js");
+
+/** Wait until pots status says the bot runs. */
+async function waitForBot(pots: string[], env: NodeJS.ProcessEnv, bot: string): Promise<void> {
+  const deadline = Date.now() + 120_000;
+  let status = "";
+  while (Date.now() < deadline) {
+    status = (await run(pots[0]!, [...pots.slice(1), "status"], env, { quiet: true })).out;
+    if (new RegExp(`^${bot}: .*(idle|working)`, "m").test(status)) return;
+    await pause(1_000);
+  }
+  fail(`${bot} did not start within 2 minutes:\n${status}`);
+}
+
+if (!windows) {
+  // ---- A computer without Node.js, set to Chinese: install, pots init in the terminal, the bot ----
+
+  const chinese = { ...clean, LC_ALL: "zh_CN.UTF-8", SHELL: "/bin/bash" };
+  const screen = await inTerminal(
+    ["/bin/sh", "-c", `curl -fsSL ${site}/install.sh | sh`],
+    [
+      ["继续吗？", "y"],
+      ["用哪家的 AI？", "\r"],
+      ["用哪个模型？", "\r"],
+      ["叫它什么？", "\r"],
+      ["你在和 Pots 聊天", "\x03"],
+    ],
+    chinese,
+  );
+  check(/✔ Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\/node\)/.test(screen), "the script did not install Node.js into ~/.pots/node");
+  check(/✔ Pots v\d+\.\d+\.\d+/.test(screen), "the script did not install Pots");
+  check(screen.includes("Pots：一个住在你电脑上的 AI 同事。"), "pots init did not speak Chinese");
+  check(/✔ 用哪家的 AI？[^\n]*…\s+fake（已设置）/.test(screen), "pots init did not offer the AI that is set up already first");
+  check(screen.includes("Pots 启动了。设置还剩 2 步"), "pots init did not say what is left of the setup");
+  check(screen.includes("要用 pots 命令，请打开一个新的终端窗口。"), "the script did not say that a new terminal finds pots");
+  for (const file of [".profile", ".bashrc"]) check(readFileSync(join(homedir(), file), "utf8").includes('export PATH="$HOME/.pots/bin:$PATH"'), `~/${file} does not put ~/.pots/bin on PATH`);
+  const login = spawnSync("bash", ["-lc", "command -v pots && pots --version"], { env: { ...clean, HOME: homedir() }, encoding: "utf8" });
+  console.log(`\n$ bash -lc 'command -v pots && pots --version'\n${login.stdout}${login.stderr}`);
+  check(login.stdout.includes(join(potsDir, "bin", "pots")), "a new login shell does not find pots in ~/.pots/bin");
+  const pots = [join(potsDir, "bin", "pots")];
+  await waitForBot(pots, clean, "pots");
+  check(JSON.parse(readFileSync(join(potsDir, "bots", "pots", "bot.json"), "utf8")).judge === "off", "pots init set a judge");
+
+  // ---- Again: it updates and restarts the service, and makes no second bot ----
+
+  const again = await must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" });
+  check(again.includes("✔ Node.js v24") && again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
+  check(/Restarted: Pots/.test(again), "the script did not restart the service");
+  check(again.includes("Pots 已更新到"), "the script did not say that it updated Pots");
+  check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
+  await waitForBot(pots, clean, "pots");
+  await must(pots[0]!, ["service", "uninstall"], clean);
+
+  // ---- The runner's Node.js 24 on PATH: the script uses it ----
+
+  const home = join(work, "home");
+  const runner = { ...process.env, POTS_HOME: home, POTS_PACKAGE: pkg, NO_COLOR: "1" };
+  const own = await must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh -s -- --no-init`], runner);
+  check(own.includes("(already installed)"), "the script did not use the Node.js on PATH");
+  check(!existsSync(join(home, "node")), "the script installed a Node.js where one was on PATH");
+  check(own.includes("To make your bot, run pots init."), "the script did not say how to go on with --no-init");
+  await must(npm, ["uninstall", "--global", "pi-durable-bot"], process.env);
+} else {
+  // ---- A computer without Node.js, and PowerShell that runs no scripts: install, no console for pots init ----
+
+  const powershell = (command: string, env: NodeJS.ProcessEnv) => must("powershell.exe", ["-NoProfile", "-Command", command], env);
+  await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
+  const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean);
+  check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");
+  check(installed.includes("There is no terminal here, so pots init did not run."), "the script did not say that pots init did not run");
+  check(!installed.includes("Pots install:"), "the script failed");
+  check((await powershell("Get-ExecutionPolicy -Scope CurrentUser", process.env)).trim() === "RemoteSigned", "this user's PowerShell policy is not RemoteSigned");
+  const userPath = (await powershell("[Environment]::GetEnvironmentVariable('Path', 'User')", process.env)).trim();
+  check(userPath.split(";")[0]?.toLowerCase() === join(potsDir, "bin").toLowerCase(), "~\\.pots\\bin is not first on the user's PATH");
+  // A new PowerShell and a new cmd, with the PATH Windows gives new programs.
+  const fresh = withPath(clean, `${withoutNode((await powershell("[Environment]::GetEnvironmentVariable('Path', 'Machine')", process.env)).trim())};${userPath}`);
+  check((await powershell("pots --version", fresh)).includes("pots v"), "a new PowerShell does not find pots");
+  check((await must("cmd.exe", ["/d", "/c", "pots --version"], fresh)).includes("pots v"), "a new cmd does not find pots");
+
+  // ---- A bot with that Node.js, as a service ----
+
+  const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
+  await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], fresh);
+  await waitForBot(pots, fresh, "ci");
+  const answer = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", "ci", "-m", "hello", "--timeout", "120"], fresh);
+  check(answer.includes("CI: ack: [wake] DM"), "the bot's answer did not come back in pots chat");
+  const service = readFileSync(join(potsDir, "bin", "pots.cmd"), "utf8");
+  check(service.includes(join(potsDir, "node", "node.exe")), "the gateway does not run with the Node.js the script installed");
+
+  // ---- Again: it updates and restarts the service, and makes no second bot ----
+
+  const again = await powershell(`irm ${site}/install.ps1 | iex`, clean);
+  check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
+  check(/Restarted: Pots/.test(again) && again.includes("Pots is now"), "the script did not update Pots and restart the service");
+  check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
+  await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], fresh);
+}
+
+await model.close();
+server.close();
+rmSync(models);
+console.log("\nOK: the one-line install installed Pots on a computer without Node.js, and ran or updated it.");

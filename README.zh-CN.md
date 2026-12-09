@@ -212,23 +212,28 @@ bot 也能在它那台电脑的终端里跟你聊（`pots chat`）。下一个�
 > [!IMPORTANT]
 > bot 对它所在的电脑有完全的控制权，没有审批这一步。请给它一台单独的电脑或虚拟机。
 
-你需要 [Node.js](https://nodejs.org) 24 或更新版本，系统可以是 macOS、Linux 或 Windows（Windows 上还要装 [Git for Windows](https://git-scm.com/download/win)）。
+在 macOS 或 Linux 上，打开终端，运行：
 
 ```sh
-npm install -g pi-durable-bot
-pots init
+curl -fsSL https://pots.sh/install.sh | sh
 ```
 
-在 Windows 上，请在 cmd 里运行这两条命令；在 PowerShell 里要写成 `npm.cmd` 和 `pots.cmd`，因为 PowerShell 默认的策略会拒绝 npm 为它们生成的 `.ps1` 脚本。
+在 Windows 上，打开 PowerShell，运行：
 
-`pots init` 会问四件事：
+```powershell
+irm https://pots.sh/install.ps1 | iex
+```
 
-1. **bot 叫什么。**
-2. **它用什么 AI。** 用你已经在付的订阅登录（ChatGPT、Claude、Google AI Pro 或 Ultra、GitHub Copilot、Grok、Kimi 等），或者用 API key，或者指向一个本地服务（Ollama、LM Studio、llama.cpp）。
-3. **没提到它的群消息，由谁来判断。** 默认是 bot 自己：每条这样的消息都会唤醒它。也可以用 TypeSafe 的快速 judge Jev（要你的 TypeSafe API key），或者你在 pi 里已经设好的 judge 模型；这样 bot 只在消息跟它的工作有关时才被唤醒。
-4. **用一句话说它是干什么的。** 可以不填。bot 会据此自己写人设和职责。
+没有 Node.js 时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，再运行一次这行命令就行。
 
-然后网关（gateway）会作为后台服务启动（每次登录电脑后也会自动启动），你就在终端里跟你的 bot 聊上了。在 Windows 上，Windows 会问一次是否允许 Pots 做更改：选「是」，以后 bot 运行管理员命令就不用每次弹提示，就像 Linux 上免密码的 sudo。bot 会先检查能不能用这台电脑的屏幕，需要什么权限就一步步带你打开，比如 Mac 上的「屏幕录制」和「辅助功能」。在没有桌面的服务器上，它不用屏幕也能干活，要装屏幕之前会先问你。告诉它要加入哪些聊天软件，它会在自己的电脑上自己装好，用电脑上已有的东西登录，比如它浏览器里你登着的账号和你的密码管理器。只有它做不了的事才找你，比如发到你手机上的验证码，或者管理员审批。按 Ctrl+C 离开；用 `pots chat` 回来。
+已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。
+
+`pots init` 只问两件事，用你电脑的系统语言（中文、英文或巴西葡萄牙语）：
+
+1. **它用什么 AI。** 用你已经付费的订阅登录：ChatGPT、Claude、Google AI Pro 或 Ultra（Gemini，通过 Antigravity）、GitHub Copilot、Grok、Kimi 等。也可以用 API key，或本地模型（Ollama、LM Studio、llama.cpp）。这台电脑上已经登录的 AI 排在最前面。
+2. **它叫什么。**
+
+然后网关（gateway）会作为后台服务启动（每次登录电脑后也会自动启动）。在 Windows 上，Windows 会问一次是否允许 Pots 做更改：选「是」，以后 bot 运行管理员命令就不用每次弹提示，就像 Linux 上免密码的 sudo。接着，你的 bot 在终端里带你做完剩下的 2 步设置。第 1 步，屏幕：它检查能不能用这台电脑的屏幕，需要什么权限就一步步带你打开，比如 Mac 上的「屏幕录制」和「辅助功能」。在没有桌面的服务器上，它不用屏幕也能干活，要装屏幕之前会先问你。第 2 步，聊天软件：告诉它用哪个，它自己装好，用电脑上已有的东西登录，比如它浏览器里你登着的账号和你的密码管理器。为了你的群，它还会配一个决策模型，比如 Jev：群里每条消息它都看，但只在跟它的工作有关时才被唤醒。浏览器里的点击它自己做，比如「允许」和管理员审批它的应用：你选了这个软件，就是同意了。只有它做不了的事才找你，比如发到你手机上的验证码。按 Ctrl+C 离开；用 `pots chat` 回来。设置做完，它会问你希望它帮你做些什么。
 
 它在自己所在的地方干活，就像新同事被拉进对应的频道。在 Slack 上，它还能自己加入公开频道、自己建频道；私有频道要有人邀请。
 
@@ -248,7 +253,7 @@ pots init
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。卸载：运行 `pots service uninstall`，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹。
+升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。
 
 <a id="choose-the-models"></a>
 
@@ -256,7 +261,7 @@ pots init
 
 `pots init` 会设置模型，`pots login` 可以登录其他模型或添加 key，一个接一个，本机所有 bot 共用。每个 bot 的 `bot.json` 写着它用的模型，想要的话再加一个 judge，随时可以改，几秒内生效。登录信息、API key 和本地接口都存在 pi 的文件里（`~/.pi/agent/`），所以如果你也用 [pi](https://github.com/earendil-works/pi) 命令行，它们是共用的。
 
-bot 的子 agent 负责它较长的活，默认用 bot 自己的模型，除非 bot 按活的类型给某个子 agent 另选一个，选的时候参考 Pots 对已登录模型的说明。第一次启动时，它会问你哪类活想用哪些模型，以你的回答为准；这些模型也用 `pots login` 登录。
+bot 的子 agent 负责它较长的活，默认用 bot 自己的模型，除非 bot 按活的类型给某个子 agent 另选一个，选的时候参考 Pots 对已登录模型的说明。设置做完后，如果这台电脑登录了两家以上的 AI，或者装了 Claude Code、Codex 这类编程 agent 的命令行，它会问你哪类活想用哪个，以你的回答为准；这些模型也用 `pots login` 登录。
 
 详见 [docs/models.md](docs/models.md)（英文）：`bot.json` 的字段和 judge、代理、OpenAI 兼容接口和本地接口、llama.cpp、pi 扩展提供的模型服务商、用 Google AI Pro 或 Ultra 订阅跑 Gemini，以及图片。
 

@@ -208,23 +208,28 @@ Veja os apps lado a lado, com suas limitações e como conectá-los: [docs/chann
 > [!IMPORTANT]
 > O bot tem controle total do computador em que roda, sem etapas de aprovação. Use um computador ou uma máquina virtual só para ele.
 
-Você precisa do [Node.js](https://nodejs.org) 24 ou mais recente, no macOS, Linux ou Windows (com [Git for Windows](https://git-scm.com/download/win)).
+No macOS ou no Linux, num terminal:
 
 ```sh
-npm install -g pi-durable-bot
-pots init
+curl -fsSL https://pots.sh/install.sh | sh
 ```
 
-No Windows, rode os comandos no cmd ou use `npm.cmd` e `pots.cmd` no PowerShell. A política padrão do PowerShell bloqueia os scripts `.ps1` que o npm cria para eles.
+No Windows, no PowerShell:
 
-O `pots init` faz quatro perguntas:
+```powershell
+irm https://pots.sh/install.ps1 | iex
+```
 
-1. **Qual é o nome do bot?**
-2. **Qual IA ele vai usar?** Entre com uma assinatura que você já paga (ChatGPT, Claude, Google AI Pro ou Ultra, GitHub Copilot, Grok, Kimi e outras), use uma chave de API ou aponte para um servidor local (Ollama, LM Studio, llama.cpp).
-3. **Quem avalia as mensagens de grupo que não mencionam o bot?** Por padrão, é o próprio bot: cada uma dessas mensagens o aciona. Você também pode escolher o Jev, um avaliador rápido da TypeSafe, com sua chave de API da TypeSafe, ou um modelo avaliador que já configurou no pi. Nesse caso, só as mensagens relacionadas ao trabalho dele o acionam.
-4. **Para que ele serve, em uma frase?** É opcional. O bot escreve a própria personalidade e as responsabilidades com base na sua resposta.
+Se você não tem Node.js, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
 
-Depois, o gateway inicia como serviço em segundo plano (e volta a iniciar quando você entra no sistema), e você já pode conversar com o bot no terminal. No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Primeiro ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Diga a quais apps de conversa ele deve se conectar. O bot os configura por conta própria no computador e entra com o que já estiver disponível, como contas no navegador e seu gerenciador de senhas. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular ou a aprovação de um administrador. Saia com Ctrl+C e volte com `pots chat`.
+Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
+
+O `pots init` faz duas perguntas, no idioma do seu computador (inglês, chinês ou português do Brasil):
+
+1. **Qual IA ele vai usar?** Entre com a assinatura que você paga: ChatGPT, Claude, Google AI Pro ou Ultra (Gemini, pelo Antigravity), GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API ou um modelo local (Ollama, LM Studio, llama.cpp). Uma IA já conectada neste computador aparece primeiro.
+2. **Qual é o nome do bot?**
+
+Depois, o gateway inicia como serviço em segundo plano (e volta a iniciar quando você entra no sistema). No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Então o seu bot termina a configuração com você no terminal, em 2 passos. Primeiro, a tela: ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Depois, o seu app de conversa: diga qual, e o bot o configura por conta própria, com o que o computador já tem, como suas contas no navegador e seu gerenciador de senhas. Para os seus grupos, ele também configura um modelo de decisão, como o Jev: ele lê todas as mensagens, mas só é acionado pelas que têm a ver com o trabalho dele. Os cliques no navegador ele faz sozinho, como Permitir e a aprovação do app pelo administrador: escolher o app já é o seu OK. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular. Saia com Ctrl+C e volte com `pots chat`. Quando a configuração termina, ele pergunta o que você quer que ele faça.
 
 Ele trabalha nos lugares em que está presente, como um colega novo que foi incluído nos canais certos. No Slack, também consegue entrar em canais públicos e criar canais por conta própria. Para entrar em um canal privado, precisa de convite.
 
@@ -244,7 +249,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`. Para remover, rode `pots service uninstall` e depois `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta.
+Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`. Para remover, rode `pots service uninstall` e, se instalou com o npm, `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta, e o Node.js que a linha de instalação colocou lá também.
 
 <a id="choose-the-models"></a>
 
@@ -252,7 +257,7 @@ Para atualizar, rode `npm install -g pi-durable-bot@latest` e depois `pots servi
 
 O `pots init` configura o modelo, e o `pots login` conecta outros provedores ou adiciona chaves, um de cada vez, para todos os bots do computador. O `bot.json` de cada bot define seu modelo e, se você quiser, um avaliador. Você pode alterá-los a qualquer momento, e as mudanças entram em vigor em segundos. Logins, chaves de API e endpoints locais ficam nos arquivos do pi em `~/.pi/agent/`. Se você usa a linha de comando do [pi](https://github.com/earendil-works/pi), ela compartilha esses dados.
 
-Os agentes filhos, que cuidam das tarefas mais demoradas, usam o modelo do bot, a menos que ele escolha outro para algum deles conforme a tarefa e as notas do Pots sobre os modelos conectados. Na primeira inicialização, ele pergunta quais modelos você prefere para cada tipo de trabalho e dá prioridade à sua escolha. Conecte esses modelos com `pots login` também.
+Os agentes filhos, que cuidam das tarefas mais demoradas, usam o modelo do bot, a menos que ele escolha outro para algum deles conforme a tarefa e as notas do Pots sobre os modelos conectados. Quando a configuração termina, se este computador tem duas ou mais IAs conectadas, ou a linha de comando de um agente de programação como o Claude Code ou o Codex, ele pergunta qual você prefere para cada tipo de trabalho e dá prioridade à sua escolha. Conecte esses modelos com `pots login` também.
 
 Mais em [docs/models.md](docs/models.md): os campos de `bot.json` e os avaliadores, proxy, endpoints locais e compatíveis com OpenAI, llama.cpp, provedores de extensões do pi, Gemini com assinatura Google AI Pro ou Ultra, e imagens.
 

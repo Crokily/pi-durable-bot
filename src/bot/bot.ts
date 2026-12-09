@@ -11,7 +11,7 @@ import { Agent, type Database, openDatabase } from "../agent/agent.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
-import { createCodemode } from "../agent/codemode.ts";
+import { type Codemode, createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
 import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
@@ -488,14 +488,15 @@ export class Bot implements WakeTarget {
     // MCP servers from pi's mcp.json, which pi and pots mcp share; they connect now, in the background. Read again before
     // each request, so a change counts from the next wake.
     const mcp = await Mcp.open({ cwd: paths.workspace, projectTrusted: () => resources.projectTrusted(), env: shellEnv, models: env.models, log: print });
-    // pi's code mode, for every agent of the bot; its scripts call the servers' tools.
+    // pi's code mode, for every agent of the bot; its scripts call the servers' tools, and its section lists each server
+    // as a namespace, as pi 1.9 lists connected servers there instead of in its mcp_servers section. mcp.json is read
+    // again before each request, so a server added while a child works reaches it at its next request.
     const codemode = createCodemode();
-    const codemodeSection = { name: "codemode", render: codemode.section };
-    const mcpServers = {
-      name: "mcp_servers",
-      render: () => {
+    const codemodeSection = {
+      name: "codemode",
+      render: (...args: Parameters<Codemode["section"]>) => {
         mcp.reload();
-        return mcp.section();
+        return codemode.section(...args);
       },
     };
     // The memory: files in the bot's memory folder and in the one all bots share. Extraction with
@@ -547,7 +548,6 @@ export class Bot implements WakeTarget {
         projectContext,
         skills,
         codemodeSection,
-        mcpServers,
         // Without the memory, no section: it is the last one, so the others stay where they are.
         { name: "remembered", render: async () => (memoryOn() ? memorySection(facts(), await indexes()) : undefined), pin: true },
       ],
@@ -563,7 +563,6 @@ export class Bot implements WakeTarget {
           projectContext,
           skills,
           codemodeSection,
-          mcpServers,
           { name: "remembered", render: async () => (memoryOn() ? childMemorySection(facts(), await indexes()) : undefined), pin: true },
         ],
         place: () => (bot ? bot.#currentPlace() : undefined),

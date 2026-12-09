@@ -13,8 +13,6 @@ import { piModule } from "./models.ts";
 // extension of its own whose namespace (mcp__<server>) groups its tools for scripts, as pi's namespaces do. One set of
 // connections per bot serves its main agent and all its children.
 
-/** The text of the mcp_servers section without servers, so the sections after it stay where they are. */
-const NO_SERVERS = "MCP servers whose tools are not declared to you: none.";
 /** Script globals that list or look up tools, so a script that uses one may call any tool (pi's codemode tool). */
 const DISCOVERY = /\b(api\s*\(|(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b)/;
 /** The names of the servers' extensions: this prefix and the server's name. */
@@ -77,7 +75,6 @@ interface Pi {
     readableResources?: () => boolean;
   }): PiTool;
   createMcpResourceToolDefinitions(options: { exposure: McpExposure; servers: () => readonly Connection[] }): PiTool[];
-  renderServersSection(servers: readonly { entry: McpServerEntry; connection?: { instructions?: string } }[]): string | undefined;
 }
 
 /** The part that talks to servers, loaded when the first server connects, as in pi. */
@@ -153,7 +150,7 @@ const enabled = (entry: McpServerEntry) => entry.config.enabled !== false;
 /** A name without case and punctuation, as code mode compares the names of tools and namespaces. */
 const comparable = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 const keyOf = (entry: McpServerEntry) => JSON.stringify([entry.source, entry.scope, entry.override, entry.config]);
-/** Characters of a server's summary in the codemode section, as pi allows in mcp_servers. */
+/** Characters of a server's summary in the codemode section, as pi allows in its mcp_servers section. */
 const MAX_SUMMARY_CHARS = 250;
 
 function shorten(text: string, max: number): string {
@@ -166,8 +163,6 @@ function allHidden(config: McpServerConfig): boolean {
   return config.exposure === "hidden" && Object.values(config.toolExposure ?? {}).every((exposure) => exposure === "hidden");
 }
 
-/** Every exposure but hidden is codemode here: the bot declares no server tool to the model and has no tool_search. */
-const viaCodemode = (exposure: McpExposure): McpExposure => (exposure === "hidden" ? "hidden" : "codemode");
 
 /** A tool of pi's MCP extension as a pi-durable tool that only scripts call and that the codemode section leaves out. */
 function scriptTool(tool: PiTool): ToolRegistration {
@@ -271,24 +266,6 @@ export class Mcp {
     }
     this.#reconnectSignedIn();
     if (changed) this.#changed();
-  }
-
-  /** The mcp_servers section, as pi writes it: the servers whose tools scripts call, with what each offers. */
-  section(): string {
-    const listed = [...this.#servers.values()].map((server) => ({
-      entry: {
-        ...server.entry,
-        config: {
-          ...server.entry.config,
-          exposure: viaCodemode(server.entry.config.exposure ?? "codemode"),
-          ...(server.entry.config.toolExposure
-            ? { toolExposure: Object.fromEntries(Object.entries(server.entry.config.toolExposure).map(([tool, exposure]) => [tool, viaCodemode(exposure)])) }
-            : {}),
-        },
-      },
-      ...(server.connection?.instructions ? { connection: { instructions: server.connection.instructions } } : {}),
-    }));
-    return `<mcp_servers>\n${this.#pi.renderServersSection(listed) ?? NO_SERVERS}\n</mcp_servers>`;
   }
 
   /**
@@ -466,15 +443,15 @@ export class Mcp {
         ? this.#pi.createMcpResourceToolDefinitions({ exposure: "codemode", servers: () => this.#resourceServers() }).map(scriptTool)
         : [];
     }
-    // A server whose every tool is hidden is not named to the model, as mcp_servers does not name it.
+    // A server whose every tool is hidden is not named to the model, as pi's mcp_servers section does not name it.
     const servers = [...this.#servers.values()].filter((server) => enabled(server.entry) && !allHidden(server.entry.config));
     this.#extensions = [
       ...servers.map((server) => {
         const name = server.entry.name;
         const description = server.entry.config.description?.trim();
         const sent = server.connection?.instructions?.trim();
-        // The codemode section lists each namespace with its description: pi's one-line summary of the server, as
-        // mcp_servers has it, so a long description does not go into every request. describeNamespace() gives the rest.
+        // The codemode section lists each namespace with its description: pi's one-line summary of the server, as pi's
+        // mcp_servers section has it, so a long description does not go into every request. api() gives the rest.
         const summary = shorten(this.#pi.mcpServerSummary(description, sent).trim(), MAX_SUMMARY_CHARS);
         const instructions = [description && description !== summary ? description : undefined, sent].filter(Boolean).join("\n\n");
         const namespace = {

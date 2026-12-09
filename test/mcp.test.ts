@@ -153,8 +153,8 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     expect(section(main!, "codemode")).toMatch(/^In scripts, the tools you are offered resolve to text, except: .*`tools\.bash\(\)`, `tools\.screen\(\)` to `\{ output, /);
     expect(section(child, "codemode")).toBe(section(main!, "codemode"));
     for (const tool of ["send", "react", "call", "task"]) expect(section(main!, "codemode")).not.toContain(`tools.${tool}(`);
-    expect(section(main!, "mcp_servers")).toBe("MCP servers whose tools are not declared to you: none.");
-    expect(section(child, "mcp_servers")).toBe("MCP servers whose tools are not declared to you: none.");
+    // The codemode section lists the servers, so there is no mcp_servers section, as in pi.
+    for (const request of [main!, child]) expect(request.system).not.toContain("<mcp_servers>");
   });
 
   it("calls a server that pots mcp added while the bot runs, and keeps the tools and the start of the prompt of every request", async () => {
@@ -180,8 +180,8 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
       expect(request.tools).toEqual(MAIN_TOOLS);
       expect(request.prompt).toBe(requests[0]!.prompt);
     }
-    expect(requests[0]!.prompt).toContain("MCP servers whose tools are not declared to you: none.");
-    expect(requests.at(-1)!.system).toMatch(/<mcp_servers>\nMCP servers whose tools are not declared to you\. Call the tools of `codemode` servers from codemode scripts\.\n- mcp__shouter \(codemode\)/);
+    expect(requests[0]!.prompt).not.toContain("mcp__shouter");
+    expect(requests.at(-1)!.system).not.toContain("<mcp_servers>");
     // The server is a namespace of code mode: the codemode section names it, and a script finds its tools by it.
     // Its description there is pi's summary of it: without a configured description, the first line it sent.
     expect(section(requests.at(-1)!, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
@@ -273,7 +273,6 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     const first = () => mainRequests().find((request) => request.messages.some((message) => message.content.includes("hello again")));
     await waitFor(() => first() !== undefined, { what: "the next wake" });
     expect(section(first()!, "codemode")).not.toContain("mcp__shouter");
-    expect(section(first()!, "mcp_servers")).not.toContain("mcp__shouter");
   });
 
   it("adds, lists and removes servers with pots mcp, in pi's mcp.json", async () => {

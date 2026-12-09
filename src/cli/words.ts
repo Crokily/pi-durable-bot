@@ -90,6 +90,55 @@ export interface Words {
   couldNotWork: (name: string, error: string) => string;
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
+  /** What the setup page of pots init --browser says beyond the words above. {name}-style fields are filled in on the page. */
+  page: PageWords;
+}
+
+interface PageWords {
+  title: string;
+  setUp: string;
+  go: string;
+  lead: string;
+  yourSubscription: string;
+  ready: string;
+  more: string;
+  back: string;
+  cancel: string;
+  tryAgain: string;
+  search: string;
+  noMatch: string;
+  keyNote: string;
+  signIn: string;
+  key: string;
+  openSignIn: string;
+  signInHint: string;
+  enterCode: string;
+  copy: string;
+  copied: string;
+  copyFailed: string;
+  open: string;
+  notOffered: string;
+  worksHere: string;
+  pasteHint: string;
+  pastePlaceholder: string;
+  continue: string;
+  empty: string;
+  waiting: string;
+  looking: string;
+  modelNote: string;
+  findModels: string;
+  addAndTry: string;
+  giveModelId: string;
+  thinkingWith: string;
+  bring: string;
+  waking: string;
+  making: string;
+  done: string;
+  ended: string;
+  endedText: string;
+  noScript: string;
+  /** In the terminal: how to open the page from another computer. */
+  forward: (port: number, user: string) => string;
 }
 
 const en: Words = {
@@ -176,6 +225,51 @@ const en: Words = {
   couldNotWork: (name, error) => `${name} could not work: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} asks for ${keys}. What you type does not show. It goes only to ${file}, and ${name} does not see it. Press Enter on an empty line to skip one.`,
   couldNotSave: (error) => `It was not saved: ${error}`,
+  page: {
+    title: "Set up Pots",
+    setUp: "Let’s set you up.",
+    go: "OK, continue",
+    lead: "Sign in with a subscription that you pay for, use an API key, or use a model on your own computer.",
+    yourSubscription: "Your subscription",
+    ready: "ready",
+    more: "More subscriptions",
+    back: "Back",
+    cancel: "Cancel",
+    tryAgain: "Try again",
+    search: "Search providers",
+    noMatch: "No provider matches.",
+    keyNote: "The key stays on this computer. The bot does not see it.",
+    signIn: "Sign in: {name}",
+    key: "Your {name} API key",
+    openSignIn: "Open the sign-in page",
+    signInHint: "Sign in on the page of the provider. Then come back here.",
+    enterCode: "Go to {host}. Type this code:",
+    copy: "Copy",
+    copied: "Copied",
+    copyFailed: "Select it and copy it",
+    open: "Open {host}",
+    notOffered: "Not here: {ways}. For these, run pots login in a terminal.",
+    worksHere: "works from here",
+    pasteHint: "Did you sign in on another device? Then the provider shows a code, or the browser stops on a page that does not load (its address starts with http://localhost). Paste that code, or the full address of that page.",
+    pastePlaceholder: "The code, or the full address of the page",
+    continue: "Continue",
+    empty: "It cannot be empty.",
+    waiting: "Waiting…",
+    looking: "Looking…",
+    modelNote: "Pots tries the model that you choose first.",
+    findModels: "Find its models",
+    addAndTry: "Add it and try it",
+    giveModelId: "Type the model ID.",
+    thinkingWith: "It thinks with {model}",
+    bring: "Bring it to life",
+    waking: "Starting {name}…",
+    making: "Pots makes its folder and starts it. The first time, this can take a minute.",
+    done: "All done! You can close this window now.",
+    ended: "This setup has ended",
+    endedText: "For a new one, run pots init --browser again.",
+    noScript: "This page needs JavaScript. Or run pots init in a terminal.",
+    forward: (port, user) => `On another computer? First forward the port: ssh -L ${port}:127.0.0.1:${port} ${user}@<this computer>. Then open the address there.`,
+  },
 };
 
 const zh: Words = {
@@ -260,6 +354,51 @@ const zh: Words = {
   couldNotWork: (name, error) => `${name} 没法干活：${error}`,
   asksForSecrets: (name, keys, file) => `${name} 要 ${keys}。你输入的内容不显示，只写进 ${file}，${name} 看不到。直接按回车，就跳过这一项。`,
   couldNotSave: (error) => `没存上：${error}`,
+  page: {
+    title: "设置 Pots",
+    setUp: "开始设置吧。",
+    go: "好的，继续",
+    lead: "用你已经付费的订阅登录，或者用 API key，或者用你自己电脑上的模型。",
+    yourSubscription: "你的订阅",
+    ready: "可用",
+    more: "更多订阅",
+    back: "返回",
+    cancel: "取消",
+    tryAgain: "再试一次",
+    search: "搜索服务商",
+    noMatch: "没有匹配的服务商。",
+    keyNote: "key 只存在这台电脑上，bot 看不到它。",
+    signIn: "登录：{name}",
+    key: "你的 {name} API key",
+    openSignIn: "打开登录页面",
+    signInHint: "在服务商的页面上登录，然后回到这里。",
+    enterCode: "打开 {host}，输入这个码：",
+    copy: "复制",
+    copied: "已复制",
+    copyFailed: "请选中后复制",
+    open: "打开 {host}",
+    notOffered: "这里不提供：{ways}。这些请在终端里运行 pots login。",
+    worksHere: "在这里能用",
+    pasteHint: "在另一台设备上登录了？服务商会显示一个码，或者浏览器停在一个打不开的页面（地址以 http://localhost 开头）。把那个码，或那个页面的完整地址，粘贴到这里。",
+    pastePlaceholder: "那个码，或页面的完整地址",
+    continue: "继续",
+    empty: "不能为空。",
+    waiting: "等待中…",
+    looking: "查找中…",
+    modelNote: "Pots 会先试一下你选的模型。",
+    findModels: "查找它的模型",
+    addAndTry: "添加并试一下",
+    giveModelId: "请输入模型 ID。",
+    thinkingWith: "它用 {model} 思考",
+    bring: "让它醒来",
+    waking: "正在启动 {name}…",
+    making: "Pots 正在建它的文件夹并启动它。第一次可能要一分钟。",
+    done: "全部完成！现在可以关掉这个窗口了。",
+    ended: "这次设置已经结束",
+    endedText: "要重新设置，请再运行 pots init --browser。",
+    noScript: "这个页面需要 JavaScript。也可以在终端里运行 pots init。",
+    forward: (port, user) => `在另一台电脑上？先转发端口：ssh -L ${port}:127.0.0.1:${port} ${user}@<这台电脑>，再在那里打开这个地址。`,
+  },
 };
 
 const pt: Words = {
@@ -346,6 +485,51 @@ const pt: Words = {
   couldNotWork: (name, error) => `${name} não conseguiu trabalhar: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} pede ${keys}. O que você digita não aparece. Vai só para ${file}, e ${name} não vê. Aperte Enter numa linha vazia para pular um.`,
   couldNotSave: (error) => `Não foi salvo: ${error}`,
+  page: {
+    title: "Configurar o Pots",
+    setUp: "Vamos configurar.",
+    go: "Certo, continuar",
+    lead: "Entre com uma assinatura que você já paga, use uma chave de API ou use um modelo no seu próprio computador.",
+    yourSubscription: "Sua assinatura",
+    ready: "pronto",
+    more: "Mais assinaturas",
+    back: "Voltar",
+    cancel: "Cancelar",
+    tryAgain: "Tentar de novo",
+    search: "Buscar provedores",
+    noMatch: "Nenhum provedor encontrado.",
+    keyNote: "A chave fica neste computador. O bot não a vê.",
+    signIn: "Entrar: {name}",
+    key: "Sua chave de API de {name}",
+    openSignIn: "Abrir a página de entrada",
+    signInHint: "Entre na página do provedor. Depois, volte aqui.",
+    enterCode: "Acesse {host}. Digite este código:",
+    copy: "Copiar",
+    copied: "Copiado",
+    copyFailed: "Selecione e copie",
+    open: "Abrir {host}",
+    notOffered: "Não disponível aqui: {ways}. Para estes, execute pots login em um terminal.",
+    worksHere: "funciona daqui",
+    pasteHint: "Entrou em outro aparelho? O provedor mostra um código, ou o navegador para em uma página que não carrega (o endereço começa com http://localhost). Cole esse código ou o endereço completo dessa página.",
+    pastePlaceholder: "O código, ou o endereço completo da página",
+    continue: "Continuar",
+    empty: "Não pode ficar vazio.",
+    waiting: "Aguardando…",
+    looking: "Procurando…",
+    modelNote: "O Pots testa primeiro o modelo que você escolher.",
+    findModels: "Encontrar os modelos",
+    addAndTry: "Adicionar e testar",
+    giveModelId: "Digite o ID do modelo.",
+    thinkingWith: "Ele pensa com {model}",
+    bring: "Dar vida a ele",
+    waking: "Iniciando {name}…",
+    making: "O Pots cria a pasta dele e o inicia. Na primeira vez, isto pode levar um minuto.",
+    done: "Tudo pronto! Você já pode fechar esta janela.",
+    ended: "Esta configuração terminou",
+    endedText: "Para uma nova, execute pots init --browser de novo.",
+    noScript: "Esta página precisa de JavaScript. Ou execute pots init em um terminal.",
+    forward: (port, user) => `Em outro computador? Primeiro encaminhe a porta: ssh -L ${port}:127.0.0.1:${port} ${user}@<este computador>. Depois, abra o endereço lá.`,
+  },
 };
 
 export const WORDS: Record<Language, Words> = { en, zh, pt };

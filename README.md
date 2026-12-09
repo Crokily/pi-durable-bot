@@ -226,6 +226,8 @@ You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `
 1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
 2. **Its name.**
 
+Rather click than type? `pots init --browser` asks the same in a web page on this computer, also in your language. It prints the page's address and opens it; on a computer that you reach over SSH, it says how to forward the port. Your bot then says hello in the terminal, as below.
+
 Then the gateway starts as a background service (it starts again at login). On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. Your bot then finishes the setup with you in the terminal, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It does the clicks in its browser itself, such as Allow and the admin's approval of its app: that you chose the app is your OK. It asks you only for what it cannot do, like a code that comes to your phone. Leave with Ctrl+C; come back with `pots chat`. When the setup is done, it asks what you want it to do.
 
 It works in the places it is in, like a new hire who is added to the right channels. On Slack it can also join public channels and create channels itself; a private channel needs an invite.
@@ -234,7 +236,7 @@ To add another bot, ask a bot you have to make one, or run `pots bot new <name> 
 
 | Command | What it does |
 |---|---|
-| `pots init` | Set up your first bot, or another one |
+| `pots init` | Set up your first bot, or another one; `--browser` asks in a web page instead |
 | `pots login` | Sign in to models and judges, or add API keys or local servers, one after another, for every bot on this computer; `--list` shows what can be used; `--link` prints a link to a login page instead, for a person on any device |
 | `pots mcp add \| remove \| list \| login \| logout` | The [MCP servers](docs/computer.md#mcp-servers) of every bot on this computer, and sign-ins to them |
 | `pots chat` | Talk to a bot in this terminal |

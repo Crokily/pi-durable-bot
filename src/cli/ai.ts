@@ -68,6 +68,46 @@ function nameOf(provider: Provider): string {
   return label || provider.auth.oauth?.name || provider.name;
 }
 
+/** One AI a person can choose, as pots init and pots init --browser offer it. */
+interface AIChoice {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+/**
+ * What pots init offers, in its order: the providers pi can use already (marked signed in or set up), the subscriptions
+ * most people pay for, the other subscriptions, the providers that take an API key, and the local servers. The
+ * terminal and the setup page show the same list. offerReady: false for pots login, which offers no ready ones.
+ */
+export async function aiChoices(models: Models, w: Words, offerReady = true) {
+  const providers = models.getProviders();
+  const main = MAIN(w);
+  const readyIds = offerReady ? [...new Set((await models.getAvailable()).map((model) => model.provider))] : [];
+  const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
+  readyIds.sort((a, b) => rank(a) - rank(b));
+  // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person
+  // with a key in the environment can still choose to sign in with their subscription.
+  const signedIn = new Set<string>();
+  for (const id of readyIds) if ((await models.checkAuth(id).catch(() => undefined))?.type === "oauth") signedIn.add(id);
+  const ready = readyIds.map((id) => {
+    const provider = providers.find((item) => item.id === id);
+    const title = signedIn.has(id) ? w.signedIn(main.find((item) => item.id === id)?.title ?? (provider ? nameOf(provider) : id)) : w.setUp(provider?.name ?? id);
+    return { id, title, signedIn: signedIn.has(id) };
+  });
+  const subscriptions: AIChoice[] = main
+    // Google AI's provider comes with pi-agy, which Pots adds when it is chosen.
+    .filter((item) => !signedIn.has(item.id) && (item.id === AGY || providers.some((provider) => provider.id === item.id && provider.auth.oauth)))
+    .map((item) => ({ id: item.id === AGY && !models.getProvider(AGY) ? ADD_AGY : item.id, title: item.title, ...(item.description ? { description: item.description } : {}) }));
+  const named = (id: string) => (NAMED.includes(id) ? NAMED.indexOf(id) : id === "openai" ? NAMED.length + 1 : NAMED.length);
+  const more: AIChoice[] = providers
+    .filter((provider) => provider.auth.oauth && !main.some((item) => item.id === provider.id))
+    .sort((a, b) => named(a.id) - named(b.id))
+    .map((item) => (item.id === "openai" ? { id: item.id, title: w.otherChatGPT, description: w.otherChatGPTNoImages } : { id: item.id, title: nameOf(item) }));
+  const apiKey: AIChoice[] = providers.filter((item) => item.auth.apiKey?.login).map((item) => ({ id: item.id, title: item.name }));
+  return { ready, subscriptions, more, apiKey, local: LOCAL_SERVERS.map((server) => ({ id: server.provider, title: server.title, baseUrl: server.baseUrl })) };
+}
+
 /**
  * The first list: for pots init, the providers pi can use already, marked, then the subscriptions most people pay for,
  * the others, and a key or a local server; for pots login, the same without the ready ones, and Done.
@@ -75,29 +115,13 @@ function nameOf(provider: Provider): string {
 const chooseAI = (models: Models, offerReady: boolean, message: string) =>
   Effect.gen(function* () {
     const w = words();
-    const providers = models.getProviders();
-    const main = MAIN(w);
-    const ready = offerReady ? [...new Set((yield* Effect.promise(() => models.getAvailable())).map((model) => model.provider))] : [];
-    const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
-    ready.sort((a, b) => rank(a) - rank(b));
-    // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person
-    // with a key in the environment can still choose to sign in with their subscription.
-    const signedIn = new Set<string>();
-    for (const id of ready) if ((yield* Effect.promise(() => models.checkAuth(id).catch(() => undefined)))?.type === "oauth") signedIn.add(id);
-    const choices: { title: string; value: Choice; description?: string }[] = [];
-    for (const id of ready) {
-      const provider = providers.find((item) => item.id === id);
-      const value = { ready: id, signedIn: signedIn.has(id) };
-      if (value.signedIn) choices.push({ title: w.signedIn(main.find((item) => item.id === id)?.title ?? (provider ? nameOf(provider) : id)), value });
-      else choices.push({ title: w.setUp(provider?.name ?? id), value });
-    }
-    for (const item of main) {
-      if (signedIn.has(item.id)) continue;
-      // Google AI's provider comes with pi-agy, which Pots adds when it is chosen.
-      if (item.id !== AGY && !providers.some((provider) => provider.id === item.id && provider.auth.oauth)) continue;
-      choices.push({ title: item.title, value: { subscription: item.id }, ...(item.description ? { description: item.description } : {}) });
-    }
-    choices.push({ title: w.more, value: "more" }, { title: w.keyOrLocal, value: "keyOrLocal" });
+    const offered = yield* Effect.promise(() => aiChoices(models, w, offerReady));
+    const choices: { title: string; value: Choice; description?: string }[] = [
+      ...offered.ready.map((item) => ({ title: item.title, value: { ready: item.id, signedIn: item.signedIn } })),
+      ...offered.subscriptions.map((item) => ({ title: item.title, value: { subscription: item.id === ADD_AGY ? AGY : item.id }, ...(item.description ? { description: item.description } : {}) })),
+      { title: w.more, value: "more" },
+      { title: w.keyOrLocal, value: "keyOrLocal" },
+    ];
     if (!offerReady) choices.push({ title: w.done, value: "done", description: w.doneAbout });
     return yield* Prompt.run(Prompt.Select<Choice>({ message, maxPerPage: 15, choices }));
   });
@@ -126,19 +150,12 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
       }
       if (typeof choice === "object") return yield* signInTo(models, choice.subscription === AGY && !models.getProvider(AGY) ? ADD_AGY : choice.subscription, "oauth");
       if (choice === "more") {
-        const main = MAIN(w).map((item) => item.id);
-        const rank = (id: string) => (NAMED.includes(id) ? NAMED.indexOf(id) : id === "openai" ? NAMED.length + 1 : NAMED.length);
-        const others = models
-          .getProviders()
-          .filter((provider) => provider.auth.oauth && !main.includes(provider.id))
-          .sort((a, b) => rank(a.id) - rank(b.id));
+        const { more } = yield* Effect.promise(() => aiChoices(models, w, false));
         const provider = yield* Prompt.run(
           Prompt.Select({
             message: w.whichOne,
             maxPerPage: 15,
-            choices: others.map((item) =>
-              item.id === "openai" ? { title: w.otherChatGPT, value: item.id, description: w.otherChatGPTNoImages } : { title: nameOf(item), value: item.id },
-            ),
+            choices: more.map((item) => ({ title: item.title, value: item.id, ...(item.description ? { description: item.description } : {}) })),
           }),
         );
         return yield* signInTo(models, provider, "oauth");
@@ -153,16 +170,8 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
         }),
       );
       if (way === "local") return { model: yield* setUpLocal(models) };
-      const provider = yield* Prompt.run(
-        Prompt.Select({
-          message: w.whichProvider,
-          maxPerPage: 15,
-          choices: models
-            .getProviders()
-            .filter((item) => item.auth.apiKey?.login)
-            .map((item) => ({ title: item.name, value: item.id })),
-        }),
-      );
+      const { apiKey } = yield* Effect.promise(() => aiChoices(models, w, false));
+      const provider = yield* Prompt.run(Prompt.Select({ message: w.whichProvider, maxPerPage: 15, choices: apiKey.map((item) => ({ title: item.title, value: item.id })) }));
       return yield* signInTo(models, provider, "api_key");
     }),
   );
@@ -206,7 +215,7 @@ const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnTyp
   );
 
 /** The choice that adds pi-agy first: a Google AI subscription's models come through it, and Pots does not bundle it. */
-const ADD_AGY = "+pi-agy";
+export const ADD_AGY = "+pi-agy";
 
 /** The models and judges pi can use on this computer: those whose provider has a login, a key or a local server. */
 export const usable = (models: Models) =>
@@ -384,7 +393,7 @@ function openWithFirst(commands: string[][], url: string): void {
     .unref();
 }
 
-const LOCAL_SERVERS = [
+export const LOCAL_SERVERS = [
   { title: "Ollama", provider: "ollama", baseUrl: "http://localhost:11434/v1" },
   { title: "LM Studio", provider: "lmstudio", baseUrl: "http://localhost:1234/v1" },
   { title: "llama.cpp server", provider: "llama-server", baseUrl: "http://localhost:8080/v1" },
@@ -403,11 +412,7 @@ const setUpLocal = (models: Models) =>
     const server = yield* Prompt.run(Prompt.Select({ message: w.whichServer, choices: LOCAL_SERVERS.map((item) => ({ title: item.title, value: item })) }));
     const baseUrl = yield* Prompt.run(Prompt.String({ message: w.baseUrl, default: server.baseUrl }));
     const apiKey = yield* Prompt.run(Prompt.String({ message: w.serverKey, default: "none" }));
-    const listed = yield* Effect.tryPromise(async () => {
-      const response = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(5_000) });
-      const body = (await response.json()) as { data?: { id: string }[] };
-      return (body.data ?? []).map((item) => item.id);
-    }).pipe(Effect.orElseSucceed(() => [] as string[]));
+    const listed = yield* Effect.promise(() => serverModels(baseUrl, apiKey));
     const modelId =
       listed.length > 0
         ? yield* Prompt.run(Prompt.Select({ message: w.modelId, maxPerPage: 15, choices: listed.map((id) => ({ title: id, value: id })) }))
@@ -415,23 +420,10 @@ const setUpLocal = (models: Models) =>
     const contextWindow = yield* Prompt.run(
       Prompt.Int({ message: w.contextWindow, min: 8_192, default: 32_768 } as Prompt.IntOptions),
     );
-    const file = existsSync(modelsFile) ? (JSON.parse(readFileSync(modelsFile, "utf8")) as { providers?: Record<string, { models?: { id: string }[] }> }) : {};
-    const providers = file.providers ?? {};
-    const existing = providers[server.provider]?.models?.filter((model) => model.id !== modelId) ?? [];
-    providers[server.provider] = {
-      baseUrl,
-      api: "openai-completions",
-      apiKey,
-      compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
-      models: [...existing, { id: modelId, contextWindow }],
-    } as (typeof providers)[string];
-    mkdirSync(dirname(modelsFile), { recursive: true });
-    writeFileSync(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
-    yield* Effect.promise(() => models.refresh());
+    const added = yield* Effect.promise(() => addLocalModel(models, { provider: server.provider, baseUrl, apiKey, modelId, contextWindow }));
     const name = `${server.provider}/${modelId}`;
     yield* Console.log(w.addedTo(name, modelsFile));
     // As with a login: better to learn here than on the bot's first wake that the server is not running.
-    const added = models.getModel(server.provider, modelId);
     if (!added) return yield* Effect.fail(userError(w.notFoundIn(name, modelsFile)));
     for (;;) {
       yield* Console.log(w.trying(name));
@@ -445,3 +437,34 @@ const setUpLocal = (models: Models) =>
 
 /** The labels of a yes-or-no question in the person's language; the keys stay y and n. */
 export const confirmWords = (w: Words) => ({ label: { confirm: w.yes, deny: w.no } });
+
+/** The models an OpenAI-compatible server lists, or none when it does not answer within 5 seconds. */
+export async function serverModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  try {
+    const response = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(5_000) });
+    const body = (await response.json()) as { data?: { id: string }[] };
+    return (body.data ?? []).map((item) => item.id).filter((id) => typeof id === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** Add a model of an OpenAI-compatible server to pi's models.json, and return it as pi now knows it. */
+export async function addLocalModel(models: Models, server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow: number }): Promise<Model<Api> | undefined> {
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+  const modelsFile = join(getAgentDir(), "models.json");
+  const file = existsSync(modelsFile) ? (JSON.parse(readFileSync(modelsFile, "utf8")) as { providers?: Record<string, { models?: { id: string }[] }> }) : {};
+  const providers = file.providers ?? {};
+  const existing = providers[server.provider]?.models?.filter((model) => model.id !== server.modelId) ?? [];
+  providers[server.provider] = {
+    baseUrl: server.baseUrl,
+    api: "openai-completions",
+    apiKey: server.apiKey,
+    compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+    models: [...existing, { id: server.modelId, contextWindow: server.contextWindow }],
+  } as (typeof providers)[string];
+  mkdirSync(dirname(modelsFile), { recursive: true });
+  writeFileSync(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
+  await models.refresh();
+  return models.getModel(server.provider, server.modelId);
+}

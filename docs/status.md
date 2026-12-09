@@ -27,4 +27,4 @@ pi-durable-bot runs every day as a teammate in a real workspace. What works toda
 - [x] Pages, buttons, forms and a password page, with a public address that needs no setup
 - [x] A desktop page: a person takes over the bot's screen from a link, on a phone or a computer, and hands it back
 - [ ] More adapters: QQ
-- [ ] `pots init` in a web page, for people who do not use a terminal
+- [x] `pots init` in a web page, for people who do not use a terminal (`pots init --browser`)

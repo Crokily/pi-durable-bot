@@ -183,9 +183,9 @@ Built on [pi-durable](https://github.com/earendil-works/pi), every step is journ
 
 ### When the model cannot answer
 
-The network drops, the provider is slow or overloaded, or a usage limit is reached. The bot's work does not end there: the run waits and asks its model again, 2, 4, 8 … 256 seconds apart, then every 5 minutes, and goes on where it stopped once the model answers. The messages, timed wakes and child reports that come meanwhile wait behind it, and none is used up. Children wait the same way. Each failed try is in the conversation's journal, so the waiting goes on across restarts.
+The network drops, the provider is slow or failing, or a usage limit is reached. The run asks its model again for a short while, 9 tries in about 8.5 minutes, and stops at once for a usage limit. Then Pots tells the people waiting why, when the bot goes on and how to go on sooner, and checks the model with a tiny request: at the time the provider named, or every 5 minutes for up to 6 hours. Once it answers, the bot goes on where it stopped. The messages that come meanwhile are not lost. A child that stops fails and frees its place, and the bot decides whether it goes on.
 
-More in [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md): a wait time that the provider names, when a run stops, what people see, and the lines Pots posts for the bot, also in its people's language.
+More in [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md): when a run stops, why Pots checks the model after that and how small the check is, what people see, and the lines Pots posts for the bot, also in its people's language.
 
 ## Channels
 

@@ -57,8 +57,8 @@ export async function runGateway(): Promise<void> {
   writeFileSync(PID_FILE, `${process.pid}\n`);
   const potsCommand = writePotsCommand();
   const log = print(undefined);
-  // One watch on every model request of the process: a wait time a provider names holds for every bot, child and judge,
-  // and a new login in pi's auth.json ends it.
+  // One watch on every model request of the process: a wait time a provider names, and a model Pots stopped asking,
+  // hold for every bot, child and judge, and a new login in pi's auth.json ends them.
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();

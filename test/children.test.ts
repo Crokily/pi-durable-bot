@@ -33,6 +33,8 @@ afterEach(async () => {
  */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
+  // Ollama Cloud's 429 for the helper model while its limit is spent, also for Pots' pings.
+  if (request.model === "helper" && helperSpent) return { fail: { status: 429, message: "you (alice) have reached your weekly usage limit, upgrade for higher limits" } };
   if (isChild(request)) {
     const brief = request.messages[0]?.content ?? "";
     const ran = request.messages.some((message) => message.role === "tool");
@@ -96,19 +98,22 @@ function script(request: FakeRequest): FakeReply {
 
 /** How many requests the flaky child made. */
 let flaky = 0;
+/** The helper model's usage limit is reached. */
+let helperSpent = false;
 
 /** A command that hangs after one line of output; the process that hangs writes its ID to hang.pid in the workspace. */
 const HANG = "sleep 6131 & echo $! > hang.pid; echo probing 5901; wait";
 
-async function setUp(options: { moreModels?: boolean; definition?: Record<string, unknown>; promptCacheSeconds?: number } = {}): Promise<void> {
+async function setUp(options: { moreModels?: boolean; definition?: Record<string, unknown>; promptCacheSeconds?: number; timeScale?: number } = {}): Promise<void> {
   flaky = 0;
+  helperSpent = false;
   model = await startFakeModel(script);
   // The fake models have pi's long prompt cache entry, and pi is told to use it everywhere: still only the main agent asks.
   gateway = new TestGateway({
     model,
     moreModels: options.moreModels ?? false,
     longPromptCache: true,
-    env: { PI_CACHE_RETENTION: "long" },
+    env: { PI_CACHE_RETENTION: "long", ...(options.timeScale ? { POTS_TEST_TIME_SCALE: String(options.timeScale) } : {}) },
     ...(options.promptCacheSeconds ? { promptCacheSeconds: options.promptCacheSeconds } : {}),
   });
   if (options.definition) {
@@ -418,6 +423,37 @@ describe("children", { timeout: 90_000 }, () => {
     expect(of("fake/helper")).toEqual(["helper", "helper", "helper"]);
     expect(of("no model")).toEqual(["coworker", "other", "other"]);
     expect(reports()).toHaveLength(0);
+  });
+
+  it("fails a child at once when its model's usage limit is reached, starts no child on that model meanwhile, and wakes the main agent once the model answers again", async () => {
+    // A minute is 0.6 seconds: Pots pings the held model every 3 seconds.
+    await setUp({ moreModels: true, timeScale: 0.01 });
+    helperSpent = true;
+    gateway.say("general", "alice", `@${ME} please research on fake/helper`);
+    await waitFor(() => reports().length === 1, { what: "the failure's report" });
+    // One request, and the child fails with the reason: the model, and its usage limit.
+    expect(model.requests.filter(isChild)).toHaveLength(1);
+    expect(reports()[0]!.text).toBe("report: [wake] your child c1 failed: model_error: Pots stopped asking fake/helper: its usage limit is reached.");
+    expect(await gateway.command("children")).toMatch(/^c1 "research": failed \(model_error: Pots stopped asking fake\/helper: its usage limit is reached\.\) .* ago, waits for a message/m);
+    expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .+ \(my model's usage limit is reached\); next check .+; last error: 429: .*weekly usage limit.*; children stopped for it: coworker\/c1/);
+
+    // Meanwhile a new child on that model is not started; the main agent learns why.
+    const results = () => agentRequests(model).flatMap((request) => (request.messages.at(-1)?.role === "tool" ? [request.messages.at(-1)!.content] : []));
+    const before = results().length;
+    gateway.say("general", "alice", `@${ME} please research on fake/helper`);
+    await waitFor(() => results().length > before, { what: "the refusal" });
+    expect(results().at(-1)).toBe("Not started: Pots stopped asking fake/helper: its usage limit is reached.");
+    expect(model.requests.filter(isChild)).toHaveLength(1);
+
+    // The limit is gone: the next ping answers, and the main agent hears which children stopped for the model.
+    helperSpent = false;
+    await waitFor(() => wakes(model).some((wake) => wake.startsWith("[wake] fake/helper answers again")), { what: "the wake", timeout: 20_000 });
+    const wake = wakes(model).find((each) => each.startsWith("[wake] fake/helper answers again"))!;
+    expect(wake).toMatch(/\nYour children that stopped for fake\/helper, and wait for a message:\n- c1 "research", for test:#general, stopped at .+ \(model_error: Pots stopped asking fake\/helper: its usage limit is reached\)\n/);
+    expect(gateway.pots("status")).not.toMatch(/\nmodel /);
+    await pause(1_000);
+    expect(wakes(model).filter((each) => each.startsWith("[wake] fake/helper answers again"))).toHaveLength(1);
+    forgetFailures();
   });
 
   it("starts no child on a model that is not signed in or unknown, and says why", async () => {

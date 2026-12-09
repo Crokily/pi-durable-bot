@@ -47,6 +47,9 @@ const status = Command.make("status", {}, () =>
     yield* Console.log(`gateway: ${pid === undefined ? "not running" : `running (process ${pid})`}`);
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
     yield* Console.log(yield* pageServerLine(pid !== undefined));
+    type Held = { model: string; all: boolean; since: number; why: string; until?: number; next?: number; checksEnd?: number; unchecked: boolean; passive: boolean; error: string; children: string[] };
+    // The models the gateway holds or checks, once each, with every bot's children that stopped for them.
+    const held = new Map<string, Held>();
     for (const id of listBots()) {
       const line = yield* control(id, "GET", "/status").pipe(
         Effect.map((result) => {
@@ -58,7 +61,12 @@ const status = Command.make("status", {}, () =>
             channels: { id: string }[];
             lastError?: { at: number; error: string };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
+            holds?: Held[];
           };
+          for (const hold of bot.holds ?? []) {
+            const kept = held.get(hold.model);
+            held.set(hold.model, { ...hold, children: [...(kept?.children ?? []), ...hold.children.map((child) => `${id}/${child}`)] });
+          }
           const error = bot.lastError ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}: ${bot.lastError.error}` : "";
           const wait = bot.waiting;
           const waiting = wait
@@ -70,6 +78,19 @@ const status = Command.make("status", {}, () =>
         Effect.orElseSucceed(() => `${id}: not running`),
       );
       yield* Console.log(line);
+    }
+    // The models Pots stopped asking: since when and why, when it checks them next, and the children that stopped for them.
+    const time = (ms: number) => new Date(ms).toLocaleString();
+    for (const hold of held.values()) {
+      const checks =
+        hold.until !== undefined
+          ? `until ${time(hold.until)} as its provider said, one check then`
+          : hold.unchecked
+            ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message or pots login makes a try`
+            : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
+      const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
+      const state = hold.passive ? "checked for the children that stopped for it" : "held";
+      yield* Console.log(`model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: ${state}, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`);
     }
   }),
 ).pipe(Command.withDescription("Show the gateway, the service and each bot."));

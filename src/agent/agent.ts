@@ -581,6 +581,7 @@ export class Agent {
     // limits across tries, runs and restarts. When the main conversation's model failed long enough to tell, the agent
     // reads a note about it with the request, and the note is kept in the journal before the answer the model gives.
     const availability = options.availability ?? new Availability();
+    if (!options.availability) availability.start();
     const notes = new WeakMap<AbortSignal, { text: string; at: number }>();
     const requestHooks = hook(GenerationTask, {
       beforeRequest: async (request, api, hookContext) => {
@@ -688,6 +689,7 @@ export class Agent {
     const childrenTools = childrenExtension({
       mainModel: () => self().#model,
       childModel: (model) => childModel(models, model),
+      held: (model) => availability.held(model.provider, model.modelId)?.stop,
       max: () => options.children.max(),
       place: () => options.children.place(),
       at: (place) => options.children.at?.(place),
@@ -755,9 +757,9 @@ export class Agent {
           steeringMode: "all",
           followUpMode: "all",
           afterFailedRun: "continue",
-          // A model that fails is asked again until it answers: 2, 4, 8 … 256 seconds apart, then every 5 minutes, and
-          // 1 second after a wait time a provider named, when that comes sooner. The availability ends a run's waiting
-          // where it must stop. Read at each failure.
+          // A model that fails is asked again: 2, 4, 8 … 256 seconds apart, and 1 second after a near wait time a
+          // provider named, when that comes sooner. The availability stops the run where it must, at the latest at the
+          // 9th failed try. Read at each failure.
           get retry() {
             const now = Date.now();
             const next = availability.nextEnd(now);
@@ -1120,6 +1122,7 @@ export class Agent {
     if (!start) throw new Error("the agent is still starting");
     const started = await this.#root.commit((tx) => start(tx, { title: routine, brief, from: `routine ${routine}`, routine, model: this.#model, thinking: DEFAULT_CHILD_THINKING }, Date.now()), context);
     if ("stopped" in started) throw new Error("a routine's child has no parent");
+    if ("held" in started) return { refused: started.held };
     if (!("full" in started)) return started;
     return { refused: `${started.full.length} children work now, as many as the cap (settings.maxChildren in bot.json)` };
   }

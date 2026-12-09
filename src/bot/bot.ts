@@ -8,8 +8,8 @@ import type { Models } from "@earendil-works/pi-ai";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase } from "../agent/agent.ts";
-import { type Availability, type Failing, MAX_GAP_MS, NOTICE_MS } from "../agent/availability.ts";
-import { type ChildFailure, describeChild, failureRequestId } from "../agent/children.ts";
+import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
+import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
 import { createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
@@ -24,7 +24,7 @@ import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, validateChannel } from "../channels/load.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
-import { carriesOn, COSTLY_TRIES, endedBy, type OutageLines, outageLines, waitingLine } from "../core/outage.ts";
+import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
 import { KnownSecrets } from "../core/secrets.ts";
 import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
@@ -68,6 +68,8 @@ import {
   renderLeftScopes,
   renderMemoryNote,
   renderModelBack,
+  renderModelReturn,
+  type StoppedChild,
   renderPlaceWake,
   renderTimerWake,
   workSection,
@@ -122,6 +124,9 @@ interface Typing {
   shown?: boolean;
 }
 
+/** A model Pots holds, for pots status: why in the words of the lines, and the children that stopped for it. */
+type HeldModel = HoldInfo & { why: string; children: string[] };
+
 /** The later of two typings: the newer message, then the later wish. */
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
 
@@ -150,10 +155,10 @@ const NO_SKILLS = "Skills: none found.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
 const WORKING_RESPOND = 0.8;
 /**
- * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run waits (stuck), once it sends nothing
- * until its model answers again (paused), and when it ended (ended).
+ * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
+ * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions.
  */
-const LINE_IDS = "(send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%')";
+const LINE_IDS = "(send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%')";
 
 /**
  * The event of a wake that people wait on the bot for, so they see it typing while it works: a DM, a mention, a use of
@@ -239,6 +244,8 @@ export class Bot implements WakeTarget {
   #carryOnLater: NodeJS.Timeout | undefined;
   /** A model answered or a login changed while the bot worked: looked at again when that run ends without an answer. */
   #carryOnAfter = false;
+  /** The children that stopped for their model whose return the main agent was told, "<id>@<endedAt>", in this process. */
+  readonly #toldBack = new Set<string>();
   /** Per place, the line being posted there, so the next one sees it. */
   readonly #lineQueue = new Map<Address, Promise<void>>();
   /** The lines that the agent is stuck, one look at a time. */
@@ -667,9 +674,21 @@ export class Bot implements WakeTarget {
       }
       if (env.availability) {
         bot.#unlisten.push(
-          env.availability.onWorks((provider) => void bot!.#carryOn(provider)),
-          env.availability.onLoginsChanged(() => void bot!.#carryOn()),
+          env.availability.onWorks((provider, model, ended) => {
+            void bot!.#carryOn(provider);
+            void bot!.#childrenBack(`${provider}/${model}`, ended);
+          }),
+          env.availability.onLoginsChanged(() => {
+            void bot!.#carryOn();
+            // The new login ended the checks of the models that children stopped for: they start again, at once.
+            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#definition.model), bot!.#definition.model);
+          }),
+          env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
         );
+        // The holds ended with the last process: a run that stopped makes one try now, and the models of the children
+        // that stopped for theirs are held and checked again.
+        if (bot.#mayCarryOn) void bot.#carryOn();
+        watchChildren(env.availability, stoppedChildren(agent.children, definition.model), definition.model);
       }
       await timers.start();
       if (existsSync(paths.firstWake)) {
@@ -752,6 +771,8 @@ export class Bot implements WakeTarget {
     }
     this.#definition = next;
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#definition.model);
+    // Another model: a run that stopped for the old one tries the new one at once.
+    if (before.model !== next.model) void this.#carryOn();
     this.#print("definition applied", { name: next.name, model: next.model, judge: next.judge, channels: next.channels.map((channel) => channel.id) });
   }
 
@@ -896,7 +917,13 @@ export class Bot implements WakeTarget {
     const delivered = await this.#gateway.wake({ reason: "child", child: failure.child.id, ...(place ? { place } : {}) }, (caller) =>
       this.#submit(id, "child", place, text, false, caller, failure.child.at),
     );
-    if (place) await this.#wantTyping(delivered.submission, place, failure.child.at ?? place, Date.now());
+    if (place) {
+      // People wait for the child's work there: while the main agent's model cannot answer either, Pots tells them so.
+      await this.#sql
+        .run("UPDATE bot_wakes SET waited = 1 WHERE id = ?", id)
+        .catch((error: unknown) => this.#print("could not keep that people wait on a wake", { error: String(error) }));
+      await this.#wantTyping(delivered.submission, place, failure.child.at ?? place, Date.now());
+    }
     return delivered.submission;
   }
 
@@ -965,28 +992,26 @@ export class Bot implements WakeTarget {
   }
 
   /**
-   * The run waits for its model: once it has failed a minute or more, or its provider named a time a minute or more
+   * The run asks its model again: once it has failed a minute or more, or its provider named a time a minute or more
    * away, one line in each place where people wait on a wake the run has or that waits behind it. Without its model,
    * the agent cannot say so itself; people would see only silence. The line says why in plain words, never the error,
-   * which can name the model's configuration in a place others share. Once the run sends nothing more until its model
-   * answers again, after requests that may have cost money, one more line says so.
+   * which can name the model's configuration in a place others share. Not while Pots holds the model: the run stops.
    */
   async #stuck(): Promise<void> {
-    if (!this.#agent.retry) return;
+    if (!this.#agent.retry || heldModel(this.#env.availability, this.#definition.model)) return;
     const failing = await this.#agent.failing();
     if (!failing) return;
     const now = Date.now();
     const until = failing.until !== undefined && failing.until - now >= NOTICE_MS ? failing.until : undefined;
-    const paused = failing.costly >= COSTLY_TRIES;
-    if (!paused && now - failing.since < NOTICE_MS && until === undefined) return;
+    if (now - failing.since < NOTICE_MS && until === undefined) return;
     const places = await this.#waitedPlaces(await this.#agent.waitingInputs());
-    const text = paused ? this.#lines().tooSlow : waitingLine(this.#lines(), failing.cause, until, now);
+    const text = waitingLine(this.#lines(), failing.cause, until, now);
     // Still the same failing: the model may have answered meanwhile.
     if (!this.#agent.retry || (await this.#agent.failing())?.since !== failing.since) return;
     for (const place of places) {
       // The line says it, or one before it did: no typing there until the model answers.
       this.#stopTyping(place);
-      void this.#postLine(`${paused ? "paused" : "stuck"}:${failing.since}:${place}`, place, text);
+      void this.#postLine(`stuck:${failing.since}:${place}`, place, text);
     }
   }
 
@@ -999,8 +1024,33 @@ export class Bot implements WakeTarget {
       this.#mayCarryOn = true;
       if (again) void this.#carryOn();
     }
-    const text = this.#lines()[ended];
+    // Why, and when the bot goes on; once Pots no longer checks the model, that.
+    const lines = this.#lines();
+    const hold = heldModel(this.#env.availability, this.#definition.model);
+    let text: string = lines[ended];
+    if (ended === "stopped" || ended === "noUsage") {
+      const cause = stopOf(error)?.cause ?? (await this.#agent.failing().catch(() => undefined))?.cause ?? "other";
+      text = hold?.unchecked ? lines.unchecked : endedLine(lines, ended, cause, namedWait(error) ?? hold?.until);
+    }
     for (const place of await this.#waitedPlaces(inputs)) void this.#postLine(`ended:${inputs[0]}:${place}`, place, text, inputs);
+  }
+
+  /**
+   * Pots no longer checks the main agent's model: 6 hours without an answer, and no time named. One line in each place
+   * told since then that the bot would go on by itself, for a run that stopped and has not gone on.
+   */
+  async #tellUnchecked(): Promise<void> {
+    const hold = heldModel(this.#env.availability, this.#definition.model);
+    if (!hold?.unchecked || !this.#mayCarryOn || this.#agent.runInputs) return;
+    try {
+      const rows = await this.#sql.all<{ place: string }>(
+        `SELECT DISTINCT to_address AS place FROM gw_outbox WHERE ${LINE_IDS} AND send_id NOT LIKE 'unchecked:%' AND created_at >= ?`,
+        hold.since,
+      );
+      for (const { place } of rows) void this.#postLine(`unchecked:${hold.since}:${place}`, place, this.#lines().unchecked);
+    } catch (error) {
+      this.#print("could not tell that the model is no longer checked", { error: String(error) });
+    }
   }
 
   /**
@@ -1040,8 +1090,9 @@ export class Bot implements WakeTarget {
   }
 
   /**
-   * Go on by itself where a run stopped: after 24 hours without an answer, or for a login or usage a person had to fix,
-   * once a model of its provider answers (provider) or pi's logins change. At most once in a few minutes.
+   * Go on by itself where a run stopped, for its model, its login or its usage, once a model of its provider answers
+   * (provider) and the main agent's model is not held, pi's logins change, the model changes, or at the start. At most
+   * once in a few minutes.
    */
   async #carryOn(provider?: string): Promise<void> {
     if (provider !== undefined && provider !== modelRef(this.#definition.model).provider) return;
@@ -1050,7 +1101,7 @@ export class Bot implements WakeTarget {
       this.#carryOnAfter = true;
       return;
     }
-    if (!this.#mayCarryOn) return;
+    if (!this.#mayCarryOn || heldModel(this.#env.availability, this.#definition.model)) return;
     const wait = this.#carriedOnAt + MAX_GAP_MS - Date.now();
     if (wait > 0) {
       // Not lost: one try once the few minutes pass, which looks again at how things are then.
@@ -1075,6 +1126,34 @@ export class Bot implements WakeTarget {
   }
 
   /**
+   * A model answered (answered: "provider/modelId"), and the holds that answer ended (ended: "provider/modelId", or
+   * "provider" for all its models): the main agent is woken once for the children that stopped for such a model and
+   * that it was not told of yet.
+   */
+  async #childrenBack(answered: string, ended: readonly string[]): Promise<void> {
+    const candidates = stoppedChildren(this.#agent.children, this.#definition.model).filter(
+      ({ model }) => !heldModel(this.#env.availability, model) && (model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`))),
+    );
+    if (candidates.length === 0) return;
+    try {
+      const back = await untold(this.#sql, this.#toldBack, candidates);
+      if (back.length === 0) return;
+      const told = back.map(toldKey);
+      for (const each of told) this.#toldBack.add(each);
+      const text = renderModelReturn(back, Date.now(), await this.#agent.contextStatus());
+      const id = `model-back:|${told.join("|")}|`;
+      await this.#gateway
+        .wake({ reason: "model", models: [...new Set(back.map((each) => each.model))].join(" ") }, (caller) => this.#submit(id, "model", undefined, text, false, caller))
+        .catch((error: unknown) => {
+          for (const each of told) this.#toldBack.delete(each);
+          throw error;
+        });
+    } catch (error) {
+      this.#print("could not tell that a model answers again", { error: String(error) });
+    }
+  }
+
+  /**
    * For pots status, while the main agent's last request failed: since when, why, until when its provider asked to
    * wait, the next try (none while one is out), and the last error.
    */
@@ -1092,8 +1171,15 @@ export class Bot implements WakeTarget {
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
     );
-    if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0) return undefined;
-    return renderModelBack(failing, posted, now, await this.#agent.contextStatus());
+    // The children that stopped for their model, whose model is not held now, that the agent was not told of yet.
+    const children = await untold(
+      this.#sql,
+      this.#toldBack,
+      stoppedChildren(this.#agent.children, this.#definition.model).filter(({ model }) => !heldModel(this.#env.availability, model)),
+    );
+    if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
+    for (const each of children) this.#toldBack.add(toldKey(each));
+    return renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children);
   }
 
   // ---- Actions, for the agent's tools and the command line ----
@@ -1407,12 +1493,79 @@ export class Bot implements WakeTarget {
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
         ...(this.#agent.runInputs ? await this.#waiting() : {}),
+        ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
       }),
     };
   }
+}
+
+/**
+ * The children that stopped for their model and wait for a message, with that model ("provider/modelId"): from Pots'
+ * stop, which names it, or else the child's model, or the main agent's (main).
+ */
+function stoppedChildren(children: readonly ChildInfo[], main: string): StoppedChild[] {
+  return children.flatMap((child) => {
+    if (child.since !== undefined || child.stoppedAt !== undefined || child.endedAt === undefined || !child.failed?.startsWith("model_error: ")) return [];
+    const detail = child.failed.slice("model_error: ".length);
+    if (!carriesOn(endedBy(detail))) return [];
+    return [{ child, model: stopOf(detail)?.model ?? child.model ?? main }];
+  });
+}
+
+/** A stopped child as the wakes that told the main agent of it name it: its ID and when it stopped. */
+const toldKey = ({ child }: StoppedChild) => `${child.id}@${child.endedAt}`;
+
+/**
+ * Of these stopped children, those the main agent was not told of yet: by a wake (its ID lists them), or by a note in
+ * this process (told).
+ */
+async function untold(sql: Database, told: Set<string>, children: readonly StoppedChild[]): Promise<StoppedChild[]> {
+  const left: StoppedChild[] = [];
+  for (const each of children) {
+    const key = toldKey(each);
+    if (told.has(key)) continue;
+    if (await sql.get("SELECT 1 AS x FROM bot_wakes WHERE reason = 'model' AND instr(id, ?) > 0", `|${key}|`)) {
+      told.add(key);
+      continue;
+    }
+    left.push(each);
+  }
+  return left;
+}
+
+/** Whether Pots holds a model, "provider/modelId", now. */
+function heldModel(availability: Availability | undefined, model: string): HoldInfo | undefined {
+  const { provider, modelId } = modelRef(model);
+  return availability?.held(provider, modelId);
+}
+
+/**
+ * At the start: the models of the children that stopped for theirs, other than the main agent's (main), in the last 6
+ * hours or until a time still ahead, are held and checked again, as before the restart.
+ */
+function watchChildren(availability: Availability, stopped: readonly StoppedChild[], main: string): void {
+  const now = Date.now();
+  for (const { child, model } of stopped) {
+    const detail = child.failed!.slice("model_error: ".length);
+    if (model === main || endedBy(detail) === "login") continue;
+    const until = namedWait(detail);
+    if ((until === undefined || until <= now) && now - child.endedAt! >= CHECKS_MS) continue;
+    const { provider, modelId } = modelRef(model);
+    availability.watch(provider, modelId, { cause: stopOf(detail)?.cause ?? "limit", error: detail, since: child.endedAt!, ...(until !== undefined && until > now ? { until } : {}) });
+  }
+}
+
+/** For pots status: the models Pots holds or checks, in the whole gateway, each with this bot's children that stopped for it. */
+function holdsNow(availability: Availability | undefined, lines: OutageLines, stopped: readonly StoppedChild[]): { holds?: HeldModel[] } {
+  const holds = (availability?.holds() ?? []).map((hold) => ({
+    ...hold,
+    why: lines[hold.cause],
+    children: stopped.filter(({ model }) => model === hold.model || (hold.all && model.startsWith(`${hold.model.split("/")[0]}/`))).map(({ child }) => child.id),
+  }));
+  return holds.length === 0 ? {} : { holds };
 }
 
 /** Runs a routine's command as the bash tool runs one: the same shell, environment, working directory and scopes. */

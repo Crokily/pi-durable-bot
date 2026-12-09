@@ -58,7 +58,7 @@ describe("a new bot's first start", () => {
   it("greets in the computer's language and asks in it what the person wants once the setup is done", () => {
     const wake = firstWake({ id: "pots" }, person, [], { language: "zh" });
     expect(wake).toContain("This computer is set to Simplified Chinese: talk to mia in it until they write in another language.");
-    expect(wake).toContain('When the setup is done, ask mia in the chat app: "我们简单聊聊吧：你希望我帮你做些什么？"');
+    expect(wake).toContain('When the setup is done, ask mia in the chat app: "我们简单聊聊吧：你希望我帮你做些什么？" Then do it');
     expect(firstWake({ id: "pots" }, person, [], { language: "pt" })).toContain("Vamos conversar um pouco: o que você quer que eu faça por você?");
   });
 
@@ -66,7 +66,8 @@ describe("a new bot's first start", () => {
     const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
     expect(wake).toContain("First finish your setup with mia, before other work. It has 2 steps: screen access, then the chat app.");
     expect(wake).toContain("Keep the setup's checklist in notes.md");
-    expect(wake).toContain("leave one line in your terminal channel later");
+    expect(wake).toContain("that mia chose an app is their consent, so you allow and approve what it asks of them.");
+    expect(wake).toContain("remind them once in your terminal channel: which step waits on them, and that pots chat brings them back. When they come back, go on from that step.");
     expect(wake).toContain("did not say yet what you are for: you learn it after the setup.");
     // The screen first, then the chat app, with the judge as part of it.
     const order = ["1. Screen access.", "2. The chat app.", "set up your judge", "When the setup is done"].map((text) => wake.indexOf(text));
@@ -83,10 +84,10 @@ describe("a new bot's first start", () => {
     expect(wake).toContain("use main");
   });
 
-  it("from another bot: no language of its own and no line left in the terminal", () => {
+  it("from another bot: no language of its own, and its reminders go through that bot", () => {
     const wake = firstWake({ id: "helper" }, { bot: "coworker", name: "Coworker" }, [], { language: "zh" });
     expect(wake).not.toContain("This computer is set to");
-    expect(wake).not.toContain("leave one line in your terminal channel");
-    expect(wake).toContain("ask that person in the chat app what they want you to do for them.");
+    expect(wake).toContain("remind them once, through Coworker: which step waits on them.");
+    expect(wake).toContain("ask that person in the chat app what they want you to do for them. Then do it");
   });
 });

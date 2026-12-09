@@ -328,6 +328,8 @@ export interface ChildrenHost {
   mainModel(): ModelRef;
   /** The model of "provider/modelId", or why a child cannot have it: unknown, or not signed in on this computer. */
   childModel(model: string): Promise<{ model: ModelRef } | { refused: string }>;
+  /** Why a new child cannot have this model now, while Pots holds its requests; undefined when it can. */
+  held?(model: ModelRef): string | undefined;
   /** How many children may work at once. */
   max(): number;
   /** The place the main agent works on now, when it works on one. */
@@ -387,14 +389,15 @@ interface ChildStart {
   thinking: ModelThinkingLevel;
 }
 
-type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string };
+type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string } | { held: string };
 
 /** The task extension, and how the bot starts a child itself, for a routine. */
 export interface ChildrenTools {
   extension: Extension;
   /**
    * Start a child in a commit of the main conversation: its ID; at the cap, the children that work; for a routine whose
-   * earlier child works again, that child; or, for a child that starts it and was stopped meanwhile, that child.
+   * earlier child works again, that child; for a child that starts it and was stopped meanwhile, that child; or, while
+   * Pots holds the requests of its model, why.
    */
   start(tx: Tx, start: ChildStart, now: number): Promise<ChildStarted>;
 }
@@ -697,6 +700,9 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     if (earlier) return { working: earlier.id };
     // A stop marks a child and all it started in one commit: a child stopped since it looked starts none.
     if (input.parent !== undefined && state.children[input.parent]?.stoppedAt !== undefined) return { stopped: input.parent };
+    // Its first request would get Pots' stop at once.
+    const held = host.held?.(input.model);
+    if (held !== undefined) return { held };
     const full = atCap(state);
     if (full !== undefined) return { full };
     const id = `c${state.next++}`;
@@ -828,6 +834,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
           call,
         );
         if ("stopped" in started) return text("Not started: you were stopped.");
+        if ("held" in started) return text(`Not started: ${started.held}`);
         if (!("id" in started)) return text("full" in started ? await capText("Not started", started.full, api.now()) : "Not started.");
         return text(
           `Started ${started.id} ("${title}")${place ? ` for ${place}` : ""}, model ${model.provider}/${model.modelId}${args.model?.trim() ? "" : " (yours)"}, ` +

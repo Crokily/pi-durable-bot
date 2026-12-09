@@ -185,9 +185,9 @@ Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele regi
 
 ### Quando o modelo não consegue responder
 
-A conexão cai, o provedor fica lento ou sobrecarregado ou o limite de uso é atingido. O trabalho do bot não termina aí: a execução espera e tenta novamente em intervalos de 2, 4, 8 … 256 segundos, depois a cada 5 minutos, e retoma de onde parou assim que o modelo responde. As mensagens, os acionamentos agendados e os relatos dos agentes filhos que chegam nesse meio-tempo ficam na fila, sem serem consumidos. Os agentes filhos esperam da mesma forma. Cada tentativa que falha fica no diário da conversa, por isso a espera continua mesmo após reinicializações.
+A conexão cai, o provedor fica lento ou falha, ou o limite de uso é atingido. A execução tenta de novo só por pouco tempo, 9 tentativas em cerca de 8,5 minutos, e para na hora quando o limite de uso é atingido. Então o Pots avisa a quem está esperando o motivo, quando o bot volta e como voltar antes, e verifica o modelo com uma requisição mínima: no horário informado pelo provedor, ou a cada 5 minutos por até 6 horas. Assim que o modelo responde, o bot retoma de onde parou. As mensagens que chegam nesse meio-tempo não se perdem. Um agente filho que para fica marcado como falho e libera sua vaga, e o bot decide se ele continua.
 
-Mais em [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md): o intervalo informado pelo provedor, quando uma execução para, o que as pessoas veem e os avisos que o Pots publica em nome do bot, inclusive no idioma de quem está conversando com ele.
+Mais em [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer.md): quando uma execução para, por que o Pots verifica o modelo depois disso e quão pequena é essa verificação, o que as pessoas veem e os avisos que o Pots publica em nome do bot, inclusive no idioma de quem está conversando com ele.
 
 <a id="channels"></a>
 

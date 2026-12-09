@@ -6,7 +6,7 @@ import type { Compaction, Thinking } from "../agent/agent.ts";
 import type { JudgeSetting } from "../agent/judge.ts";
 import { Effect, Schema } from "effect";
 import type { ChannelConfig } from "../core/channel.ts";
-import { OUTAGE_LINES, type OutageKey } from "../core/outage.ts";
+import { OUTAGE_LINES, type OutageKey, RETIRED_OUTAGE_LINES } from "../core/outage.ts";
 
 /** bot.json: who the bot is and where it is. The agent may edit it; changes apply while running. */
 export interface BotDefinition {
@@ -233,8 +233,11 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
   if (result instanceof Promise) throw new Error(`${file}: could not be checked`);
   if (result.issues) throw new Error(`${file}: ${problem(raw, result.issues[0]!)}`);
   const decoded = result.value;
-  const unknown = Object.keys(decoded.outage ?? {}).find((key) => !Object.hasOwn(OUTAGE_LINES, key));
+  const unknown = Object.keys(decoded.outage ?? {}).find((key) => !Object.hasOwn(OUTAGE_LINES, key) && !RETIRED_OUTAGE_LINES.includes(key));
   if (unknown !== undefined) throw new Error(`${file}: ${problem(raw, { message: `unknown line ${unknown}`, path: ["outage"] })}`);
+  // Lines of earlier versions, which Pots no longer posts: dropped, and told.
+  const retiredLines = Object.keys(decoded.outage ?? {}).filter((key) => RETIRED_OUTAGE_LINES.includes(key));
+  const outage = decoded.outage === undefined ? undefined : Object.fromEntries(Object.entries(decoded.outage).filter(([key]) => !RETIRED_OUTAGE_LINES.includes(key)));
   const ids = new Set<string>();
   for (const channel of decoded.channels) {
     if (ids.has(channel.id)) throw new Error(`${file}: channel id ${channel.id} is used twice`);
@@ -247,7 +250,13 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       );
     }
   }
-  const notice = retiredNotice(raw);
+  const notices = [
+    retiredNotice(raw),
+    retiredLines.length === 0
+      ? undefined
+      : `${retiredLines.map((key) => `"${key}"`).join(" and ")} in bot.json's "outage" ${retiredLines.length === 1 ? "is" : "are"} no longer used, and ignored: Pots no longer posts ${retiredLines.length === 1 ? "that line" : "those lines"} (docs/when-the-model-cannot-answer.md has the lines it posts). Remove ${retiredLines.length === 1 ? "it" : "them"} from bot.json.`,
+  ].filter((each) => each !== undefined);
+  const notice = notices.length === 0 ? undefined : notices.join(" ");
   return {
     text,
     ...(notice === undefined ? {} : { notice }),
@@ -259,7 +268,7 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       channels: decoded.channels.map((channel) => ({ ...channel })),
       ...(decoded.screen === undefined ? {} : { screen: { ...decoded.screen } }),
       ...(decoded.vnc === undefined ? {} : { vnc: { port: decoded.vnc.port, ...(decoded.vnc.passwordFile === undefined ? {} : { passwordFile: decoded.vnc.passwordFile }) } }),
-      ...(decoded.outage === undefined ? {} : { outage: { ...decoded.outage } as Partial<Record<OutageKey, string>> }),
+      ...(outage === undefined ? {} : { outage: outage as Partial<Record<OutageKey, string>> }),
       settings: { ...decoded.settings, compaction: { ...decoded.settings.compaction } },
     },
   };

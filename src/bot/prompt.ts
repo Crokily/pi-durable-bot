@@ -602,11 +602,22 @@ const FAILED_BECAUSE: Record<Failing["cause"], string> = {
 
 const clipError = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text).replace(/\s+/g, " ");
 
+/** A child that stopped for its model and waits for a message, with that model ("provider/modelId"). */
+export interface StoppedChild {
+  child: ChildInfo;
+  model: string;
+}
+
+/** A stopped child in a line: who, for where, when it stopped and why. */
+const stoppedChild = ({ child }: StoppedChild) =>
+  `${child.id} "${child.title}"${child.place ? `, for ${child.place}` : ""}, stopped at ${formatTime(child.endedAt ?? child.startedAt)}${child.failed ? ` (${clipError(child.failed).replace(/\.$/, "")})` : ""}`;
+
 /**
  * The note the main agent reads with the first request its model answers after it failed for a while: from when to
- * when, why, whether runs ended, and what Pots posted for it. Facts only: what to do is the agent's.
+ * when, why, whether runs ended, which children stopped for their model, and what Pots posted for it. Facts only: what
+ * to do is the agent's.
  */
-export function renderModelBack(failing: Failing, posted: readonly PostedLine[], now: number, status: ContextStatus): string {
+export function renderModelBack(failing: Failing, posted: readonly PostedLine[], now: number, status: ContextStatus, children: readonly StoppedChild[] = []): string {
   const requests = `${failing.failures} request${failing.failures === 1 ? "" : "s"} failed`;
   const until = failing.until === undefined ? "" : `, until ${formatTime(failing.until)}`;
   const lines = [
@@ -614,17 +625,30 @@ export function renderModelBack(failing: Failing, posted: readonly PostedLine[],
     `Now: ${formatTime(now)}`,
     `Your model's requests failed from ${formatTime(failing.since)} to ${formatTime(failing.last)}: ${FAILED_BECAUSE[failing.cause]}${until}. ${requests}; the last error: ${clipError(failing.error)}`,
   ];
-  if (failing.ended.length === 0) lines.push("Your work waited, and goes on where it stopped.");
-  else {
-    // An error's own full stop goes, so the sentence does not end in ".).".
-    const ends = failing.ended.map((end) => `${formatTime(end.at)} (${clipError(end.error).replace(/\.$/, "")})`);
-    const one = failing.ended.length === 1;
-    lines.push(`${one ? "A run" : `${failing.ended.length} runs`} ended without an answer: ${ends.join("; ")}. The wakes of ${one ? "that run" : "those runs"} are earlier in this conversation, with no answer.`);
-  }
+  // An error's own full stop goes, so the sentence does not end in ".).".
+  const end = (each: Failing["ended"][number]) => `${formatTime(each.at)} (${clipError(each.error).replace(/\.$/, "")})`;
+  const count = failing.ended.length;
+  if (count === 0) lines.push("Your work waited, and goes on where it stopped.");
+  else if (count === 1) lines.push(`A run ended without an answer: ${end(failing.ended[0]!)}. The wakes of that run are earlier in this conversation, with no answer.`);
+  // Many runs, such as one for each message while the model was held: the first and the last.
+  else if (count > 3) lines.push(`${count} runs ended without an answer, the first at ${end(failing.ended[0]!)}, the last at ${end(failing.ended.at(-1)!)}. The wakes of those runs are earlier in this conversation, with no answer.`);
+  else lines.push(`${count} runs ended without an answer: ${failing.ended.map(end).join("; ")}. The wakes of those runs are earlier in this conversation, with no answer.`);
+  if (children.length > 0) lines.push("Your children that stopped for their model meanwhile, and wait for a message:", ...children.map((each) => `- ${stoppedChild(each)}`));
   if (posted.length === 0) lines.push("Pots posted nothing for you.");
   for (const line of posted) {
     const place = line.name ? `${line.name} (${line.place})` : line.place;
     lines.push(`Pots posted for you in ${place} at ${formatTime(line.at)}: "${line.text}"${line.state === "sent" ? "" : " (not delivered: the chat app did not take it)"}`);
+  }
+  lines.push(renderContext(status));
+  return lines.join("\n");
+}
+
+/** A model that children stopped for answers again: a wake for the main agent, which decides whether they go on. */
+export function renderModelReturn(children: readonly StoppedChild[], now: number, status: ContextStatus): string {
+  const models = [...new Set(children.map((each) => each.model))];
+  const lines = [`[wake] ${models.join(", ")} ${models.length === 1 ? "answers" : "answer"} again`, `Now: ${formatTime(now)}`];
+  for (const model of models) {
+    lines.push(`Your children that stopped for ${model}, and wait for a message:`, ...children.filter((each) => each.model === model).map((each) => `- ${stoppedChild(each)}`));
   }
   lines.push(renderContext(status));
   return lines.join("\n");

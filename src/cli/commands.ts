@@ -58,6 +58,7 @@ const status = Command.make("status", {}, () =>
             channels: { id: string }[];
             lastError?: { at: number; error: string };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
+            holds?: { model: string; all: boolean; since: number; why: string; until?: number; next?: number; checksEnd?: number; unchecked: boolean; error: string; children: string[] }[];
           };
           const error = bot.lastError ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}: ${bot.lastError.error}` : "";
           const wait = bot.waiting;
@@ -65,7 +66,19 @@ const status = Command.make("status", {}, () =>
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
             : "";
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${bot.channels.map((channel) => channel.id).join(", ") || "none"}${waiting}${error}`;
+          const time = (ms: number) => new Date(ms).toLocaleString();
+          // The models Pots stopped asking: since when and why, when it checks them next, and the children that stopped for them.
+          const holds = (bot.holds ?? []).map((hold) => {
+            const checks =
+              hold.until !== undefined
+                ? `until ${time(hold.until)} as its provider said, one check then`
+                : hold.unchecked
+                  ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message or pots login makes a try`
+                  : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
+            const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
+            return `\n  model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: held, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`;
+          });
+          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${bot.channels.map((channel) => channel.id).join(", ") || "none"}${waiting}${error}${holds.join("")}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );

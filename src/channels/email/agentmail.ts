@@ -39,17 +39,24 @@ export class AgentMail {
 
   /** The source of a message of the inbox, by its Message-ID: Get Raw Message gives a short-lived download link. */
   async source(messageId: string, signal?: AbortSignal): Promise<Buffer> {
-    const asked = await fetch(`${this.messageUrl(messageId)}/raw`, {
-      headers: { authorization: `Bearer ${this.#key}` },
-      signal: signal ?? AbortSignal.timeout(30_000),
-    });
-    const body = await asked.text();
-    if (!asked.ok) throw new Error(`AgentMail Get Raw Message: HTTP ${asked.status}${body ? `: ${body.slice(0, 300)}` : ""}`);
-    const link = (JSON.parse(body) as { download_url?: string }).download_url;
-    if (!link) throw new Error("AgentMail Get Raw Message gave no download_url");
-    const download = await fetch(link, { signal: signal ?? AbortSignal.timeout(120_000) });
-    if (!download.ok) throw new Error(`AgentMail's raw message download: HTTP ${download.status}`);
-    return Buffer.from(await download.arrayBuffer());
+    const within = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+    try {
+      const asked = await fetch(`${this.messageUrl(messageId)}/raw`, { headers: { authorization: `Bearer ${this.#key}` }, signal: within(30_000) });
+      const body = await asked.text();
+      if (!asked.ok) throw new Error(`AgentMail Get Raw Message: HTTP ${asked.status}${body ? `: ${body.slice(0, 300)}` : ""}`);
+      const link = (JSON.parse(body) as { download_url?: string }).download_url;
+      if (!link) throw new Error("AgentMail Get Raw Message gave no download_url");
+      const download = await fetch(link, { signal: within(120_000) });
+      if (!download.ok) throw new Error(`AgentMail's raw message download: HTTP ${download.status}`);
+      return Buffer.from(await download.arrayBuffer());
+    } catch (error) {
+      throw new Error(this.redact(error instanceof Error ? error.message : String(error)), { cause: error });
+    }
+  }
+
+  /** A text with the API key taken out, for errors and logs. */
+  redact(text: string): string {
+    return text.split(this.#key).join("[AgentMail API key]");
   }
 
   /**
@@ -61,21 +68,25 @@ export class AgentMail {
     let failures = 0;
     while (!signal.aborted) {
       const opened = await new Promise<boolean>((resolve) => {
-        const socket = new WebSocket(`${this.#hosts.ws}/v0?api_key=${encodeURIComponent(this.#key)}`);
+        const socket = new WebSocket(`${this.#hosts.ws}/v0`, { headers: { authorization: `Bearer ${this.#key}` }, handshakeTimeout: 30_000 });
         let alive = true;
         let subscribed = false;
-        const ping = setInterval(() => {
-          if (!alive) {
-            socket.terminate();
-            return;
-          }
-          alive = false;
-          socket.ping();
-        }, 30_000);
-        const stop = () => socket.close();
+        let ping: NodeJS.Timeout | undefined;
+        const stop = () => socket.terminate();
         signal.addEventListener("abort", stop);
         socket.on("pong", () => (alive = true));
-        socket.on("open", () => socket.send(JSON.stringify({ type: "subscribe", inbox_ids: [this.#inbox], event_types: ["message.received"] })));
+        socket.on("open", () => {
+          socket.send(JSON.stringify({ type: "subscribe", inbox_ids: [this.#inbox], event_types: ["message.received"] }));
+          // A socket that stops answering pings is dropped, and made again.
+          ping = setInterval(() => {
+            if (!alive) {
+              socket.terminate();
+              return;
+            }
+            alive = false;
+            socket.ping();
+          }, 30_000);
+        });
         socket.on("message", (data) => {
           alive = true;
           let event: { type?: string; event_type?: string; message?: { message_id?: string; created_at?: string; timestamp?: string }; name?: string; message_text?: string };
@@ -85,14 +96,14 @@ export class AgentMail {
             return;
           }
           if (event.type === "subscribed") subscribed = true;
-          else if (event.type === "error") onError(new Error(`AgentMail's WebSocket: ${JSON.stringify(event).slice(0, 300)}`));
+          else if (event.type === "error") onError(new Error(this.redact(`AgentMail's WebSocket: ${JSON.stringify(event).slice(0, 300)}`)));
           else if (event.type === "event" && event.event_type === "message.received" && event.message?.message_id) {
             const at = Date.parse(event.message.created_at ?? event.message.timestamp ?? "");
             onMessage(event.message.message_id, Number.isFinite(at) ? at : Date.now());
           }
         });
         socket.on("error", (error) => {
-          if (!signal.aborted) onError(error);
+          if (!signal.aborted) onError(new Error(this.redact(error.message)));
         });
         socket.on("close", () => {
           clearInterval(ping);

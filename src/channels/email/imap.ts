@@ -153,7 +153,7 @@ export class Imap {
     });
   }
 
-  /** The header of a message in INBOX, by UID. */
+  /** The header of a message in INBOX, by UID, if INBOX still has that UIDVALIDITY. */
   async header(uidValidity: number, uid: number): Promise<Buffer | undefined> {
     return this.session(async (client) => {
       const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
@@ -172,40 +172,43 @@ export class Imap {
     );
   }
 
-  /** The message in Sent with this X-Pots-Send-Id, sent on or after `since`: its source. */
-  async findSent(sendId: string, since: number): Promise<Buffer | undefined> {
+  /**
+   * The message in Sent, sent on or after `since`, with this X-Pots-Send-Id or this Message-ID: its source. A search the
+   * server refuses fails, so a send is not taken as lost when it could not be looked for.
+   */
+  async findSent(sendId: string, messageId: string, since: number): Promise<Buffer | undefined> {
     return this.session(async (client) => {
       const sent = await this.#sent(client);
       if (!sent) return undefined;
       await client.mailboxOpen(sent, { readOnly: true });
       const day = new Date(since - 24 * 60 * 60_000);
-      const uids = (await client.search({ since: day }, { uid: true })) || [];
+      const uids = await client.search({ since: day }, { uid: true });
+      if (!uids) throw new Error(`the IMAP server refused to search ${sent}`);
       for (let i = uids.length - 1; i >= 0; i -= 50) {
         const batch = uids.slice(Math.max(0, i - 49), i + 1);
         const messages = await client.fetchAll(batch.join(","), { uid: true, headers: true }, { uid: true });
-        const found = messages.find((message) => message.headers && sendIdOf(message.headers) === sendId);
+        const found = messages.find((message) => message.headers && (sendIdOf(message.headers) === sendId || messageIdOf(message.headers) === messageId));
         if (found) return (await client.fetchOne(String(found.uid), { uid: true, source: true }, { uid: true }) || undefined)?.source ?? found.headers;
       }
       return undefined;
     });
   }
 
-  /** Put a copy of a message the bot sent into Sent, as mail clients do where the server keeps none. */
-  async keepSent(raw: Buffer): Promise<boolean> {
-    return this.session(async (client) => {
-      const sent = await this.#sent(client);
-      if (!sent) return false;
-      await client.append(sent, raw, ["\\Seen"]);
-      return true;
-    });
-  }
-
-  /** Sign in to the SMTP server, to find a wrong password or server before the first send. */
-  async verifySmtp(smtp: Server): Promise<void> {
+  /** Sign in to the SMTP server, to find a wrong password or server before the first send. A stop ends the try. */
+  async verifySmtp(smtp: Server, signal: AbortSignal): Promise<void> {
     const transport = transportOf(smtp);
+    const stop = () => transport.close();
+    signal.addEventListener("abort", stop);
     try {
-      await transport.verify();
+      await Promise.race([
+        transport.verify(),
+        new Promise((_, reject) => {
+          if (signal.aborted) reject(new Error("stopped"));
+          signal.addEventListener("abort", () => reject(new Error("stopped")));
+        }),
+      ]);
     } finally {
+      signal.removeEventListener("abort", stop);
       transport.close();
     }
   }
@@ -214,14 +217,15 @@ export class Imap {
    * Send a message as built, to the envelope's recipients, through SMTP. The answer's Message-ID when the server gave
    * the message one of its own, as Amazon SES (AgentMail) and Microsoft do.
    */
-  async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; response: string }> {
+  async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; refused: string[] }> {
     const transport = transportOf(smtp);
     try {
-      const info = (await transport.sendMail({ envelope, raw })) as { response?: string; serverMessageId?: string };
-      const response = String(info.response ?? "");
-      const named = /<([^<>\s@]+@[^<>\s]+)>/.exec(response)?.[0];
+      // nodemailer fails when the server takes no recipient, and names the ones it refused when it takes some.
+      const info = (await transport.sendMail({ envelope, raw })) as { response?: string; serverMessageId?: string; rejected?: (string | { address?: string })[] };
+      const named = /<([^<>\s@]+@[^<>\s]+)>/.exec(String(info.response ?? ""))?.[0];
       const serverId = info.serverMessageId ?? named;
-      return { ...(serverId ? { serverId } : {}), response };
+      const refused = (info.rejected ?? []).map((each) => (typeof each === "string" ? each : (each.address ?? ""))).filter(Boolean);
+      return { ...(serverId ? { serverId } : {}), refused };
     } finally {
       transport.close();
     }
@@ -258,16 +262,26 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
     },
     fetch: async (uids) => {
       if (uids.length === 0) return [];
-      const sizes = await client.fetchAll(uids.join(","), { uid: true, size: true, internalDate: true }, { uid: true });
-      const small = sizes.filter((message) => (message.size ?? 0) <= MAX_SOURCE).map((message) => message.uid);
-      const large = sizes.filter((message) => (message.size ?? 0) > MAX_SOURCE).map((message) => message.uid);
+      // A message deleted since the search has no size, and is left out.
+      const sizes = new Map<number, number>();
+      for (const message of await client.fetchAll(uids.join(","), { uid: true, size: true }, { uid: true })) {
+        if (uids.includes(message.uid) && typeof message.size === "number") sizes.set(message.uid, message.size);
+      }
+      const small = [...sizes].filter(([, size]) => size <= MAX_SOURCE).map(([uid]) => uid);
+      const large = [...sizes].filter(([, size]) => size > MAX_SOURCE).map(([uid]) => uid);
+      // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
       const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
       const heads = large.length ? await client.fetchAll(large.join(","), { uid: true, headers: true, internalDate: true }, { uid: true }) : [];
-      const fetched = [
-        ...whole.map((message) => ({ uid: message.uid, at: timeOf(message.internalDate), source: message.source ?? Buffer.alloc(0) })),
-        ...heads.map((message) => ({ uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers ?? Buffer.alloc(0), Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) })),
-      ];
-      return fetched.sort((a, b) => a.uid - b.uid);
+      const found = new Map<number, Fetched>();
+      for (const message of whole) if (message.source && small.includes(message.uid)) found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: message.source });
+      for (const message of heads) {
+        if (message.headers && large.includes(message.uid)) {
+          found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers, Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) });
+        }
+      }
+      const missing = [...small, ...large].filter((uid) => !found.has(uid));
+      if (missing.length) throw new Error(`the IMAP server did not give the email with UID ${missing.join(", ")}`);
+      return [...found.values()].sort((a, b) => a.uid - b.uid);
     },
   };
 }
@@ -280,6 +294,11 @@ function timeOf(value: Date | string | undefined): number {
 /** The X-Pots-Send-Id of a message's header lines. */
 function sendIdOf(headers: Buffer): string | undefined {
   return /^x-pots-send-id:[ \t]*(.+?)\s*$/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
+}
+
+/** The Message-ID of a message's header lines. */
+export function messageIdOf(headers: Buffer): string | undefined {
+  return /^message-id:[ \t]*(<[^<>\s]+>)/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
 }
 
 async function logout(client: ImapFlow): Promise<void> {

@@ -54,9 +54,9 @@ interface Received {
 /**
  * The bot's mail server: IMAP (ImapKit, with IDLE, SPECIAL-USE and UIDPLUS) and SMTP. keepSent: the SMTP server puts a
  * copy of what it is given into Sent, as Gmail's does. reply: the 250 answer to a message, such as one that names a
- * Message-ID of the server's own.
+ * Message-ID of the server's own. refuse: recipients the SMTP server refuses.
  */
-export async function mailServer(options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined } = {}) {
+export async function mailServer(options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined; refuse?: string[] } = {}) {
   const imap = imapkit({
     plugins: ["IDLE", "SPECIAL-USE", "UIDPLUS", "ENABLE", "ID", "NAMESPACE", "LITERALPLUS"],
     users: { [BOT]: { password: PASSWORD } },
@@ -71,6 +71,7 @@ export async function mailServer(options: { keepSent?: boolean; reply?: (raw: Bu
     disabledCommands: ["STARTTLS"],
     allowInsecureAuth: true,
     authMethods: ["PLAIN", "LOGIN"],
+    onRcptTo: (address, _session, callback) => (options.refuse?.includes(address.address) ? callback(new Error("550 No such user here")) : callback()),
     onAuth: (auth, _session, callback) => (auth.username === BOT && auth.password === PASSWORD ? callback(null, { user: BOT }) : callback(new Error("535 Authentication failed"))),
     onData: (stream, session, callback) => {
       const chunks: Buffer[] = [];

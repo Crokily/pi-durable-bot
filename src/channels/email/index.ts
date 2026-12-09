@@ -5,7 +5,7 @@ import MailComposer from "nodemailer/lib/mail-composer";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, SentMessage } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
-import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
+import { Imap, type Inbox, type Fetched, messageIdOf, type Server } from "./imap.ts";
 import { attachmentOf, htmlOf, type Mail, type Mailbox, plainOf, readHead, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 // Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
@@ -37,8 +37,6 @@ interface State {
   uid?: number;
   /** When the newest stored email came, for a read after INBOX was renumbered. */
   at?: number;
-  /** Whether the SMTP server keeps a copy of what the bot sends in Sent itself; undefined until the first send tells. */
-  sentCopies?: boolean;
   /** The conversation of each Message-ID the channel saw, and its UID in INBOX (none for the bot's own), oldest first. */
   ids: Record<string, [string, number?]>;
   /** The newest Message-ID of each conversation. */
@@ -52,15 +50,25 @@ const HOLD_MS = 60 * 60_000;
 /** How many messages are read from the server at once. */
 const BATCH = 10;
 
+/** Where a server is; its password comes from the secrets file at each start. */
+type Place = Omit<Server, "pass">;
+
 interface Settings {
   readonly address: string;
   readonly name?: string;
   readonly signature?: string;
+  readonly imap: Place;
+  readonly smtp: Place;
+  readonly secrets: string;
+  /** AgentMail's API and WebSocket, for a mailbox there. */
+  readonly agentmail?: AgentMailHosts;
+}
+
+/** The servers with their passwords, and AgentMail's key, from the secrets file as it is now. */
+interface Logins {
   readonly imap: Server;
   readonly smtp: Server;
-  readonly secrets: string;
-  /** AgentMail's API and WebSocket, for a mailbox there, and its API key. */
-  readonly agentmail?: { readonly hosts: AgentMailHosts; readonly key: string };
+  readonly key?: string;
 }
 
 export function validateChannel(config: ChannelConfig): void {
@@ -71,7 +79,7 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, resolver?:
   return new EmailChannel(config.id, settings(config), env, resolver);
 }
 
-/** The channel's settings from bot.json and its secrets file, or an error that says what is wrong. */
+/** The channel's settings from bot.json, or an error that says what is wrong. */
 function settings(config: ChannelConfig): Settings {
   const fail = (what: string): never => {
     throw new Error(`channel ${config.id}: ${what}`);
@@ -80,9 +88,7 @@ function settings(config: ChannelConfig): Settings {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) fail('"address" must be the bot\'s email address, such as "juno@agentmail.to"');
   if (typeof config.secrets !== "string") fail('"secrets" must name the env file with EMAIL_PASSWORD (for AgentMail, the API key)');
   const secrets = expandHome(config.secrets as string);
-  const values = readEnv(secrets);
-  const password = values.EMAIL_PASSWORD || values.AGENTMAIL_API_KEY;
-  const server = (key: "imap" | "smtp", port: number): Server => {
+  const server = (key: "imap" | "smtp", port: number): Place => {
     const entry = config[key];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(`"${key}" must be { "host": "…" }, such as { "host": "${key}.agentmail.to" }`);
     const { host, port: given, user, tls } = entry as Record<string, unknown>;
@@ -92,8 +98,6 @@ function settings(config: ChannelConfig): Settings {
     const local = ["127.0.0.1", "localhost", "::1"].includes(String(host).trim());
     if (tls !== undefined && tls !== false) fail(`"${key}.tls" can only be false, for a server on this computer`);
     if (tls === false && !local) fail(`"${key}.tls": false is only for a server on this computer`);
-    const pass = (key === "imap" ? values.IMAP_PASSWORD : values.SMTP_PASSWORD) || password;
-    if (!pass) fail(`${secrets} has no EMAIL_PASSWORD${key === "imap" ? " (or IMAP_PASSWORD)" : " (or SMTP_PASSWORD)"}`);
     const portNumber = (given as number | undefined) ?? port;
     return {
       host: String(host).trim(),
@@ -101,7 +105,6 @@ function settings(config: ChannelConfig): Settings {
       // 993 and 465 use TLS from the start; 143, 587 and 25 STARTTLS.
       secure: ![143, 587, 25, 2525].includes(portNumber),
       user: typeof user === "string" && user.trim() ? user.trim() : address,
-      pass: pass!,
       ...(tls === false ? { plain: true } : {}),
     };
   };
@@ -110,10 +113,20 @@ function settings(config: ChannelConfig): Settings {
   const name = config.name;
   if (name !== undefined && typeof name !== "string") fail('"name" must be the name people see on the bot\'s email');
   const imap = server("imap", 993);
-  // Tests give AgentMail's hosts of their own; a mailbox on AgentMail's IMAP server gets AgentMail's.
+  // Tests give AgentMail's hosts of their own, on this computer; a mailbox on AgentMail's IMAP server gets AgentMail's.
   const given = config.agentmail as Partial<AgentMailHosts> | undefined;
-  const hosts = given && typeof given.api === "string" && typeof given.ws === "string" ? { api: given.api, ws: given.ws } : agentMailHosts(imap.host);
-  const key = values.AGENTMAIL_API_KEY || password;
+  if (given !== undefined) {
+    const local = (url: unknown, schemes: string[]) => {
+      try {
+        const parsed = new URL(String(url));
+        return schemes.includes(parsed.protocol) && ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
+      } catch {
+        return false;
+      }
+    };
+    if (!local(given.api, ["http:"]) || !local(given.ws, ["ws:"])) fail('"agentmail" is only for tests: { "api": "http://127.0.0.1:…", "ws": "ws://127.0.0.1:…" }');
+  }
+  const hosts = given ? { api: String(given.api), ws: String(given.ws) } : agentMailHosts(imap.host);
   return {
     address,
     ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}),
@@ -121,8 +134,24 @@ function settings(config: ChannelConfig): Settings {
     imap,
     smtp: server("smtp", 465),
     secrets,
-    ...(hosts && key ? { agentmail: { hosts, key } } : {}),
+    ...(hosts ? { agentmail: hosts } : {}),
   };
+}
+
+/** The passwords and AgentMail's key from the secrets file, read at each start, so a corrected file counts at the next try. */
+function logins(settings: Settings): Logins {
+  let values: Record<string, string>;
+  try {
+    values = readEnv(settings.secrets);
+  } catch (error) {
+    throw new Error(`email: cannot read ${settings.secrets}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const password = values.EMAIL_PASSWORD || values.AGENTMAIL_API_KEY;
+  const imap = values.IMAP_PASSWORD || password;
+  const smtp = values.SMTP_PASSWORD || password;
+  if (!imap || !smtp) throw new Error(`email: ${settings.secrets} has no EMAIL_PASSWORD (or IMAP_PASSWORD and SMTP_PASSWORD)`);
+  const key = values.AGENTMAIL_API_KEY || password;
+  return { imap: { ...settings.imap, pass: imap }, smtp: { ...settings.smtp, pass: smtp }, ...(settings.agentmail && key ? { key } : {}) };
 }
 
 /** The KEY=value lines of an env file. */
@@ -150,20 +179,22 @@ class EmailChannel implements ChannelAdapter {
   readonly #settings: Settings;
   readonly #env: ChannelEnv;
   readonly #resolver: Resolver | undefined;
-  readonly #imap: Imap;
-  readonly #agentmail: AgentMail | undefined;
+  /** The mailbox and AgentMail, with the logins read at the last start. */
+  #imap?: Imap;
+  #smtp?: Server;
+  #agentmail?: AgentMail;
   readonly #stateFile: string;
-  #state: State;
+  #state?: State;
   #sink?: ChannelSink;
   #stopping = new AbortController();
   #watching?: Promise<void>;
   #listening?: Promise<void>;
   /** The emails AgentMail's WebSocket told of, read one after another. */
   #heard: Promise<void> = Promise.resolve();
-  /** The messages of this process that are stored, by UIDVALIDITY and UID, so a read again after a held one skips them. */
-  readonly #done = new Set<string>();
-  /** When each held message was first tried. */
-  readonly #tries = new Map<string, number>();
+  /** The UIDs above the cursor that are stored, after a held email, so a read again skips them. */
+  readonly #done = new Set<number>();
+  /** When each held message was first tried, by UID. */
+  readonly #tries = new Map<number, number>();
   /** The source last read for a file, so the files of one email are read from the server once. */
   #lastSource?: { key: string; source: Promise<Buffer> };
 
@@ -172,12 +203,13 @@ class EmailChannel implements ChannelAdapter {
     this.#settings = settings;
     this.#env = env;
     this.#resolver = resolver;
-    this.#imap = new Imap(settings.imap);
-    this.#agentmail = settings.agentmail ? new AgentMail(settings.agentmail.hosts, settings.agentmail.key, settings.address) : undefined;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
-    const mailbox = `${settings.address} ${settings.imap.host}`;
-    const state = readState(this.#stateFile);
-    this.#state = state.mailbox === mailbox ? state : { mailbox, ids: {}, last: {} };
+  }
+
+  /** What the channel keeps, read at the start: a state file that is there but cannot be read fails the start. */
+  get #kept(): State {
+    if (!this.#state) throw new Error(`channel ${this.id} is not started`);
+    return this.#state;
   }
 
   get me(): PersonInfo {
@@ -194,14 +226,23 @@ class EmailChannel implements ChannelAdapter {
     const stopping = new AbortController();
     this.#stopping = stopping;
     this.#sink = sink;
+    const login = logins(this.#settings);
+    const mailbox = `${this.#settings.address} ${this.#settings.imap.host}`;
+    const state = readState(this.#stateFile);
+    this.#state = state?.mailbox === mailbox ? state : { mailbox, ids: {}, last: {} };
+    const imap = new Imap(login.imap);
+    this.#imap = imap;
+    this.#smtp = login.smtp;
+    const agentmail = this.#settings.agentmail && login.key ? new AgentMail(this.#settings.agentmail, login.key, this.#settings.address) : undefined;
+    this.#agentmail = agentmail;
     try {
-      await this.#imap.verifySmtp(this.#settings.smtp);
+      await imap.verifySmtp(login.smtp, stopping.signal);
     } catch (error) {
-      throw new Error(`email: SMTP ${this.#settings.smtp.host}: ${errorText(error)}`, { cause: error });
+      throw new Error(stopping.signal.aborted ? `channel ${this.id} stopped while it started` : `email: SMTP ${login.smtp.host}: ${errorText(error)}`, { cause: error });
     }
     let first: { resolve: () => void; reject: (error: unknown) => void } | undefined;
     const connected = new Promise<void>((resolve, reject) => (first = { resolve, reject }));
-    this.#watching = this.#imap.watch(
+    this.#watching = imap.watch(
       (inbox) => this.#pull(inbox),
       stopping.signal,
       () => {
@@ -226,29 +267,30 @@ class EmailChannel implements ChannelAdapter {
       await this.#watching;
       throw new Error(`email: IMAP ${this.#settings.imap.host}: ${errorText(error)}`, { cause: error });
     }
-    const agentmail = this.#agentmail;
     if (agentmail) {
       this.#listening = agentmail.listen(
         (messageId, at) => {
-          this.#heard = this.#heard.then(() => this.#hear(agentmail, messageId, at)).catch((error: unknown) => sink.log("email: an email AgentMail told of could not be read; IMAP brings it", { error: errorText(error) }));
+          this.#heard = this.#heard
+            .then(() => this.#hear(agentmail, messageId, at))
+            .catch((error: unknown) => sink.log("email: an email AgentMail told of could not be read; IMAP brings it", { error: agentmail.redact(errorText(error)) }));
         },
         stopping.signal,
-        (error) => sink.log("email: AgentMail's WebSocket failed; IMAP still brings new email, a minute later", { error: errorText(error) }),
+        (error) => sink.log("email: AgentMail's WebSocket failed; IMAP still brings new email, a minute later", { error: agentmail.redact(errorText(error)) }),
       );
     }
   }
 
   /** Store an email AgentMail's WebSocket told of, read through its API, unless IMAP brought it already. */
   async #hear(agentmail: AgentMail, messageId: string, at: number): Promise<void> {
-    if (this.#state.ids[messageId] || this.#stopping.signal.aborted) return;
+    if (this.#kept.ids[messageId] || this.#stopping.signal.aborted) return;
     const { mail, temporary } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
     // A key DNS did not give now: IMAP brings it, and holds it until DNS answers.
-    if (temporary || this.#state.ids[mail.id]) return;
+    if (temporary || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = mail.inReplyTo !== undefined && this.#state.ids[mail.inReplyTo] !== undefined;
+    const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
     this.#remember(mail.id, conversation);
-    this.#write(this.#state);
+    this.#write(this.#kept);
   }
 
   async stop(): Promise<void> {
@@ -268,39 +310,44 @@ class EmailChannel implements ChannelAdapter {
    * and the cursor waits before it, until DNS answers or an hour has passed; the ones after it are stored meanwhile.
    */
   async #pull(inbox: Inbox): Promise<void> {
-    const state = this.#state;
+    const state = this.#kept;
     if (state.uidValidity === undefined) {
       this.#write({ ...state, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1), at: Date.now() });
       return;
     }
-    let uids: number[];
     if (state.uidValidity !== inbox.uidValidity) {
+      // The old UIDs mean nothing now. The email of the last day is read again, and what the log has is not stored
+      // twice; the cursor goes to the end, so the mailbox's history is not read.
       this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
-      uids = await inbox.uidsSince((state.at ?? Date.now()) - 24 * 60 * 60_000);
-      this.#write({ ...state, uidValidity: inbox.uidValidity, uid: 0 });
-    } else {
-      uids = await inbox.uidsFrom((state.uid ?? 0) + 1);
+      const again = await inbox.uidsSince((state.at ?? Date.now()) - 24 * 60 * 60_000);
+      const ids = Object.fromEntries(Object.entries(state.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
+      this.#write({ ...state, ids, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) });
+      this.#done.clear();
+      for (let i = 0; i < again.length; i += BATCH) {
+        for (const message of await inbox.fetch(again.slice(i, i + BATCH))) await this.#take(message, inbox.uidValidity, true);
+        this.#write(this.#kept);
+      }
     }
+    const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#done.has(uid));
     let held = false;
     for (let i = 0; i < uids.length; i += BATCH) {
-      const fetched = await inbox.fetch(uids.slice(i, i + BATCH));
-      let next = this.#state;
-      for (const message of fetched) {
+      let next = this.#kept;
+      for (const message of await inbox.fetch(uids.slice(i, i + BATCH))) {
         const outcome = await this.#take(message, inbox.uidValidity);
         if (outcome === "held") held = true;
-        else if (!held) next = { ...this.#state, uid: message.uid, at: Math.max(next.at ?? 0, message.at) };
+        else if (!held) next = { ...this.#kept, uid: message.uid, at: Math.max(next.at ?? 0, message.at) };
       }
-      if (!held) this.#write({ ...this.#state, uid: next.uid ?? this.#state.uid, at: next.at ?? this.#state.at });
-      else this.#write(this.#state);
+      this.#write(held ? this.#kept : { ...this.#kept, uid: next.uid ?? this.#kept.uid, at: next.at ?? this.#kept.at });
+      // What is below the cursor is not read again; only what came after a held email is remembered as done.
+      for (const uid of this.#done) if (uid <= (this.#kept.uid ?? 0)) this.#done.delete(uid);
     }
   }
 
-  /** Store one email from INBOX, unless it waits for DNS. */
-  async #take(fetched: Fetched, uidValidity: number): Promise<"stored" | "held"> {
-    const key = `${uidValidity}:${fetched.uid}`;
-    if (this.#done.has(key)) return "stored";
+  /** Store one email from INBOX, unless it waits for DNS. again: read after INBOX was renumbered, below the cursor. */
+  async #take(fetched: Fetched, uidValidity: number, again = false): Promise<"stored" | "held"> {
+    const key = fetched.uid;
     const { mail, temporary } = await readMail(fetched.source, fetched.at, this.#resolver);
-    if (temporary) {
+    if (temporary && !again) {
       const first = this.#tries.get(key) ?? Date.now();
       this.#tries.set(key, first);
       if (Date.now() - first < HOLD_MS) {
@@ -309,14 +356,16 @@ class EmailChannel implements ChannelAdapter {
       }
     }
     const conversation = this.#conversationOf(mail);
-    // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new.
-    if (!this.#state.ids[mail.id]) {
-      const trim = mail.inReplyTo !== undefined && this.#state.ids[mail.inReplyTo] !== undefined;
+    // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new,
+    // and it does not become the conversation's newest again.
+    const known = this.#kept.ids[mail.id] !== undefined;
+    if (!known) {
+      const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
       const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
-    this.#remember(mail.id, conversation, fetched.uid);
-    this.#done.add(key);
+    this.#remember(mail.id, conversation, fetched.uid, !known);
+    if (!again) this.#done.add(key);
     this.#tries.delete(key);
     return "stored";
   }
@@ -327,7 +376,7 @@ class EmailChannel implements ChannelAdapter {
    * chain it names, so replies that come before their parent still meet.
    */
   #conversationOf(mail: Mail): string {
-    const known = (id: string | undefined) => (id === undefined ? undefined : this.#state.ids[id]?.[0]);
+    const known = (id: string | undefined) => (id === undefined ? undefined : this.#kept.ids[id]?.[0]);
     return (
       known(mail.id) ??
       known(mail.inReplyTo) ??
@@ -336,18 +385,21 @@ class EmailChannel implements ChannelAdapter {
     );
   }
 
-  /** Note an email's conversation, and that it is that conversation's newest. */
-  #remember(id: string, conversation: string, uid?: number): void {
-    const ids = { ...this.#state.ids };
+  /** Note an email's conversation and its UID in INBOX (a UID known before stays), and that it is the conversation's newest. */
+  #remember(id: string, conversation: string, uid?: number, newest = true): void {
+    const ids = { ...this.#kept.ids };
+    const before = ids[id]?.[1];
     delete ids[id];
-    ids[id] = uid === undefined ? [conversation] : [conversation, uid];
+    ids[id] = (uid ?? before) === undefined ? [conversation] : [conversation, (uid ?? before)!];
     const keys = Object.keys(ids);
     if (keys.length > MAX_IDS) for (const old of keys.slice(0, keys.length - MAX_IDS + 1_000)) delete ids[old];
-    const last = { ...this.#state.last };
-    delete last[conversation];
-    last[conversation] = id;
-    for (const [each, newest] of Object.entries(last)) if (!ids[newest]) delete last[each];
-    this.#state = { ...this.#state, ids, last };
+    const last = { ...this.#kept.last };
+    if (newest) {
+      delete last[conversation];
+      last[conversation] = id;
+    }
+    for (const [each, head] of Object.entries(last)) if (!ids[head]) delete last[each];
+    this.#state = { ...this.#kept, ids, last };
   }
 
   #write(state: State): void {
@@ -401,7 +453,8 @@ class EmailChannel implements ChannelAdapter {
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
     const m = raw.mail;
-    const fromMe = raw.source === "sent" || this.#isMe(m.from?.address);
+    // Only what the bot sent: anyone can write the bot's address in From.
+    const fromMe = raw.source === "sent";
     const others = new Set([m.from, ...(m.replyTo ?? []), ...m.to, ...m.cc].flatMap((each) => (each && !this.#isMe(each.address) ? [each.address] : [])));
     const person: PersonInfo = fromMe
       ? this.me
@@ -420,6 +473,7 @@ class EmailChannel implements ChannelAdapter {
     let body = trimmed.text;
     if (trimmed.quote) body += "\n\n(The quoted earlier email of this conversation is left out.)";
     if (m.cut) body += `\n\n(Cut here: the email's text has ${m.cut} characters.)`;
+    if (m.refused?.length) body += `\n\n(The SMTP server refused this email for ${m.refused.join(", ")}; the others got it.)`;
     const files: FileInfo[] = m.files.map((file) => ({
       ...(file.name ? { name: file.name } : {}),
       ...(file.type ? { type: file.type } : {}),
@@ -455,9 +509,11 @@ class EmailChannel implements ChannelAdapter {
    * nor send the bot a signed email that person sent to others, or to the bot in Bcc.
    */
   #verified(m: Mail): boolean {
-    const header = m.to.some((each) => this.#isMe(each.address)) ? "to" : m.cc.some((each) => this.#isMe(each.address)) ? "cc" : undefined;
-    if (!header) return false;
-    return (m.signatures ?? []).some((signature) => signature.result === "pass" && signature.aligned && signature.signed.includes("from") && signature.signed.includes(header));
+    if (m.repeated) return false;
+    const headers = [...(m.to.some((each) => this.#isMe(each.address)) ? ["to"] : []), ...(m.cc.some((each) => this.#isMe(each.address)) ? ["cc"] : [])];
+    return (m.signatures ?? []).some(
+      (signature) => signature.result === "pass" && signature.aligned && signature.signed.includes("from") && headers.some((header) => signature.signed.includes(header)),
+    );
   }
 
   // ---- Send ----
@@ -473,7 +529,7 @@ class EmailChannel implements ChannelAdapter {
    */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const target = this.#parse(to);
-    const ownId = `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
+    const ownId = this.#ownId(sendId);
     if ("email" in target) {
       const lines = text.trim().split("\n");
       const subject = lines[0]!.replace(/^#+\s*|^subject\s*[:：]\s*/i, "").trim();
@@ -495,18 +551,26 @@ class EmailChannel implements ChannelAdapter {
     });
   }
 
-  /** The email a reply in this conversation answers: this one, or the conversation's newest. */
+  /** The Message-ID of the email of a send ID: the same for the send again after a crash. */
+  #ownId(sendId: string): string {
+    return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
+  }
+
+  /** The email a reply in this conversation answers: this one, or the conversation's newest (the channel's, else the log's). */
   async #head(conversation: string, messageId?: string): Promise<Mail> {
-    const id = messageId ?? this.#state.last[conversation];
-    if (!id) throw new Error(`The channel knows no email of the conversation ${this.place(conversation)}; answer one of its messages, or send to the person.`);
-    const raws = (await this.#sink?.logged(this.message(conversation, id)).catch(() => [])) ?? [];
+    let address = messageId ? this.message(conversation, messageId) : this.#kept.last[conversation] ? this.message(conversation, this.#kept.last[conversation]!) : undefined;
+    address ??= await this.#sink?.newestMessage(this.place(conversation)).catch(() => undefined);
+    if (!address) throw new Error(`The channel knows no email of the conversation ${this.place(conversation)}; answer one of its messages, or send to the person.`);
+    const id = (this.#parse(address) as { message?: string }).message ?? "";
+    const raws = (await this.#sink?.logged(address).catch(() => [])) ?? [];
     const logged = raws.find((raw): raw is Mail => typeof raw === "object" && raw !== null && (raw as Mail).id === id);
     if (logged) return logged;
-    const entry = this.#state.ids[id];
-    const uidValidity = this.#state.uidValidity;
-    if (entry?.[1] !== undefined && uidValidity !== undefined) {
+    // Not in the log (an email the log keeps no text of): its header, from INBOX by its UID, if it is still that email.
+    const entry = this.#kept.ids[id];
+    const uidValidity = this.#kept.uidValidity;
+    if (entry?.[1] !== undefined && uidValidity !== undefined && this.#imap) {
       const header = await this.#imap.header(uidValidity, entry[1]);
-      if (header) return readHead(header, Date.now());
+      if (header && messageIdOf(header) === id) return readHead(header, Date.now());
     }
     throw new Error(`The channel cannot find the email ${id}: it is not in the log, nor in INBOX by its UID.`);
   }
@@ -570,14 +634,15 @@ class EmailChannel implements ChannelAdapter {
       date: new Date(),
     } as ConstructorParameters<typeof MailComposer>[0]);
     const source = await composer.compile().build();
+    if (!this.#imap || !this.#smtp) throw new Error(`channel ${this.id} is not started`);
     await this.#sink?.sending(this.place(out.conversation));
     const recipients = [...out.to, ...out.cc, ...(out.bcc ?? [])].map((each) => each.address);
-    const { serverId } = await this.#imap.send(settings.smtp, source, { from: settings.address, to: recipients });
+    const { serverId, refused } = await this.#imap.send(this.#smtp, source, { from: settings.address, to: recipients });
+    if (refused.length) this.#sink?.log("email: the SMTP server refused some recipients", { refused: refused.length });
     const id = serverId ?? out.messageId;
     this.#remember(out.messageId, out.conversation);
     if (id !== out.messageId) this.#remember(id, out.conversation);
-    this.#write(this.#state);
-    void this.#keepCopy(source, out.sendId).catch((error: unknown) => this.#sink?.log("email: a copy in Sent could not be made", { error: errorText(error) }));
+    this.#write(this.#kept);
     const mail: Mail = {
       id,
       at: Date.now(),
@@ -596,37 +661,23 @@ class EmailChannel implements ChannelAdapter {
         ...(typeof file.contentType === "string" ? { type: file.contentType } : {}),
         size: typeof file.path === "string" && existsSync(file.path) ? readFileSync(file.path).length : typeof file.content === "string" ? Buffer.byteLength(file.content) : 0,
       })),
+      ...(refused.length ? { refused } : {}),
     };
     return { message: this.message(out.conversation, id), place: this.place(out.conversation), raw: { source: "sent", ...(out.sendId ? { sendId: out.sendId } : {}), conversation: out.conversation, mail } satisfies Raw };
   }
 
-  /**
-   * After the first send, look in Sent whether the server kept a copy (Gmail, AgentMail, iCloud and most do); if not,
-   * put one there now and after each later send, as mail clients do.
-   */
-  async #keepCopy(source: Buffer, sendId: string | undefined): Promise<void> {
-    if (this.#state.sentCopies === true) return;
-    if (this.#state.sentCopies === false || !sendId) {
-      if (this.#state.sentCopies === false) await this.#imap.keepSent(source);
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5_000).unref());
-    const kept = (await this.#imap.findSent(sendId, Date.now() - 60 * 60_000)) !== undefined;
-    if (!kept) await this.#imap.keepSent(source);
-    this.#write({ ...this.#state, sentCopies: kept });
-  }
-
   /** The email with this send ID in Sent, sent since `since`: what a send that a crash cut off did, as Sent keeps it. */
   async findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined> {
-    const source = await this.#imap.findSent(sendId, since);
+    if (!this.#imap) throw new Error(`channel ${this.id} is not started`);
+    const ownId = this.#ownId(sendId);
+    const source = await this.#imap.findSent(sendId, ownId, since);
     if (!source) return undefined;
     const { mail: found } = await readMail(source, Date.now(), this.#resolver, true);
     const target = this.#parse(to);
-    const ownId = `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
     const conversation = "conversation" in target ? target.conversation : conversationKey(ownId);
     this.#remember(ownId, conversation);
     if (found.id !== ownId) this.#remember(found.id, conversation);
-    this.#write(this.#state);
+    this.#write(this.#kept);
     const { signatures: _signatures, ...mail } = found;
     return { message: this.message(conversation, mail.id), place: this.place(conversation), raw: { source: "sent", sendId, conversation, mail } satisfies Raw };
   }
@@ -685,12 +736,12 @@ class EmailChannel implements ChannelAdapter {
         const parsed = this.#parse(id);
         if (!("conversation" in parsed)) throw new Error('"inReplyTo" takes a message, not a person');
         conversation = parsed.conversation;
-        id = parsed.message ?? this.#state.last[parsed.conversation] ?? "";
+        id = parsed.message ?? "";
       } else {
         id = id.startsWith("<") ? id : `<${id}>`;
-        conversation = this.#state.ids[id]?.[0] ?? conversationKey(id);
+        conversation = this.#kept.ids[id]?.[0] ?? conversationKey(id);
       }
-      const head = await this.#head(conversation, id);
+      const head = await this.#head(conversation, id || undefined);
       inReplyTo = head.id;
       references = [...head.references.filter((each) => each !== head.id).slice(-30), head.id];
       subject ??= replySubject(head.subject);
@@ -727,7 +778,16 @@ class EmailChannel implements ChannelAdapter {
     });
     const mail = (sent.raw as Raw).mail;
     await this.#sink?.receive(`call:${mail.id}`, sent.raw).catch((error: unknown) => this.#sink?.log("email: sent email not stored", { error: errorText(error) }));
-    return { message: sent.message, place: sent.place, messageId: mail.id, to: mail.to, cc: mail.cc, ...(mail.bcc ? { bcc: mail.bcc } : {}), subject: mail.subject };
+    return {
+      message: sent.message,
+      place: sent.place,
+      messageId: mail.id,
+      to: mail.to,
+      cc: mail.cc,
+      ...(mail.bcc ? { bcc: mail.bcc } : {}),
+      subject: mail.subject,
+      ...(mail.refused ? { refused: mail.refused, note: "The SMTP server refused the email for these recipients; the others got it." } : {}),
+    };
   }
 
   /**
@@ -741,11 +801,16 @@ class EmailChannel implements ChannelAdapter {
     if (!imap && !agentmail) throw new Error(`not an attachment of this mailbox: ${url}`);
     const key = imap ? `${imap[1]}:${imap[2]}` : agentmail![1]!;
     if (this.#lastSource?.key !== key) {
+      if (imap && !this.#imap) throw new Error(`channel ${this.id} is not started`);
       const source = imap
-        ? this.#imap.source(Number(imap[1]), Number(imap[2]))
+        ? this.#imap!.source(Number(imap[1]), Number(imap[2]))
         : this.#agentmail!.source(decodeURIComponent(agentmail![1]!.slice(this.#agentmail!.messageUrl("").length)), signal);
-      source.catch(() => {});
-      this.#lastSource = { key, source };
+      const entry = { key, source };
+      // A read that failed is not kept: the next try reads again.
+      source.catch(() => {
+        if (this.#lastSource === entry) this.#lastSource = undefined;
+      });
+      this.#lastSource = entry;
     }
     return attachmentOf(await this.#lastSource.source, Number(imap ? imap[3] : agentmail![2]));
   }
@@ -761,7 +826,9 @@ function errorText(error: unknown): string {
   return response && !error.message.includes(response) ? `${error.message} (${response})` : error.message;
 }
 
-function readState(file: string): State {
+/** The state file, or undefined when there is none; one that cannot be read fails, so no downtime email is skipped. */
+function readState(file: string): State | undefined {
+  if (!existsSync(file)) return undefined;
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
     return {
@@ -769,12 +836,11 @@ function readState(file: string): State {
       ...(typeof value.uidValidity === "number" ? { uidValidity: value.uidValidity } : {}),
       ...(typeof value.uid === "number" ? { uid: value.uid } : {}),
       ...(typeof value.at === "number" ? { at: value.at } : {}),
-      ...(typeof value.sentCopies === "boolean" ? { sentCopies: value.sentCopies } : {}),
       ids: value.ids && typeof value.ids === "object" ? value.ids : {},
       last: value.last && typeof value.last === "object" ? value.last : {},
     };
-  } catch {
-    return { ids: {}, last: {} };
+  } catch (error) {
+    throw new Error(`email: cannot read ${file} (${error instanceof Error ? error.message : String(error)}); fix or delete it (deleting it skips the email that came while the bot was down)`, { cause: error });
   }
 }
 

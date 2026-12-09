@@ -26,7 +26,7 @@ interface MailFile {
 interface Signature {
   readonly result: string;
   readonly domain?: string;
-  /** The signing domain is the From domain's organization, so the signature speaks for From (DMARC's alignment). */
+  /** The signing domain is From's domain or one above it, and the email has one author: the signature speaks for From. */
   readonly aligned: boolean;
   /** The headers the signature covers, lower case. */
   readonly signed: readonly string[];
@@ -59,6 +59,10 @@ export interface Mail {
   /** Why it is automatic email, such as an auto-reply, a list's or a delivery report: the header that says so. */
   readonly automatic?: string;
   readonly signatures?: readonly Signature[];
+  /** The email has more than one To or Cc header, so a signature of "To" may not be of the one naming the bot. */
+  readonly repeated?: boolean;
+  /** Of the bot's own email: the recipients the SMTP server refused. */
+  readonly refused?: readonly string[];
 }
 
 /** The longest text kept of one email. A longer one is cut, and says so. */
@@ -91,22 +95,26 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
   try {
     const checked = await dkimVerify(source, resolver ? { resolver: resolver as never } : {});
     // One author: a From with more than one address speaks for no one in particular.
-    const oneAuthor = (checked as { headerFrom?: unknown[] }).headerFrom?.length === 1;
+    const authors = (checked as { headerFrom?: string[] }).headerFrom ?? [];
+    const author = authors.length === 1 ? authors[0]!.toLowerCase().split("@").pop() : undefined;
     signatures = checked.results.map((result) => {
-      const status = result.status as { result?: string; aligned?: string | false; underSized?: number } | undefined;
+      const status = result.status as { result?: string; underSized?: number } | undefined;
       const keys = (result as { signingHeaders?: { keys?: string } }).signingHeaders?.keys ?? "";
+      const domain = (result as { signingDomain?: string }).signingDomain?.toLowerCase();
       return {
         // A signature of only the start of the body (l=) passes with text anyone added after it.
         result: status?.underSized ? "partial" : (status?.result ?? "none"),
-        ...((result as { signingDomain?: string }).signingDomain ? { domain: (result as { signingDomain?: string }).signingDomain!.toLowerCase() } : {}),
-        aligned: oneAuthor && Boolean(status?.aligned),
+        ...(domain ? { domain } : {}),
+        // From's own domain, or a domain above it; not a sibling's, as DMARC's relaxed alignment would allow.
+        aligned: author !== undefined && domain !== undefined && (author === domain || author.endsWith(`.${domain}`)),
         signed: keys
           .split(":")
           .map((key) => key.trim().toLowerCase())
           .filter(Boolean),
       };
     });
-    temporary = signatures.some((signature) => signature.result === "temperror") && !signatures.some((signature) => signature.result === "pass");
+    const own = signatures.filter((signature) => signature.aligned);
+    temporary = own.some((signature) => signature.result === "temperror") && !own.some((signature) => signature.result === "pass");
   } catch {
     temporary = true;
   }
@@ -127,13 +135,14 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
     ...(html ? { fromHtml: true } : {}),
     ...(whole.length > TEXT_LIMIT ? { cut: whole.length } : {}),
     files: parsed.attachments.flatMap((file, index) =>
-      // A tracking pixel is no file anyone sent.
-      file.contentType?.startsWith("image/") && file.size < 1024
+      // A tracking pixel in the HTML is no file anyone sent.
+      file.contentType?.startsWith("image/") && file.contentDisposition !== "attachment" && file.size < 1024
         ? []
         : [{ index, ...(file.filename ? { name: file.filename } : {}), ...(file.contentType ? { type: file.contentType } : {}), size: file.size }],
     ),
     ...automatic(parsed.headers, parsed.from),
     signatures,
+    ...(["to", "cc"].some((name) => parsed.headerLines.filter((line) => line.key === name).length > 1) ? { repeated: true } : {}),
   };
   if (!mail.from) delete (mail as { from?: Mailbox }).from;
   return { mail, temporary };

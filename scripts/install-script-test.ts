@@ -41,10 +41,12 @@ function check(ok: unknown, message: string): void {
 if (!process.env.CI) fail("this installs Pots for the user who runs it, so it runs only where CI is set");
 
 /** Run a command to its end, without blocking: the fake model answers from this process. Its exit code and output. */
-function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string; quiet?: boolean } = {}): Promise<{ code: number | null; out: string }> {
+function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string; quiet?: boolean; cwd?: string } = {}): Promise<{ code: number | null; out: string }> {
   if (!options.quiet) console.log(`\n$ ${command} ${args.join(" ")}`);
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env, cwd: work, stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    // npm.cmd is a batch file, which only a shell runs; none of its arguments here needs quoting.
+    const shell = windows && command.endsWith(".cmd");
+    const child = spawn(command, args, { env, cwd: options.cwd ?? work, shell, stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     let out = "";
     const show = (chunk: Buffer) => {
       out += chunk.toString("utf8");
@@ -58,7 +60,7 @@ function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, o
   });
 }
 
-async function must(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string } = {}): Promise<string> {
+async function must(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string; cwd?: string } = {}): Promise<string> {
   const { code, out } = await run(command, args, env, options);
   if (code !== 0) fail(`${command} ${args.join(" ")} exited with ${code}`);
   return out;
@@ -120,7 +122,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), "pots-install-script-"));
 const npm = windows ? "npm.cmd" : "npm";
-await must(npm, ["pack", "--pack-destination", work], process.env);
+await must(npm, ["pack", "--pack-destination", work], process.env, { cwd: repo });
 const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
 if (!tarball) fail(`npm pack wrote no tarball to ${work}`);
 const pkg = join(work, tarball);

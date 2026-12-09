@@ -290,8 +290,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Enter TypeSafe API key", "\r"],
           ["cannot be empty", "good-key\r"],
           // Done is the last choice, one up from the first.
-          ["Ready as a judge", UP],
-          ["Show what pi can use, and stop", "\r"],
+          ["Ready as a decision model", UP],
+          ["Show the models you can use now, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
@@ -299,7 +299,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       expect(screen).toContain("Ready: local/coworker. A new bot can think with it: pots init --model local/coworker");
       expect(screen).toContain("It cannot be empty. Paste it, or press Ctrl+C to go back.");
       expect(screen).toContain("Trying typesafe/jev-latest…");
-      expect(screen).toContain("Ready as a judge: typesafe/jev-latest. A new bot can use it: pots init --judge typesafe/jev-latest");
+      expect(screen).toContain("Ready as a decision model: typesafe/jev-latest. A new bot can use it: pots init --judge typesafe/jev-latest");
       expect(screen).toMatch(/Done\s+Models \(for --model\):\s+local\/coworker\s+Judges \(for --judge\):\s+typesafe\/jev-latest\s+<<exited>>/);
       expect(auth().typesafe).toEqual({ type: "api_key", key: "good-key" });
       const listed = spawnSync(process.execPath, [POTS, "login", "--list"], { env: env(), encoding: "utf8" });
@@ -327,7 +327,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Enter TypeSafe API key", "\r"],
           ["cannot be empty", "\x03"],
           ["Cancelled.", UP],
-          ["Show what pi can use, and stop", "\r"],
+          ["Show the models you can use now, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
@@ -354,12 +354,12 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "wrong-key\r"],
-          ["cannot be the judge", UP],
-          ["Show what pi can use, and stop", "\r"],
+          ["cannot be the decision model", UP],
+          ["Show the models you can use now, and stop", "\r"],
           ["<<the command ends>>", null],
         ],
       );
-      expect(screen).toMatch(/typesafe\/jev-latest cannot be the judge: System One API error \(401\): .*Please check your API key.*\s+\? What next\?/);
+      expect(screen).toMatch(/typesafe\/jev-latest cannot be the decision model: System One API error \(401\): .*Please check your API key.*\s+\? What next\?/);
       expect(screen).toContain("<<exited>>");
     } finally {
       server.stop();

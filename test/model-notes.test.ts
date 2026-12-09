@@ -162,9 +162,9 @@ describe("Pots' notes on models", () => {
     expect(workSection(facts)).toContain("Keep what a person says about which model or command line does which work in your AGENTS.md.");
   });
 
-  it("has the first start ask about models and coding agents' command lines", () => {
+  it("has the first start ask about models and coding agents' command lines, when there is a choice", () => {
     expect(firstWake({ id: "ada" }, { person: "ada", command: "pots init" }, [])).toContain(
-      "whether they want particular models for particular work, and, if this computer has a coding agent's command line such as Claude Code or Codex, whether some work should go to it instead of a child.",
+      "If this computer has two or more AI providers signed in, or a coding agent's command line such as Claude Code or Codex, then also ask ada in plain words whether they want particular ones for particular work; they can skip it.",
     );
   });
 });

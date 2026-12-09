@@ -10,6 +10,7 @@ import { platformFile } from "../channels/test/index.ts";
 import { writeSecrets } from "../core/env-file.ts";
 import { SECRETS_DIR } from "../core/home.ts";
 import { botDir, control, resolveBot, userError } from "./control.ts";
+import { words } from "./words.ts";
 
 // pots chat: talk to a bot in this terminal. What you type goes into its terminal channel; what it sends there shows up
 // here. The channel is a file, so messages wait while the bot is not running. When the bot asks for secrets, such as a
@@ -102,13 +103,14 @@ function markShown(terminal: Terminal, offset: number): void {
 }
 
 function render(terminal: Terminal, line: Line): string | undefined {
+  const w = words();
   const fromBot = line.person === "bot";
-  const who = fromBot ? bold(terminal.name) : dim("you");
+  const who = fromBot ? bold(terminal.name) : dim(w.you);
   if (line.type === "message") return `${who}: ${fromBot ? line.text : dim(line.text ?? "")}`;
   if (!fromBot) return undefined;
-  if (line.type === "edit") return `${who} ${dim("(edited)")}: ${line.text}`;
-  if (line.type === "reaction_added") return dim(`${terminal.name} reacted :${line.emoji}:`);
-  if (line.type === "delete") return dim(`${terminal.name} deleted a message`);
+  if (line.type === "edit") return `${who} ${dim(w.edited)}: ${line.text}`;
+  if (line.type === "reaction_added") return dim(w.reacted(terminal.name, line.emoji ?? ""));
+  if (line.type === "delete") return dim(w.deleted(terminal.name));
   return undefined;
 }
 
@@ -141,6 +143,7 @@ const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status")
 /** Talk until Ctrl+C or Ctrl+D. */
 export const chatInteractive = (id: string) =>
   Effect.gen(function* () {
+    const w = words();
     const terminal = yield* terminalOf(id);
     const start = readFrom(terminal, 0);
     for (const line of start.lines.slice(-12)) {
@@ -149,8 +152,8 @@ export const chatInteractive = (id: string) =>
     }
     markShown(terminal, start.offset);
     const since = Date.now();
-    if ((yield* Effect.promise(() => statusOf(id))) === undefined) console.log(dim(`${terminal.name} is not running. Messages wait until it starts (pots service install, or pots start).`));
-    console.log(dim(`Talking to ${terminal.name}. Ctrl+C to leave.`));
+    if ((yield* Effect.promise(() => statusOf(id))) === undefined) console.log(dim(w.notRunning(terminal.name)));
+    console.log(dim(w.talking(terminal.name)));
     yield* Effect.callback<void>((resume) => {
       // One readline at a time: the chat's, or a fresh one for each request for secrets, with its echo muted and no
       // history. A secret never shares the chat's half-typed text, its history or its deleted text (Ctrl+U, then Ctrl+Y).
@@ -196,7 +199,7 @@ export const chatInteractive = (id: string) =>
         if (!request?.secret) return;
         asking = { request, keys: [...request.secret.keys], values: {}, typed: asking?.typed ?? rl.line };
         replace(secretLine);
-        print(dim(`${terminal.name} asks for ${request.secret.keys.join(", ")}. What you type is not shown; it goes only to ${join(SECRETS_DIR, request.secret.file)}, and ${terminal.name} does not see it. An empty line skips one.`));
+        print(dim(w.asksForSecrets(terminal.name, request.secret.keys.join(", "), join(SECRETS_DIR, request.secret.file))));
       };
       function onChat(input: string) {
         if (input.trim()) say(terminal, input);
@@ -212,7 +215,7 @@ export const chatInteractive = (id: string) =>
         try {
           console.log(dim(answerSecret(terminal, done.request, done.values)));
         } catch (error) {
-          console.log(`Could not save it: ${error instanceof Error ? error.message : String(error)}`);
+          console.log(w.couldNotSave(error instanceof Error ? error.message : String(error)));
         }
         if (pending.length > 0) return askNext();
         asking = undefined;
@@ -233,11 +236,11 @@ export const chatInteractive = (id: string) =>
       }, 300);
       const status = setInterval(() => {
         void statusOf(id).then((status) => {
-          if (status?.busy && !busy) print(dim(`${terminal.name} is working…`));
+          if (status?.busy && !busy) print(dim(w.working(terminal.name)));
           busy = status?.busy;
           if (status?.lastError && status.lastError.at > errorShown) {
             errorShown = status.lastError.at;
-            print(`${terminal.name} could not work: ${status.lastError.error}`);
+            print(w.couldNotWork(terminal.name, status.lastError.error));
           }
         });
       }, 1_000);

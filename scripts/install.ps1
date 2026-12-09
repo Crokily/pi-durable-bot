@@ -1,0 +1,208 @@
+# Install Pots (the npm package pi-durable-bot) on Windows, then set up a bot with pots init. In PowerShell:
+#
+#   irm https://pots.sh/install.ps1 | iex
+#
+# Pots needs Git for Windows, for its bash, and Node.js 24 or newer. Git comes from winget when it is missing; Windows
+# may ask you to allow it. This uses the node on PATH when it is new enough and npm can install into its global folder.
+# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. The pots command goes
+# into ~\.pots\bin, first on your PATH. When this computer has bots already, it updates Pots and restarts its service
+# instead of making another bot, so run it again to update.
+#
+# Environment: POTS_NO_INIT=1, install only; POTS_HOME, Pots' folder (~\.pots); POTS_PACKAGE, what npm installs
+# (pi-durable-bot), such as a packed .tgz to test; POTS_NODE_MIRROR, where Node.js comes from (https://nodejs.org/dist).
+#
+# iex runs this in your own PowerShell, so it never calls exit, which would close the window: it says what went wrong
+# and stops. Everything is in one script block, which runs on the last line: a download that breaks off runs nothing.
+
+& {
+ try {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+  function Say([string] $Text) { Write-Host $Text }
+  # A check mark where the console shows Unicode.
+  function Ok([string] $Text) { Write-Host "$(if ([Console]::OutputEncoding.CodePage -eq 65001) { [char]0x2714 } else { '+' }) $Text" }
+  function Fail([string] $Text) { throw "Pots install: $Text" }
+
+  # The last lines. This file is ASCII only: Windows PowerShell may read a download that names no character set as
+  # Latin-1, so the words of other languages are in pots init, not here.
+  function Words([string] $Key, [string] $Value = '') {
+    switch ($Key) {
+      'updated' { Say "Pots is now $Value. To talk to your bot, type pots chat. To make another bot, type pots init." }
+      'no-terminal' { Say 'There is no terminal here, so pots init did not run. To make your bot, run pots init in a terminal.' }
+      'next' { Say 'To make your bot, run pots init.' }
+    }
+  }
+
+  # The folders that an installer added to PATH for new programs, such as Git's, at the end of this window's PATH.
+  function Add-NewPath {
+    $now = $env:Path -split ';'
+    foreach ($scope in 'Machine', 'User') {
+      foreach ($dir in ([string][Environment]::GetEnvironmentVariable('Path', $scope)) -split ';') {
+        if ($dir -and $now -notcontains $dir) { $env:Path = "$env:Path;$dir"; $now += $dir }
+      }
+    }
+  }
+
+  # Git Bash as pi finds it: Git for Windows in Program Files, or of the git on PATH.
+  function Find-GitBash {
+    foreach ($dir in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+      if ($dir -and (Test-Path (Join-Path $dir 'Git\bin\bash.exe'))) { return $true }
+    }
+    $git = Get-Command git.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return $false }
+    # Git 2.47 and newer say where their shell is: <root>\usr\bin\sh.exe.
+    try { $shell = & $git.Source var GIT_SHELL_PATH 2>$null } catch { return $false }
+    if (-not $shell) { return $false }
+    return Test-Path (Join-Path (Split-Path (Split-Path (Split-Path $shell))) 'bin\bash.exe')
+  }
+
+  # From node --version, such as v24.23.0: Windows PowerShell passes no quotes inside an argument to a program.
+  function Node-Major([string] $Node) {
+    try { $version = & $Node --version } catch { return 0 }
+    if ($LASTEXITCODE -eq 0 -and "$version" -match '^v(\d+)\.') { return [int]$Matches[1] }
+    return 0
+  }
+
+  # Whether this user can make and write a folder: it, or the first folder above it that exists.
+  function Test-Writable([string] $Dir) {
+    while ($Dir -and -not (Test-Path $Dir)) { $Dir = Split-Path $Dir }
+    if (-not $Dir) { return $false }
+    $probe = Join-Path $Dir ".pots-write-test-$PID"
+    try { [IO.File]::WriteAllText($probe, ''); Remove-Item $probe -Force; return $true } catch { return $false }
+  }
+
+  # Put Node.js 24 into $nodeDir, from nodejs.org's latest 24 release, checked against its SHA-256.
+  function Install-Node([string] $NodeDir) {
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $arch = switch ($arch) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($arch). Install Node.js 24 or newer, then run this again." } }
+    $mirror = if ($env:POTS_NODE_MIRROR) { $env:POTS_NODE_MIRROR } else { 'https://nodejs.org/dist' }
+    $sums = [Text.Encoding]::UTF8.GetString((Invoke-WebRequest "$mirror/latest-v24.x/SHASUMS256.txt" -UseBasicParsing).RawContentStream.ToArray())
+    $line = $sums -split "`n" | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
+    if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
+    $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
+    $sum = $Matches[1]
+    $file = $Matches[2]
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-node-$([guid]::NewGuid())"
+    New-Item -ItemType Directory $tmp | Out-Null
+    try {
+      Say "Downloading $($file -replace '\.zip$', '')..."
+      Invoke-WebRequest "$mirror/latest-v24.x/$file" -OutFile (Join-Path $tmp $file) -UseBasicParsing
+      if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
+      $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+      if (Test-Path $tar) { & $tar -xf (Join-Path $tmp $file) -C $tmp; if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" } }
+      else { Expand-Archive (Join-Path $tmp $file) -DestinationPath $tmp }
+      New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
+      if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
+      Move-Item (Join-Path $tmp ($file -replace '\.zip$', '')) $NodeDir
+    } finally {
+      Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+  }
+
+  # Put a folder first on the user's PATH for the programs to come, and on this window's.
+  function Add-ToPath([string] $Dir) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    # As written, so that entries such as %USERPROFILE%\bin stay as they are.
+    $now = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $entries = @($now -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $Dir.TrimEnd('\') })
+    $key.SetValue('Path', (@($Dir) + $entries) -join ';', 'ExpandString')
+    $key.Close()
+    # Tell Windows that the environment changed, so new windows get the new PATH.
+    [Environment]::SetEnvironmentVariable('POTS_PATH_CHANGED', '1', 'User')
+    [Environment]::SetEnvironmentVariable('POTS_PATH_CHANGED', $null, 'User')
+    $env:Path = "$Dir;" + (($env:Path -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $Dir.TrimEnd('\') }) -join ';')
+  }
+
+  $potsDir = if ($env:POTS_HOME) { $env:POTS_HOME } else { Join-Path $HOME '.pots' }
+  $nodeDir = Join-Path $potsDir 'node'
+  $binDir = Join-Path $potsDir 'bin'
+  $package = if ($env:POTS_PACKAGE) { $env:POTS_PACKAGE } else { 'pi-durable-bot' }
+  $env:NPM_CONFIG_UPDATE_NOTIFIER = 'false'
+
+  # Git for Windows.
+  if (-not (Find-GitBash)) {
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Fail 'Pots needs Git for Windows. Install it from https://git-scm.com/download/win, then run this again.' }
+    Say 'Installing Git for Windows with winget. Windows may ask you to allow it.'
+    winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+    Add-NewPath
+    if (-not (Find-GitBash)) { Fail 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
+  }
+  Ok 'Git for Windows'
+
+  # Which Node.js: the one Pots put here before, the one on PATH, or a new one for Pots only.
+  $own = $false
+  $onPath = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ((Test-Path (Join-Path $nodeDir 'node.exe')) -and (Node-Major (Join-Path $nodeDir 'node.exe')) -ge 24) {
+    $own = $true
+    Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (in $nodeDir)"
+  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable (& npm.cmd prefix -g))) {
+    Ok "Node.js $(& $onPath.Source --version) (already installed)"
+  } else {
+    if ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
+    Install-Node $nodeDir
+    $own = $true
+    Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (installed in $nodeDir)"
+  }
+
+  # Pots itself.
+  Say "Installing $package..."
+  if ($own) {
+    $node = Join-Path $nodeDir 'node.exe'
+    # Pots' Node.js on PATH only while its npm runs: this window keeps the node and npm it had.
+    $saved = $env:Path
+    $env:Path = "$nodeDir;$env:Path"
+    try { & (Join-Path $nodeDir 'npm.cmd') install --global --prefix $nodeDir --no-audit --no-fund --loglevel=error $package } finally { $env:Path = $saved }
+    if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
+    $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
+  } else {
+    $node = $onPath.Source
+    & npm.cmd install --global --no-audit --no-fund --loglevel=error $package
+    if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
+    $entry = Join-Path (& npm.cmd root -g) 'pi-durable-bot\dist\cli\pots.js'
+  }
+  if (-not (Test-Path $entry)) { Fail "npm installed $package, but not in $entry" }
+  # The pots command for this Node.js, first on PATH: pots.cmd as the gateway writes it at each start, and pots.ps1 for
+  # PowerShell, where a .cmd asks "Terminate batch job?" after Ctrl+C.
+  New-Item -ItemType Directory -Force $binDir | Out-Null
+  [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
+  # With a byte order mark: Windows PowerShell reads a script without one in the old code page, and the paths may have
+  # letters outside ASCII, such as a user's name.
+  [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n", (New-Object Text.UTF8Encoding $true))
+  Add-ToPath $binDir
+  # PowerShell's default policy on Windows runs no scripts, and so not pots.ps1. Where nothing else set it, this user's
+  # policy becomes RemoteSigned, which runs the scripts on this computer. Where it stays so, pots.cmd is the command.
+  if ((Get-ExecutionPolicy) -eq 'Restricted' -and (Get-ExecutionPolicy -Scope CurrentUser) -eq 'Undefined') {
+    try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force; Say "PowerShell can now run this user's scripts (RemoteSigned), such as pots.ps1." } catch { }
+  }
+  if ((Get-ExecutionPolicy) -in @('Restricted', 'AllSigned')) { Remove-Item (Join-Path $binDir 'pots.ps1') -Force }
+
+  $version = (& $node $entry --version) -replace '^pots ', ''
+  if ($LASTEXITCODE -ne 0 -or -not $version) { Fail 'the pots command does not run' }
+  Ok "Pots $version"
+
+  $bots = & $node $entry bot list
+  if ($LASTEXITCODE -ne 0) { Fail 'pots bot list failed. Fix what it says above, then run this again.' }
+  if ($bots) {
+    # An update: the bots are there. The service is written again, for this node and this package, and restarted.
+    if ((& $node $entry status) -match '^service: installed') {
+      & $node $entry service install
+      if ($LASTEXITCODE -eq 0) { & $node $entry service restart }
+      if ($LASTEXITCODE -ne 0) { Fail 'Pots is updated, but its service did not start again. See pots service logs.' }
+    }
+    Words updated $version
+  } elseif ($env:POTS_NO_INIT) {
+    Words next
+  } elseif ([Console]::IsInputRedirected) {
+    Words no-terminal
+  } else {
+    Say 'Starting pots init...'
+    Say ''
+    # node itself, not pots.cmd: after Ctrl+C, cmd would ask "Terminate batch job?".
+    & $node $entry init
+  }
+ } catch {
+  Write-Host $_.Exception.Message -ForegroundColor Red
+ }
+}

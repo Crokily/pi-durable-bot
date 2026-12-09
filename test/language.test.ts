@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { firstWake } from "../src/cli/bots.ts";
+import { languageOf, systemLanguage } from "../src/cli/language.ts";
+import { WORDS } from "../src/cli/words.ts";
+
+// The language pots init, pots login and pots chat speak, and that a new bot greets in: the computer's, when it is
+// English, Chinese or Portuguese, else English.
+
+describe("the language of the computer", () => {
+  it("is English, Chinese or Brazilian Portuguese, and English for any other", () => {
+    expect(["zh-Hans-CN", "zh_CN.UTF-8", "zh-TW", "ZH"].map(languageOf)).toEqual(["zh", "zh", "zh", "zh"]);
+    expect(["pt-BR", "pt_BR.UTF-8", "pt-PT", "pt"].map(languageOf)).toEqual(["pt", "pt", "pt", "pt"]);
+    expect(["en-AU", "en_US.UTF-8", "de-DE", "C", "C.UTF-8", "POSIX", "", undefined].map(languageOf)).toEqual(["en", "en", "en", "en", "en", "en", "en", "en"]);
+  });
+
+  it("comes from LC_ALL or LC_MESSAGES first, then from LANG on Linux", () => {
+    expect(systemLanguage({ LC_ALL: "pt_BR.UTF-8", LC_MESSAGES: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }, "linux")).toBe("pt_BR.UTF-8");
+    expect(systemLanguage({ LC_MESSAGES: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }, "linux")).toBe("zh_CN.UTF-8");
+    expect(systemLanguage({ LC_ALL: " ", LANG: "zh_CN.UTF-8" }, "linux")).toBe("zh_CN.UTF-8");
+    expect(systemLanguage({}, "linux")).toBeUndefined();
+    // A computer set to the C locale speaks English, also on macOS and Windows, where LC_ALL comes before their settings.
+    expect(languageOf(systemLanguage({ LC_MESSAGES: "C" }, "darwin"))).toBe("en");
+    expect(languageOf(systemLanguage({ LC_ALL: "zh_CN.UTF-8" }, "win32"))).toBe("zh");
+  });
+
+  it.runIf(process.platform === "darwin")("comes from macOS's first preferred language", () => {
+    const tag = systemLanguage({}, "darwin");
+    expect(tag).toMatch(/^[a-z]{2,3}([-_][A-Za-z0-9]+)*$/);
+  });
+
+  it.runIf(process.platform === "win32")("comes from Windows' display language", () => {
+    expect(systemLanguage({}, "win32")).toMatch(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/);
+  });
+});
+
+describe("what Pots says to people", () => {
+  it("has every line in every language", () => {
+    const keys = Object.keys(WORDS.en).sort();
+    for (const [language, words] of Object.entries(WORDS)) {
+      expect(Object.keys(words).sort(), language).toEqual(keys);
+      for (const [key, value] of Object.entries(words)) {
+        const text = typeof value === "function" ? (key === "otherBots" ? words.otherBots(["ada", "bob"]) : (value as (...args: string[]) => string)("A", "B")) : value;
+        expect(text.trim(), `${language}.${key}`).not.toBe("");
+      }
+    }
+  });
+
+  it("says who runs the bot, the account the person is logged in with", () => {
+    expect(WORDS.en.permission("mia")).toContain("Pots uses the account that you are logged in with (mia).");
+    expect(WORDS.zh.permission("mia")).toContain("Pots 会用你现在登录的电脑账户（mia）");
+    expect(WORDS.pt.permission("mia")).toContain("(mia)");
+  });
+});
+
+describe("a new bot's first start", () => {
+  const person = { person: "mia", command: "pots init" } as const;
+
+  it("greets in the computer's language and asks in it what the person wants once the setup is done", () => {
+    const wake = firstWake({ id: "pots" }, person, [], { language: "zh" });
+    expect(wake).toContain("This computer is set to Simplified Chinese: talk to mia in it until they write in another language.");
+    expect(wake).toContain('When the setup is done, ask mia in the chat app: "我们简单聊聊吧：你希望我帮你做些什么？" Then do it');
+    expect(firstWake({ id: "pots" }, person, [], { language: "pt" })).toContain("Vamos conversar um pouco: o que você quer que eu faça por você?");
+  });
+
+  it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {
+    const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
+    expect(wake).toContain("First finish your setup with mia, before other work. It has 2 steps: screen access, then the chat app.");
+    expect(wake).toContain("Keep the setup's checklist in notes.md");
+    expect(wake).toContain("that mia chose an app is their consent, so you allow and approve what it asks of them.");
+    expect(wake).toContain("remind them once in your terminal channel: which step waits on them, and that pots chat brings them back. When they come back, go on from that step.");
+    expect(wake).toContain("did not say yet what you are for: you learn it after the setup.");
+    // The screen first, then the chat app, with the judge as part of it.
+    const order = ["1. Screen access.", "2. The chat app.", "set up your judge", "When the setup is done"].map((text) => wake.indexOf(text));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("sets up a decision model in the chat app's step, Jev recommended but not alone, free Jev on OpenCode by default", () => {
+    const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
+    expect(wake).toContain("Call it a decision model and recommend Jev; Google and OpenAI have decision models too.");
+    expect(wake).toContain("if pots login --list shows a judge");
+    expect(wake).toContain("opencode/jev-1.13-free");
+    expect(wake).toContain("The key ends after 90 days by default");
+    expect(wake).toContain("use main");
+  });
+
+  it("from another bot: no language of its own, and its reminders go through that bot", () => {
+    const wake = firstWake({ id: "helper" }, { bot: "coworker", name: "Coworker" }, [], { language: "zh" });
+    expect(wake).not.toContain("This computer is set to");
+    expect(wake).toContain("remind them once, through Coworker: which step waits on them.");
+    expect(wake).toContain("ask that person in the chat app what they want you to do for them. Then do it");
+  });
+});

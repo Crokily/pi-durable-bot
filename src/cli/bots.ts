@@ -7,6 +7,8 @@ import { BOT_ID, DEFAULT_JUDGE, DEFAULT_MODEL } from "../bot/definition.ts";
 import { terminalPerson } from "../channels/terminal/index.ts";
 import { BOTS_DIR, runningGateway } from "../core/home.ts";
 import { botDir, control, listBots, userError } from "./control.ts";
+import { type Language, language } from "./language.ts";
+import { WORDS } from "./words.ts";
 
 // Bot folders: create one, list them. The running gateway starts a new folder within a few seconds.
 
@@ -51,13 +53,20 @@ export function makerOf(command: "pots init" | "pots bot new"): Maker {
   return { person: userInfo().username, command };
 }
 
-/** What a new bot is told at its first start: who made it and where they are, then what to set up. */
-export function firstWake(bot: { id: string; about?: string }, maker: Maker, others: readonly string[], platform: NodeJS.Platform = process.platform): string {
+/**
+ * What a new bot is told at its first start: who made it and where they are, then the setup to finish with them first
+ * (the screen, then the chat app with who decides on group messages), then learning what they want it to do. language:
+ * the language of this computer, which pots init and pots chat speak, for a bot that a person made.
+ */
+export function firstWake(bot: { id: string; about?: string }, maker: Maker, others: readonly string[], options: { language?: Language; platform?: NodeJS.Platform } = {}): string {
+  const platform = options.platform ?? process.platform;
   const address = `terminal:@${terminalPerson()}`;
+  const byBot = "bot" in maker;
+  const w = options.language && !byBot ? WORDS[options.language] : undefined;
   const lines: string[] = [];
   let them: string;
   let subject: string;
-  if ("bot" in maker) {
+  if (byBot) {
     them = "that person";
     subject = maker.name;
     lines.push(
@@ -74,13 +83,20 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
       `This is your first start. ${maker.person} just created you with pots bot new on this computer, in a terminal or through an AI agent that works for them. They talk with you in your terminal channel (${address}) with pots chat --bot ${bot.id} until you join other chat apps; what you send there waits until they open it.`,
     );
   }
+  if (w) lines.push(`This computer is set to ${w.name}: talk to ${them} in it until they write in another language.`);
   lines.push(
     bot.about
       ? `${subject} described you in one sentence: "${bot.about}". Write your AGENTS.md and responsibilities.md from it, and refine them as you learn more.`
-      : `${subject} did not say what you are for yet. Ask ${"bot" in maker ? `that person, through ${maker.name}` : "them"}, then write your AGENTS.md and responsibilities.md.`,
+      : `${subject} did not say yet what you are for: you learn it after the setup.`,
   );
   lines.push(
-    `${"bot" in maker ? `Say hello in your terminal channel; ${maker.name} passes it on` : "Say hello there"}. Then check that you can see and use this computer's screen. If something that only ${them} can do stands in the way, such as a permission the system asks for, help them do it now, step by step. If there is no desktop, tell them, and work without one until you need a screen.`,
+    `First finish your setup with ${them}, before other work. It has 2 steps: screen access, then the chat app. ${byBot ? `Say hello in your terminal channel, which ${maker.name} passes on; then` : "Say hello there in a line or two; then"} start the first step, and after each step say what is left. When they ask something else, answer it in a line or two and come back to the current step in the same message; do the rest of it after the setup. Keep the setup's checklist in notes.md: the steps done and left, and what they asked for on the way. Update it after each step, and read it when they come back after a break.`,
+  );
+  lines.push(
+    `Do the setup's work yourself, also in the browser on this computer, with the sign-ins it has: that ${them} chose an app is their consent, so you allow and approve what it asks of them. Ask ${them} only for what needs them, such as a sign-in you cannot do or a code that comes to their phone. When a step waits on ${them}, or they stop answering, and nothing happens for a while, remind them once${byBot ? `, through ${maker.name}` : " in your terminal channel"}: which step waits on them${byBot ? "" : ", and that pots chat brings them back"}. When they come back, go on from that step.`,
+  );
+  lines.push(
+    `1. Screen access. Check that you can see and use this computer's screen. If something that only ${them} can do stands in the way, such as a permission the system asks for, help them do it now, step by step${byBot ? "" : ": they are at the computer now, and may not be later"}. If there is no desktop, tell them, and work without one until you need a screen.`,
   );
   if (others.length > 0) {
     lines.push(
@@ -93,10 +109,16 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
     );
   }
   lines.push(
-    `Then find out which chat apps you should work in, for example Slack, and connect them yourself with this computer${others.length > 0 ? ", as an app of your own with a token file of your own: the other bots' are theirs" : ""}. Ask ${them} only for what you cannot do yourself, such as a code that comes to their phone, or an admin's approval.`,
+    `2. The chat app. Ask ${them} which chat app they want to reach you in. Recommend Discord, Slack, Feishu or Lark: there you can do the most, for example they can have a team of their bots work together in one group. Telegram and WeChat work too. Connect it yourself with this computer${others.length > 0 ? ", as an app of your own with a token file of your own: the other bots' are theirs" : ""}.`,
   );
   lines.push(
-    `Also ask ${them} whether they want particular models for particular work, and, if this computer has a coding agent's command line such as Claude Code or Codex, whether some work should go to it instead of a child. Write what they say in your AGENTS.md.`,
+    `In a group you hear every message, also those that do not mention you, and speak only when you should: tell ${them} so in a line. Then, as part of this step, set up your judge, unless your bot.json names one already: a decision model that reads each group message first and wakes you only for those about your work. Call it a decision model and recommend Jev; Google and OpenAI have decision models too. Take one that their login brings, if pots login --list shows a judge. Else recommend Jev 1.13 Free on OpenCode (opencode/jev-1.13-free), free for a limited time: with their OK, make them an OpenCode account (it needs no card; the Google account in their browser can sign them up) and an API key for pi's opencode provider. The key ends after 90 days by default: give it a longer life if the console lets you, or replace it before it ends. If they do not want an account, use main: your own model decides.`,
+  );
+  lines.push(
+    `When the setup is done, ask ${them} in the chat app${w ? `: "${w.firstQuestion}"` : " what they want you to do for them."} Then do it: connect what you need for it in the way you find best, by yourself as in the setup, and finish one thing for them right away. Write what you learn about them and your work in your AGENTS.md and responsibilities.md.`,
+  );
+  lines.push(
+    `If this computer has two or more AI providers signed in, or a coding agent's command line such as Claude Code or Codex, then also ask ${them} in plain words whether they want particular ones for particular work; they can skip it. Write what they say in your AGENTS.md.`,
   );
   return lines.join("\n");
 }
@@ -143,7 +165,7 @@ const create = Command.make(
         model: input.model,
         judge: input.judge,
         ...(about ? { about } : {}),
-        firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots bot new"), others),
+        firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots bot new"), others, { language: language() }),
       });
       // So that pots chat --bot <id> right after finds it running.
       if (runningGateway() !== undefined) yield* waitForBot(id);

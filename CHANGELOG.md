@@ -2,6 +2,24 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.2 (2026-12-09)
+
+Install Pots with one command on macOS, Linux or Windows. `pots init` asks only for your AI and your bot's name, then the bot helps you connect its screen and your chat app. A bot that paused because its model stopped answering now picks up on its own when the model comes back.
+
+### Added
+- **One-line install.** On macOS and Linux, run `curl -fsSL https://pots.sh/install.sh | sh`. On Windows, run `irm https://pots.sh/install.ps1 | iex` in PowerShell. The installer uses Node.js 24 or newer if you have it and npm can install without administrator access. Otherwise it installs a copy just for Pots, leaving your existing Node.js alone. On Windows, it also installs Git if needed. On a new install it starts `pots init` in your terminal; on a computer with bots it updates Pots and restarts the service without making another bot. Both scripts are attached to the GitHub release (#160).
+- **Read the README in your language.** The English README links to new Simplified Chinese and Brazilian Portuguese translations (#154, #156).
+
+### Changed
+- **Fewer questions at setup.** `pots init` prompts in English, Simplified Chinese or Brazilian Portuguese, as set on your computer, and shows AIs you already signed in to first. Once you pick an AI and name the bot, it helps you set up screen access, then connects your chat app. In that same step it sets up a decision model (Jev is recommended) that reads group messages and wakes the bot only for messages that need its attention. It does the work itself where it can and asks what you want it to do once you're talking in the app (#160).
+- **A slow model no longer leaves the bot waiting for you to write again.** Free models keep retrying without a cost pause. After three failures that may have cost money, a paid model pauses the run and Pots sends small checks instead. When a check or another request succeeds, the bot carries on from where it stopped. The usual 24-hour limit still applies; a wait time the provider gives is still respected (#155).
+- **Feishu and Lark setup takes fewer steps.** The bot can create and approve its app in a browser you've already signed in to. The new app permissions let it create group chats and add members (#160).
+
+### Fixed
+- **A bad `bot.json` edit no longer leaves a working chat channel disconnected.** Pots checks an edit before replacing the channel and restores the previous settings if the replacement cannot connect. New channels still retry in the background (#152).
+- **OpenCode Go works in `pots init` and `pots login` again.** Model checks, the bot's own judge and outage checks now send the session ID OpenCode needs (#157).
+- **Updating the background service on macOS.** Pots waits for launchd to let go of the old service before replacing it (#160).
+
 ## 0.9.1 (2026-12-07)
 
 A channel in `bot.json` can have `wakeFrom`: the people, places and threads whose events wake the bot there. The others' events are logged with only who, where, when and their kind, so a stranger who finds a public Telegram bot cannot make it act. The prompt asks the bot to say first what people need in a chat app, and points to a new docs page for the `outage` lines. The README is short, and its reference moved to `docs/`. CONTRIBUTING.md says what an issue or a pull request here must hold.

@@ -24,6 +24,8 @@ const SCOPES = [
   "im:resource",
   "im:chat:readonly",
   "im:chat.members:read",
+  "im:chat:create",
+  "im:chat.members:write_only",
   "contact:user.base:readonly",
 ];
 const EVENTS = [

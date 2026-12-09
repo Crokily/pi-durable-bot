@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Console, Context, Effect, Layer, Option } from "effect";
+import { Console, Context, Effect, Layer, Option, Schedule } from "effect";
 import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { writeVbs } from "../windows/admin.ts";
@@ -121,7 +121,10 @@ const launchd: ServiceManager = {
 `,
       );
       yield* run("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
-      yield* run("launchctl", ["bootstrap", domain, plistPath]);
+      // bootout returns before launchd has let go of a running gateway; until then, bootstrap fails with "5:
+      // Input/output error". So an install over an installed service, such as an update's, tries again for a while, as
+      // long as launchd gives a gateway to stop (ExitTimeOut).
+      yield* run("launchctl", ["bootstrap", domain, plistPath]).pipe(Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }));
     }),
   uninstall: () =>
     Effect.gen(function* () {

@@ -10,6 +10,11 @@ export default function setup(): () => void {
   // command also has POTS_FROM. POTS_TEST_ variables stay: they turn on optional tests.
   for (const key of Object.keys(process.env)) if (key.startsWith("POTS_") && !key.startsWith("POTS_TEST_")) delete process.env[key];
 
+  // pots init, pots login and pots chat speak the language of the computer (src/cli/language.ts): English here, also on
+  // a computer set to another language, unless a test sets one.
+  delete process.env.LC_ALL;
+  process.env.LC_MESSAGES = "C";
+
   // The sign-in tests get a login page's address, which pots opens with $BROWSER or xdg-open, and pi (pots mcp login)
   // with xdg-open or macOS's open. On a desktop such as XFCE or GNOME, xdg-open ignores $BROWSER and asks the desktop,
   // and a browser that is already running opens the page even with no DISPLAY. So BROWSER is a command that does

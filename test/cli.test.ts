@@ -388,7 +388,7 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(wake).toContain("Until you join a chat app, Coworker passes messages both ways");
     expect(wake).toContain('pots wake --bot coworker --from helper --note "<what to pass on>"');
     expect(wake).toContain('Coworker described you in one sentence: "answers questions".');
-    expect(wake).toContain("Say hello in your terminal channel; Coworker passes it on.");
+    expect(wake).toContain("Say hello in your terminal channel, which Coworker passes on; then start the first step");
     expect(wake).toContain("Other bots already work on this computer: Coworker (coworker), Second Bot (second-bot), Second Bot (second-bot-2)");
   });
 

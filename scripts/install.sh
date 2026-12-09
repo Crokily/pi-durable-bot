@@ -215,10 +215,14 @@ main() {
       if command -v asdf >/dev/null 2>&1; then asdf reshim nodejs >/dev/null 2>&1 || true; fi
     fi
     pots=$(command -v pots 2>/dev/null || true)
-    # npm's own folder when PATH has no pots, or an older one first.
-    if [ -x "$bin/pots" ] && { [ -z "$pots" ] || [ "$("$pots" --version 2>/dev/null)" != "$("$bin/pots" --version 2>/dev/null)" ]; }; then
+    if [ -x "$bin/pots" ] && [ -z "$pots" ]; then
+      # npm's folder is not on PATH.
       pots=$bin/pots
       add_to_path "$bin"
+    elif [ -x "$bin/pots" ] && [ "$("$pots" --version 2>/dev/null)" != "$("$bin/pots" --version 2>/dev/null)" ]; then
+      # Another pots comes first on PATH. Moving npm's folder before it would also move that node before the user's.
+      say "Another pots comes first on PATH: $pots ($("$pots" --version 2>/dev/null || echo "?")). Remove it, or run $bin/pots."
+      pots=$bin/pots
     fi
     [ -n "$pots" ] || fail "npm installed $package, but made no pots command. See npm's settings, such as bin-links, and run this again."
   fi

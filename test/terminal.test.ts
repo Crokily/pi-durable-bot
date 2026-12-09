@@ -14,9 +14,10 @@ const FAKE_MODEL = new URL("./support/fake-model.ts", import.meta.url).href;
 const MODELS = new URL("../src/agent/models.ts", import.meta.url).href;
 const python = process.platform !== "win32" && spawnSync("python3", ["-c", "import pty"]).status === 0;
 
-// Runs a command in a pseudo-terminal. Each step waits until the screen shows a text, then, a moment later like a
-// person, types keys, appends a line to a file or opens a URL; a step with no action only waits, until the command
-// ends when its text is never shown. Prints the screen, and <<exited>> if the command ended.
+// Runs a command in a pseudo-terminal. Each step waits until the screen shows a text, after what the step before did (a
+// prompt draws itself again at each key), then, a moment later like a person, types keys, appends a line to a file or
+// opens a URL; a step with no action only waits, until the command ends when its text is never shown. Prints the
+// screen, and <<exited>> if the command ended.
 const DRIVER = `
 import json, os, pty, select, sys, time, urllib.request
 steps = json.loads(sys.argv[1])
@@ -24,10 +25,11 @@ pid, fd = pty.fork()
 if pid == 0:
     os.execv(sys.argv[2], sys.argv[2:])
 screen = b""
+mark = 0
 def read_until(text, seconds=20):
     global screen
     end = time.time() + seconds
-    while text.encode() not in screen and time.time() < end:
+    while text.encode() not in screen[mark:] and time.time() < end:
         if select.select([fd], [], [], 0.1)[0]:
             try: screen += os.read(fd, 65536)
             except OSError: break
@@ -35,6 +37,7 @@ for wait, action in steps:
     read_until(wait)
     if action is None: continue
     time.sleep(0.3)
+    mark = len(screen)
     if isinstance(action, dict) and "get" in action:
         try: urllib.request.urlopen(action["get"], timeout=5)
         except Exception: pass
@@ -178,8 +181,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         // ChatGPT, Claude, Google AI, the others, then a key or a local model.
         ["Which AI do you pay for?", DOWN.repeat(4)],
         ["Which AI do you pay for?", "\r"],
-        ["An API key, or a local model", DOWN],
-        ["An API key, or a local model", "\r"],
+        ["A local or OpenAI-compatible server", DOWN],
+        ["A local or OpenAI-compatible server", "\r"],
         ["Which server?", DOWN.repeat(3)],
         ["Which server?", "\r"],
         ["base URL", "\x7f".repeat(40) + "http://127.0.0.1:9/v1\r"],
@@ -287,8 +290,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           // Nothing is set up yet, so the first choice is a subscription.
           ["Which AI do you pay for?", DOWN.repeat(4)],
           ["Which AI do you pay for?", "\r"],
-          ["An API key, or a local model", DOWN],
-          ["An API key, or a local model", "\r"],
+          ["A local or OpenAI-compatible server", DOWN],
+          ["A local or OpenAI-compatible server", "\r"],
           ["Which server?", DOWN.repeat(3)],
           ["Which server?", "\r"],
           ["base URL", "\x7f".repeat(40) + `${server.url}\r`],
@@ -298,7 +301,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           // Back at the menu after the model.
           ["What next?", DOWN.repeat(4)],
           ["What next?", "\r"],
-          ["An API key, or a local model", "\r"],
+          ["A local or OpenAI-compatible server", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "\r"],
@@ -335,7 +338,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         [
           ["Which AI do you pay for?", DOWN.repeat(4)],
           ["Which AI do you pay for?", "\r"],
-          ["An API key, or a local model", "\r"],
+          ["A local or OpenAI-compatible server", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "\r"],
@@ -364,7 +367,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         [
           ["Which AI do you pay for?", DOWN.repeat(4)],
           ["Which AI do you pay for?", "\r"],
-          ["An API key, or a local model", "\r"],
+          ["A local or OpenAI-compatible server", "\r"],
           ["Which provider?", typesafe],
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "wrong-key\r"],
@@ -393,7 +396,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["press Ctrl+C", "half a sen"],
         ["half a sen", { file: platform, line: JSON.stringify(request) }],
         ["SLACK_BOT_TOKEN: ", "xoxb-wrong"],
-        ["SLACK_BOT_TOKEN: ", "\x15xoxb-right\r"],
+        // The prompt of a secret does not draw itself again.
+        ["", "\x15xoxb-right\r"],
         ["wrote SLACK_BOT_TOKEN", "tence\x19\r"],
       ],
     );

@@ -14,6 +14,8 @@
 # .tgz to test; POTS_NODE_MIRROR, where Node.js comes from (https://nodejs.org/dist).
 #
 # Everything is in main, which runs on the last line: a download that breaks off runs nothing.
+# A variable right before a letter outside ASCII is written ${so}: macOS's sh, bash 3.2, in a UTF-8 locale, reads
+# such a letter as part of the name.
 
 set -eu
 
@@ -44,7 +46,7 @@ words() {
     zh.new-terminal) say "要用 pots 命令，请打开一个新的终端窗口。" ;;
     pt.new-terminal) say "Para usar o comando pots, abra uma nova janela do terminal." ;;
     *.new-terminal) say "To use the pots command, open a new terminal window." ;;
-    zh.updated) say "Pots 已更新到 $2。要和你的 bot 聊天，输入 pots chat。要再建一个 bot，输入 pots init。" ;;
+    zh.updated) say "Pots 已更新到 ${2}。要和你的 bot 聊天，输入 pots chat。要再建一个 bot，输入 pots init。" ;;
     pt.updated) say "O Pots foi atualizado para $2. Para falar com o seu bot, digite pots chat. Para criar outro bot, digite pots init." ;;
     *.updated) say "Pots is now $2. To talk to your bot, type pots chat. To make another bot, type pots init." ;;
     zh.no-terminal) say "这里没有终端，所以没有运行 pots init。要建你的 bot，在终端里运行 pots init。" ;;
@@ -193,7 +195,7 @@ main() {
   fi
 
   # Pots itself, and the pots command that runs it.
-  say "Installing $package…"
+  say "Installing ${package}…"
   if [ -n "$own" ]; then
     PATH="$node_dir/bin:$PATH" "$node_dir/bin/npm" install --global --prefix "$node_dir" --no-audit --no-fund --loglevel=error "$package" ||
       fail "npm could not install $package"

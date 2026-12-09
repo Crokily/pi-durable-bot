@@ -36,7 +36,7 @@ export function stopOf(error: string | undefined): { model: string; cause: Cause
   return cause === undefined ? undefined : { model: rest.slice(0, colon), cause };
 }
 
-/** The error with which versions before 0.9.2 stopped a run after 24 hours without an answer. */
+/** The error with which earlier versions stopped a run after 24 hours without an answer. */
 export const GAVE_UP = "Pots stopped trying: the model has not answered for 24 hours.";
 /** The error with which versions before 0.9.0 stopped a run after 3 requests that may have cost money. */
 export const TOO_SLOW = `Pots stopped trying: ${COSTLY_TRIES} requests since the model last answered went out and got no answer in time, and each may have cost money.`;

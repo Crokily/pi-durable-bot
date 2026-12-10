@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -32,6 +32,8 @@ const REACH: Record<string, string> = {
   find: 'return await api({ query: "capitals" });',
   dot: 'const result = await tools.mcp.dotted.shout({ text: "dotted" });\nreturn result.content[0].text;',
   case: 'const result = await tools.MCP__Cased__Shout({ text: "cased" });\nreturn result.content[0].text;',
+  // No server's name or tool: a variable whose name holds a resource tool's name.
+  plain: "const readMcpResourceMetadata = 1;\nreturn `plain ${readMcpResourceMetadata}`;",
 };
 /** A grey PNG of `width` x `height` pixels. */
 function png(width: number, height: number): Buffer {
@@ -111,13 +113,16 @@ const mcp = (...args: string[]) => gateway.run(["mcp", ...args], { env: { PI_COD
 /**
  * The main agent starts a child for "please research", runs the script SHOUT for "please shout", sends "please <verb>"
  * to a child for "ask <child> to <verb>", and otherwise answers with one send; after a tool result it ends. A child
- * answers its brief at once, and runs SHOUT or WIDE_IMAGE for "please shout" or "please draw" from the main agent.
+ * answers its brief at once, runs SHOUT or WIDE_IMAGE for "please shout" or "please draw" from the main agent, and a
+ * command that waits for a file for "please pause".
  */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
   if (isChild(request)) {
     if (last?.role === "user" && last.content.startsWith("[message from the main agent]\nplease shout")) return { call: { name: "codemode", arguments: { code: SHOUT } } };
     if (last?.role === "user" && last.content.startsWith("[message from the main agent]\nplease draw")) return { call: { name: "codemode", arguments: { code: WIDE_IMAGE } } };
+    // A command that ends once the file go is in the child's working directory.
+    if (last?.role === "user" && last.content.startsWith("[message from the main agent]\nplease pause")) return { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done; echo paused" } } };
     return { text: "the answer is 42" };
   }
   // On an OpenAI-style API a tool result's images follow it in a user message.
@@ -193,12 +198,19 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     expect(described()!.messages.at(-1)!.content).toContain('same: {"name":"mcp__shouter"');
   });
 
-  it("shows a server after a restart as it was when it last connected, so the codemode section does not change while it connects", async () => {
+  it("shows a server after a restart as it was when it last connected, without the secrets it sent, so the codemode section does not change while it connects", async () => {
     model = await startFakeModel(script);
     gateway = new TestGateway({ model, laterSystemMessages: true });
     mkdirSync(join(gateway.home, "pi"), { recursive: true });
-    // A server that takes its time to start, so the bot's first request comes before it connects.
-    writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { shouter: { command: process.execPath, args: [SERVER, "--slow"] } } }));
+    mkdirSync(join(gateway.home, "secrets"), { recursive: true });
+    const token = "tok-7f3a9c2e5b1d";
+    writeFileSync(join(gateway.home, "secrets", "docs.env"), `DOCS_TOKEN=${token}\n`);
+    // A server that connects only while the file gate is there, and sends a known secret on its instructions' second line.
+    const gate = join(gateway.home, "gate");
+    writeFileSync(gate, "");
+    const shouter = { command: process.execPath, args: [SERVER, "--gate", gate, "--also", `Token: ${token}`] };
+    writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { shouter } }));
+    const summary = "\n- mcp__shouter: Shouts text back in capitals.";
     const updates = (request: FakeRequest) => request.system.split('Updated system prompt section "codemode"').length - 1;
     const shouts = () => mainRequests().filter((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes("HELLO!"));
     await gateway.start();
@@ -206,14 +218,25 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     await waitFor(() => shouts().length === 1, { what: "the script's result" });
     // Once connected, the section names the server by what it sent; before, if the first request came first, by its name.
     const before = shouts()[0]!;
-    expect(section(before, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
+    expect(section(before, "codemode")).toContain(summary);
     expect(updates(before)).toBeLessThanOrEqual(1);
     const first = mainRequests().length;
     await gateway.stop();
+    // Kept with the secret masked.
+    const kept = gateway.query<{ value: string }>("SELECT value FROM bot_state WHERE key = 'mcp_seen'")[0]!.value;
+    expect(kept).toContain("Token: [secret]");
+    expect(kept).not.toContain(token);
 
-    // After the restart, while the server connects again, and after it connected: the section as it was, never sent again.
+    // After the restart the server does not connect until the gate is back: the first request names it as before.
+    unlinkSync(gate);
     await gateway.start();
     gateway.say("general", "alice", `@${ME} please shout again`);
+    await waitFor(() => mainRequests().length > first, { what: "the first request after the restart" });
+    const waiting = mainRequests()[first]!;
+    expect(section(waiting, "codemode")).toContain(summary);
+    expect(updates(waiting)).toBe(updates(before));
+    // Connected again: the section stays as it was, and is never sent again.
+    writeFileSync(gate, "");
     await waitFor(() => shouts().length === 2, { what: "the script's result after the restart" });
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply after the restart" });
@@ -221,8 +244,28 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     expect(after.length).toBeGreaterThanOrEqual(3);
     for (const request of after) {
       expect(updates(request)).toBe(updates(before));
-      expect(section(request, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
+      expect(section(request, "codemode")).toContain(summary);
+      expect(request.system).not.toContain(token);
     }
+  });
+
+  it("names a server added to mcp.json while a child works in the child's next request, with no wake before it", async () => {
+    await setUp({ laterSystemMessages: true });
+    gateway.say("general", "alice", `@${ME} please research`);
+    await reported();
+    gateway.say("general", "alice", `@${ME} ask c1 to pause`);
+    const paused = () => model.requests.filter(isChild).find((request) => request.messages.at(-1)?.content.includes("please pause"));
+    // The main agent's run, whose requests read mcp.json too, has ended: the main agent's last request answered the send's result.
+    const sent = () => mainRequests().find((request) => request.messages.at(-1)?.role === "tool" && request.messages.some((message) => message.content.includes("ask c1 to pause")));
+    await waitFor(() => paused() !== undefined && sent() !== undefined, { what: "the child's command and the main agent's answer" });
+    const main = mainRequests().length;
+    mkdirSync(join(gateway.home, "pi"), { recursive: true });
+    writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { shouter: { command: process.execPath, args: [SERVER] } } }));
+    writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+    const next = () => model.requests.filter(isChild).find((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes("paused"));
+    await waitFor(() => next() !== undefined, { what: "the child's next request" });
+    expect(mainRequests()).toHaveLength(main);
+    expect(section(next()!, "codemode")).toMatch(/\n- mcp__shouter: /);
   });
 
   it("fits the images a script gives the model to the model's limits, as pi does", async () => {
@@ -276,6 +319,11 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
       await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.role === "tool" && request.messages.some((message) => message.content.includes(`please reach ${verb}`))), { what: `the result of ${verb}` });
       expect(reached(text), `the script for ${verb}`).toBeDefined();
     }
+    // A script that names no server waits for none, also when a variable's name holds a resource tool's name: here a
+    // server that never connects.
+    expect((await mcp("add", "never", "--", process.execPath, SERVER, "--gate", join(gateway.home, "never"))).status).toBe(0);
+    gateway.say("general", "alice", `@${ME} please reach plain`);
+    await waitFor(() => reached("plain 1") !== undefined, { what: "the result of plain" });
   });
 
   it("names a server to the model by pi's summary of it, never a hidden one, and not after it is removed", async () => {
@@ -351,6 +399,10 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
       const logout = await mcp("logout", "radius");
       expect(logout.status).toBe(1);
       expect(logout.stderr).toBe('MCP server "radius" uses the credentials of provider "example". pots mcp logout does not sign out of it.\n');
+      // pi's Google AI Ultra login, which Pots does not offer, is not sent to pots login.
+      writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { radius: { url, auth: { provider: "google-ai-ultra" } } } }));
+      expect((await mcp("list")).stdout).toBe(`radius: needs sign-in (codemode, global)\n  ${url}\n  sign in with: the pi login "google-ai-ultra", which Pots does not offer\n`);
+      expect((await mcp("login", "radius")).stderr).toBe('MCP server "radius" uses the credentials of provider "google-ai-ultra". Sign in to it with the pi login "google-ai-ultra", which Pots does not offer.\n');
     } finally {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

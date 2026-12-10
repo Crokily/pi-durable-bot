@@ -231,6 +231,7 @@ export const checkModel = (models: Models, model: string) =>
       return error === undefined ? model : yield* Effect.fail(userError(`${model} cannot be used with this login: ${error}`));
     }
     if (available.length === 0) {
+      if ((yield* Effect.promise(piModels)).notOffered(provider)) return yield* Effect.fail(userError(`${model} cannot be used: pi has no login for "${provider}" on this computer, and Pots does not offer it.`));
       return yield* Effect.fail(userError(`${model} cannot be used: pi has no login or key for "${provider}" on this computer. Run pots login in a terminal to sign in or add a key.`));
     }
     const ids = available.map((item) => item.id);

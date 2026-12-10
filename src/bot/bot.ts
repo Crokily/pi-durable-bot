@@ -502,19 +502,14 @@ export class Bot implements WakeTarget {
           await sql.run("INSERT INTO bot_state (key, value) VALUES ('mcp_seen', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(seen));
         },
       },
+      mask: (text) => secrets.mask(text),
       log: print,
     });
     // pi's code mode, for every agent of the bot; its scripts call the servers' tools, and its section lists each server
-    // as a namespace, as pi 1.9's does. mcp.json is read again before each request, so a server added while a child
+    // as a namespace, as pi 1.9's does. The section reads mcp.json again (servers), so a server added while a child
     // works reaches it at its next request.
     const codemode = createCodemode();
-    const codemodeSection = {
-      name: "codemode",
-      render: (...args: Parameters<Codemode["section"]>) => {
-        mcp.reload();
-        return codemode.section(...args);
-      },
-    };
+    const codemodeSection = { name: "codemode", render: (...args: Parameters<Codemode["section"]>) => codemode.section(...args), servers: true };
     // The memory: files in the bot's memory folder and in the one all bots share. Extraction with
     // settings.memoryExtraction, the tidy with settings.memoryTidy.
     const folders = { own: paths.memory, shared: MEMORY_DIR };

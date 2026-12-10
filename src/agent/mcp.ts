@@ -135,6 +135,8 @@ export interface McpOptions {
    * connects again, the codemode section shows it as it did then, so a restart does not change the section twice.
    */
   seen?: SeenStore;
+  /** The bot's masking of known secrets, for what servers send before it goes into the prompt or the store. */
+  mask?: (text: string) => string;
   log: (message: string, data?: Record<string, unknown>) => void;
 }
 
@@ -307,11 +309,13 @@ export class Mcp {
    * Wait for the servers a script may call, as pi does: those whose namespace (mcp__<server>) it names, or all of them
    * when it looks tools up or uses a resource tool. Returns whether it waited for any. As code mode resolves names, a
    * dotted chain is one name (`tools.mcp.docs.search` is `tools__mcp__docs__search`), and case and punctuation do not
-   * count (`tools.MCP__Docs__search`).
+   * count (`tools.MCP__Docs__search`). A resource tool counts by its whole name, so a variable such as
+   * `readMcpResourceMetadata` does not make a script wait for every server.
    */
   async ready(code: string, signal: AbortSignal | undefined): Promise<boolean> {
     const words = DISCOVERY.test(code) ? undefined : (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map((chain) => comparable(chain.replace(/\s*\.\s*/g, "__")));
-    const all = words === undefined || words.some((word) => [...RESOURCE_TOOLS].some((tool) => word.includes(comparable(tool))));
+    const resources = [...RESOURCE_TOOLS].flatMap((tool) => [comparable(tool), `tools${comparable(tool)}`]);
+    const all = words === undefined || words.some((word) => resources.includes(word));
     const waiting = [...this.#servers.values()].filter((server) => {
       if (!server.ready || !enabled(server.entry)) return false;
       const namespace = comparable(this.#pi.mcpNamespace(server.entry.name));
@@ -357,7 +361,10 @@ export class Mcp {
    * it last connected with the same mcp.json entry, as kept across restarts.
    */
   #instructions(server: Server): string | undefined {
-    if (server.connected) return server.connection?.instructions?.trim() || undefined;
+    if (server.connected) {
+      const sent = server.connection?.instructions?.trim();
+      return sent ? (this.#options.mask?.(sent) ?? sent) : undefined;
+    }
     const seen = this.#seen.get(server.entry.name);
     return seen?.entry === digest(server.key) ? seen.instructions : undefined;
   }

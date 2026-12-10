@@ -46,6 +46,8 @@ describe("Pots' notes on models", () => {
         { provider: "openrouter", id: "anthropic/claude-opus-5-5", cost: 4 },
         { provider: "ollama", id: "qwen3:8b" },
         { provider: "my-endpoint", id: "gemini-4-neon" },
+        // pi's Google AI Ultra login, which Pots does not offer: signed in with the pi command line, it gets no note.
+        { provider: "google-ai-ultra", id: "gemini-4-neon" },
       ],
       {
         anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
@@ -53,6 +55,7 @@ describe("Pots' notes on models", () => {
         agy: { type: "oauth", subscription: "Google AI subscription (Antigravity)" },
         openrouter: { type: "api_key" },
         "my-endpoint": { type: "api_key" },
+        "google-ai-ultra": { type: "oauth", subscription: "Google AI Ultra plan" },
       },
     );
     const noted = await notedModels(models);

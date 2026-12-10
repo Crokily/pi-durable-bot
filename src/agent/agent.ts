@@ -183,8 +183,8 @@ export interface AgentOptions {
   };
   /**
    * System prompt parts, rendered before each request in this order. pi-durable sends only the parts that changed, at
-   * the end of the conversation. Keep the order: a new part goes at the end, and a part in the middle must not come and
-   * go, or every part is sent again.
+   * the end of the conversation, also a part in the middle that comes or goes; the model sees a new part after the
+   * others until the page turns or pi compacts. So a new part goes at the end.
    */
   sections: readonly AgentSection[];
   /**
@@ -1177,7 +1177,7 @@ export class Agent {
     trace?: TelemetryCarrier;
   }> {
     // mcp.json is read again before the wake, so the request it starts names the servers there are now: the agent of a
-    // request is resolved before its sections render, where mcp_servers reads it too.
+    // request, with an extension for each server, is resolved before its sections render.
     this.#options.mcp?.reload();
     const submission = await this.#root.submit(
       {

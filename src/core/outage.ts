@@ -99,8 +99,13 @@ export function endedLine(lines: OutageLines, ended: Ended, cause: Cause, until:
 
 /** The HTTP status at the start of an error, as pi-ai's providers give it: "401 …", "401: …". */
 const STATUS = /^(\d{3})\b/;
-/** What providers say when an account has no usage left or its usage limit is reached: pi-ai's own limits that do not pass, and others. */
-const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage.?limit|plan limit|"code"\s*:\s*"?1308(?![0-9])/i;
+/**
+ * What providers say when an account has no usage left or its usage limit is reached: pi-ai's own limits that do not
+ * pass (as of pi-ai 1.9, also the Google AI Ultra plan's monthly allowance and a model the plan does not include), and
+ * others.
+ */
+const NO_USAGE_WORDS =
+  /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage.?limit|plan limit|"code"\s*:\s*"?1308(?![0-9])|reached (?:your monthly|today's) .*?(?:allowance|limit)|monthly google ai ultra allowance reached|is not available on the google ai ultra plan/i;
 /** What providers say when they refuse a login or a key; not a token count such as max_tokens. */
 const LOGIN = /authentication_error|permission_error|invalid_grant|unauthori[sz]ed|forbidden|(?:invalid|incorrect) (?:api key|x-api-key|access token|bearer token|credentials)|api key not valid|(?:token|login|session|credentials?) (?:has |have )?expired|not (?:logged|signed) in|no (?:api key|credentials)/i;
 /** What pi-durable puts before an error it passes on, such as "Compaction failed: Summarization failed: ". */

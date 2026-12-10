@@ -21,8 +21,9 @@ import { ME, TestGateway, waitFor } from "./support/gateway.ts";
 const SERVER = fileURLToPath(new URL("./support/mcp-server.ts", import.meta.url));
 /** A script that calls the test server's tool. */
 const SHOUT = 'const result = await tools.mcp__shouter__shout({ text: "hello" });\nreturn result.content[0].text;';
-/** A script that looks the test server up by its namespace, as pi names it. */
-const DESCRIBE = 'return JSON.stringify(await describeNamespace("mcp__shouter"));';
+/** A script that looks the test server up by its namespace, as pi names it, and by the server's name, as pi lets it. */
+const DESCRIBE =
+  'const byName = await describeNamespace("mcp__shouter");\nconst byServer = await describeNamespace("shouter");\nreturn `${JSON.stringify(byServer) === JSON.stringify(byName) ? "same" : "differ"}: ${JSON.stringify(byName)}`;';
 /**
  * Scripts that reach a server without its namespace as written: a search with api(), the namespace as members, and a
  * tool name in another case. Each is for a server of its own, added right before, so the script runs while it connects.
@@ -188,6 +189,40 @@ describe("code mode and MCP servers", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} please describe`);
     const described = () => mainRequests().find((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes("mcp__shouter__shout"));
     await waitFor(() => described() !== undefined, { what: "the namespace" });
+    // describeNamespace("shouter") finds mcp__shouter too.
+    expect(described()!.messages.at(-1)!.content).toContain('same: {"name":"mcp__shouter"');
+  });
+
+  it("shows a server after a restart as it was when it last connected, so the codemode section does not change while it connects", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model, laterSystemMessages: true });
+    mkdirSync(join(gateway.home, "pi"), { recursive: true });
+    // A server that takes its time to start, so the bot's first request comes before it connects.
+    writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { shouter: { command: process.execPath, args: [SERVER, "--slow"] } } }));
+    const updates = (request: FakeRequest) => request.system.split('Updated system prompt section "codemode"').length - 1;
+    const shouts = () => mainRequests().filter((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-1)!.content.includes("HELLO!"));
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} please shout`);
+    await waitFor(() => shouts().length === 1, { what: "the script's result" });
+    // Once connected, the section names the server by what it sent; before, if the first request came first, by its name.
+    const before = shouts()[0]!;
+    expect(section(before, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
+    expect(updates(before)).toBeLessThanOrEqual(1);
+    const first = mainRequests().length;
+    await gateway.stop();
+
+    // After the restart, while the server connects again, and after it connected: the section as it was, never sent again.
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} please shout again`);
+    await waitFor(() => shouts().length === 2, { what: "the script's result after the restart" });
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply after the restart" });
+    const after = mainRequests().slice(first);
+    expect(after.length).toBeGreaterThanOrEqual(3);
+    for (const request of after) {
+      expect(updates(request)).toBe(updates(before));
+      expect(section(request, "codemode")).toContain("\n- mcp__shouter: Shouts text back in capitals.");
+    }
   });
 
   it("fits the images a script gives the model to the model's limits, as pi does", async () => {

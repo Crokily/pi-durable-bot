@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ImageContent, Models, TextContent } from "@earendil-works/pi-ai";
@@ -129,7 +130,24 @@ export interface McpOptions {
   env: NodeJS.ProcessEnv;
   /** pi's model layer, for servers that send the token of a pi login (auth.provider). */
   models: Models;
+  /**
+   * What each server sent when it last connected, kept by the bot across restarts in its own storage. Until a server
+   * connects again, the codemode section shows it as it did then, so a restart does not change the section twice.
+   */
+  seen?: SeenStore;
   log: (message: string, data?: Record<string, unknown>) => void;
+}
+
+/** A server as it was when it last connected: its mcp.json entry (a hash, never the entry, which can hold a token) and its instructions. */
+export interface Seen {
+  entry: string;
+  instructions?: string;
+}
+
+/** Where the bot keeps what its servers sent: all of them at once, by server name. */
+interface SeenStore {
+  load(): Promise<Readonly<Record<string, Seen>>>;
+  save(seen: Readonly<Record<string, Seen>>): Promise<void>;
 }
 
 interface Server {
@@ -144,13 +162,16 @@ interface Server {
   /** The state last logged, so each problem is logged once. */
   logged?: string;
   stopped?: boolean;
+  /** Whether its connection connected in this process: then its instructions are the connection's, not the ones kept. */
+  connected?: boolean;
 }
 
 const enabled = (entry: McpServerEntry) => entry.config.enabled !== false;
 /** A name without case and punctuation, as code mode compares the names of tools and namespaces. */
 const comparable = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 const keyOf = (entry: McpServerEntry) => JSON.stringify([entry.source, entry.scope, entry.override, entry.config]);
-/** Characters of a server's summary in the codemode section, as pi allows in its mcp_servers section. */
+const digest = (key: string) => createHash("sha256").update(key).digest("hex");
+/** Characters of a server's summary in the codemode section, as pi allows there. */
 const MAX_SUMMARY_CHARS = 250;
 
 function shorten(text: string, max: number): string {
@@ -206,14 +227,24 @@ export class Mcp {
   #errors = "";
   readonly #closing = new Set<Promise<unknown>>();
   #closed = false;
+  /** What each server sent when it last connected, as kept across restarts. */
+  readonly #seen: Map<string, Seen>;
+  #saving: Promise<void> = Promise.resolve();
 
-  private constructor(options: McpOptions, pi: Pi) {
+  private constructor(options: McpOptions, pi: Pi, seen: Readonly<Record<string, Seen>>) {
     this.#options = options;
     this.#pi = pi;
+    this.#seen = new Map(Object.entries(seen));
   }
 
   static async open(options: McpOptions): Promise<Mcp> {
-    const mcp = new Mcp(options, await loadPi());
+    const seen = options.seen
+      ? await options.seen.load().catch((error: unknown) => {
+          options.log("could not read what the MCP servers sent before", { error: String(error) });
+          return {};
+        })
+      : {};
+    const mcp = new Mcp(options, await loadPi(), seen);
     mcp.reload();
     return mcp;
   }
@@ -250,6 +281,10 @@ export class Mcp {
     if (errors !== this.#errors && errors) this.#options.log("mcp.json has errors", { errors });
     this.#errors = errors;
     const next = new Map(loaded.servers.map((entry) => [entry.name, entry]));
+    // A server taken out of mcp.json is forgotten.
+    const gone = [...this.#seen.keys()].filter((name) => !next.has(name));
+    for (const name of gone) this.#seen.delete(name);
+    if (gone.length > 0) this.#save();
     let changed = false;
     for (const [name, server] of this.#servers) {
       const entry = next.get(name);
@@ -300,11 +335,31 @@ export class Mcp {
     return true;
   }
 
-  /** Stop every server and wait until their processes and connections are closed. */
+  /** Stop every server and wait until their processes and connections are closed, and what they sent is kept. */
   async close(): Promise<void> {
     this.#closed = true;
     for (const server of this.#servers.values()) this.#stop(server);
-    await Promise.allSettled([...this.#closing]);
+    await Promise.allSettled([...this.#closing, this.#saving]);
+  }
+
+  /** Keep what the servers sent, after the writes before. */
+  #save(): void {
+    const store = this.#options.seen;
+    if (!store) return;
+    const seen = Object.fromEntries(this.#seen);
+    this.#saving = this.#saving
+      .then(() => store.save(seen))
+      .catch((error: unknown) => this.#options.log("could not keep what the MCP servers sent", { error: String(error) }));
+  }
+
+  /**
+   * The instructions of a server: its connection's once it connected in this process; before that, those it sent when
+   * it last connected with the same mcp.json entry, as kept across restarts.
+   */
+  #instructions(server: Server): string | undefined {
+    if (server.connected) return server.connection?.instructions?.trim() || undefined;
+    const seen = this.#seen.get(server.entry.name);
+    return seen?.entry === digest(server.key) ? seen.instructions : undefined;
   }
 
   #start(server: Server): void {
@@ -379,6 +434,15 @@ export class Mcp {
       return [scriptTool(definition)];
     });
     this.#tools.set(name, tools);
+    // Connected: what it sent now is kept for the next start.
+    server.connected = true;
+    const instructions = this.#instructions(server);
+    const seen: Seen = { entry: digest(server.key), ...(instructions ? { instructions } : {}) };
+    const before = this.#seen.get(name);
+    if (before?.entry !== seen.entry || before.instructions !== seen.instructions) {
+      this.#seen.set(name, seen);
+      this.#save();
+    }
     this.#changed();
   }
 
@@ -443,19 +507,23 @@ export class Mcp {
         ? this.#pi.createMcpResourceToolDefinitions({ exposure: "codemode", servers: () => this.#resourceServers() }).map(scriptTool)
         : [];
     }
-    // A server whose every tool is hidden is not named to the model, as pi's mcp_servers section does not name it.
+    // A server whose every tool is hidden is not named to the model, as pi does not name it.
     const servers = [...this.#servers.values()].filter((server) => enabled(server.entry) && !allHidden(server.entry.config));
     this.#extensions = [
       ...servers.map((server) => {
         const name = server.entry.name;
         const description = server.entry.config.description?.trim();
-        const sent = server.connection?.instructions?.trim();
+        // Before the server connects, what it sent at its last connection, so a restart does not change the section.
+        const sent = this.#instructions(server);
         // The codemode section lists each namespace with its description: pi's one-line summary of the server, as pi's
-        // mcp_servers section has it, so a long description does not go into every request. api() gives the rest.
+        // codemode section has it, so a long description does not go into every request. api() gives the rest.
         const summary = shorten(this.#pi.mcpServerSummary(description, sent).trim(), MAX_SUMMARY_CHARS);
         const instructions = [description && description !== summary ? description : undefined, sent].filter(Boolean).join("\n\n");
+        // aliases: as in pi, describeNamespace("<server>") finds mcp__<server>. pi-durable passes them to code mode's
+        // discovery as they are, though its type does not name them.
         const namespace = {
           name: this.#pi.mcpNamespace(name),
+          aliases: [name],
           description: summary || `The tools of the MCP server "${name}".`,
           ...(instructions ? { instructions } : {}),
         };

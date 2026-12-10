@@ -285,6 +285,9 @@ describe("login pages", { timeout: 60_000 }, () => {
 
   it("make a link that shows nothing of the login before Start, and binds it to the first browser", async () => {
     await expect(f.host.login(f.pages, { provider: "nope" })).rejects.toThrow('bad --provider "nope": pi has no login or API key for it');
+    // pi's Google AI Ultra login uses pi's own Google client, which Google approved for pi only: Pots does not offer it.
+    expect(f.models.getProvider("google-ai-ultra")?.auth.oauth).toBeDefined();
+    await expect(f.host.login(f.pages, { provider: "google-ai-ultra" })).rejects.toThrow('bad --provider "google-ai-ultra": Pots does not offer its login');
     const made = await f.host.login(f.pages, { provider: "fake-paste", text: "Sign in to Fake for me, please.", person: "test:@alice" });
     expect(made).toEqual({ link: "G1", url: expect.stringMatching(new RegExp(`^${PUBLIC}/g/[A-Za-z0-9_-]{24}/$`)), expires: new Date(f.state.now + LOGIN_UNOPENED_MS).toISOString(), via: "public-url" });
     const path = pathOf(made.url);
@@ -313,6 +316,7 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(mine).toMatchObject({ state: "started", mine: true, expires: f.state.now + LOGIN_MINUTES * 60_000 });
     expect(mine.choices!.oauth.map((choice) => [choice.id, choice.name])).toEqual(expect.arrayContaining([["fake-device", "Sign in with Fake Device"], ["fake-paste", "Fake Paste (subscription)"]]));
     expect(mine.choices!.api_key.map((choice) => choice.id)).toEqual(expect.arrayContaining(["fake-key", "fake-aws"]));
+    expect([...mine.choices!.oauth, ...mine.choices!.api_key].map((choice) => choice.id)).not.toContain("google-ai-ultra");
     // Another browser cannot start it, see its login, or act on it.
     expect((await http(f, "POST", `${path}start`, { body: {}, cookie: "pots_login=someone-else" })).json).toMatchObject({ ok: false, code: "elsewhere" });
     expect(await stateOf(f, path, "pots_login=someone-else")).not.toHaveProperty("choices");

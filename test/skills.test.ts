@@ -308,7 +308,7 @@ describe("the prompt", () => {
       expect(folder).not.toContain("A new folder with a bot.json is a new bot");
     }
     expect(folderSection(facts)).toContain('"file": "<app>-ada.env"');
-    expect(workSection(facts)).toContain("bots that share a screen wait for each other");
+    expect(workSection(facts)).toContain("Bots that share a screen wait for each other, so a screen per bot works best.");
     expect(workSection(facts)).toContain("Your actions need no approval, with one exception: before an action, make sure whether it may cost money; if it may, get the person's OK on what it costs, and do the work yourself up to the payment. There, stop: show them the amount and what it will be paid with, and pay only once they confirm.");
     expect(workSection(facts)).toContain("Looking something up, measuring or drafting needs no OK");
     expect(workSection(facts)).toContain("When you need them, ask once, first in your message, and go on with the rest.");

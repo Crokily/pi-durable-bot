@@ -661,6 +661,10 @@ describe("the lines Pots posts while the model cannot answer", () => {
     expect(endedBy(`Compaction failed: ${stopError("ollama/glm-4.6", "slow")}`)).toBe("stopped");
     expect(noUsageLeft('429: {"message":"you (alice) have reached your session usage limit, upgrade for higher limits","type":"invalid_request_error"}')).toBe(true);
     expect(noUsageLeft("429: you have reached your weekly usage limit")).toBe(true);
+    // pi-ai's words for the Google AI Ultra plan: the monthly allowance, and a model the plan does not include.
+    expect(noUsageLeft("Monthly Google AI Ultra allowance reached. It resets on 2027-01-01.")).toBe(true);
+    expect(noUsageLeft("429 You've reached your monthly Google AI Ultra allowance in third-party apps.")).toBe(true);
+    expect(noUsageLeft("gemini-4-carbon is not available on the Google AI Ultra plan.")).toBe(true);
     // A rate limit is no such thing: it passes, and the run tries again.
     expect(noUsageLeft("429 rate_limit_error")).toBe(false);
     expect(noUsageLeft("429 too many requests")).toBe(false);

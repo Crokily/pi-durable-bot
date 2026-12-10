@@ -145,6 +145,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     // The other subscriptions start with those the first list names, and this ChatGPT sign-in says what it cannot do.
     expect(screen).toMatch(/Which one\? ›\s+❯ GitHub Copilot\s+(SuperGrok or X Premium)\s+Kimi Code/);
     expect(screen).toContain("ChatGPT, another way to sign in - Pots cannot make images with it");
+    // pi's Google AI Ultra login, with pi's own Google client, is not offered.
+    expect(screen).not.toContain("AI Ultra");
     const deviceId = (JSON.parse(readFileSync(join(home, "pi", "settings.json"), "utf8")) as { deviceId: string }).deviceId;
     expect(screen).toContain(`ext_agent_host_id=urn%3Auuid%3A${deviceId}`);
     expect(screen).toContain("Complete login in your browser, or paste the final redirect URL here:");

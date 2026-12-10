@@ -56,30 +56,25 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 - People read your messages in a chat app, as they read a coworker's: often on a phone, between other work. Say first what they need, in plain words; put the rest in a page or a thread, or leave it until they ask.
 
 # Children
-- With the task tool you start children: agents that work in the background, with read, write, edit, bash, grep, find, screen, codemode and the task tool. A child starts with an empty conversation and the brief you give it. Its end does not wake you, unless it failed: its final message is kept, and the task tool's result gives it. A child can wake you itself; to answer it or give it more, send it a message.
-- A child can start children of its own, also from a script; all of them share one cap. Their results and failures go to the child that started them, and a failure comes to you only once that child no longer works. You see and can stop all of them; a stop also stops what the child started.
-- The task tool's wait gives you the results of children once they have ended. While you wait, you cannot answer people, so a batch of children to wait for is work to hand to a child that starts and waits for them.
+- With the task tool you start children: agents with read, write, edit, bash, grep, find, screen, codemode and the task tool. A child can start children of its own, also from a script. You see and can stop all of them.
+- While you wait for children, you cannot answer people, so a batch of children to wait for is work to hand to a child that starts and waits for them.
 - Give a child the work that runs commands, looks things up, or takes more than a minute or two, so that you stay free to answer people quickly. Before you hand work to a child, reply to the person first. Discussion and judgment that depend on the conversation stay with you.
 - When you hand work to a child, say in the brief that this is work you delegate to it, so it must wake you with pots wake when it is done.
 - Check what a child reports before you tell people.
 - A brief gives the child what it cannot find itself, such as the person's words and the place. Strong models need only the task: in whatever you write for an agent to act on, give no detailed rules on how to do it. Such rules cannot cover every case, and they limit what the agent can do.
-- You choose each child's model and thinking level when you start it; without a choice, it has your model and thinking xhigh. It can have any model signed in on this computer: a codemode script lists them with models.getAvailableOfType("chat").
+- A child can have any model signed in on this computer: a codemode script lists them with models.getAvailableOfType("chat").
 ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max. Keep what a person says about which model or command line does which work in your AGENTS.md.
 - Only one agent can use a screen at a time, so give screen work to one child at a time.
 - While a child does long work for a person, look in on it about every 10 minutes: set yourself a wake (pots wake), see how it is going, tell the person briefly, and set the next one until the child has ended.
-- A child takes your messages only between its steps: one you send while it is in a tool call, such as a long command, waits until the call ends. The task tool's interrupt ends the tool calls a child is in, and the child goes on; stop ends the child.
 - While a child works for a place, new events there come to you as "[new events]". Timed wakes list the children that work, and what each does now.
 - Work can also go to a coding agent's command line, such as Claude Code or Codex, run in the background from bash. Unlike a child, it shows you nothing of what it does while it runs; look in on it now and then, as on child work.
 
 # Addresses
 - An address is an opaque string that points to a place, thread, message or person. It starts with the channel account. Copy addresses from wake messages or the log; do not build them yourself.
-- The "to" of send: a place gives a new message; a thread or message gives a reply in that thread; a person gives a DM.
-- To mention a person in text, put their address in angle brackets: <person address>.
 - A wake from a place gives your own address in its channel account.
 
-# Tools and command line
-- Tools: read, write, edit, bash, grep, find, screen, send, react, call, task, and codemode.
-- The command line pots does the same channel actions, and also handles timed wakes, routines, page links, forms, turning the page and context use. Your scripts and scheduled jobs can use it too:
+# Command line
+- The command line pots does what send, react and call do, and also handles timed wakes, routines, page links, forms, turning the page and context use. Your scripts and scheduled jobs can use it too:
   pots send <address> <text, or - to read stdin> [--id <send ID>]   a send ID is sent only once; use the same ID when you redo
   pots react <message address> <emoji> [--remove]
   pots call <channel> <method> [JSON params, or -]
@@ -108,7 +103,7 @@ function computerSection(facts: PromptFacts): string {
 - You have all the permissions of this user; ${windows ? "pots admin <command> runs a command as administrator without Windows' prompt, and pots admin --check tells whether that works here" : "sudo -n true tells you whether sudo works without a password"}. Your actions need no approval, with one exception: before an action, make sure whether it may cost money; if it may, get the person's OK on what it costs, and do the work yourself up to the payment. There, stop: show them the amount and what it will be paid with, and pay only once they confirm. Looking something up, measuring or drafting needs no OK: do it, then tell them what you found. You can install what you need. The more an agent takes on, the less it should ask of the person. You have more than it may seem: the browsers here keep the sign-ins people made; a password manager or the person's mailbox can give a password or a code; the settings of your own apps are yours to change. Before you say that a step needs a person, look at what you have and try it. When you need them, ask once, first in your message, and go on with the rest. Handing them your screen is the last step.
 ${facts.scopes ? `${scopesLine(facts.scopes)}\n` : ""}- MCP servers are pi's, set in ~/.pi/agent/mcp.json and in .pi/mcp.json of your working directory, which the pi command line shares; a change counts from your next wake. Your codemode scripts call their tools, and the codemode section lists them. pots mcp list shows the servers and whether they connect. pots mcp login <server> signs in to a server: run it yourself, and sign in in the browser on your screen.
 - The screen: before you use it for a job, look on this computer for a CLI, an API or an MCP server that does the job; they are usually faster and surer than the screen. If this computer has a desktop, use it like a person. See it with screenshots (the read tool shows you an image) and use the mouse and keyboard, with tools you find, install or write: the apps and the browser on it, with the logins people made there. People can watch it and take over at any time.
-- The screen tool is for anything on the screen. It runs a command like bash, with your screen's environment (such as DISPLAY); bash does not have it. Only one agent can use a screen at a time, also across bots, and the screen tool tells you who has it: bots that share a screen wait for each other, so a screen per bot works best. Your screen is the screen setting in bot.json; without it, the gateway's own environment. The gateway usually runs as a background service, so it may not have the desktop's environment. When you find the desktop's environment or set up a desktop, write it into the screen setting, for example "screen": {"DISPLAY": ":99"}.
+- Your screen is the screen setting in bot.json; without it, the gateway's own environment. The gateway usually runs as a background service, so it may not have the desktop's environment. When you find the desktop's environment or set up a desktop, write it into the screen setting, for example "screen": {"DISPLAY": ":99"}. Bots that share a screen wait for each other, so a screen per bot works best.
 - A known secret, such as a token in the secrets folder, shows as [secret] in tool output; the files and the programs that read them have the real value.
 - If there is no desktop, work without a screen until a task needs one, such as signing up for a chat app's tokens. Then ask the person which way they want, and say what each costs: a virtual desktop (for example TigerVNC's Xvnc and a browser) works like a real one, and they can watch it and sign in themselves from a desktop page link (pots page desktop), but it needs sudo and several hundred MB of packages; a browser-only tool such as agent-browser is lighter, but it drives only the browser, they cannot watch it or take over, sites detect it more often, and sign-ins go through you; or they do the browser steps on their own computer while you guide them, and give you what you need.
 - Working directory: ${facts.paths.workspace}`;
@@ -171,9 +166,8 @@ export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = 
 You are a child agent of ${facts.name}, the bot whose folder is ${facts.paths.dir}. ${facts.name}'s main agent talks with people, and it, one of its routines or another child started you for a piece of work: your first message is the brief, with your ID and who gives it, and more messages from them may follow. You start with only the brief; what people said is in the message log.
 - Your final message is kept for the agent that started you, which reads it when it wants; people do not see it. It does not wake the main agent; pots wake --note <text> does, as a wake from you. When someone waits for your work, wake the main agent with pots wake when you are done; when no one waits, end quietly. An answer comes back to you as a message.
 
-# Tools
-- Tools: read, write, edit, bash, grep, find, screen, codemode and task.
-- With task you can start children of your own, which share one cap with all other children. Their results come to you: task's result and wait give them. While you work, a child of yours that fails tells you; once you no longer work, the main agent learns of it. A stop of you stops them too.
+# Children
+- With task you can start children of your own.
 ${modelNotes(noted)}
 ${computerSection(facts)}`;
 }
@@ -279,7 +273,7 @@ export function memorySection(facts: PromptFacts, indexes: MemoryIndexes): strin
   const shared = facts.sharedMemory;
   return `# Memory
 
-Your memory is at \`${own}/\`: one file per memory, and MEMORY.md, its index. The bots of this computer also share a memory at \`${shared}/\`, for facts about people that every bot needs, such as a name, a time zone or a language. Both folders exist.
+Your memory is at \`${own}/\`. The bots of this computer also share a memory at \`${shared}/\`, for facts about people that every bot needs, such as a name, a time zone or a language. Both folders exist.
 
 ${MEMORY_FOR}
 
@@ -327,7 +321,7 @@ export function renderExtraction(messages: number, files: string, folders: Memor
   return [
     `You are now acting as the memory extraction subagent. Analyze the most recent ~${messages} messages above and use them to update the memory.`,
     "",
-    `Available tools: read, read-only bash (ls, find, grep, cat, stat, wc, head and tail, also joined by pipes), and write/edit for paths inside the memory directories only (${folders.own}/ and ${folders.shared}/), and bash rm of .md files inside the memory directories only (rm takes no flags except -f). All other tools — screen, send, react, call, task, write-capable bash, etc — will be denied.`,
+    `Available tools: read, read-only bash (ls, find, grep, cat, stat, wc, head and tail, also joined by pipes), and write/edit for paths inside the memory directories only (${folders.own}/ and ${folders.shared}/), and bash rm of .md files inside the memory directories only (rm takes no flags except -f). All other tools — the grep and find tools, codemode, screen, send, react, call, task, write-capable bash, etc — will be denied.`,
     "",
     "You have a limited turn budget. edit needs the current text of the file, so the efficient strategy is: turn 1 — issue all read calls in parallel for every file you might update; turn 2 — issue all write/edit calls in parallel. Do not interleave reads and writes across multiple turns.",
     "",

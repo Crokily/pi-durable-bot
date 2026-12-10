@@ -139,6 +139,22 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
 export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:@pots/pi-agy" } as const;
 
 /**
+ * pi's subscription logins that Pots does not offer. google-ai-ultra signs in with pi's own Google client, which Google
+ * approved for pi only, and Google allows the Ultra plan only in the apps it lists: Pots is not one of them, and Google
+ * may take the plan's access in other apps away for good. Gemini on a Google AI subscription goes through pi-agy.
+ */
+const LOGINS_NOT_OFFERED = new Set(["google-ai-ultra"]);
+
+/**
+ * Whether Pots leaves a provider out of what it offers: its login in pots init, pots login and the login page, and its
+ * models in Pots' notes. A login made with the pi command line still works in bot.json.
+ */
+export const notOffered = (provider: string) => LOGINS_NOT_OFFERED.has(provider);
+
+/** Whether Pots offers a provider's subscription login: pi's, but for those above. */
+export const offersLogin = (provider: Provider) => provider.auth.oauth !== undefined && !notOffered(provider.id);
+
+/**
  * Load a pi extension's providers into these models now, then add it to settings.json, for every bot of this computer.
  * Returns the IDs of the providers it brought. A running gateway loads it from the list within seconds; by then this
  * load has installed its package, so the gateway does not install it a second time at once. One that brings no provider,

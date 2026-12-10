@@ -2,9 +2,16 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## 0.9.3 (unreleased)
+## 0.9.3 (2026-12-10)
+
+Give your bot its own email address so people can write to it or copy it in. When a model hits its usage limit or stops answering, Pots stops the run instead of retrying without end. The bot goes on by itself when the model answers again. This release also sends a shorter prompt to the model.
+
+### Added
+- **Email channel.** Give the bot its own address with AgentMail (free, including one custom domain) or a mailbox with IMAP and SMTP. People can write to it, forward mail to it or copy it. The bot can reply to everyone in a conversation, start a new email and send attachments. It reads the inbox without marking anything read, catches up after a restart, and needs no public address. Set `wakeFrom` to say whose email may wake it; email must pass a sender-domain signature check to match a sender on that list. See [Channels](https://github.com/Crokily/pi-durable-bot/blob/v0.9.3/docs/channels.md) and the [email-channel skill](https://github.com/Crokily/pi-durable-bot/blob/v0.9.3/skills/email-channel/SKILL.md) for setup and limits (#165).
 
 ### Changed
+- **A model outage no longer retries a full request without end.** A usage limit stops the run at once. Other temporary failures stop after 9 tries (about 8.5 minutes), or earlier if 3 requests may have cost money. Pots tells the people waiting why it stopped and how to go on sooner. A child that stops frees its slot. Pots checks the held model with one tiny request for the whole computer at the time the provider named, or every 5 minutes for up to 6 hours when no time was given. When the model answers, the bot goes on where it stopped. `pots status` shows held models. If you customize the `outage` lines in `bot.json`, `stopped` and `unchecked` are new, `noUsage` now says when the bot goes on, and `gaveUp` and `tooSlow` are no longer used. See [When the model cannot answer](https://github.com/Crokily/pi-durable-bot/blob/v0.9.3/docs/when-the-model-cannot-answer.md) (#161).
+- **The README and setup guide match the one-line install.** They show the new `pots init` and the setup the bot finishes itself, including Slack and Feishu/Lark. The README links to the Pots Discord for help (#162, #163, #164).
 - **pi 1.9.0** (was 1.8.0). What the bot gains:
   - **A shorter prompt.** pi's code mode no longer repeats the declarations of the bot's own tools in the `codemode` section, and its tool description is shorter.
   - **`api()` finds tools.** Scripts look up an MCP server's tools with `api("mcp__<server>")`, a tool by name in any spelling, or a search (`api({ query: "…" })`). `searchTools()`, `describeTool()` and `describeNamespace()` still work, and `describeNamespace("<server>")` now finds the server as in pi. A tool name in another case (`tools.Bash`), or a server's tool written as members (`tools.mcp.github.get_me()`), calls that tool. A script waits for the server it reaches this way while the server connects.

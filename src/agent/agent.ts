@@ -284,6 +284,11 @@ const RESERVE_TOKENS = 32_768;
  */
 let images: ReturnType<typeof createNodePhotonImages> | undefined;
 
+/** Whether a tool result is of a call that completed, the only kind whose control pi-durable applies. */
+function completes(result: { readonly diagnostics?: readonly { readonly code?: string }[] }): boolean {
+  return !result.diagnostics?.some((each) => each.code !== undefined && ["interrupted", "restart_limit", "aborted", "abandoned"].includes(each.code));
+}
+
 /**
  * The bot's agent: one long-lived pi-durable conversation (the root). Tools: read, write, edit, bash, grep, find, screen
  * (bash with the screen's environment and a lease on the screen), the channel actions send, react and call, task, and
@@ -310,6 +315,8 @@ export class Agent {
   /** The task extension's start, for children that routines start. */
   #startChild?: ChildrenTools["start"];
   #closing = false;
+  /** A page turned while the main conversation worked: the next call of its tool round, or the run's end, turns it. */
+  #turn: ((inputs: readonly string[]) => Promise<string>) | undefined;
   /** Stops the last process did not finish; resume() finishes them. */
   #unfinishedStops: Stop[] = [];
   /** The running tool calls that give output as they run, by tool task, with when their last output came. */
@@ -659,6 +666,18 @@ export class Agent {
         ...(memory ? [memory.counter] : []),
         ...(options.toolPolicy ? [hook(ToolTask, { beforeTool: options.toolPolicy })] : []),
         ...(secrets ? [hook(ToolTask, { afterTool: (_call, result) => secrets.maskResult(result) })] : []),
+        // A page the main agent turns while its run works turns with a call of the run's tool round, so the run goes on
+        // in the new context and its wakes still get their answer (pi-durable's handoff), instead of ending unanswered.
+        hook(ToolTask, {
+          afterTool: async (call, result, api) => {
+            if (!agent || api.conversationId !== ROOT_CONVERSATION_ID || call.parent || !completes(result)) return undefined;
+            const handoff = await agent.#takeTurn(agent.#runInputs ?? []).catch((error: unknown) => {
+              options.log("turning the page failed", { error: String(error) });
+              return undefined;
+            });
+            return handoff === undefined ? undefined : { ...result, control: { ...result.control, handoff } };
+          },
+        }),
       ],
     });
     // pi's code mode, for the main agent and its children. As in pi, a script waits for the MCP servers it names, or for
@@ -869,6 +888,14 @@ export class Agent {
       queueMicrotask(() => {
         try {
           if (ended) {
+            // A run that ended before a call of it could turn the page: the page turns now, or with the run that came next.
+            if (this.#turn && !inputs) {
+              void this.#takeTurn([])
+                .then(async (handoff) => {
+                  if (handoff !== undefined) await this.#root.reset(handoff, context);
+                })
+                .catch((error: unknown) => this.#options.log("turning the page failed", { error: String(error) }));
+            }
             this.#releaseScreen(String(ROOT_CONVERSATION_ID));
             void this.#remember(ended);
           }
@@ -1277,10 +1304,27 @@ export class Agent {
     this.#runListeners.add(listener);
   }
 
-  /** Start a new context whose first message is the handoff. While busy, the current run ends at the next boundary. */
-  async turnPage(handoff: string): Promise<void> {
+  /**
+   * Start a new context whose first message is the handoff, which `render` writes for the inputs of the run that goes on
+   * in it. Idle: now, and true. While the main conversation works, a page turned from one of its own tool calls must not
+   * end the run before it answers: the page turns when the next call of its tool round completes, and the run goes on in
+   * the new context; or, when the run ends first, at its end. A later turn replaces one that has not happened yet.
+   */
+  async turnPage(render: (inputs: readonly string[]) => Promise<string>): Promise<boolean> {
     this.#warming?.cancel(String(ROOT_CONVERSATION_ID));
-    await this.#root.reset(handoff, context);
+    if ((await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.run) {
+      this.#turn = render;
+      return false;
+    }
+    this.#turn = undefined;
+    await this.#root.reset(await render([]), context);
+    return true;
+  }
+
+  async #takeTurn(inputs: readonly string[]): Promise<string | undefined> {
+    const render = this.#turn;
+    this.#turn = undefined;
+    return render?.(inputs);
   }
 
   /** The prompt cache use of the model requests in the current context, from the usage pi recorded for each answer. */

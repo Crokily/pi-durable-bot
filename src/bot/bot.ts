@@ -1368,11 +1368,17 @@ export class Bot implements WakeTarget {
     if (any) this.#working.stop(place);
   }
 
-  async turnPage(note: string): Promise<{ notesChars: number }> {
-    const notes = await readFile(this.paths.notes, "utf8").catch(() => "");
-    await this.#agent.turnPage(renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren())));
-    this.#print("turn page", { notesChars: notes.length });
-    return { notesChars: notes.length };
+  /** Turn the page now, or, while a run works, when the next call of its tool round ends (the run then goes on in the new context) or at the run's end. */
+  async turnPage(note: string): Promise<{ notesChars: number; turns?: string }> {
+    const read = () => readFile(this.paths.notes, "utf8").catch(() => "");
+    const notesChars = (await read()).length;
+    const now = await this.#agent.turnPage(async (inputs) => {
+      const notes = await read();
+      const wakes = inputs.length === 0 ? [] : await this.#sql.all<{ text: string }>("SELECT text FROM bot_wakes WHERE submission IN (SELECT value FROM json_each(?)) ORDER BY at, id", JSON.stringify(inputs));
+      this.#print("turn page", { notesChars: notes.length, ...(inputs.length > 0 ? { inputs } : {}) });
+      return renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren()), wakes.map((wake) => wake.text));
+    });
+    return now ? { notesChars } : { notesChars, turns: "when this tool call ends (or when the run ends, if no tool call of it ends first); your run goes on in the new context, with the wakes it has not answered" };
   }
 
   #routes() {

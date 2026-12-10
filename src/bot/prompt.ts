@@ -654,8 +654,12 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
   return lines.join("\n");
 }
 
-export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = []): string {
+export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = [], wakes: readonly string[] = []): string {
   const working = renderChildren(children, "Your children working now");
+  const run =
+    wakes.length === 0
+      ? ""
+      : `\n\n## The wakes of the run you turned the page in\nYour run goes on here: what it did is in the log, and these wakes wait for their answer.\n\n${wakes.join("\n\n")}`;
   return `[turned the page] A new context starts here. You ended the previous context yourself.
 Now: ${formatTime(Date.now())}
 ${working.length > 0 ? `${working.join("\n")}\n` : ""}
@@ -663,5 +667,5 @@ ${working.length > 0 ? `${working.join("\n")}\n` : ""}
 ${note.trim() || "(empty)"}
 
 ## Full notes (${notesPath})
-${notes.trim() || "(the notes are empty)"}`;
+${notes.trim() || "(the notes are empty)"}${run}`;
 }

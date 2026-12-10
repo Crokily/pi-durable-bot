@@ -41,7 +41,7 @@
 
 就在你 chat 里，不需要装新的 app，0 上手成本。
 
-Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams 和 WhatsApp 是预览版；下一个是 QQ。[各软件能做什么](#channels)。
+Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams 和 WhatsApp 是预览版；下一个是 QQ。它还有一个自己的邮箱地址。[各软件能做什么](#channels)。
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="告诉它用哪个软件，它自己去那里装好：Slack、Discord、Telegram、飞书/Lark、微信、Teams（预览）和 WhatsApp（预览）。一个 bot 可以同时在几个软件里，所有软件共用一份记忆。"></p>
 
@@ -93,7 +93,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **源代码** | 开源，MIT | 闭源 | 闭源 | 闭源 | 闭源 | 闭源 |
 | **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云 | OpenAI 的云 | Anthropic 的云 | Anthropic 的云 | Meta 的云 |
 | **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | Grok | OpenAI 的 | Claude | Claude | Meta 的 |
-| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信，Microsoft Teams 和 WhatsApp（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、Teams | 自己的 app | Slack | 网页、手机 app、WhatsApp |
+| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams 和 WhatsApp（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、Teams | 自己的 app | Slack | 网页、手机 app、WhatsApp |
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
@@ -101,7 +101,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 **任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，什么都不会离开你的机器。你不会被绑在一家模型厂商上。
 
-**任何渠道。** 核心只认五个简单的词：channel、place、thread、message、person。平台的细节都留在各平台自己的 adapter 里。Slack、Discord、Telegram、飞书和 Lark、个人微信现在都能用，Microsoft Teams 和 WhatsApp 是预览版；加一个新平台，就是多写一个 adapter，不用重写。一个 bot 可以在很多渠道里，在哪都是同一个它。[各软件能做什么](docs/channels.md)（英文）。
+**任何渠道。** 核心只认五个简单的词：channel、place、thread、message、person。平台的细节都留在各平台自己的 adapter 里。Slack、Discord、Telegram、飞书和 Lark、个人微信和邮件现在都能用，Microsoft Teams 和 WhatsApp 是预览版；加一个新平台，就是多写一个 adapter，不用重写。一个 bot 可以在很多渠道里，在哪都是同一个它。[各软件能做什么](docs/channels.md)（英文）。
 
 **你的业务。** 给它你自己的工具、数据和工作流程。一台机器上可以跑好几个 bot，每个都有自己的名字、人设、职责和记忆。bot 甚至能改自己的定义，或者新建一个 bot。
 
@@ -201,6 +201,8 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 一个 bot 可以同时在几个聊天软件里，共用一份记忆。告诉它加入哪个软件，它会自己去那里装好，只在它做不了的事情上找你。
 
 **团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。
+
+**邮件。** bot 有自己的邮箱地址，就像新来的同事：可以用 AgentMail 免费的，也可以用你自己域名的。把邮件转给它去办，或者跟别人约时间时抄送它，它会回复所有人。只有你允许的人发来的信，才会叫醒它。
 
 bot 也能在它那台电脑的终端里跟你聊（`pots chat`）。下一个是 QQ。想要别的软件？[提个 issue](https://github.com/Crokily/pi-durable-bot/issues/new)。每个软件就是 [`src/channels/`](src/channels) 里的一个 adapter，核心不变。
 
@@ -315,6 +317,7 @@ flowchart LR
     FS[飞书 / Lark]
     WX[微信]
     WA[WhatsApp]
+    EM[邮件]
     T[终端]
   end
   subgraph Gateway[网关核心，每个 bot 一个]
@@ -335,6 +338,7 @@ flowchart LR
   FS --> I
   WX --> I
   WA --> I
+  EM --> I
   T --> I
   K --> A
   A --> O
@@ -345,6 +349,7 @@ flowchart LR
   O --> FS
   O --> WX
   O --> WA
+  O --> EM
   O --> T
 ```
 

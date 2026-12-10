@@ -243,12 +243,13 @@ export interface MemoryIndexes {
 
 /** A memory folder's MEMORY.md in a section: "Contents of <path> (...):", then its status line when asked, then the text. */
 function indexBlock(folder: string, about: string, index: LoadedIndex, empty: string, status = false): string {
-  return `Contents of ${folder}/MEMORY.md (${about}):\n\n${status && index.status ? `${index.status}\n\n` : ""}${index.text || empty}`;
+  return `Contents of ${folder}/MEMORY.md (${about}):\n\n${status && index.status ? `${index.status}\n\n` : ""}${index.text || (index.unreadable ? `Could not be read: ${index.unreadable}.` : empty)}`;
 }
 
 /** What does not match between a folder's MEMORY.md and its memory files, as facts; "" when all match. */
 function indexCheck(folder: string, index: LoadedIndex): string {
   const facts = [
+    ...(index.unreadable && index.text ? [`Could not be read: ${index.unreadable}.`] : []),
     ...(index.missing.length > 0 ? [`MEMORY.md links to files that do not exist: ${index.missing.join(", ")}.`] : []),
     ...(index.unlisted.length > 0 ? [`These memory files have no line in MEMORY.md: ${index.unlisted.join(", ")}.`] : []),
   ];
@@ -341,6 +342,7 @@ export function renderTidy(facts: PromptFacts, progress: MemoryProgress, indexes
   const own = facts.paths.memory;
   const shared = facts.sharedMemory;
   const last = progress.tidiedAt === undefined ? "none before" : new Date(progress.tidiedAt).toISOString();
+  const emptyOr = (index: LoadedIndex) => index.status || (index.unreadable ? `Could not be read: ${index.unreadable}.` : "MEMORY.md is empty.");
   const expired = (folder: string, index: LoadedIndex) =>
     index.expired.length > 0 ? `Memories in ${folder}/ whose expires date has passed: ${index.expired.join(", ")}.` : `No memory in ${folder}/ has expired.`;
   return `# Memory tidy
@@ -351,8 +353,8 @@ Your memory is at \`${own}/\`. The shared memory of the bots of this computer is
 
 Today is ${today()}. The memory now:
 
-- Yours: ${indexes.own.status || "MEMORY.md is empty."} ${expired(own, indexes.own)}
-- Shared: ${indexes.shared.status || "MEMORY.md is empty."} ${expired(shared, indexes.shared)}
+- Yours: ${emptyOr(indexes.own)} ${expired(own, indexes.own)}
+- Shared: ${emptyOr(indexes.shared)} ${expired(shared, indexes.shared)}
 
 The task: make the memory correct and small. You only delete and correct:
 

@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { forkRefusal, type MemoryFolders, tidyDue, withAgeNote } from "../src/agent/memory.ts";
-import { cutIndex, indexStatus, listMemoryFiles, loadIndex } from "../src/bot/memory.ts";
+import { cutIndex, indexStatus, listMemoryFiles, loadIndex, today } from "../src/bot/memory.ts";
 import { type PromptFacts, renderExtraction, renderTidy } from "../src/bot/prompt.ts";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, isTidy, isMemoryPass, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
@@ -435,7 +435,10 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model });
     const own = join(gateway.botDir, "memory");
     mkdirSync(own, { recursive: true });
-    const yesterday = new Date(Date.now() - DAY).toISOString().slice(0, 10);
+    // Yesterday on this machine's calendar, as the memory's expires is read: not in UTC, which is a day ahead or behind.
+    const day = new Date();
+    day.setDate(day.getDate() - 1);
+    const yesterday = today(day);
     writeFileSync(join(own, "MEMORY.md"), "- [Omen](omen.md) — reach Omen with ssh omen\n- [Trip](trip.md) — Alice is away until yesterday\n- [Gone](gone.md) — a file that is not there\n");
     writeFileSync(join(own, "omen.md"), "---\nname: omen\ndescription: how to reach Omen\nsource: Alice, test:#general, 2026-11-20\n---\n\nssh omen\n");
     writeFileSync(join(own, "trip.md"), `---\nname: trip\ndescription: Alice's trip\nexpires: ${yesterday}\n---\n\nAway.\n`);
@@ -644,6 +647,38 @@ describe("memory parts", () => {
     expect(await loadIndex(folders.shared, "2026-11-26")).toEqual({ text: "", missing: [], unlisted: [], expired: [], status: "" });
     rmSync(join(folders.own, "MEMORY.md"));
     expect((await loadIndex(folders.own, "2026-11-26")).unlisted).toEqual(["a.md", "d.md", "odd.md", join("people", "f.md"), "today.md"]);
+  });
+
+  // The agent reads times in this machine's time zone (formatTime), so expires is dated on its calendar, not in UTC.
+  it("dates expires by this machine's calendar day, also where it is a day behind or ahead of UTC", () => {
+    const zone = process.env.TZ;
+    // 01:55 UTC on 10 December: still the 9th at UTC-11, already the evening of the 10th at UTC+14.
+    const at = Date.UTC(2026, 11, 10, 1, 55);
+    try {
+      for (const [tz, day] of [["Pacific/Pago_Pago", "2026-12-09"], ["Pacific/Kiritimati", "2026-12-10"], ["UTC", "2026-12-10"]] as const) {
+        process.env.TZ = tz;
+        expect(today(new Date(at))).toBe(day);
+      }
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says a MEMORY.md it cannot read could not be read, not that it is empty or that files have no line", async () => {
+    make();
+    writeFileSync(join(folders.own, "a.md"), "---\nname: a\n---\n\na\n");
+    writeFileSync(join(folders.own, "MEMORY.md"), "- [A](a.md) — a\n");
+    chmodSync(join(folders.own, "MEMORY.md"), 0o000);
+    try {
+      const index = await loadIndex(folders.own, "2026-11-26");
+      expect(index).toEqual({ text: "", missing: [], unlisted: [], expired: [], status: "", unreadable: "MEMORY.md (EACCES)" });
+      const facts = { paths: { memory: folders.own, db: join(dir, "bot.sqlite") }, sharedMemory: folders.shared } as unknown as PromptFacts;
+      const tidy = renderTidy(facts, { changes: 5 }, { own: index, shared: await loadIndex(folders.shared) });
+      expect(tidy).toContain("- Yours: Could not be read: MEMORY.md (EACCES).");
+    } finally {
+      chmodSync(join(folders.own, "MEMORY.md"), 0o644);
+    }
   });
 
   it("asks the tidy only to delete and correct, with the status of both indexes and the expired memories, and no log search", async () => {

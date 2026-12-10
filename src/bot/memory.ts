@@ -76,6 +76,8 @@ export interface LoadedIndex {
   expired: string[];
   /** How full MEMORY.md is, and its lines that link to expired memories, in one line: see indexStatus; "" when it is empty. */
   status: string;
+  /** What could not be read, when MEMORY.md or the folder is there but reading it failed: then missing and unlisted are not known and are empty. */
+  unreadable?: string;
 }
 
 interface MemoryFile {
@@ -114,8 +116,12 @@ function links(line: string): string[] {
  * and memory files with no line. A line that links to a memory whose expires date has passed is left out; the file stays.
  */
 export async function loadIndex(folder: string, day = today()): Promise<LoadedIndex> {
-  const raw = await readFile(join(folder, INDEX), "utf8").catch(() => "");
-  const files = new Map((await memoryFiles(folder)).map((file) => [file.path, file]));
+  const failed: string[] = [];
+  const absent = (what: string) => (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") failed.push(`${what} (${error.code ?? error.message})`);
+  };
+  const raw = (await readFile(join(folder, INDEX), "utf8").catch(absent(INDEX))) ?? "";
+  const files = new Map((await memoryFiles(folder, absent("the folder"))).map((file) => [file.path, file]));
   const linked = new Set<string>();
   const missing: string[] = [];
   const kept: string[] = [];
@@ -138,6 +144,7 @@ export async function loadIndex(folder: string, day = today()): Promise<LoadedIn
     unlisted: unlisted.sort(),
     expired: gone.sort(),
     status: indexStatus(raw, raw.split("\n").length - kept.length),
+    ...(failed.length > 0 ? { missing: [], unlisted: [], unreadable: failed.join(", ") } : {}),
   };
 }
 
@@ -165,8 +172,8 @@ function safeDecode(target: string): string {
 }
 
 /** The memory files of a folder and its subfolders, without MEMORY.md, newest first. */
-async function memoryFiles(folder: string): Promise<MemoryFile[]> {
-  const names = await readdir(folder, { recursive: true }).catch(() => [] as string[]);
+async function memoryFiles(folder: string, failed?: (error: NodeJS.ErrnoException) => void): Promise<MemoryFile[]> {
+  const names = await readdir(folder, { recursive: true }).catch((error: NodeJS.ErrnoException) => (failed?.(error), [] as string[]));
   const files = await Promise.all(
     names
       .filter((name) => name.endsWith(".md") && basename(name) !== INDEX)

@@ -77,7 +77,8 @@ const chooseAI = (models: Models, offerReady: boolean, message: string) =>
     const w = words();
     const providers = models.getProviders();
     const main = MAIN(w);
-    const ready = offerReady ? [...new Set((yield* Effect.promise(() => models.getAvailable())).map((model) => model.provider))] : [];
+    const { notOffered } = yield* Effect.promise(piModels);
+    const ready = offerReady ? [...new Set((yield* Effect.promise(() => models.getAvailable())).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
     const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
     ready.sort((a, b) => rank(a) - rank(b));
     // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person
@@ -128,9 +129,10 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
       if (choice === "more") {
         const main = MAIN(w).map((item) => item.id);
         const rank = (id: string) => (NAMED.includes(id) ? NAMED.indexOf(id) : id === "openai" ? NAMED.length + 1 : NAMED.length);
+        const { offersLogin } = yield* Effect.promise(piModels);
         const others = models
           .getProviders()
-          .filter((provider) => provider.auth.oauth && !main.includes(provider.id))
+          .filter((provider) => offersLogin(provider) && !main.includes(provider.id))
           .sort((a, b) => rank(a.id) - rank(b.id));
         const provider = yield* Prompt.run(
           Prompt.Select({
@@ -229,6 +231,7 @@ export const checkModel = (models: Models, model: string) =>
       return error === undefined ? model : yield* Effect.fail(userError(`${model} cannot be used with this login: ${error}`));
     }
     if (available.length === 0) {
+      if ((yield* Effect.promise(piModels)).notOffered(provider)) return yield* Effect.fail(userError(`${model} cannot be used: pi has no login for "${provider}" on this computer, and Pots does not offer it.`));
       return yield* Effect.fail(userError(`${model} cannot be used: pi has no login or key for "${provider}" on this computer. Run pots login in a terminal to sign in or add a key.`));
     }
     const ids = available.map((item) => item.id);

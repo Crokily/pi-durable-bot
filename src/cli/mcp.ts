@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { Command } from "effect/cli";
-import { piModule } from "../agent/models.ts";
+import { notOffered, piModule } from "../agent/models.ts";
 import { botPaths } from "../bot/definition.ts";
 import { botDir, listBots } from "./control.ts";
 
@@ -49,13 +49,15 @@ export async function runMcp(args: string[]): Promise<never> {
     };
   }
   // pi's messages name its own commands, which are not on PATH here. A server with "auth": { "provider": … } signs in
-  // with that pi login, which pots login makes (it asks for the provider); Pots has no command that deletes one.
+  // with that pi login, which pots login makes (it asks for the provider), unless Pots does not offer it; Pots has no
+  // command that deletes one.
+  const hidden = (provider: string) => `the pi login "${provider}", which Pots does not offer`;
   const named = (line: string) =>
     line
       .replaceAll(/\bpi mcp\b/g, "pots mcp")
-      .replace(/ Run "pi auth login ([^"]+)"\.$/, ' Sign in to it with "pots login" (provider $1).')
+      .replace(/ Run "pi auth login ([^"]+)"\.$/, (_, provider: string) => ` Sign in to it with ${notOffered(provider) ? hidden(provider) : `"pots login" (provider ${provider})`}.`)
       .replace(/ Run "pi auth logout [^"]+"\.$/, " pots mcp logout does not sign out of it.")
-      .replace(/^(\s*sign in with: )\/login (\S+) in pi$/, "$1pots login (provider $2)");
+      .replace(/^(\s*sign in with: )\/login (\S+) in pi$/, (_, start: string, provider: string) => `${start}${notOffered(provider) ? hidden(provider) : `pots login (provider ${provider})`}`);
   const code = await runMcpCommand(args, {
     cwd,
     agentDir: getAgentDir(),

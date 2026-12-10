@@ -11,12 +11,12 @@ import { Agent, type Database, openDatabase } from "../agent/agent.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
-import { createCodemode } from "../agent/codemode.ts";
+import { type Codemode, createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
 import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
-import { Mcp } from "../agent/mcp.ts";
+import { Mcp, type Seen } from "../agent/mcp.ts";
 import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
@@ -149,7 +149,10 @@ export interface BotEnvironment {
 
 /** What the agent is told about the computer it runs on. Checked once per process, from when the gateway loads. */
 const MACHINE = describeMachine();
-/** In place of pi's sections when there is nothing to list, so that the sections after them stay where they are. */
+/**
+ * In place of pi's sections when there is nothing to list. They kept the sections after them in place, which pi-durable
+ * no longer needs since pi 1.9: it sends a section that comes or goes alone.
+ */
 const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none found.";
 const NO_SKILLS = "Skills: none found.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
@@ -486,18 +489,27 @@ export class Bot implements WakeTarget {
     };
     const skills = { name: "skills", render: () => resources.skills() ?? NO_SKILLS };
     // MCP servers from pi's mcp.json, which pi and pots mcp share; they connect now, in the background. Read again before
-    // each request, so a change counts from the next wake.
-    const mcp = await Mcp.open({ cwd: paths.workspace, projectTrusted: () => resources.projectTrusted(), env: shellEnv, models: env.models, log: print });
-    // pi's code mode, for every agent of the bot; its scripts call the servers' tools.
-    const codemode = createCodemode();
-    const codemodeSection = { name: "codemode", render: codemode.section };
-    const mcpServers = {
-      name: "mcp_servers",
-      render: () => {
-        mcp.reload();
-        return mcp.section();
+    // each request, so a change counts from the next wake. What each server sent when it last connected is in bot_state
+    // (mcp_seen), so after a restart the codemode section shows the servers as before while they connect.
+    const mcp = await Mcp.open({
+      cwd: paths.workspace,
+      projectTrusted: () => resources.projectTrusted(),
+      env: shellEnv,
+      models: env.models,
+      seen: {
+        load: async () => JSON.parse((await sql.get<{ value: string }>("SELECT value FROM bot_state WHERE key = 'mcp_seen'"))?.value ?? "{}") as Record<string, Seen>,
+        save: async (seen) => {
+          await sql.run("INSERT INTO bot_state (key, value) VALUES ('mcp_seen', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", JSON.stringify(seen));
+        },
       },
-    };
+      mask: (text) => secrets.mask(text),
+      log: print,
+    });
+    // pi's code mode, for every agent of the bot; its scripts call the servers' tools, and its section lists each server
+    // as a namespace, as pi 1.9's does. The section reads mcp.json again (servers), so a server added while a child
+    // works reaches it at its next request.
+    const codemode = createCodemode();
+    const codemodeSection = { name: "codemode", render: (...args: Parameters<Codemode["section"]>) => codemode.section(...args), servers: true };
     // The memory: files in the bot's memory folder and in the one all bots share. Extraction with
     // settings.memoryExtraction, the tidy with settings.memoryTidy.
     const folders = { own: paths.memory, shared: MEMORY_DIR };
@@ -542,13 +554,13 @@ export class Bot implements WakeTarget {
         { name: "work", render: async () => workSection(facts(), await noted()), pin: true },
         { name: "log", render: () => logSection(facts()), pin: true },
         { name: "folder", render: () => folderSection(facts()), pin: true },
-        // About the context; its name is from before the bot had a memory, and a new name would move it.
+        // About the context; its name is from before the bot had a memory. A new name would send the section again, once
+        // in every conversation.
         { name: "memory", render: () => contextSection(facts()), pin: true },
         projectContext,
         skills,
         codemodeSection,
-        mcpServers,
-        // Without the memory, no section: it is the last one, so the others stay where they are.
+        // Without the memory, no section; pi-durable sends only its removal.
         { name: "remembered", render: async () => (memoryOn() ? memorySection(facts(), await indexes()) : undefined), pin: true },
       ],
       children: {
@@ -563,7 +575,6 @@ export class Bot implements WakeTarget {
           projectContext,
           skills,
           codemodeSection,
-          mcpServers,
           { name: "remembered", render: async () => (memoryOn() ? childMemorySection(facts(), await indexes()) : undefined), pin: true },
         ],
         place: () => (bot ? bot.#currentPlace() : undefined),

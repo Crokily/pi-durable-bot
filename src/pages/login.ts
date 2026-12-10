@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { piFeatureOff } from "../agent/models.ts";
+import { offersLogin, piFeatureOff } from "../agent/models.ts";
 import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
@@ -382,7 +382,7 @@ export class BotLogins {
     return models;
   }
 
-  /** The providers the page offers: pi's subscriptions, and pi's providers that take an API key (also TypeSafe). */
+  /** The providers the page offers: pi's subscriptions that Pots offers, and pi's providers that take an API key (also TypeSafe). */
   async #choices(): Promise<{ oauth: Choice[]; api_key: Choice[] }> {
     const models = this.#models();
     const stored = await storedCredentials(models);
@@ -392,7 +392,7 @@ export class BotLogins {
       return now === undefined ? { id: provider.id, name, replaces: false } : { id: provider.id, name, replaces: true, stored: now };
     };
     return {
-      oauth: providers.filter((provider) => provider.auth.oauth).map((provider) => choice(provider, oauthName(provider))),
+      oauth: providers.filter(offersLogin).map((provider) => choice(provider, oauthName(provider))),
       api_key: providers.filter((provider) => provider.auth.apiKey?.login).map((provider) => choice(provider, provider.name)),
     };
   }
@@ -415,7 +415,9 @@ export class BotLogins {
       const choices = await this.#choices();
       if (![...choices.oauth, ...choices.api_key].some((choice) => choice.id === provider)) {
         const ids = [...new Set([...choices.oauth, ...choices.api_key].map((choice) => choice.id))].sort();
-        throw new Error(`bad --provider ${JSON.stringify(provider)}: pi has no login or API key for it. pi's providers: ${ids.join(", ")}`);
+        // A subscription login pi has and Pots does not offer.
+        const why = this.#models().getProvider(provider)?.auth.oauth ? "Pots does not offer its login" : "pi has no login or API key for it";
+        throw new Error(`bad --provider ${JSON.stringify(provider)}: ${why}. pi's providers: ${ids.join(", ")}`);
       }
     } else this.#models();
     const token = randomBytes(18).toString("base64url");

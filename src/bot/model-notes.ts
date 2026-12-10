@@ -1,4 +1,5 @@
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import { notOffered } from "../agent/models.ts";
 
 // Pots' notes on models: what each does well and where it stands next to the other makers' models, from its maker,
 // from independent tests and from its work in Pots, so the agent can choose a child's model itself by the work and by
@@ -84,7 +85,7 @@ export async function notedModels(
   wait = SIGN_IN_WAIT_MS,
 ): Promise<{ note: string; models: NotedModel[] }[]> {
   const noted = (model: Model<Api>) => notes.some(({ match }) => match.test(model.id));
-  const providers = [...new Set(models.getModels().filter(noted).map((model) => model.provider))];
+  const providers = [...new Set(models.getModels().filter(noted).map((model) => model.provider))].filter((provider) => !notOffered(provider));
   const checked = await Promise.all(
     providers.map(async (provider) => {
       // The time limit also ends pi's own work on a check that does not answer.

@@ -99,7 +99,10 @@ export function endedLine(lines: OutageLines, ended: Ended, cause: Cause, until:
 
 /** The HTTP status at the start of an error, as pi-ai's providers give it: "401 …", "401: …". */
 const STATUS = /^(\d{3})\b/;
-/** What providers say when an account has no usage left or its usage limit is reached: pi-ai's own limits that do not pass, and others. */
+/**
+ * What providers say when an account has no usage left or its usage limit is reached: pi-ai's own limits that do not
+ * pass, and others. Not pi-ai's words for the Google AI Ultra plan, whose login Pots does not offer.
+ */
 const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage.?limit|plan limit|"code"\s*:\s*"?1308(?![0-9])/i;
 /** What providers say when they refuse a login or a key; not a token count such as max_tokens. */
 const LOGIN = /authentication_error|permission_error|invalid_grant|unauthori[sz]ed|forbidden|(?:invalid|incorrect) (?:api key|x-api-key|access token|bearer token|credentials)|api key not valid|(?:token|login|session|credentials?) (?:has |have )?expired|not (?:logged|signed) in|no (?:api key|credentials)/i;

@@ -71,7 +71,7 @@ import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY,
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
-import { modelRef, POTS_IDENTITY, requireModel } from "./models.ts";
+import { modelRef, notOffered, POTS_IDENTITY, requireModel } from "./models.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
 import { CacheRetentions } from "./retention.ts";
@@ -183,8 +183,8 @@ export interface AgentOptions {
   };
   /**
    * System prompt parts, rendered before each request in this order. pi-durable sends only the parts that changed, at
-   * the end of the conversation. Keep the order: a new part goes at the end, and a part in the middle must not come and
-   * go, or every part is sent again.
+   * the end of the conversation, also a part in the middle that comes or goes; the model sees a new part after the
+   * others until the page turns or pi compacts. So a new part goes at the end.
    */
   sections: readonly AgentSection[];
   /**
@@ -245,6 +245,11 @@ interface AgentSection {
    * of the child's first request for its whole conversation. A section whose render gives no text leaves at once.
    */
   pin?: boolean;
+  /**
+   * It lists the MCP servers: mcp.json is read again first, and when that changed the servers, it renders with the
+   * conversation's agent resolved again, so the request names them, also a child's request that no wake came before.
+   */
+  servers?: boolean;
 }
 
 export interface ContextStatus {
@@ -528,8 +533,17 @@ export class Agent {
       }
       return answer;
     };
+    // A request resolves its agent before its sections render: a server that mcp.json gained since is in an agent
+    // resolved again.
+    const withServers = async (input: PromptInput, context: Context): Promise<PromptInput> => {
+      const before = options.mcp?.extensions();
+      options.mcp?.reload();
+      if (options.mcp?.extensions() === before || !harness) return input;
+      const conversation = await harness.conversation(input.conversationId, context);
+      return conversation ? { ...input, agent: await conversation.agent(context) } : input;
+    };
     const render = (part: AgentSection) => async (input: PromptInput, context: Context) => {
-      const text = await part.render(input, context);
+      const text = await part.render(part.servers ? await withServers(input, context) : input, context);
       // A section without a text leaves at once, also a pinned one, as the memory section when the memory is turned off.
       if (!part.pin || text === undefined) return text;
       const shown = input.shown[part.name];
@@ -554,7 +568,7 @@ export class Agent {
     // A child is a conversation of its own, not a fork: a pinned section shows the text of its first request, also after
     // pi compacts the child, when the conversation no longer shows it.
     const childRender = (part: AgentSection) => async (input: PromptInput, context: Context) => {
-      const text = await part.render(input, context);
+      const text = await part.render(part.servers ? await withServers(input, context) : input, context);
       if (!part.pin || text === undefined) return text;
       return input.shown[part.name] ?? (await firstText(input.conversationId, part.name, context)) ?? text;
     };
@@ -1177,7 +1191,7 @@ export class Agent {
     trace?: TelemetryCarrier;
   }> {
     // mcp.json is read again before the wake, so the request it starts names the servers there are now: the agent of a
-    // request is resolved before its sections render, where mcp_servers reads it too.
+    // request, with an extension for each server, is resolved before its sections render.
     this.#options.mcp?.reload();
     const submission = await this.#root.submit(
       {
@@ -1394,6 +1408,7 @@ async function childModel(models: Models, model: string): Promise<{ model: Model
   const available = await models.getAvailable(ref.provider);
   if (available.some((each) => each.id === ref.modelId)) return { model: ref };
   if (available.length === 0) {
+    if (notOffered(ref.provider)) return { refused: `${model} is not signed in on this computer, and Pots does not offer the "${ref.provider}" login; ${list}` };
     return { refused: `${model} is not signed in on this computer: pi has no login or key for "${ref.provider}". A person signs in with pots login in their terminal; ${list}` };
   }
   return { refused: `the login for "${ref.provider}" on this computer cannot use ${model}; ${list}` };

@@ -88,5 +88,5 @@ Put in `signature` who you are and for whom: the channel writes it under each em
 
 - The provider's: AgentMail's free plan 100 emails a day, Gmail 500. An email over 40 MB is read only as far as its header; providers take 20 to 25 MB.
 - Only INBOX is read: email a provider puts in Spam does not reach you. Ask the person to mark it "not spam".
-- If the computer stops between the SMTP server taking an email and Pots recording it, Pots looks for it in Sent when it starts again, and does not send it twice. That needs a server that keeps a copy of what you send in Sent, as Gmail and AgentMail do; elsewhere it can go twice.
+- If the computer stops between the SMTP server taking an email and Pots recording it, Pots looks for it in Sent when it starts again, and does not send it twice. That needs a server that keeps a copy of what you send in Sent, as Gmail and AgentMail do; elsewhere it can go twice. A `call("send")` is not looked for: when one was cut off, look in Sent before you send it again.
 - When the SMTP server refuses some recipients, the others get the email, and the log notes who did not (a `call` says so in its result).

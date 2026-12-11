@@ -45,7 +45,7 @@ When it needs tokens the person copied, it asks for them in `pots chat` with hid
 
 Do the setup yourself, in your own shell. Only one step is your person's: signing in to the model the bot thinks with. A subscription sign-in opens their browser, and an API key must not pass through your conversation, so they do it in their own terminal with `pots login`.
 
-1. **Install:** with Node.js 24 or newer, `npm install -g pi-durable-bot`. Without it, the install line: `curl -fsSL https://pots.sh/install.sh | sh -s -- --no-init` on macOS and Linux, or, in PowerShell, `$env:POTS_NO_INIT = 1; irm https://pots.sh/install.ps1 | iex`. It puts Node.js 24 in `~/.pots/node`, only for Pots, and the `pots` command in `~/.pots/bin`, which new shells find on PATH; in your shell, run `~/.pots/bin/pots`. Without `--no-init` and in a terminal of its own, it would start `pots init` and ask your person.
+1. **Install:** with Node.js 24 or newer, `npm install -g pi-durable-bot`. Without it, the install line: `curl -fsSL https://pots.sh/install.sh | sh -s -- --no-init` on macOS and Linux, or, in PowerShell, `$env:POTS_NO_INIT = 1; irm https://pots.sh/install.ps1 | iex`. It puts Node.js 24 in `~/.pots/node`, only for Pots, and the `pots` command in `~/.pots/bin`, which new shells find on PATH; in your shell, run `~/.pots/bin/pots` (on Windows, `~/.pots/bin/pots.cmd`). Without `--no-init` and in a terminal of its own, it would start `pots init` and ask your person.
 2. **See what pi can use already:** `pots login --list`. It lists the models (for `--model`) and judges (for `--judge`) that have a login, a key or a local server on this computer, and never shows a secret.
 3. **Ask your person**, in your chat, only what `--list` cannot answer:
    - the bot's name;
@@ -88,8 +88,8 @@ Tell your person:
 | `pots trace` | What a bot did: its last wakes, or one wake from its events to the messages it sent |
 | `pots routine list` | The work a bot repeats on a schedule, with each routine's next time and last run |
 | `pots bot new` / `pots bot list` | More bots on the same computer ([below](#add-another-bot)) |
-| `npm install -g pi-durable-bot@latest`, then `pots service restart` | Upgrade |
-| `pots service uninstall`, then `npm uninstall -g pi-durable-bot` | Remove it. The bots stay in `~/.pots/` until that folder is deleted. So does the screen lease file, `/tmp/pots-screens-<uid>.sqlite` (on Windows, `pots-screens.sqlite` in the temporary folder) |
+| The install line again; with npm, `npm install -g pi-durable-bot@latest`, then `pots service restart` | Upgrade |
+| `pots service uninstall`, then `npm uninstall -g pi-durable-bot` when Pots is in your own npm (whichever way it got there) | Remove it. Pots in `~/.pots/node`, put there by the install line, goes with `~/.pots/`; the bots stay there until that folder is deleted. So does the screen lease file, `/tmp/pots-screens-<uid>.sqlite` (on Windows, `pots-screens.sqlite` in the temporary folder) |
 
 ## Add another bot
 

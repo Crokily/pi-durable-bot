@@ -81,12 +81,12 @@ Put in `signature` who you are and for whom: the channel writes it under each em
 ## Reading
 
 - The wake gives the subject, To and Cc first, then the text as the reader sees it (the HTML part as text, without what it hides; else the plain text). In an answer to an email you have, its quote of that email is left out. An automatic email (an auto-reply, a mailing list, a bounce) names the header that says so, and its sender is marked as a bot: do not answer an auto-reply.
-- Attachments are saved for you as files. The log keeps each one's URL: `imaps://<server>/INBOX;UIDVALIDITY=…;UID=…#<n>` (the email by its UID; curl reads it with your user name and password, `curl --user "<address>:<password>" "imaps://<server>/INBOX;UID=<uid>"`), or on AgentMail its API's `…/messages/<Message-ID>/raw#<n>`; `n` counts the email's attachments from 0.
+- Attachments are saved for you as files. The log keeps each one's URL: `imaps://<server>/INBOX;UIDVALIDITY=…;UID=…#<n>` (the email by its UID; curl reads it with your user name and password, `curl --user "<user>:<password>" "imaps://<server>/INBOX;UIDVALIDITY=<v>;UID=<uid>"`, the URL without its `#<n>`, where `<user>` is `imap.user` when it is set, else your address; on another port, `imaps://<server>:<port>/…`, and with STARTTLS, `imap://<server>:<port>/…` with `--ssl-reqd`), or on AgentMail its API's `…/messages/<Message-ID>/raw#<n>`; `n` counts the email's attachments from 0.
 - Your mailbox holds more than the wakes: on AgentMail its API (`GET /v0/inboxes/<address>/messages`), elsewhere IMAP, for example with curl.
 
 ## Limits
 
 - The provider's: AgentMail's free plan 100 emails a day, Gmail 500. An email over 40 MB is read only as far as its header; providers take 20 to 25 MB.
 - Only INBOX is read: email a provider puts in Spam does not reach you. Ask the person to mark it "not spam".
-- If the computer stops between the SMTP server taking an email and Pots recording it, Pots looks for it in Sent when it starts again, and does not send it twice. That needs a server that keeps a copy of what you send in Sent, as Gmail and AgentMail do; elsewhere it can go twice.
+- If the computer stops between the SMTP server taking an email and Pots recording it, Pots looks for it in Sent when it starts again, and does not send it twice. That needs a server that keeps a copy of what you send in Sent, as Gmail and AgentMail do; elsewhere it can go twice. A `call("send")` is not looked for: when one was cut off, look in Sent before you send it again.
 - When the SMTP server refuses some recipients, the others get the email, and the log notes who did not (a `call` says so in its result).

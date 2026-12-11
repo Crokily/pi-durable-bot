@@ -114,7 +114,7 @@ A maioria dos bots de IA é um terminal dentro de uma janela de chat. Você dá 
 | **O que lembra** | Talvez esta thread | Uma única memória de longo prazo, compartilhada entre todos os canais e salva no disco |
 | **Como trabalha** | Usa as ferramentas que alguém conectou | Escreve e executa o próprio código no próprio computador |
 | **O que faz depois** | Nada | Agenda os próprios lembretes e volta na hora marcada |
-| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. No Slack, nunca envia a mesma mensagem duas vezes. Se a falha acontecer no instante do envio, pode duplicá-lo no Telegram, Teams, WeChat e WhatsApp; no Discord, se voltar mais de alguns minutos depois; e no Feishu e no Lark, se voltar mais de uma hora depois ([veja por quê](docs/status.md)) |
+| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. No Slack, nunca envia a mesma mensagem duas vezes. Se a falha acontecer no instante do envio, pode duplicá-lo no Telegram, Teams, WeChat e WhatsApp; no Discord, se voltar mais de alguns minutos depois; no Feishu e no Lark, se voltar mais de uma hora depois; e no e-mail, com um servidor que não guarda cópia em Enviados ([veja por quê](docs/status.md)) |
 
 ## O que ele faz
 
@@ -182,7 +182,7 @@ Mais em [docs/memory.md](docs/memory.md): o conteúdo de cada arquivo de memóri
 
 ### 🛟 Feito para retomar de onde parou
 
-Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele registra cada etapa num diário de execução. Encerre o processo no meio de uma tarefa e ele continua depois de reiniciar. Todo evento de entrada é gravado no disco antes que o recebimento seja confirmado. Toda mensagem que sai leva um identificador de envio. Depois de uma falha, o bot confere se a mensagem já saiu antes de reenviá-la, nas plataformas que permitem isso (Slack; Discord, Feishu e Lark por um tempo; veja o [Status](docs/status.md)). As mensagens para um mesmo local saem na ordem em que o bot as enviou, uma após a anterior ser publicada. Assim, dá para ler uma resposta dividida em várias mensagens na ordem certa, sem atrasar o envio a outros lugares.
+Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele registra cada etapa num diário de execução. Encerre o processo no meio de uma tarefa e ele continua depois de reiniciar. Todo evento de entrada é gravado no disco antes que o recebimento seja confirmado. Toda mensagem que sai leva um identificador de envio. Depois de uma falha, o bot confere se a mensagem já saiu antes de reenviá-la, nas plataformas que permitem isso (Slack; Discord, Feishu e Lark por um tempo; e-mail, quando o servidor guarda uma cópia em Enviados; veja o [Status](docs/status.md)). As mensagens para um mesmo local saem na ordem em que o bot as enviou, uma após a anterior ser publicada. Assim, dá para ler uma resposta dividida em várias mensagens na ordem certa, sem atrasar o envio a outros lugares.
 
 ### Quando o modelo não consegue responder
 
@@ -223,18 +223,18 @@ No Windows, no PowerShell:
 irm https://pots.sh/install.ps1 | iex
 ```
 
-Se você não tem Node.js, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
+Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
 
 Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). Um bot Pots também responde lá.
 
 Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
 
-O `pots init` faz duas perguntas, no idioma do seu computador (inglês, chinês ou português do Brasil):
+O `pots init` pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no idioma do seu computador (inglês, chinês ou português do Brasil):
 
 1. **Qual IA ele vai usar?** Entre com a assinatura que você paga: ChatGPT, Claude, Google AI Pro ou Ultra (Gemini, pelo Antigravity), GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API ou um modelo local (Ollama, LM Studio, llama.cpp). Uma IA já conectada neste computador aparece primeiro.
 2. **Qual é o nome do bot?**
 
-Depois, o gateway inicia como serviço em segundo plano (e volta a iniciar quando você entra no sistema). No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Então o seu bot termina a configuração com você no terminal, em 2 passos. Primeiro, a tela: ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Depois, o seu app de conversa: diga qual, e o bot o configura por conta própria, com o que o computador já tem, como suas contas no navegador e seu gerenciador de senhas. Para os seus grupos, ele também configura um modelo de decisão, como o Jev: ele lê todas as mensagens, mas só é acionado pelas que têm a ver com o trabalho dele. Os cliques no navegador ele faz sozinho, como Permitir e a aprovação do app pelo administrador: escolher o app já é o seu OK. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular. Saia com Ctrl+C e volte com `pots chat`. Quando a configuração termina, ele pergunta o que você quer que ele faça.
+Depois, o gateway inicia como serviço em segundo plano (e volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga). No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Então o seu bot termina a configuração com você no terminal, em 2 passos. Primeiro, a tela: ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Depois, o seu app de conversa: diga qual, e o bot o configura por conta própria, com o que o computador já tem, como suas contas no navegador e seu gerenciador de senhas. Para os seus grupos, ele também configura um modelo de decisão, como o Jev: ele lê todas as mensagens, mas só é acionado pelas que têm a ver com o trabalho dele. Os cliques no navegador ele faz sozinho, como Permitir e a aprovação do app pelo administrador: escolher o app já é o seu OK. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular. Saia com Ctrl+C e volte com `pots chat`. Quando a configuração termina, ele pergunta o que você quer que ele faça.
 
 Ele trabalha nos lugares em que está presente, como um colega novo que foi incluído nos canais certos. No Slack, também consegue entrar em canais públicos e criar canais por conta própria. Para entrar em um canal privado, precisa de convite.
 
@@ -321,8 +321,8 @@ flowchart LR
   end
   subgraph Bot[Bot]
     P["Personalidade, responsabilidades, notas e agendamentos"]
-    A["Agente pi-durable<br/>read write edit bash screen<br/>send react call task codemode"]
-    C["Agentes filhos<br/>read write edit bash screen codemode"]
+    A["Agente pi-durable<br/>read write edit bash grep find screen<br/>send react call task codemode"]
+    C["Agentes filhos<br/>read write edit bash grep find screen<br/>task codemode"]
     A --> C
   end
   S --> I

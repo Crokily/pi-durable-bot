@@ -13,10 +13,10 @@ pi-durable-bot runs every day as a teammate in a real workspace. What works toda
 - [x] Mention, DM, judge and timer wakes, grouping, and steering
 - [x] Code mode on its own machine, `pots` command line
 - [x] Turning the page with notes, compaction as a fallback
-- [x] Memory it keeps by itself after each piece of work, its own and one shared about you
+- [x] Memory it keeps by itself, its own and one shared about you, tidied at most once a day; a pass after each piece of work that saves what it missed, off by default
 - [x] Crash-safe inbox and outbox, tested with a forced crash mid-send
 - [x] Several bots per machine
-- [x] `pots init`: name, AI, judge and one sentence, then the bot sets up its own chat apps from the terminal
+- [x] `pots init`: the AI and the name, in the computer's language (English, Chinese or Brazilian Portuguese), then the bot sets up its own chat apps with you from the terminal
 - [x] macOS, Linux and Windows, as a background service of the user
 - [x] The screen, mouse and keyboard of its computer, used like a person (computer use), or no screen on a server
 - [x] Children for longer work in the background, whose final messages are kept across restarts; they wake the bot themselves when it needs to know

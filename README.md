@@ -112,7 +112,7 @@ Most AI bots are a command line with a chat bubble. You @ them, they answer, the
 | **What it remembers** | This thread, maybe | One long memory across every channel, kept on disk |
 | **How it works** | Calls the tools someone wired in | Writes and runs its own code on its own computer |
 | **What happens later** | Nothing | It sets its own reminders and comes back |
-| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Never sends the same message twice on Slack. A crash at the moment of a send can send it twice on Telegram, Teams, WeChat and WhatsApp, on Discord when the bot is back more than a few minutes later, and on Feishu and Lark more than an hour later ([see why](docs/status.md)) |
+| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Never sends the same message twice on Slack. A crash at the moment of a send can send it twice on Telegram, Teams, WeChat and WhatsApp, on Discord when the bot is back more than a few minutes later, on Feishu and Lark more than an hour later, and on email with a mail server that keeps no copy in Sent ([see why](docs/status.md)) |
 
 ## What it does
 
@@ -180,7 +180,7 @@ More in [docs/memory.md](docs/memory.md): what a memory file holds, the tidy, an
 
 ### 🛟 Durable by design
 
-Built on [pi-durable](https://github.com/earendil-works/pi), every step is journaled. Kill the process in the middle of a task and it continues after restart. Every incoming event is written to disk before it is acknowledged. Every outgoing message carries a send ID, and after a crash the bot checks whether the message already went out before it sends again, where the platform lets it (Slack; Discord, Feishu and Lark for a while; see [Status](docs/status.md)). Messages to one place go out in the order the bot sent them, each once the one before it is posted, so a reply in several messages reads in order; sends to other places do not wait.
+Built on [pi-durable](https://github.com/earendil-works/pi), every step is journaled. Kill the process in the middle of a task and it continues after restart. Every incoming event is written to disk before it is acknowledged. Every outgoing message carries a send ID, and after a crash the bot checks whether the message already went out before it sends again, where the platform lets it (Slack; Discord, Feishu and Lark for a while; email where the server keeps a copy in Sent; see [Status](docs/status.md)). Messages to one place go out in the order the bot sent them, each once the one before it is posted, so a reply in several messages reads in order; sends to other places do not wait.
 
 ### When the model cannot answer
 
@@ -223,12 +223,12 @@ Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots 
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
 
-`pots init` asks two things, in the language of your computer (English, Chinese or Brazilian Portuguese):
+`pots init` asks you to accept that the bot gets full control of the computer, then two things, in the language of your computer (English, Chinese or Brazilian Portuguese):
 
 1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
 2. **Its name.**
 
-Then the gateway starts as a background service (it starts again at login). On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. Your bot then finishes the setup with you in the terminal, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It does the clicks in its browser itself, such as Allow and the admin's approval of its app: that you chose the app is your OK. It asks you only for what it cannot do, like a code that comes to your phone. Leave with Ctrl+C; come back with `pots chat`. When the setup is done, it asks what you want it to do.
+Then the gateway starts as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux). On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. Your bot then finishes the setup with you in the terminal, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It does the clicks in its browser itself, such as Allow and the admin's approval of its app: that you chose the app is your OK. It asks you only for what it cannot do, like a code that comes to your phone. Leave with Ctrl+C; come back with `pots chat`. When the setup is done, it asks what you want it to do.
 
 It works in the places it is in, like a new hire who is added to the right channels. On Slack it can also join public channels and create channels itself; a private channel needs an invite.
 
@@ -309,8 +309,8 @@ flowchart LR
   end
   subgraph Bot[Bot]
     P[Persona, responsibilities, notes, timers]
-    A[pi-durable agent<br/>read write edit bash screen<br/>send react call task codemode]
-    C[Children<br/>read write edit bash screen codemode]
+    A[pi-durable agent<br/>read write edit bash grep find screen<br/>send react call task codemode]
+    C[Children<br/>read write edit bash grep find screen<br/>task codemode]
     A --> C
   end
   S --> I

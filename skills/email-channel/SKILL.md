@@ -81,7 +81,7 @@ Put in `signature` who you are and for whom: the channel writes it under each em
 ## Reading
 
 - The wake gives the subject, To and Cc first, then the text as the reader sees it (the HTML part as text, without what it hides; else the plain text). In an answer to an email you have, its quote of that email is left out. An automatic email (an auto-reply, a mailing list, a bounce) names the header that says so, and its sender is marked as a bot: do not answer an auto-reply.
-- Attachments are saved for you as files. The log keeps each one's URL: `imaps://<server>/INBOX;UIDVALIDITY=…;UID=…#<n>` (the email by its UID; curl reads it with your user name and password, `curl --user "<address>:<password>" "imaps://<server>/INBOX;UID=<uid>"`), or on AgentMail its API's `…/messages/<Message-ID>/raw#<n>`; `n` counts the email's attachments from 0.
+- Attachments are saved for you as files. The log keeps each one's URL: `imaps://<server>/INBOX;UIDVALIDITY=…;UID=…#<n>` (the email by its UID; curl reads it with your user name and password, `curl --user "<user>:<password>" "imaps://<server>/INBOX;UID=<uid>"`, where `<user>` is `imap.user` when it is set, else your address), or on AgentMail its API's `…/messages/<Message-ID>/raw#<n>`; `n` counts the email's attachments from 0.
 - Your mailbox holds more than the wakes: on AgentMail its API (`GET /v0/inboxes/<address>/messages`), elsewhere IMAP, for example with curl.
 
 ## Limits

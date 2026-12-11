@@ -594,8 +594,9 @@ class EmailChannel implements ChannelAdapter {
   }
 
   /**
-   * Build the email with nodemailer's composer, send it through SMTP, and keep a copy in Sent where the server keeps
-   * none. The bot's signature goes under the text, after "-- ", unless the text ends with it already.
+   * Build the email with nodemailer's composer and send it through SMTP. The channel never writes to the mailbox:
+   * findSent finds the email in Sent only where the server keeps a copy there. The bot's signature goes under the text,
+   * after "-- ", unless the text ends with it already.
    */
   async #deliver(out: {
     to: Mailbox[];

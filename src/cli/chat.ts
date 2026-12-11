@@ -293,7 +293,7 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
 export const chatCommand = Command.make(
   "chat",
   {
-    bot: Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: the only bot.")),
+    bot: Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot.")),
     message: Flag.String("message").pipe(Flag.withAlias("m"), Flag.optional, Flag.withDescription("Print what the bot sent since pots chat last showed it, send this, print the answer and leave.")),
     timeout: Flag.Int("timeout").pipe(Flag.withDefault(600), Flag.withDescription("With --message: seconds to wait for the answer.")),
   },

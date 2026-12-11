@@ -118,7 +118,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **记得什么** | 也许记得这个 thread | 横跨所有渠道的一份长期记忆，存在磁盘上 |
 | **怎么干活** | 调用别人接好的工具 | 在自己的电脑上自己写代码、自己跑 |
 | **之后** | 没有之后 | 给自己设提醒，到时候回来 |
-| **崩溃之后** | 从头来，或者发两遍 | 从停下的地方接着做。在 Slack 上绝不会把同一条消息发两次。如果正好在发送的那一刻崩溃：在 Telegram、Teams、微信和 WhatsApp 上可能会重发；在 Discord 上，bot 过了几分钟以上才恢复时可能会重发；在飞书和 Lark 上，过了一小时以上才可能重发（[原因](docs/status.md)，英文） |
+| **崩溃之后** | 从头来，或者发两遍 | 从停下的地方接着做。在 Slack 上绝不会把同一条消息发两次。如果正好在发送的那一刻崩溃：在 Telegram、Teams、微信和 WhatsApp 上可能会重发；在 Discord 上，bot 过了几分钟以上才恢复时可能会重发；在飞书和 Lark 上，过了一小时以上才可能重发；在邮件上，邮件服务器不在“已发送”里留副本时可能会重发（[原因](docs/status.md)，英文） |
 
 ## 它能做什么
 
@@ -186,7 +186,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 ### 🛟 持久化设计
 
-基于 [pi-durable](https://github.com/earendil-works/pi)，每一步都记进 journal。任务做到一半把进程杀掉，重启后它接着做。每个收到的事件都先写到磁盘，再确认收到。每条发出的消息都带一个 send ID；崩溃后，在平台允许的地方（Slack；Discord、飞书和 Lark 在一段时间内；见 [Status](docs/status.md)，英文），bot 会先查这条消息是不是已经发出去了，再决定要不要发。发到同一个地方的消息，按 bot 发出的顺序送达，前一条发好了才发下一条，所以分成几条的回复读起来顺序是对的；发到其他地方的消息不用等。
+基于 [pi-durable](https://github.com/earendil-works/pi)，每一步都记进 journal。任务做到一半把进程杀掉，重启后它接着做。每个收到的事件都先写到磁盘，再确认收到。每条发出的消息都带一个 send ID；崩溃后，在平台允许的地方（Slack；Discord、飞书和 Lark 在一段时间内；邮件在服务器把副本留在“已发送”里时；见 [Status](docs/status.md)，英文），bot 会先查这条消息是不是已经发出去了，再决定要不要发。发到同一个地方的消息，按 bot 发出的顺序送达，前一条发好了才发下一条，所以分成几条的回复读起来顺序是对的；发到其他地方的消息不用等。
 
 ### 模型没回应的时候
 
@@ -227,18 +227,18 @@ curl -fsSL https://pots.sh/install.sh | sh
 irm https://pots.sh/install.ps1 | iex
 ```
 
-没有 Node.js 时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，再运行一次这行命令就行。
+没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，再运行一次这行命令就行。
 
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
 已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。
 
-`pots init` 只问两件事，用你电脑的系统语言（中文、英文或巴西葡萄牙语）：
+`pots init` 先请你确认 bot 可以完全控制这台电脑，然后问两件事，用你电脑的系统语言（中文、英文或巴西葡萄牙语）：
 
 1. **它用什么 AI。** 用你已经付费的订阅登录：ChatGPT、Claude、Google AI Pro 或 Ultra（Gemini，通过 Antigravity）、GitHub Copilot、Grok、Kimi 等。也可以用 API key，或本地模型（Ollama、LM Studio、llama.cpp）。这台电脑上已经登录的 AI 排在最前面。
 2. **它叫什么。**
 
-然后网关（gateway）会作为后台服务启动（每次登录电脑后也会自动启动）。在 Windows 上，Windows 会问一次是否允许 Pots 做更改：选「是」，以后 bot 运行管理员命令就不用每次弹提示，就像 Linux 上免密码的 sudo。接着，你的 bot 在终端里带你做完剩下的 2 步设置。第 1 步，屏幕：它检查能不能用这台电脑的屏幕，需要什么权限就一步步带你打开，比如 Mac 上的「屏幕录制」和「辅助功能」。在没有桌面的服务器上，它不用屏幕也能干活，要装屏幕之前会先问你。第 2 步，聊天软件：告诉它用哪个，它自己装好，用电脑上已有的东西登录，比如它浏览器里你登着的账号和你的密码管理器。为了你的群，它还会配一个决策模型，比如 Jev：群里每条消息它都看，但只在跟它的工作有关时才被唤醒。浏览器里的点击它自己做，比如「允许」和管理员审批它的应用：你选了这个软件，就是同意了。只有它做不了的事才找你，比如发到你手机上的验证码。按 Ctrl+C 离开；用 `pots chat` 回来。设置做完，它会问你希望它帮你做些什么。
+然后网关（gateway）会作为后台服务启动（之后会自己启动：在 macOS 和 Windows 上是登录电脑时，在 Linux 上是开机时）。在 Windows 上，Windows 会问一次是否允许 Pots 做更改：选「是」，以后 bot 运行管理员命令就不用每次弹提示，就像 Linux 上免密码的 sudo。接着，你的 bot 在终端里带你做完剩下的 2 步设置。第 1 步，屏幕：它检查能不能用这台电脑的屏幕，需要什么权限就一步步带你打开，比如 Mac 上的「屏幕录制」和「辅助功能」。在没有桌面的服务器上，它不用屏幕也能干活，要装屏幕之前会先问你。第 2 步，聊天软件：告诉它用哪个，它自己装好，用电脑上已有的东西登录，比如它浏览器里你登着的账号和你的密码管理器。为了你的群，它还会配一个决策模型，比如 Jev：群里每条消息它都看，但只在跟它的工作有关时才被唤醒。浏览器里的点击它自己做，比如「允许」和管理员审批它的应用：你选了这个软件，就是同意了。只有它做不了的事才找你，比如发到你手机上的验证码。按 Ctrl+C 离开；用 `pots chat` 回来。设置做完，它会问你希望它帮你做些什么。
 
 它在自己所在的地方干活，就像新同事被拉进对应的频道。在 Slack 上，它还能自己加入公开频道、自己建频道；私有频道要有人邀请。
 
@@ -327,8 +327,8 @@ flowchart LR
   end
   subgraph Bot[Bot]
     P[人设、职责、笔记、定时器]
-    A[pi-durable agent<br/>read write edit bash screen<br/>send react call task codemode]
-    C[子 agent<br/>read write edit bash screen codemode]
+    A[pi-durable agent<br/>read write edit bash grep find screen<br/>send react call task codemode]
+    C[子 agent<br/>read write edit bash grep find screen<br/>task codemode]
     A --> C
   end
   S --> I

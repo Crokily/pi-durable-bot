@@ -46,8 +46,8 @@ flowchart LR
   end
   subgraph Bot[Bot]
     P[Persona, responsibilities, notes, timers]
-    A[pi-durable agent<br/>read write edit bash screen<br/>send react call task codemode]
-    C[Children<br/>read write edit bash screen codemode]
+    A[pi-durable agent<br/>read write edit bash grep find screen<br/>send react call task codemode]
+    C[Children<br/>read write edit bash grep find screen<br/>task codemode]
     A --> C
   end
   S --> I
@@ -68,6 +68,7 @@ flowchart LR
   O --> FS
   O --> WX
   O --> WA
+  O --> EM
   O --> T
 ```
 

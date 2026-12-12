@@ -339,7 +339,7 @@ describe("routines", () => {
       Effect.gen(function* () {
         const timers = yield* Timers;
         yield* timers.start;
-        yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "" });
+        yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "", lateTolerance: DAY });
         yield* pass(10 * MINUTE);
         yield* timers.stop;
         yield* advance(45 * MINUTE);
@@ -354,6 +354,36 @@ describe("routines", () => {
         assert.deepStrictEqual(routineWakes(recorder), [["tick", "note", 10 * MINUTE], ["tick", "note", 60 * MINUTE]]);
       }),
     ));
+
+  for (const [label, delay, tolerance, fires] of [
+    ["default cutoff", MINUTE, undefined, true],
+    ["past default", MINUTE + 1, undefined, false],
+    ["shorter than default", 30 * SECOND + 1, 30 * SECOND, false],
+    ["custom cutoff across two slots", 20 * MINUTE, 20 * MINUTE, true],
+    ["past custom cutoff", 20 * MINUTE + 1, 20 * MINUTE, false],
+  ] as const) {
+    it.effect("apply the routine lateness window: " + label, () => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      return withCore({ holdTimer: (timer) => (timer.note === "slow" ? held : undefined) }, (recorder) =>
+        Effect.gen(function* () {
+          const timers = yield* Timers;
+          yield* timers.start;
+          const every = 10 * MINUTE;
+          yield* timers.addRoutine({ name: "tick", every, note: "", ...(tolerance === undefined ? {} : { lateTolerance: tolerance }) });
+          yield* timers.add(5 * MINUTE, "slow");
+          yield* pass(every + delay);
+          release();
+          yield* settle;
+          assert.deepStrictEqual(routineWakes(recorder), fires ? [["tick", "note", every + delay]] : []);
+          const next = every * (2 + Math.floor(delay / every));
+          assert.strictEqual((yield* timers.routines).routines[0]?.next_at, next);
+          yield* pass(next - every - delay);
+          assert.strictEqual(routineWakes(recorder).length, fires ? 2 : 1);
+        }),
+      );
+    });
+  }
 
   it.effect("skip a time that Pots could look at only long after, as when the computer slept", () => {
     let release = () => {};
@@ -437,6 +467,9 @@ describe("routines", () => {
       Effect.gen(function* () {
         const timers = yield* Timers;
         const refused = (input: Parameters<typeof timers.addRoutine>[0]) => Effect.flip(timers.addRoutine(input)).pipe(Effect.map((error) => error.message));
+        for (const lateTolerance of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+          assert.match(yield* refused({ name: "a", every: MINUTE, note: "", lateTolerance }), /--late-tolerance/);
+        }
         assert.strictEqual(yield* refused({ name: "a b", every: MINUTE, note: "" }), 'bad routine name "a b": use letters, digits, "-" and "_", at most 64 characters');
         assert.strictEqual(yield* refused({ name: "a", note: "" }), "give exactly one of --every and --cron");
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, cron: "* * * * *", note: "" }), "give exactly one of --every and --cron");

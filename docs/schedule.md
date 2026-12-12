@@ -4,12 +4,13 @@ It promises to come back, and it does. A timed wake (`pots wake`) wakes it once,
 
 | Command | What it does |
 |---|---|
-| `pots routine add <name> (--every <duration> \| --cron "<expr>") (--note "<text>" \| --run "<command>" \| --child "<brief>") [--timeout <duration>]` | Add a routine, or replace the one with that name. Names are letters, digits, `-` and `_`; durations are as in `pots wake --in`: `90s`, `30m`, `2h`, `1d` |
+| `pots routine add <name> (--every <duration> \| --cron "<expr>") (--note "<text>" \| --run "<command>" \| --child "<brief>") [--timeout <duration>] [--late-tolerance <duration>]` | Add a routine, or replace the one with that name. Names are letters, digits, `-` and `_`; durations are as in `pots wake --in`: `90s`, `30m`, `2h`, `1d` |
 | `pots routine list` | Each routine's schedule, what it does, its next time and its last run |
 | `pots routine remove <name>` | Remove a routine |
 
 - `--note` wakes the bot with the note at each time. `--run` makes Pots run the command at each time, in the bot's shell, folder and environment, with `POTS_FROM` set to the routine's name. The command decides itself whether to wake the bot with `pots wake`, so watching an inbox every few minutes costs no model request until there is mail. `--child` starts a child at each time with the text as its brief, without waking the bot; the child decides itself whether to wake it, so a check that finds nothing leaves nothing in the bot's conversation.
-- A run is skipped while the last run of the same routine still runs, or the child it started still works. Times missed while the gateway was stopped or the computer was off or asleep are skipped, not made up: the next run is the next time from now.
+- A run is skipped while the last run of the same routine still runs, or the child it started still works.
+- While the gateway stays up, a routine can start up to one minute late by default. For example, `pots routine add digest --every 3h --note "Check for updates" --late-tolerance 20m` allows a delay of up to 20 minutes after sleep. The window starts at the first pending time. Pots runs at most once, then advances to the next future time. Starting the gateway still skips all past times.
 - A command runs at most 10 minutes, or its `--timeout`; then Pots stops it and the processes it started. When the gateway stops, it stops the commands it runs.
 - Pots keeps each run's start, end, exit code and last lines of output for 7 days. A failed run (a non-zero exit code, the timeout, or a child that could not start, such as at `settings.maxChildren`) wakes the bot once, with that output; later failures of the same routine do not, until one of its runs succeeds.
 - A script that calls `pots wake` says where the wake comes from with `--from <name>` (letters, digits, `-` and `_`), or `$POTS_FROM`. The wake then tells the bot that it comes from a command on this computer, not from a person, so outside text in its note, such as an email's subject, does not read as the bot's own plan. With `--id <id>`, a second `pots wake` with the same ID gives back the first wake and sets none, as `pots send --id` does.

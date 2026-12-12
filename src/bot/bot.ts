@@ -1440,6 +1440,10 @@ export class Bot implements WakeTarget {
         if (typeof body.note === "string") input.note = body.note;
         if (typeof body.run === "string") input.run = body.run;
         if (typeof body.child === "string") input.child = body.child;
+        if (body.lateTolerance !== undefined) {
+          if (typeof body.lateTolerance !== "number") throw new Error("--late-tolerance must be a duration");
+          input.lateTolerance = body.lateTolerance;
+        }
         if (typeof body.timeout === "number") input.timeout = body.timeout;
         const { routine, replaced } = await this.#timers.addRoutine(input);
         return `${replaced ? "Replaced" : "Added"} routine ${routine.name}: ${describeSchedule(routine)}, ${describeWork(routine)}\n  next: ${formatTime(routine.next_at)}`;

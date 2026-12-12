@@ -675,9 +675,12 @@ export class Agent {
         ...(secrets ? [hook(ToolTask, { afterTool: (_call, result) => secrets.maskResult(result) })] : []),
       ],
     });
-    // pi's code mode, for the main agent and its children. As in pi, a script waits for the MCP servers it names, or for
-    // all of them when it looks tools up, so it sees their tools. A server that connected meanwhile came after this
-    // call's phase resolved the agent: then the script gets the agent as it is now, with that server's tools.
+    // pi's code mode, for the main agent and its children. As in pi 1.9, a script waits for the MCP servers it names, or
+    // for all of them when it looks tools up, so it sees their tools. A server that connected meanwhile came after this
+    // call's phase resolved the agent: then the script gets the agent as it is now, with that server's tools. pi 1.10
+    // starts the script at once and makes only a call to a connecting server wait, through a pending namespace; but the
+    // codemode section names a pending namespace as connecting, so after each restart it would change again when the
+    // server connects.
     const [script, ...scriptModels] = options.codemode.tools;
     const codemodeTool = timed(
       defineTool({

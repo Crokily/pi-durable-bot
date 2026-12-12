@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
+import type { PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase } from "../agent/agent.ts";
@@ -488,6 +489,15 @@ export class Bot implements WakeTarget {
       },
     };
     const skills = { name: "skills", render: () => resources.skills() ?? NO_SKILLS };
+    // pi's model section: the model the request goes to, which a child can have of its own and bot.json can change, so
+    // each request names its own. Without a request, as when the context is estimated, the bot's model.
+    const modelSection = {
+      name: "model",
+      render: (input?: PromptInput) => {
+        const { provider, modelId } = input?.agent.model ?? modelRef(current().model);
+        return resources.model({ id: modelId, name: env.models.getModel(provider, modelId)?.name ?? modelId, provider });
+      },
+    };
     // MCP servers from pi's mcp.json, which pi and pots mcp share; they connect now, in the background. Read again before
     // each request, so a change counts from the next wake. What each server sent when it last connected is in bot_state
     // (mcp_seen), so after a restart the codemode section shows the servers as before while they connect.
@@ -560,6 +570,7 @@ export class Bot implements WakeTarget {
         projectContext,
         skills,
         codemodeSection,
+        modelSection,
         // Without the memory, no section; pi-durable sends only its removal.
         { name: "remembered", render: async () => (memoryOn() ? memorySection(facts(), await indexes()) : undefined), pin: true },
       ],
@@ -575,6 +586,7 @@ export class Bot implements WakeTarget {
           projectContext,
           skills,
           codemodeSection,
+          modelSection,
           { name: "remembered", render: async () => (memoryOn() ? childMemorySection(facts(), await indexes()) : undefined), pin: true },
         ],
         place: () => (bot ? bot.#currentPlace() : undefined),

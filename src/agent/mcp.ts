@@ -306,7 +306,7 @@ export class Mcp {
   }
 
   /**
-   * Wait for the servers a script may call, as pi does: those whose namespace (mcp__<server>) it names, or all of them
+   * Wait for the servers a script may call, as pi 1.9 did: those whose namespace (mcp__<server>) it names, or all of them
    * when it looks tools up or uses a resource tool. Returns whether it waited for any. As code mode resolves names, a
    * dotted chain is one name (`tools.mcp.docs.search` is `tools__mcp__docs__search`), and case and punctuation do not
    * count (`tools.MCP__Docs__search`). A resource tool counts by its whole name, so a variable such as

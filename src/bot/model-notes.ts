@@ -34,8 +34,8 @@ export const MODEL_NOTES: readonly ModelNote[] = [
     note: "Anthropic's faster, cheaper models. No clear edge over the other makers' models, and on a subscription they use the same limits as Opus 5.5: for when Anthropic is the only maker signed in.",
   },
   {
-    match: /gpt-6[.-]2-astra(?:-fast|-batch)?(?![\w.-])/,
-    note: "OpenAI's model for the hardest work, at twice Opus 5.5's price per token. In Pots, as a reviewer of code and plans, it found real problems that tests and other models missed; it also pushes rare cases and heavier designs, so weigh its points.",
+    match: /gpt-6[.-]3-astra(?:-fast|-batch)?(?![\w.-])/,
+    note: "OpenAI's model for the hardest work, in place of GPT-6.2 Astra at the same price per token, twice Opus 5.5's. In independent tests about level with Fable 5.2 and above Gemini 4 Neon and Opus 5.5, at about a quarter of Fable's cost per task. In OpenAI's own tests it went on past warnings or did more than it was asked more often than 6.2 Astra, mostly in low-severity cases.",
   },
   {
     match: /gpt-6[.-]2-sol(?:-fast|-batch)?(?![\w.-])/,

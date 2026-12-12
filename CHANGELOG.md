@@ -7,12 +7,13 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 ### Changed
 - **pi 1.10.0** (was 1.9.0). What the bot gains:
   - **The prompt names the model.** Each request of the main agent and of its children has pi's `model` section, which names the model the request goes to: "You are powered by the model Claude Opus 5.5 (id: claude-opus-5-5, provider: anthropic)." A child on a model of its own sees that model, and a new model in `bot.json` shows at the next request. pi added this section in 1.9.1: without it, Qwen4 35B A3B skipped reasoning on about half of its agent turns.
-  - **GPT-6.3 Astra**, OpenAI's new model for the hardest work, on `openai` and `openai-codex` (the ChatGPT login). As GPT-6.2 Astra, it has no thinking `off` or `minimal`; a level it does not have becomes the nearest one it has.
+  - **GPT-6.3 Astra**, OpenAI's new model for the hardest work, on `openai` and `openai-codex` (the ChatGPT login).
   - **llama.cpp.** A model whose chat template reports its effort levels, such as Qwen3.8 (`low`, `medium`, `xhigh`), offers exactly those, and a level turns thinking on also where the server sets reasoning off.
   - **MCP.** Stopping a stdio server whose launcher left a process holding its output open gives up after about 2.5 seconds instead of hanging. On Windows, a server started through a wrapper (`cmd /c`, `npx`) no longer keeps running when the gateway exits without closing it.
+  - **Radius** retired its `balanced` model, pi's earlier default for Radius: a bot on `radius/balanced` needs another model in `bot.json`, such as `radius/deepseek-v4.1-flash`, pi's default now.
   - **AGENTS.md once.** A file that pi's agent folder and a folder above the bot reach through a symbolic link, or on Windows in another case, is in the prompt once.
 - **Pots' notes on models.** GPT-6.3 Astra's note replaces GPT-6.2 Astra's: the same price per token, about level with Claude Fable 5.2 in independent tests, and, in OpenAI's own tests, more often than 6.2 Astra going past warnings or doing more than it was asked.
-- **At the upgrade**, each conversation's next request gets the `model` section once, and, where OpenAI is signed in, the new note on models. There is no new dependency and no new SQLite schema, and a bot that this version ran opens again with 0.9.3.
+- **At the upgrade**, each conversation's next request gets the `model` section once; where OpenAI is signed in, the main conversation and new children get the new note on models, and children that already work keep the notes they started with. A `codemode` script that runs while the gateway restarts cannot go on after it, since pi's code mode changed: the agent gets that as the script's error. There is no new dependency and no new SQLite schema. A bot that this version ran opens again with 0.9.3, but a tool call it was in the middle of then stays unfinished, so go back only while the bot is idle.
 
 ## 0.9.3 (2026-12-10)
 

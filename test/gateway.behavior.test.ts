@@ -446,6 +446,12 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(gateway.query<{ result: string }>("SELECT result FROM bot_routine_runs WHERE routine = 'dashboard' LIMIT 1")).toEqual([{ result: "woke" }]);
   });
 
+  it("shows the configured lateness window in the routine list", async () => {
+    await setUp();
+    await potsOk("routine", "add", "digest", "--every", "3h", "--note", "check", "--late-tolerance", "20m");
+    expect(await potsOk("routine", "list")).toContain("digest: every 3h, up to 20m late");
+  });
+
   it("wakes the bot once for a routine that keeps failing, with the end of its output", async () => {
     await setUp();
     await potsOk("routine", "add", "backup", "--every", "1s", "--run", "echo copying; echo the disk is full >&2; exit 3");

@@ -4,6 +4,7 @@ import { GatewayConfig, type RunCommand } from "./config.ts";
 import { BadName, BadRoutine, BadTime, DeliverError, type LogError, message } from "./errors.ts";
 import { db } from "./log.ts";
 import {
+  DEFAULT_LATE_MS,
   DEFAULT_TIMEOUT_MS,
   failed,
   nameProblem,
@@ -84,8 +85,6 @@ export type AddedTimer = Timer & { repeated?: true; state?: string };
 
 /** Look at the timers and the routines at least this often, so a changed clock or a missed change is noticed. */
 const CHECK_MS = 30_000;
-/** A routine's time that passed longer ago than this, for example while the computer slept, is missed, not made up. */
-const LATE_MS = 60_000;
 /** After a command is told to stop, wait at most this long for it to end. */
 const HALT_MS = 5_000;
 /** The next time of a routine whose time never comes again: the last time a Date can hold. */
@@ -319,7 +318,7 @@ export class Timers extends Context.Service<
           for (const routine of due) {
             const next = nextAfter(routine, now) ?? NEVER;
             const setNext = (tx: SqlExecutor) => tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", next, routine.name);
-            const late = now - routine.next_at > LATE_MS;
+            const late = now - routine.next_at > routine.late_tolerance_ms;
             // The last run still runs: its command, its child, or its wake that the bot has not taken yet.
             const busy =
               !late &&
@@ -451,6 +450,7 @@ export class Timers extends Context.Service<
                 run: input.run ?? null,
                 child: input.child ?? null,
                 timeout_ms: input.timeout ?? DEFAULT_TIMEOUT_MS,
+                late_tolerance_ms: input.lateTolerance ?? DEFAULT_LATE_MS,
                 next_at: nextAfter(schedule, now) ?? NEVER,
                 failing: 0,
               };
@@ -464,7 +464,7 @@ export class Timers extends Context.Service<
                     routine.next_at = nextAfter({ ...schedule, created_at: routine.created_at }, now) ?? NEVER;
                   }
                   await tx.run(
-                    "INSERT OR REPLACE INTO bot_routines (name, every_ms, cron, note, run, child, timeout_ms, created_at, next_at, failing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT OR REPLACE INTO bot_routines (name, every_ms, cron, note, run, child, timeout_ms, late_tolerance_ms, created_at, next_at, failing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     routine.name,
                     routine.every_ms,
                     routine.cron,
@@ -472,6 +472,7 @@ export class Timers extends Context.Service<
                     routine.run,
                     routine.child,
                     routine.timeout_ms,
+                    routine.late_tolerance_ms,
                     routine.created_at,
                     routine.next_at,
                   );

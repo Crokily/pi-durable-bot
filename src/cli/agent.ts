@@ -148,6 +148,7 @@ const routineAdd = Command.make(
       Flag.optional,
       Flag.withDescription("Start a child with this brief, without waking the bot. The child decides itself whether to wake the bot."),
     ),
+    lateTolerance: Flag.String("late-tolerance").pipe(Flag.optional, Flag.withDescription("Run once if delayed by at most this long while the gateway stays up. Default: 1m.")),
     timeout: Flag.String("timeout").pipe(Flag.optional, Flag.withDescription("For --run: stop the command and what it started after this long. Default: 10m.")),
     bot,
   },
@@ -160,6 +161,7 @@ const routineAdd = Command.make(
       if (Option.isSome(input.note)) body.note = input.note.value;
       if (Option.isSome(input.run)) body.run = input.run.value;
       if (Option.isSome(input.child)) body.child = input.child.value;
+      if (Option.isSome(input.lateTolerance)) body.lateTolerance = yield* duration(input.lateTolerance.value);
       if (Option.isSome(input.timeout)) body.timeout = yield* duration(input.timeout.value);
       yield* printResult(yield* control(id, "POST", "/routines/add", body));
     }),

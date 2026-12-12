@@ -6,6 +6,8 @@ import { SPAN_RETENTION_DAYS } from "./tracing.ts";
 // starts a child with a brief; the command and the child decide themselves whether to wake the bot. Their tables are in
 // the bot's SQLite file, next to bot_timers.
 
+export const DEFAULT_LATE_MS = 60_000;
+
 export const ROUTINES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS bot_routines (
   name TEXT PRIMARY KEY,
@@ -15,6 +17,7 @@ CREATE TABLE IF NOT EXISTS bot_routines (
   run TEXT,
   child TEXT,
   timeout_ms INTEGER NOT NULL,
+  late_tolerance_ms INTEGER NOT NULL DEFAULT ${DEFAULT_LATE_MS},
   created_at INTEGER NOT NULL,
   next_at INTEGER NOT NULL,
   failing INTEGER NOT NULL DEFAULT 0
@@ -33,7 +36,10 @@ CREATE INDEX IF NOT EXISTS bot_routine_runs_started ON bot_routine_runs (started
 `;
 
 /** Columns of bot_routines that came after the table, added to a bot.sqlite from before them. */
-export const ROUTINE_ADDED_COLUMNS = [["child", "TEXT"]] as const;
+export const ROUTINE_ADDED_COLUMNS = [
+  ["child", "TEXT"],
+  ["late_tolerance_ms", `INTEGER NOT NULL DEFAULT ${DEFAULT_LATE_MS}`],
+] as const;
 
 /** A command runs at most this long when its routine gives no timeout. */
 export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
@@ -56,6 +62,7 @@ export interface Routine {
   /** --child: the brief of the child it starts. Null for the others. */
   child: string | null;
   timeout_ms: number;
+  late_tolerance_ms: number;
   /** When it was added or last replaced. --every counts from here. */
   created_at: number;
   /** Its next time. */
@@ -91,6 +98,7 @@ export interface RoutineInput {
   run?: string;
   child?: string;
   timeout?: number;
+  lateTolerance?: number;
 }
 
 /** A routine's name, and a wake's source: short, so they read as names in a wake. */
@@ -113,6 +121,9 @@ export function routineProblem(input: RoutineInput, now: number): string | undef
   if (input.every !== undefined && !(Number.isFinite(input.every) && input.every > 0)) return "--every must be more than 0";
   if (input.run !== undefined && !input.run.trim()) return "--run is empty";
   if (input.child !== undefined && !input.child.trim()) return "--child is empty";
+  if (input.lateTolerance !== undefined && (!Number.isSafeInteger(input.lateTolerance) || input.lateTolerance <= 0)) {
+    return "--late-tolerance must be a positive whole number of milliseconds";
+  }
   if (input.timeout !== undefined) {
     if (input.run === undefined) return "--timeout is for --run";
     if (!(Number.isFinite(input.timeout) && input.timeout > 0)) return "--timeout must be more than 0";
@@ -192,8 +203,9 @@ function took(ms: number): string {
 }
 
 /** "every 30m" or 'cron "0 9 * * 1-5"'. */
-export function describeSchedule(routine: Pick<Routine, "every_ms" | "cron">): string {
-  return routine.every_ms !== null ? `every ${formatDuration(routine.every_ms)}` : `cron ${JSON.stringify(routine.cron)}`;
+export function describeSchedule(routine: Pick<Routine, "every_ms" | "cron" | "late_tolerance_ms">): string {
+  const schedule = routine.every_ms !== null ? `every ${formatDuration(routine.every_ms)}` : `cron ${JSON.stringify(routine.cron)}`;
+  return routine.late_tolerance_ms === DEFAULT_LATE_MS ? schedule : `${schedule}, up to ${formatDuration(routine.late_tolerance_ms)} late`;
 }
 
 /** What the routine does, in one line. */

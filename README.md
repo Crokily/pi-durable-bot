@@ -166,7 +166,7 @@ More in [docs/pages.md](docs/pages.md): the desktop page on a phone, the login p
 
 ### ⏰ Its own schedule
 
-It promises to come back, and it does. A timed wake (`pots wake`) wakes it once, at a time it chooses. A **routine** (`pots routine`) repeats: every 30 minutes, say, or on a cron schedule in the computer's time zone. Both live in the same database as everything else, so they survive restarts. It can also add normal cron jobs on its machine.
+It promises to come back, and it does. A timed wake (`pots wake`) wakes it once, at a time it chooses. A **routine** (`pots routine`) repeats: every 30 minutes, say, or on a cron schedule in the computer's time zone. A routine can allow a longer delay after sleep with --late-tolerance. Both live in the same database as everything else, so they survive restarts. It can also add normal cron jobs on its machine.
 
 More in [docs/schedule.md](docs/schedule.md): the `pots routine` command, runs that fail, and `look`, the routine each bot gets at its first start.
 

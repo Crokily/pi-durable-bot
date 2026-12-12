@@ -264,6 +264,28 @@ describe("Gateway", () => {
     await sql.close();
   });
 
+  it("keeps the one-minute tolerance on upgrade and persists a routine's override", async () => {
+    const { sql, gateway } = await openGateway();
+    const schedule = { name: "digest", cron: "0 9 * * *", note: "check" };
+    const { routine } = await gateway.timers.addRoutine(schedule);
+    await gateway.stop();
+    await sql.exec("ALTER TABLE bot_routines DROP COLUMN late_tolerance_ms");
+    const reopen = () => Gateway.open(sql, {
+      bot: "coworker", judge: () => undefined, settings: () => SETTINGS,
+      fireTimer: async () => ({ submission: "timer" }), filesDir: FILES_DIR, print: () => {},
+    });
+    const upgraded = await reopen();
+    expect((await upgraded.timers.routines()).routines).toEqual([{ ...routine, late_tolerance_ms: 60_000 }]);
+    await upgraded.timers.addRoutine({ ...schedule, lateTolerance: 1_200_000 });
+    await upgraded.stop();
+    const restarted = await reopen();
+    expect((await restarted.timers.routines()).routines[0]?.late_tolerance_ms).toBe(1_200_000);
+    const reset = await restarted.timers.addRoutine(schedule);
+    expect(reset.routine.late_tolerance_ms).toBe(60_000);
+    await restarted.stop();
+    await sql.close();
+  });
+
   it("drops the fallback check-in that a pending timer from an older version still holds", async () => {
     const { sql, gateway } = await openGateway();
     await gateway.stop();

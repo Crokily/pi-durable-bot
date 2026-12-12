@@ -75,6 +75,30 @@ describe("pi's context files, skills and images", { timeout: 90_000 }, () => {
     expect(second).toContain(`<location>${deploy}</location>`);
   });
 
+  it("names the model each request goes to in pi's model section, by its name in the catalog, also after bot.json changes it", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, moreModels: true });
+    // A model with a name of its own, which pi's section gives with its ID.
+    const catalog = join(gateway.home, "pi", "models.json");
+    const models = JSON.parse(readFileSync(catalog, "utf8")) as { providers: { fake: { models: { id: string; name?: string }[] } } };
+    models.providers.fake.models.find(({ id }) => id === "other")!.name = "Other Model";
+    writeFileSync(catalog, JSON.stringify(models));
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    expect(lastPrompt()).toContain("<model>\nYou are powered by the model coworker (provider: fake).\n</model>");
+
+    const file = join(gateway.botDir, "bot.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), model: "fake/other" }));
+    await waitFor(() => gateway.output.some((line) => line.message === "definition applied"), { what: "the new model" });
+    gateway.say("general", "alice", `@${ME} and now?`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
+    const request = agentRequests(model).at(-1)!;
+    expect(request.model).toBe("other");
+    expect(request.system).toContain("<model>\nYou are powered by the model Other Model (id: other, provider: fake).\n</model>");
+    expect(request.system).not.toContain("the model coworker");
+  });
+
   it("shrinks a screenshot larger than the model takes, as pi does", async () => {
     let image = "";
     const script = (request: FakeRequest) => {

@@ -96,7 +96,7 @@ describe("Pots' notes on models", () => {
       { provider: "anthropic", id: "claude-opus-5-5", cost: 4 },
       { provider: "openai-codex", id: "gpt-6.2-sol", cost: 2 },
       { provider: "agy", id: "gemini-4-neon" },
-      { provider: "openrouter", id: "openai/gpt-6.2-astra", cost: 8 },
+      { provider: "openrouter", id: "openai/gpt-6.3-astra", cost: 8 },
     ];
     const auth = {
       anthropic: { type: "oauth" as const, subscription: "Anthropic (Claude Pro/Max)" },
@@ -112,7 +112,7 @@ describe("Pots' notes on models", () => {
     expect(noted.flatMap(({ models }) => models)).toEqual([
       // Its sign-in could not be checked: not taken for a model paid by the token.
       { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: undefined },
-      { ref: "openrouter/openai/gpt-6.2-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
+      { ref: "openrouter/openai/gpt-6.3-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
     ]);
   });
 
@@ -130,7 +130,8 @@ describe("Pots' notes on models", () => {
     expect(note("claude-opus-4-5")).toEqual([]);
     expect(note("gpt-6.1-sol")).toEqual([]);
     expect(note("gpt-5.6-luna")).toEqual([]);
-    expect(note("openai/gpt-6.2-astra")).toHaveLength(1);
+    expect(note("openai/gpt-6.3-astra")).toHaveLength(1);
+    expect(note("gpt-6.2-astra")).toEqual([]);
     expect(note("claude-sonnet-5-5")).toEqual(["Anthropic's faster, cheaper models"]);
     expect(note("anthropic/claude-haiku-5.5:batch")).toEqual(["Anthropic's faster, cheaper models"]);
     expect(note("gpt-6.2-sol")).toEqual(["OpenAI's everyday model"]);
@@ -138,7 +139,7 @@ describe("Pots' notes on models", () => {
     expect(note("openai/gpt-6.2-sol:batch")).toEqual(["OpenAI's everyday model"]);
     expect(note("us.openai.gpt-6.2-sol")).toEqual(["OpenAI's everyday model"]);
     expect(note("openai/gpt-6.2-sol-pro")).toEqual([]);
-    expect(note("openai/gpt-6.2-astra-pro:batch")).toEqual([]);
+    expect(note("openai/gpt-6.3-astra-pro:batch")).toEqual([]);
     expect(note("gpt-6-luna")).toEqual(["OpenAI's smallest model, for focused, high-volume tasks; far weaker than Sol"]);
     expect(note("openai/gpt-6-luna-decisions")).toEqual([]);
     expect(note("agy/gemini-4-neon")).toEqual(["Google's model for complex coding and analysis"]);

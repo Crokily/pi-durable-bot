@@ -409,6 +409,11 @@ describe("children", { timeout: 90_000 }, () => {
     const of = (choice: string) => children().filter((request) => request.messages[0]!.content.endsWith(`(${choice})`)).map((request) => request.model);
     expect(of("fake/helper")).toEqual(["helper", "helper"]);
     expect(of("no model")).toEqual(["coworker", "other"]);
+    // Each request names its own model in pi's model section, also once the child's model changed.
+    for (const request of children()) {
+      expect(request.system).toContain(`<model>\nYou are powered by the model ${request.model} (provider: fake).\n</model>`);
+      expect(request.system.match(/You are powered by the model/g)).toHaveLength(1);
+    }
 
     // After a restart, each keeps the model it had, and the main agent still reads what each ended with.
     await gateway.stop();

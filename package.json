@@ -77,7 +77,6 @@
     "chat": "4.47.0",
     "discord.js": "14.28.1",
     "effect": "4.2.1",
-    "html-to-text": "10.0.1",
     "imapflow": "2.12.2",
     "mailauth": "8.2.0",
     "mailparser": "3.15.2",
@@ -93,7 +92,6 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.2.1",
-    "@types/html-to-text": "9.0.4",
     "@types/node": "26.6.11",
     "@types/ws": "8.18.2",
     "fast-check": "4.11.0",

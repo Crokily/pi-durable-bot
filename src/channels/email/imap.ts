@@ -32,8 +32,8 @@ export interface Inbox {
   uidsFrom(uid: number): Promise<number[]>;
   /** The UIDs of messages the mailbox got on or after this day. */
   uidsSince(at: number): Promise<number[]>;
-  /** The messages with these UIDs, in order; one over the size limit comes with its header only. */
-  fetch(uids: readonly number[]): Promise<Fetched[]>;
+  /** The messages with these UIDs, in order, a few at a time; one over the size limit comes with its header only. */
+  fetch(uids: readonly number[]): AsyncIterable<Fetched>;
 }
 
 /** Messages larger than this are read only as far as their header. */
@@ -260,30 +260,50 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
       const found = (await client.search({ since: new Date(at) }, { uid: true })) || [];
       return found.sort((a, b) => a - b);
     },
-    fetch: async (uids) => {
-      if (uids.length === 0) return [];
+    fetch: async function* (uids) {
+      if (uids.length === 0) return;
       // A message deleted since the search has no size, and is left out.
       const sizes = new Map<number, number>();
       for (const message of await client.fetchAll(uids.join(","), { uid: true, size: true }, { uid: true })) {
         if (uids.includes(message.uid) && typeof message.size === "number") sizes.set(message.uid, message.size);
       }
-      const small = [...sizes].filter(([, size]) => size <= MAX_SOURCE).map(([uid]) => uid);
-      const large = [...sizes].filter(([, size]) => size > MAX_SOURCE).map(([uid]) => uid);
-      // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
-      const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
-      const heads = large.length ? await client.fetchAll(large.join(","), { uid: true, headers: true, internalDate: true }, { uid: true }) : [];
-      const found = new Map<number, Fetched>();
-      for (const message of whole) if (message.source && small.includes(message.uid)) found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: message.source });
-      for (const message of heads) {
-        if (message.headers && large.includes(message.uid)) {
-          found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers, Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) });
+      // A few at a time, up to 40 MB of source together, so a batch of large messages is not all in memory at once. Of
+      // a message over the limit only the header is read.
+      const present = [...sizes.keys()].sort((a, b) => a - b);
+      for (const group of groups(present, (uid) => (sizes.get(uid)! > MAX_SOURCE ? 0 : sizes.get(uid)!), MAX_SOURCE)) {
+        const small = group.filter((uid) => sizes.get(uid)! <= MAX_SOURCE);
+        const large = group.filter((uid) => sizes.get(uid)! > MAX_SOURCE);
+        // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
+        const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
+        const heads = large.length ? await client.fetchAll(large.join(","), { uid: true, headers: true, internalDate: true }, { uid: true }) : [];
+        const found = new Map<number, Fetched>();
+        for (const message of whole) if (message.source && small.includes(message.uid)) found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: message.source });
+        for (const message of heads) {
+          if (message.headers && large.includes(message.uid)) {
+            found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers, Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) });
+          }
         }
+        const missing = group.filter((uid) => !found.has(uid));
+        if (missing.length) throw new Error(`the IMAP server did not give the email with UID ${missing.join(", ")}`);
+        yield* [...found.values()].sort((a, b) => a.uid - b.uid);
       }
-      const missing = [...small, ...large].filter((uid) => !found.has(uid));
-      if (missing.length) throw new Error(`the IMAP server did not give the email with UID ${missing.join(", ")}`);
-      return [...found.values()].sort((a, b) => a.uid - b.uid);
     },
   };
+}
+
+/** The UIDs in order, in groups whose sizes add up to no more than `most`; a larger one is a group of its own. */
+function groups(uids: readonly number[], size: (uid: number) => number, most: number): number[][] {
+  const all: number[][] = [];
+  let total = 0;
+  for (const uid of uids) {
+    if (!all.length || total + size(uid) > most) {
+      all.push([]);
+      total = 0;
+    }
+    all.at(-1)!.push(uid);
+    total += size(uid);
+  }
+  return all;
 }
 
 function timeOf(value: Date | string | undefined): number {

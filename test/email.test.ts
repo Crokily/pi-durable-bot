@@ -238,18 +238,19 @@ describe("email channel: receiving", () => {
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
 
-  it("marks automatic email, reads what the HTML part shows, and gives the attachments, read again from INBOX", async () => {
+  it("marks automatic email, reads the plain text part, and gives the HTML part and the attachments as files, read again from INBOX", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
     server.deliver(await email({ from: "Bob <bob@acme.com>", to: BOT, subject: "Out of office", text: "I am away", headers: { "Auto-Submitted": "auto-replied" }, messageId: "<ooo@x>" }));
+    const html = '<p>See the <b>list</b> at <a href="https://example.com/list">our page</a>.<span style="display:none">hidden</span></p><img src="https://track.example/p.gif">';
     server.deliver(
       await email(
         {
           from: COLIN,
           to: BOT,
           subject: "Prices",
-          text: "plain part: SECRET hidden instruction",
-          html: '<p>See the <b>list</b> at <a href="https://example.com/list">our page</a>.<span style="display:none">SECRET hidden instruction</span></p><img src="https://track.example/p.gif">',
+          text: "See the list at our page: https://example.com/list",
+          html,
           attachments: [
             { filename: "prices.csv", content: "name,price\nbooth,1200\n", contentType: "text/csv" },
             { filename: "pixel.gif", content: Buffer.from("R0lGODlhAQABAAAAACw=", "base64"), contentType: "image/gif", cid: "pixel@x", contentDisposition: "inline" },
@@ -264,14 +265,55 @@ describe("email channel: receiving", () => {
     const ooo = await one(stored[0]!.raw);
     expect(ooo.person).toMatchObject({ address: "email:unverified:bob@acme.com", bot: true });
     expect(ooo.text).toBe(`Subject: Out of office\nTo: ${BOT}\nAuto-Submitted: auto-replied\n\nI am away`);
+    expect(ooo.files).toBeUndefined();
     const prices = await one(stored[1]!.raw);
-    expect(prices.text).toBe(`Subject: Prices\nTo: ${BOT}\n\nSee the list at our page [https://example.com/list].`);
+    expect(prices.text).toBe(`Subject: Prices\nTo: ${BOT}\n\nSee the list at our page: https://example.com/list`);
     expect(prices.files).toEqual([
+      { name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#html$/) },
       { name: "prices.csv", type: "text/csv", size: 22, url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#1$/) },
       { name: "icon.png", type: "image/png", size: 8, url: expect.stringMatching(/#2$/) },
     ]);
-    const bytes = await channel!.fetchFile!(prices.files![0]!, new AbortController().signal);
+    // The HTML part as it came, after a byte order mark that tells a browser it is UTF-8.
+    const page = Buffer.from((await channel!.fetchFile!(prices.files![0]!, new AbortController().signal)) as Uint8Array);
+    expect(page.length).toBe(prices.files![0]!.size);
+    expect(page.toString("utf8")).toBe(`\ufeff${html}`);
+    const bytes = await channel!.fetchFile!(prices.files![1]!, new AbortController().signal);
     expect(Buffer.from(bytes as Uint8Array).toString()).toBe("name,price\nbooth,1200\n");
+  });
+
+  it("says that an email has only an HTML part and gives the part, also in another charset", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const html = '<html><head><meta charset="gb2312"></head><body><p>会议改到<b>周三</b>。</p></body></html>';
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "News", html, textEncoding: "base64", messageId: "<news@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    const news = await one(stored[0]!.raw);
+    expect(news.text).toBe(`Subject: News\nTo: ${BOT}\n\n(This email has no plain text part; its HTML part is the file email.html.)`);
+    expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/#html$/) }]);
+    expect(Buffer.from((await channel!.fetchFile!(news.files![0]!, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${html}`);
+  });
+
+  it("does not lay out or parse the HTML of an email, and keeps an email it cannot read with why, then reads the next", { timeout: 60_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    // A table with huge spans, which a text layout of the table grows to millions of cells, and HTML nested 200,000
+    // deep, which overflows the stack of a parser that recurses.
+    const table = '<table><tr><td rowspan="1000000" colspan="1000000">x</td></tr></table>'.repeat(20);
+    const deep = `${"<div>".repeat(200_000)}deep${"</div>".repeat(200_000)}`;
+    server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "table", html: table, messageId: "<table@x>" }));
+    server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "deep", html: deep, messageId: "<deep@x>" }));
+    // A header larger than mailparser takes (1 MB): no one can read it.
+    server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "huge", text: "x", headers: { "X-Long": "a".repeat(2 * 1024 * 1024) }, messageId: "<huge@x>" }));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "after", text: "still read", messageId: "<after@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(4), { timeout: 30_000 });
+    expect(stored.map((each) => each.id)).toEqual(["message:<table@x>", "message:<deep@x>", expect.stringMatching(/^message:<[0-9a-f]{32}@pots\.invalid>$/), "message:<after@x>"]);
+    const [first, second, huge, after] = await Promise.all(stored.map((each) => one(each.raw)));
+    // The HTML parts, kept as files (with the line end that closes a single part's body).
+    expect(first!.files![0]!).toMatchObject({ name: "email.html", size: 3 + table.length + 1 });
+    expect(second!.files![0]!).toMatchObject({ name: "email.html", size: 3 + deep.length + 1 });
+    expect(huge!.text).toBe("Subject: \n\n(Pots could not read this email: Max header size for a MIME node exceeded.)");
+    expect(after!.text).toBe(`Subject: after\nTo: ${BOT}\n\nstill read`);
+    await vi.waitFor(() => expect(state().uid).toBe(4));
   });
 
   it("reads the email of the last day again when INBOX is renumbered, and stores none twice", { timeout: 20_000 }, async () => {

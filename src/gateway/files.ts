@@ -4,7 +4,7 @@ import { lstat, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Context, Effect, Fiber, FiberSet, Layer } from "effect";
+import { Context, Effect, Exit, Fiber, FiberSet, Layer } from "effect";
 import type { ChannelAdapter, FileInfo } from "../core/channel.ts";
 import type { WakeFile } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -43,8 +43,9 @@ export class Attachments extends Context.Service<
     start(event: UndecidedEvent): Effect.Effect<void>;
     /**
      * The files of the event's message (only: those at these indexes, in this order), once saving them ended, or after
-     * FILE_WAIT_MS: a download that has not ended by then is stopped, and the file is not saved. What a file came to is
-     * kept until the event is dropped, so asking again gives it at once and downloads nothing again.
+     * FILE_WAIT_MS for all of them together: a download that has not ended by then is stopped, and the file is not saved.
+     * It always comes back within FILE_WAIT_MS, whatever the downloads do. What a file came to is kept until the event is
+     * dropped, so asking again gives it at once and downloads nothing again.
      */
     files(event: UndecidedEvent, only?: readonly number[]): Effect.Effect<readonly WakeFile[]>;
     /** Stop the downloads of an event, and forget what its files came to: its decision is made. */
@@ -100,32 +101,39 @@ export class Attachments extends Context.Service<
           return entry;
         });
 
-      /** A file whose download had not ended in time: the download stops. */
-      const late = (fiber: Fiber.Fiber<WakeFile>, file: FileInfo) => Effect.as(Fiber.interrupt(fiber), notSaved(file, "it was not downloaded in time"));
-
-      const files = (event: UndecidedEvent, only?: readonly number[]) =>
-        Effect.gen(function* () {
-          const list = filesOf(event);
+      /**
+       * What the downloads at these indexes came to, waited for all together at most FILE_WAIT_MS from here. Nothing a
+       * download does reaches the one who waits: one that failed, or was stopped (by another wake's drop, or by stop),
+       * comes to a file not saved; one not ended in time is stopped in the background, without waiting for it to end, and
+       * comes to a file not saved too. Each file's first result is kept, so all who wait for it get the same.
+       */
+      const files = (event: UndecidedEvent, only?: readonly number[]) => {
+        const list = filesOf(event);
+        const asked = (only ?? list.map((_, index) => index)).filter((index) => index >= 0 && index < list.length);
+        return Effect.gen(function* () {
           const entry = yield* start(event);
-          const indexes = (only ?? list.map((_, index) => index)).filter((index) => index >= 0 && index < list.length);
-          // All at once, so no file waits longer than FILE_WAIT_MS from here.
-          const files = yield* Effect.forEach(
-            indexes,
-            (index) => {
-              const done = entry.done[index];
-              if (done) return Effect.succeed(done);
-              const fiber = entry.fibers[index]!;
-              return Fiber.join(fiber).pipe(
-                Effect.timeoutOrElse({ duration: FILE_WAIT_MS, orElse: () => late(fiber, list[index]!) }),
-                Effect.tap((file) => Effect.sync(() => void (entry.done[index] = file))),
-              );
-            },
-            { concurrency: "unbounded" },
-          );
-          const failed = files.filter((file) => file.error);
+          const indexes = [...new Set(asked)];
+          const keep = (index: number, file: WakeFile) => (entry.done[index] ??= file);
+          yield* Effect.forEach(
+            indexes.filter((index) => !entry.done[index]),
+            (index) =>
+              Fiber.await(entry.fibers[index]!).pipe(
+                Effect.map((exit) => keep(index, Exit.isSuccess(exit) ? exit.value : notSaved(list[index]!, "its download stopped"))),
+              ),
+            { concurrency: "unbounded", discard: true },
+          ).pipe(Effect.timeoutOption(FILE_WAIT_MS));
+          const late = indexes.filter((index) => !entry.done[index]);
+          for (const index of late) keep(index, notSaved(list[index]!, "it was not downloaded in time"));
+          if (late.length) yield* Effect.forkDetach(Fiber.interruptAll(late.map((index) => entry.fibers[index]!)));
+          const result = asked.map((index) => entry.done[index]!);
+          const failed = result.filter((file) => file.error);
           if (failed.length) config.print("file not saved", { channel: event.channel, event: event.id, failed: failed.length, error: failed[0]!.error });
-          return files;
-        });
+          return result;
+        }).pipe(
+          // Something that went wrong here, not in a download: the files are not saved, and the wake still goes out.
+          Effect.catchDefect((defect) => Effect.succeed(asked.map((index) => notSaved(list[index]!, `it was not saved: ${message(defect)}`)))),
+        );
+      };
 
       return Attachments.of({
         start: (event) => (filesOf(event).length && channels.running(event.channel) ? Effect.asVoid(start(event)) : Effect.void),

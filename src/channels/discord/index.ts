@@ -1392,9 +1392,10 @@ function displayName(user: ApiUser): string {
   return user.global_name || user.username || user.id;
 }
 
+/** The message's files; an empty list when Discord gave its attachments and there are none (an edit took the last out). */
 function files(message: ApiMessage): { files?: FileInfo[] } {
   const attachments = [...(message.attachments ?? []), ...(message.message_snapshots ?? []).flatMap((snapshot) => snapshot.message.attachments ?? [])];
-  if (!attachments.length) return {};
+  if (!attachments.length) return message.attachments ? { files: [] } : {};
   return {
     files: attachments.map((file) => ({
       ...(file.filename ? { name: file.filename } : {}),

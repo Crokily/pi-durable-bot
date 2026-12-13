@@ -577,6 +577,27 @@ describe("sending", () => {
     ]);
   });
 
+  it("keeps a renamed General topic's name: a later message in it, also after a restart, does not name it General again", async () => {
+    const names = new Map<string, string>();
+    await channel.start({ ...sink(), threadName: async (thread) => names.get(thread) });
+    const translate = async (update: object) => channel.translate(JSON.parse(JSON.stringify(update)));
+    const ops = updates.topicMessage.message.chat;
+    const from = updates.topicMessage.message.from;
+    const [renamed] = await translate({ update_id: 1300, message: { message_id: 40, from, chat: ops, date: 1793080400, forum_topic_edited: { name: "Lobby" } } });
+    expect(renamed).toMatchObject({ thread: "telegram:#-100300/1", threadName: "Lobby" });
+    names.set("telegram:#-100300/1", "Lobby");
+    const [later] = await translate({ update_id: 1301, message: { message_id: 41, from, chat: ops, date: 1793080401, text: "hi" } });
+    expect(later).toMatchObject({ thread: "telegram:#-100300/1" });
+    expect(later).not.toHaveProperty("threadName");
+    // A restart: a new adapter knows the name from the log only.
+    await channel.stop();
+    channel = createChannel({ id: "telegram", type: "telegram", secrets: join(dir, "telegram.env") }, { botDir: dir, botName: "Pots", log: () => {} }, telegram.url);
+    await channel.start({ ...sink(), threadName: async (thread) => names.get(thread) });
+    const [after] = await channel.translate(JSON.parse(JSON.stringify({ update_id: 1302, message: { message_id: 42, from, chat: ops, date: 1793080402, text: "back" } })));
+    expect(after).toMatchObject({ thread: "telegram:#-100300/1" });
+    expect(after).not.toHaveProperty("threadName");
+  });
+
   it("puts a forum's messages outside its topics in the General topic, and sends there without its topic ID", async () => {
     await channel.start(sink());
     const translate = async (update: object) => channel.translate(JSON.parse(JSON.stringify(update)));

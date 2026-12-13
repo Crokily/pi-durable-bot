@@ -387,7 +387,7 @@ describe("Discord channel", () => {
       previews: [{ url: "https://example.com/a", site: "Example", title: "A", text: "About A" }],
     });
     // An update that gives no embeds clears the previews; one that does not give embeds says nothing of them.
-    const { embeds: _embeds, ...withoutEmbeds } = message({ id: "713", pinned: true });
+    const { embeds: _embeds, attachments: _attachments, ...withoutEmbeds } = message({ id: "713", pinned: true });
     const updates = await gateway([
       ["MESSAGE_UPDATE", message({ id: "712", content: "look https://example.com/a", embeds: [] })],
       ["MESSAGE_UPDATE", withoutEmbeds],
@@ -396,6 +396,9 @@ describe("Discord channel", () => {
     expect(cleared!.previews).toEqual([]);
     expect(untouched).toMatchObject({ message: "discord:#20/713" });
     expect(untouched!.previews).toBeUndefined();
+    // So with attachments: an edit that took the last one out gives no files; one that does not give them says nothing.
+    expect(cleared!.files).toEqual([]);
+    expect(untouched!.files).toBeUndefined();
   });
 
   it("makes a server's welcome message a join, once, and leaves out the bot's own", async () => {

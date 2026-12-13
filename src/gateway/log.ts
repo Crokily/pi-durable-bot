@@ -304,6 +304,8 @@ export class MessageLog extends Context.Service<
     message(address: Address): Effect.Effect<LoggedMessage | undefined, LogError>;
     /** The messages with these addresses that the log has. */
     messages(addresses: readonly Address[]): Effect.Effect<LoggedMessage[], LogError>;
+    /** Of these addresses, the messages a delete event is logged for. */
+    deletedMessages(addresses: readonly Address[]): Effect.Effect<Address[], LogError>;
     /** The reactions these messages have now, in the order they were added. */
     reactions(messages: readonly Address[]): Effect.Effect<LoggedReaction[], LogError>;
     /** The people with these addresses that the log knows. */
@@ -487,6 +489,18 @@ function makeLog(sql: Sql): MessageLog["Service"] {
       addresses.length === 0
         ? Effect.succeed([])
         : db(() => sql.all<LoggedMessage>(`${MESSAGE_SELECT} WHERE m.address IN (SELECT value FROM json_each(?))`, JSON.stringify(addresses))),
+
+    deletedMessages: (addresses) =>
+      addresses.length === 0
+        ? Effect.succeed([])
+        : db(async () =>
+            (
+              await sql.all<{ message: string }>(
+                "SELECT DISTINCT message FROM gw_events WHERE kind = 'delete' AND message IN (SELECT value FROM json_each(?))",
+                JSON.stringify(addresses),
+              )
+            ).map((row) => row.message),
+          ),
 
     reactions: (messages) =>
       messages.length === 0
@@ -717,28 +731,32 @@ async function applyOne(
         jsonList(h.previews),
         h.message,
       );
+      await joinThread(tx, h.message, thread, h.threadRoot);
       return { id: undefined, dropsRaw: hidesNested };
     }
     // A message logged as unlisted, which a backfill brings again after its person or place was put on the list, stays
-    // as it was decided.
-    if (await tx.get("SELECT 1 AS x FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message)) return { id: undefined, dropsRaw: true };
+    // as it was decided. Unless the copy it was decided on did not say the message's thread, and this one says a thread
+    // on the list: the first copy did not show that the message is unlisted (a platform's history may give a message
+    // without its thread, as Teams' Graph does for a chat thread's reply), and this one shows it is not.
+    const before = await tx.all<{ thread: string | null }>("SELECT thread FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message);
+    if (before.length && !(before.every((row) => row.thread === null) && listed(thread))) return { id: undefined, dropsRaw: true };
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null, quote: quoteOf(h, hidesNested) });
     await startsRepliedThread(tx, h.message);
-    // A reply makes its root a thread root.
-    if (thread && h.threadRoot && h.threadRoot !== h.message) {
-      await tx.run("UPDATE gw_messages SET thread = ? WHERE address = ? AND thread IS NULL", thread, h.threadRoot);
-    }
+    await joinThread(tx, h.message, thread, h.threadRoot);
   } else if (h.message) {
+    // Whichever copy of a message first says its thread (an edit, an update) puts it there, and makes its root one.
+    if (h.kind === "edit" || h.kind === "update") await joinThread(tx, h.message, thread, h.threadRoot);
     if (h.kind === "edit") {
       // An edit older than the one the log has (a backfill that read the message before a later edit came live) adds nothing.
       if (known?.edited_at != null && h.at < known.edited_at) return { id: undefined, dropsRaw: hidesNested };
       if (known) {
         await tx.run(
-          `UPDATE gw_messages SET text = ?, mentions_me = ?, mentions = ?, files = coalesce(?, files), edited_at = ?, raw = ?,
+          `UPDATE gw_messages SET text = ?, mentions_me = ?, mentions = ?, files = CASE WHEN ? THEN ? ELSE files END, edited_at = ?, raw = ?,
            previews = CASE WHEN ? THEN ? ELSE previews END WHERE address = ?`,
           h.text ?? "",
           h.mentionsMe ? 1 : 0,
           jsonList(h.mentions),
+          h.files !== undefined ? 1 : 0,
           jsonList(h.files),
           h.at,
           raw,
@@ -750,13 +768,15 @@ async function applyOne(
         // An edit of a message the log does not have: the message as it is now.
         await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: h.at, sendId: null, quote: quoteOf(h, hidesNested) });
         await startsRepliedThread(tx, h.message);
+        await joinThread(tx, h.message, thread, h.threadRoot);
       }
     } else if (h.kind === "delete" && known) {
       await tx.run("UPDATE gw_messages SET deleted_at = ?, deleted_text = ? WHERE address = ?", h.at, h.placeholder ?? null, h.message);
     } else if (h.kind === "update" && known && raw !== null) {
       await tx.run(
-        "UPDATE gw_messages SET raw = ?, files = coalesce(?, files), previews = CASE WHEN ? THEN ? ELSE previews END WHERE address = ?",
+        "UPDATE gw_messages SET raw = ?, files = CASE WHEN ? THEN ? ELSE files END, previews = CASE WHEN ? THEN ? ELSE previews END WHERE address = ?",
         raw,
+        h.files !== undefined ? 1 : 0,
         jsonList(h.files),
         h.previews !== undefined ? 1 : 0,
         jsonList(h.previews),
@@ -819,6 +839,19 @@ async function insertEvent(
     row.wake,
   );
   return event!.id;
+}
+
+/**
+ * A message's thread, from whichever copy of it says so first: the message is put in it, when the log had it in none,
+ * and the thread's first message, when the log has it in no thread, becomes the thread's first: a reply makes its root a
+ * thread root. The root is the one the platform names, or the message whose address the thread has.
+ */
+async function joinThread(tx: SqlExecutor, address: Address, thread: string | null, root: Address | undefined): Promise<void> {
+  if (!thread) return;
+  await tx.run("UPDATE gw_messages SET thread = ? WHERE address = ? AND thread IS NULL", thread, address);
+  for (const first of new Set([root ?? thread, thread])) {
+    if (first !== address) await tx.run("UPDATE gw_messages SET thread = ? WHERE address = ? AND thread IS NULL", thread, first);
+  }
 }
 
 /** A message logged after replies to it, without a thread of its own: it starts their thread. */

@@ -1,5 +1,5 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
-import type { Address, PlaceInfo } from "../core/channel.ts";
+import type { Address, FileInfo, PlaceInfo } from "../core/channel.ts";
 import { type Judge, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -58,6 +58,12 @@ function debounceWait(settings: Pick<WakerSettings, "debounceMs" | "debounceMaxM
 export interface WakerHooks {
   /** Test hook: runs after the bot took a wake and before the waker records that. */
   afterDeliver?: (wakeId: string) => void;
+}
+
+/** An image waited for, with the file the message had then. */
+interface WaitedImage {
+  readonly info: FileInfo;
+  readonly image: NewImage;
 }
 
 interface Batch {
@@ -208,8 +214,12 @@ export class Waker extends Context.Service<
 
       const askJudge = (judge: Judge, bot: WakeTarget, place: PlaceInfo, events: UndecidedEvent[], settings: WakerSettings) =>
         Effect.gen(function* () {
-          const latest: NewEvent[] = [];
-          for (const event of events) latest.push(yield* describe(event));
+          const describeAll = Effect.forEach(events, describe);
+          // The images first; then the log is read, so the judge sees the place as it is once they came: a message
+          // deleted or edited meanwhile shows as it is now, with only the images it still has.
+          const waited = yield* judgeImages(judge, events, yield* describeAll);
+          const latest: NewEvent[] = yield* describeAll;
+          const images = stillThere(waited, latest);
           const limit = settings.judgeContextMessages;
           const forum = place.kind === "forum";
           // The view ends at the newest event: its message's place in the log breaks ties of time.
@@ -239,7 +249,9 @@ export class Waker extends Context.Service<
             rootless.push({ thread, first: Math.min(...times), last: live.length ? Math.max(...live) : Math.min(...times) });
           }
           const shown = [...top, ...replies];
-          const answered = yield* log.messages(answeredNeeded(shown));
+          const needed = answeredNeeded(shown);
+          const answered = yield* log.messages(needed);
+          const deleted = new Set(yield* log.deletedMessages(needed.filter((address) => !answered.some((m) => m.address === address))));
           const firstAt = Math.min(...top.map((m) => m.at), ...rootless.map((t) => t.first), newest.at);
           const notices = yield* log.notices(place.address, firstAt, newest.at, events.map((event) => event.id));
           const order = events.map((event) => ({ at: event.at, id: event.id })).sort((a, b) => a.at - b.at || a.id - b.id);
@@ -249,7 +261,6 @@ export class Waker extends Context.Service<
           const people = new Map((yield* log.people(mentionedPeople(all))).map((person) => [person.address, person]));
           const threadNames = yield* log.threadNames([...threads, ...shown.flatMap((m) => (m.thread ? [m.thread] : []))]);
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
-          const images = yield* judgeImages(judge, events, latest);
           const now = yield* Clock.currentTimeMillis;
           const build = (history: number, withImages: boolean) =>
             judgeInput({
@@ -262,6 +273,7 @@ export class Waker extends Context.Service<
               replies,
               root,
               answered,
+              deleted,
               notices,
               events: latest,
               unread,
@@ -312,13 +324,21 @@ export class Waker extends Context.Service<
               return result.success;
             }
             const failure = result.failure;
-            // Too long for the judge's model after all: asked again at once with half the history, then without images.
-            if (failure instanceof JudgeRefused && failure.tooLong && (history > 0 || withImages)) {
-              if (history > 0) history = Math.floor(history / 2);
-              else withImages = false;
-              config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
-              input = build(history, withImages);
-              continue;
+            // Too long for the judge's model after all: asked again at once with half the history, then without images;
+            // only with an input that is shorter, not the same again (what the events need stays at any history).
+            if (failure instanceof JudgeRefused && failure.tooLong) {
+              const before = JSON.stringify(input);
+              let next = input;
+              while ((history > 0 || withImages) && JSON.stringify(next) === before) {
+                if (history > 0) history = Math.floor(history / 2);
+                else withImages = false;
+                next = build(history, withImages);
+              }
+              if (JSON.stringify(next) !== before) {
+                config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
+                input = next;
+                continue;
+              }
             }
             const wait = failure instanceof JudgeRefused ? undefined : waits.shift();
             if (wait === undefined) return yield* Effect.fail(new JudgeError({ message: String(failure), cause: failure }));
@@ -333,13 +353,13 @@ export class Waker extends Context.Service<
       /**
        * The images the judge may look at, when its model takes images: of the messages the events are, or are about, as
        * they are now (not deleted), at most JUDGE_IMAGES. Each is found among the files an event of the message brought,
-       * by which file it is, not by its place in the list, and waited for with the others at once. The wake gives what
-       * they came to.
+       * by which file it is, not by its place in the list. They are waited for all at once, each file once, at most
+       * FILE_WAIT_MS (see files.ts): what did not come by then is left out. The wake gives what they came to.
        */
       const judgeImages = (judge: Judge, events: readonly UndecidedEvent[], latest: readonly NewEvent[]) =>
         Effect.gen(function* () {
           if (!judge.takesImages || !(yield* Effect.promise(() => judge.takesImages!().catch(() => false)))) return [];
-          const wanted: { event: UndecidedEvent; index: number; message: Address; file: number; type?: string; name?: string }[] = [];
+          const wanted: { event: UndecidedEvent; index: number; info: FileInfo; message: Address; file: number }[] = [];
           const seen = new Set<Address>();
           for (const { message } of latest) {
             if (!message || message.deleted_at !== null || seen.has(message.address)) continue;
@@ -350,16 +370,34 @@ export class Waker extends Context.Service<
                 if (event.message !== message.address) continue;
                 const index = filesOf(event).findIndex((each) => sameFile(each, file));
                 if (index < 0) continue;
-                wanted.push({ event, index, message: message.address, file: at, ...(file.type ? { type: file.type } : {}), ...(file.name ? { name: file.name } : {}) });
+                wanted.push({ event, index, info: file, message: message.address, file: at });
                 return;
               }
             });
           }
-          const saved = yield* Effect.forEach(wanted, ({ event, index }) => attachments.files(event, [index]), { concurrency: "unbounded" });
-          return wanted.flatMap(({ event: _, index: __, ...image }, at): NewImage[] => {
-            const path = saved[at]![0]?.path;
-            return path ? [{ ...image, path }] : [];
+          // Per event, its files at once, each once.
+          const byEvent = [...new Set(wanted.map((each) => each.event))];
+          const saved = yield* Effect.forEach(
+            byEvent,
+            (event) => {
+              const indexes = [...new Set(wanted.filter((each) => each.event === event).map((each) => each.index))];
+              return Effect.map(attachments.files(event, indexes), (files) => new Map(indexes.map((index, at) => [index, files[at]!])));
+            },
+            { concurrency: "unbounded" },
+          );
+          return wanted.flatMap(({ event, index, info, message, file }): WaitedImage[] => {
+            const path = saved[byEvent.indexOf(event)]!.get(index)?.path;
+            return path ? [{ info, image: { message, file, path, ...(info.type ? { type: info.type } : {}), ...(info.name ? { name: info.name } : {}) } }] : [];
           });
+        });
+
+      /** Of the images waited for, those the messages still have, where they still have them. */
+      const stillThere = (waited: readonly WaitedImage[], latest: readonly NewEvent[]): NewImage[] =>
+        waited.flatMap(({ info, image }) => {
+          const message = latest.find((event) => event.message?.address === image.message)?.message;
+          if (!message || message.deleted_at !== null) return [];
+          const file = filesOf({ files: message.files, message: message.address, kind: "message" })[image.file];
+          return file && sameFile(file, info) ? [image] : [];
         });
 
       /**

@@ -103,6 +103,11 @@ interface Conversation {
   channelName?: string;
   tenant?: string;
   team?: { id?: string; aadGroupId?: string; name?: string };
+  /**
+   * The chat that contains the conversation, as its events name it in channelData.chat.id, when that is not the
+   * conversation's own ID: a reply chain is sent to it, as Microsoft asks (agent-chat-threads).
+   */
+  chat?: string;
 }
 
 /** What the channel keeps between starts, in a file in the bot's folder. */
@@ -505,6 +510,8 @@ export class TeamsChannel implements ChannelAdapter {
       const tenant = activity.conversation?.tenantId ?? data.tenant?.id;
       if (tenant) conversation.tenant = tenant;
       if (activity.conversation?.name) conversation.name = activity.conversation.name;
+      const chat: unknown = data.chat?.id;
+      if (typeof chat === "string" && chat && chat !== where.conversation) conversation.chat = chat;
       if (data.team?.id) {
         conversation.team = {
           ...conversation.team,
@@ -1118,8 +1125,10 @@ export class TeamsChannel implements ChannelAdapter {
     const target = await this.#target(to);
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
-    // A reply in a chat's thread goes to its reply chain (agent-chat-threads); one in a channel's, as it always did.
-    const path = target.chain ? `${target.conversation}/replyChains/${target.chain}` : `${conversationId}/activities`;
+    // A reply in a chat's thread goes to its reply chain, in the chat that contains the conversation (agent-chat-threads);
+    // one in a channel's, as it always did.
+    const chat = this.#state.conversations[target.conversation]?.chat ?? target.conversation;
+    const path = target.chain ? `${chat}/replyChains/${target.chain}` : `${conversationId}/activities`;
     await this.#sink?.sending(this.place(target.conversation));
     const answer = (await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${path}`, activity, { posts: true })) as { id?: string };
     if (!answer?.id) throw new Error("Teams took the message but gave no ID");
@@ -1201,10 +1210,14 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * The thread (reply chain) a chat message is in, from what the log keeps of it and of its thread: the chain its
-   * activity names, or the message itself when the log has replies in its thread. A chat message's address does not say.
+   * The thread (reply chain) a chat message is in: the thread the log has it in, whichever copy of it said so (a Graph
+   * copy that came later does not); else, from what the log keeps of it and of its thread, the chain its activity names,
+   * or the message itself when the log has replies in its thread. A chat message's address does not say.
    */
   async #chainOf(address: Address, message: string): Promise<string | undefined> {
+    const thread = await this.#sink?.threadOf?.(address).catch(() => undefined);
+    const parsed = thread ? this.#tryParse(thread) : undefined;
+    if (parsed && "conversation" in parsed && parsed.message && !parsed.root) return parsed.message;
     const raws = ((await this.#sink?.logged(address).catch(() => [])) ?? []) as { id?: unknown; channelData?: { replyChain?: { id?: unknown } } }[];
     for (const raw of raws) {
       if (typeof raw?.id !== "string") continue;

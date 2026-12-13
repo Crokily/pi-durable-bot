@@ -69,6 +69,7 @@ function memorySink(
     delay?: Promise<void>;
     sending?: (place: string) => void;
     logged?: (message: string) => unknown[];
+    threadOf?: (message: string) => string | undefined;
   } = {},
 ) {
   const events: { id: string; raw: any }[] = [];
@@ -81,6 +82,7 @@ function memorySink(
     },
     newestMessage: async (place) => options.newest?.[place],
     logged: async (message) => options.logged?.(message) ?? [],
+    threadOf: async (message) => options.threadOf?.(message),
     sending: async (place) => options.sending?.(place),
     threads: async () => [],
     places: async () => options.places ?? [],
@@ -581,6 +583,37 @@ describe("Teams: sending", () => {
       `/teams/v3/conversations/${CHAT}/activities`,
     ]);
     expect(fake.requested("POST", "/teams/v3/conversations/.*/replyChains/.*")[0]!.body).toEqual({ type: "message", text: "in the thread", textFormat: "markdown" });
+  });
+
+  it("replies in a chat's thread at a reply whose last copy (a Graph edit) does not name the chain: by the thread the log has it in", async () => {
+    const root = "1731800000003";
+    const reply = `teams:#${CHAT}/1731800000011`;
+    // Graph's copy of the edit has no channelData; the log still has the reply in the thread.
+    const { sockets, channel, fake } = await connect({
+      logged: (message) => (message === reply ? [{ id: "1731800000011", body: { content: "edited" } }] : []),
+      threadOf: (message) => (message === reply ? `teams:#${CHAT}/${root}` : undefined),
+    });
+    await sockets.send(activity({ id: root }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: "1731800000101" }));
+    await channel.send(reply, "in the thread", "s1");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+    ]);
+  });
+
+  it("sends a reply chain to the chat that contains the conversation, as channelData.chat names it", async () => {
+    const root = "1731800000003";
+    const conversation = "a:personal-1";
+    const chained = { id: root, conversation: { id: conversation }, channelData: { chat: { id: CHAT }, replyChain: { id: root } } };
+    const reply = { id: "1731800000011", conversation: { id: conversation }, channelData: { chat: { id: CHAT }, replyChain: { id: root } } };
+    const { sockets, channel, fake } = await connect({ logged: (message) => (message === `teams:#${conversation}/${root}` ? [reply, chained] : []) });
+    await sockets.send(activity({ id: root, conversation: { id: conversation, conversationType: "personal", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, chat: { id: CHAT }, replyChain: { id: root } } }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: "1731800000101" }));
+    await channel.send(`teams:#${conversation}/${root}`, "in the thread", "s1");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+    ]);
   });
 
   it("ends a bare URL before the Chinese punctuation after it, which GitHub's Markdown would link too", async () => {

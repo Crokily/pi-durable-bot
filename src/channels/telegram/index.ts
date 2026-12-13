@@ -156,10 +156,11 @@ function inTopic(topic: number | undefined): { message_thread_id?: number } {
 /**
  * A forum topic's name, where a message gives it: the service message that created the topic or renamed it, or one in
  * the topic that answers nothing, which Telegram gives as a reply to the topic's first message. The General topic's
- * name is "General", as the app shows it, unless the message renames it.
+ * name is "General", as the app shows it, unless the message renames it or the log has a name for it already (named),
+ * such as one a rename gave.
  */
-function topicName(m: TgMessage): string | undefined {
-  if (topicOf(m) === GENERAL_TOPIC) return m.forum_topic_edited?.name ?? "General";
+function topicName(m: TgMessage, named: boolean): string | undefined {
+  if (topicOf(m) === GENERAL_TOPIC) return m.forum_topic_edited?.name ?? (named ? undefined : "General");
   return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
 }
 
@@ -192,6 +193,8 @@ class TelegramChannel implements ChannelAdapter {
   #sink?: ChannelSink;
   /** The forum topic of messages seen since the start, by "<chat ID>/<message ID>", so that a reply stays in its topic. */
   readonly #topics = new Map<string, number>();
+  /** The General topics, by thread address, that the log has a name for. */
+  readonly #namedGeneral = new Set<Address>();
   /** People and chats seen since the start, by ID, and people by lowercase username, for mentions. */
   readonly #people = new Map<string, TelegramUser>();
   readonly #usernames = new Map<string, string>();
@@ -328,6 +331,7 @@ class TelegramChannel implements ChannelAdapter {
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
     const raw = value as Raw;
+    await this.#knowGeneralName("sent" in raw ? raw.sent : (raw.message ?? raw.channel_post ?? raw.edited_message ?? raw.edited_channel_post));
     if ("sent" in raw) return [this.#message(raw.sent.edit_date ? "edit" : "message", raw.sent, raw.sendId)];
     const posted = raw.message ?? raw.channel_post;
     if (posted) return this.#posted(posted);
@@ -392,7 +396,7 @@ class TelegramChannel implements ChannelAdapter {
     const chat = String(m.chat.id);
     this.#learnTopics(m);
     const thread = this.#threadOf(m);
-    const threadName = thread ? topicName(m) : undefined;
+    const threadName = thread ? topicName(m, this.#namedGeneral.has(thread)) : undefined;
     return {
       kind: "system",
       at: m.date * 1000,
@@ -413,7 +417,7 @@ class TelegramChannel implements ChannelAdapter {
     this.#learnTopics(m);
     const parsed = this.#sdk!.translate(m);
     const thread = this.#threadOf(m);
-    const threadName = thread ? topicName(m) : undefined;
+    const threadName = thread ? topicName(m, this.#namedGeneral.has(thread)) : undefined;
     const answered = this.#answered(m);
     // A message on behalf of a chat (a channel post, an anonymous admin) has that chat as its sender.
     const author = m.sender_chat ? this.#chatAsPerson(m.sender_chat) : m.from ? this.#person(m.from) : undefined;
@@ -511,6 +515,14 @@ class TelegramChannel implements ChannelAdapter {
     const answered = m.reply_to_message;
     if (!answered || (m.is_topic_message && answered.message_id === m.message_thread_id)) return undefined;
     return answered.message_id;
+  }
+
+  /** Whether the log has a name for the General topic a message is in, once per topic: a later rename is a message too. */
+  async #knowGeneralName(m: TgMessage | undefined): Promise<void> {
+    if (!m || topicOf(m) !== GENERAL_TOPIC) return;
+    const thread = this.#threadOf(m)!;
+    if (this.#namedGeneral.has(thread)) return;
+    if (m.forum_topic_edited?.name || (await this.#sink?.threadName?.(thread).catch(() => undefined)) !== undefined) this.#namedGeneral.add(thread);
   }
 
   /** Remember the forum topic of a message and of the message it answers, for replies to them. */

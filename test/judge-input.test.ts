@@ -111,6 +111,7 @@ const input = (
     notices?: LoggedNotice[];
     unread?: string[];
     answered?: LoggedMessage[];
+    deleted?: string[];
     images?: NewImage[];
   } = {},
 ): JudgeInput => {
@@ -129,6 +130,7 @@ const input = (
     replies,
     root: open ? unique.find((m) => m.address === open) : undefined,
     answered: more.answered ?? [],
+    ...(more.deleted ? { deleted: new Set(more.deleted) } : {}),
     notices: more.notices ?? [],
     events,
     unread: new Set(more.unread ?? []),
@@ -261,6 +263,26 @@ describe("the judge's input", () => {
       time: t(9),
       emoji: ":+1:",
     });
+  });
+
+  it("shows nothing of the place's main view when no item of it is left: not its notices alone", () => {
+    const root = logged("p:#dev/1", "colin", 1, "a topic", { thread: "p:#dev/1" });
+    const reply = logged("p:#dev/2", "carol", 50, "in the thread", { thread: "p:#dev/1" });
+    const notices = [1, 2, 3].map((n) => notice("system", 10 + n, "colin", `changed the topic ${n}`));
+    const judged = input([root], [event(reply)], { limit: 0, notices });
+    // The open thread's first message is in its pane; the place view has no item, so no line between items either.
+    assert.deepStrictEqual(judged.placeView, []);
+    assert.strictEqual((judged.threadPane!.firstMessage as JudgeMessage).text, "a topic");
+  });
+
+  it("draws the line above a reply as the reply shows it: a message the log has no row of but saw deleted is gone, and the author by the name the reply gives", () => {
+    const toGone = logged("p:#dev/20", "colin", 20, "?", { replyTo: "p:#dev/0", quote: { author: "Ann", text: "a cached copy" } });
+    const quoted = (judged: JudgeInput) => (judged.placeView.at(-1) as JudgeMessage).quote;
+    assert.deepStrictEqual(quoted(input([], [event(toGone)], { deleted: ["p:#dev/0"] })), { deleted: true });
+    // A nickname in this place, carried by the reply, also when the log has the answered message.
+    const question = logged("p:#dev/10", "bloom", 10, "the question");
+    const nick = logged("p:#dev/21", "colin", 21, "yes", { replyTo: "p:#dev/10", quote: { author: "Bloomy", text: "the question" } });
+    assert.deepStrictEqual(quoted(input([], [event(nick)], { answered: [question] })), { author: "Bloomy", text: "the question" });
   });
 
   it("splits quoted lines from the author's own words, every word kept, as Markdown apps show a quote", () => {
@@ -612,6 +634,41 @@ describe("the log, for the judge", () => {
       // Someone not on the list joins: logged, and no notice for the judge.
       yield* log.apply("mem", "f9", [{ kind: "join", at: 6000, place, fromMe: false, ...by("eve"), text: "joined" }], new Set(["mem:@carol"]));
       assert.deepStrictEqual(yield* log.notices("mem:#dev", 0, 9000, []), []);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a copy from history without the message's thread does not keep out the live copy in a listed thread; genuinely unlisted history stays out", () =>
+    Effect.gen(function* () {
+      const log = yield* memoryLog();
+      const listed = new Set(["mem:#dev/T"]);
+      const say = (id: string, more: object = {}) => ({ kind: "message" as const, at: 1000, place, message: `mem:#dev/${id}`, fromMe: false, ...by("carol"), text: "@Coworker please check", ...more });
+      const inT = { thread: "mem:#dev/T", threadRoot: "mem:#dev/T" };
+      // History gives the reply without its thread: unlisted then. The live copy says the thread, and mentions the bot.
+      assert.deepStrictEqual(yield* log.apply("mem", "h1", [say("1")], listed), []);
+      const [live] = yield* log.apply("mem", "l1", [say("1", { ...inT, mentionsMe: true })], listed);
+      assert.deepStrictEqual([live?.message, live?.mentions_me, live?.thread], ["mem:#dev/1", 1, "mem:#dev/T"]);
+      assert.ok((yield* log.undecided).some((event) => event.message === "mem:#dev/1"));
+      // A message in no thread, unlisted, brought again: stays out. One unlisted in another thread stays out too.
+      yield* log.apply("mem", "h2", [say("2")], listed);
+      assert.deepStrictEqual(yield* log.apply("mem", "l2", [say("2", { mentionsMe: true })], listed), []);
+      yield* log.apply("mem", "h3", [say("3", { thread: "mem:#dev/U" })], listed);
+      assert.deepStrictEqual(yield* log.apply("mem", "l3", [say("3", { thread: "mem:#dev/U", mentionsMe: true })], new Set([...listed, "mem:#dev/U"])), []);
+      assert.strictEqual(yield* log.message("mem:#dev/2"), undefined);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("an edit or an update that gives no files takes the message's files out; one that does not give them keeps them", () =>
+    Effect.gen(function* () {
+      const log = yield* memoryLog();
+      const shot = { name: "shot.png", type: "image/png", url: "https://files.example/shot.png" };
+      yield* log.apply("mem", "f1", [{ kind: "message", at: 1000, place, message: "mem:#dev/1", fromMe: false, ...by("carol"), text: "see", files: [shot] }]);
+      yield* log.apply("mem", "f2", [{ kind: "edit", at: 2000, place, message: "mem:#dev/1", fromMe: false, ...by("carol"), text: "see!" }]);
+      assert.strictEqual((yield* log.message("mem:#dev/1"))!.files, JSON.stringify([shot]));
+      yield* log.apply("mem", "f3", [{ kind: "edit", at: 3000, place, message: "mem:#dev/1", fromMe: false, ...by("carol"), text: "never mind", files: [] }]);
+      assert.strictEqual((yield* log.message("mem:#dev/1"))!.files, null);
+      yield* log.apply("mem", "f4", [{ kind: "message", at: 1000, place, message: "mem:#dev/2", fromMe: false, ...by("carol"), text: "see", files: [shot] }]);
+      yield* log.apply("mem", "f5", [{ kind: "update", at: 4000, place, message: "mem:#dev/2", fromMe: false, files: [], raw: {} }]);
+      assert.strictEqual((yield* log.message("mem:#dev/2"))!.files, null);
     }).pipe(Effect.scoped),
   );
 

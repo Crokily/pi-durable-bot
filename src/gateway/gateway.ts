@@ -283,6 +283,8 @@ export class Gateway {
       receive: (eventId, raw) => this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw))),
       newestMessage: (place) => this.#background.run(MessageLog.use((log) => log.newestMessage(place))),
       logged: (message) => this.#background.run(MessageLog.use((log) => log.raws(message))),
+      threadName: async (thread) => (await this.#background.run(MessageLog.use((log) => log.threadNames([thread])))).get(thread),
+      threadOf: async (message) => (await this.#background.run(MessageLog.use((log) => log.message(message))))?.thread ?? undefined,
       threads: (place) => this.#background.run(MessageLog.use((log) => log.threads(place))),
       places: () => this.#background.run(MessageLog.use((log) => log.places(adapter.id))),
       lastAlive: () => this.#lastAlive,

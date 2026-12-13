@@ -32,7 +32,7 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
       const classifier = await model();
       const { request, images } = await withImages(input, classifier.input.includes("image"));
       const text = JSON.stringify(request);
-      return fitsModel(text, images, classifier.contextWindow) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
+      return fitsModel(text, images, classifier.contextWindow, CLASSIFIER_ANSWER_TOKENS) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
     },
     async judge(input, trace) {
       const classifier = await model();
@@ -98,8 +98,12 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 /** A whole request at most, in bytes. */
 const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
-/** Tokens of the model's context window left for the answer and its thinking. */
+/**
+ * Tokens of the model's context window left for the answer, at most a quarter of the window: a chat model's answer and
+ * its thinking; a classifier's, which is only its probabilities.
+ */
 const ANSWER_TOKENS = 4_096;
+const CLASSIFIER_ANSWER_TOKENS = 256;
 
 /**
  * The images of a decision, prepared once: the waker gives the same image objects in each input it builds for one
@@ -140,13 +144,13 @@ const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, eac
 /**
  * Whether a request fits a context window of this many tokens, estimated: a token for each character that is not ASCII
  * (as Chinese text takes), one for each 3.5 others, and an image's pixels / 750. Every request fits a window that is not
- * known (0).
+ * known (0). answerTokens are left for the answer, but never more than a quarter of the window.
  */
-export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number): boolean {
+export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number, answerTokens = ANSWER_TOKENS): boolean {
   if (!(contextWindow > 0)) return true;
   const ascii = text.replace(/[^\x00-\x7f]/g, "").length;
   const tokens = ascii / 3.5 + (text.length - ascii) + images.reduce((sum, each) => sum + Math.ceil((each.width * each.height) / 750), 0);
-  return tokens <= Math.max(0, contextWindow - ANSWER_TOKENS) * 0.9;
+  return tokens <= (contextWindow - Math.min(answerTokens, contextWindow / 4)) * 0.9;
 }
 
 /**

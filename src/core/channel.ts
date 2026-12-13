@@ -112,6 +112,7 @@ export const Happening = Schema.Struct({
   text: Schema.optional(Schema.String),
   /** People mentioned in the text. */
   mentions: Schema.optional(Schema.Array(Schema.String)),
+  /** The message's files. On an edit or an update: absent when the platform did not say, empty when it has none now. */
   files: Schema.optional(Schema.Array(FileInfo)),
   /** Set on messages this bot sent through the outbox. */
   sendId: Schema.optional(Schema.String),
@@ -171,6 +172,10 @@ export interface ChannelSink {
    * most 10: for what an adapter knew of them before a restart.
    */
   logged(message: Address): Promise<unknown[]>;
+  /** The thread the log has a message in, whichever of its copies said so; undefined when none, or the log lacks it. */
+  threadOf?(message: Address): Promise<Address | undefined>;
+  /** The name the log has for a thread, if any. */
+  threadName?(thread: Address): Promise<string | undefined>;
   /** Threads the log knows in a place. */
   threads(place: Address): Promise<Address[]>;
   /** The places of this channel account that the log knows, for backfill on platforms that cannot list them all (DMs). */

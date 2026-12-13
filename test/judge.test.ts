@@ -164,6 +164,28 @@ describe("the images the judge is given", () => {
     expect(await judgeImages([{ path: path("huge.png") }, { path: path("huge.tiff") }])).toEqual([undefined, undefined]);
   });
 
+  it("measures a JPEG with fill bytes before its markers, so the pixel limit holds for it too", async () => {
+    const lib = await import("@earendil-works/pi-images");
+    const { readFile } = await import("node:fs/promises");
+    const job = await lib.openImageJob(await lib.compileImages(await readFile(new URL(import.meta.resolve("@earendil-works/pi-images/pi-images.wasm")))));
+    job.fit(png(400, 300), 400, 300, 1);
+    const plain = Buffer.from(job.jpeg(90)!);
+    job.close();
+    // Any number of 0xff may come before a marker.
+    const padded = Buffer.concat([plain.subarray(0, 2), Buffer.from([0xff, 0xff, 0xff]), plain.subarray(2)]);
+    expect(imageSize(padded)).toEqual({ width: 400, height: 300 });
+    const sof = padded.indexOf(Buffer.from([0xff, 0xc0]));
+    const huge = Buffer.from(padded);
+    huge.writeUInt16BE(20_000, sof + 5);
+    huge.writeUInt16BE(20_000, sof + 7);
+    expect(imageSize(huge)).toEqual({ width: 20_000, height: 20_000 });
+    await writeFile(join(dir, "padded.jpg"), padded);
+    await writeFile(join(dir, "huge.jpg"), huge);
+    const [fine, refused] = await judgeImages([{ path: join(dir, "padded.jpg") }, { path: join(dir, "huge.jpg") }]);
+    expect([fine?.width, fine?.height]).toEqual([400, 300]);
+    expect(refused).toBeUndefined();
+  });
+
   it("gives a JPEG upright by its EXIF orientation", async () => {
     const lib = await import("@earendil-works/pi-images");
     const { readFile } = await import("node:fs/promises");
@@ -189,9 +211,25 @@ describe("the images the judge is given", () => {
     expect(fitsModel("a".repeat(3_000), [], 0)).toBe(true);
     expect(fitsModel("a".repeat(3_000), [], 8_192)).toBe(true);
     expect(fitsModel("字".repeat(3_000), [], 8_192)).toBe(true);
-    expect(fitsModel("字".repeat(4_000), [], 8_192)).toBe(false);
+    // A quarter of a window this small is left for the answer.
+    expect(fitsModel("字".repeat(5_500), [], 8_192)).toBe(true);
+    expect(fitsModel("字".repeat(6_000), [], 8_192)).toBe(false);
     expect(fitsModel("a", [image], 8_192)).toBe(true);
     expect(fitsModel("a", [image, image], 8_192)).toBe(false);
+  });
+
+  it("a classifier with a small window takes a short input: what is left for its answer is bounded by the window", async () => {
+    const classifier = createJudge(
+      "typesafe/jev-latest",
+      {
+        getModelOfType: () => ({ type: "classifier", id: "jev-latest", provider: "typesafe", api: "typesafe-system-one", input: ["text"], contextWindow: 4_096 }),
+        refresh: async () => {},
+      } as unknown as Models,
+      () => "",
+    )!;
+    expect(await classifier.fits!({ ...INPUT, placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "hi" }] })).toBe(true);
+    // A chat model with a small window leaves at most a quarter of it.
+    expect(fitsModel("a".repeat(6_000), [], 4_096)).toBe(true);
   });
 
   it("reads a JPEG's EXIF orientation, so the image is given upright", () => {

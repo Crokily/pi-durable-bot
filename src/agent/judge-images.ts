@@ -54,13 +54,12 @@ type Job = Parameters<typeof prepareBytes>[0];
 async function prepare(job: Job, file: JudgeImageFile): Promise<PreparedImage | undefined> {
   const bytes = new Uint8Array(await readFile(file.path));
   if (bytes.byteLength > MAX_FILE_BYTES) return undefined;
+  // Decoded only when its header says it is not too large to decode: an image whose size is not known is not given.
   const size = imageSize(bytes);
-  if (size && size.width * size.height > MAX_PIXELS) return undefined;
+  if (!size || size.width * size.height > MAX_PIXELS) return undefined;
   const direct = prepareBytes(job, bytes);
   if (direct !== "not read") return direct;
-  // A format pi's image library does not read, such as TIFF: through pi's PNG conversion first, only when its header
-  // says it is not too large to decode.
-  if (!size) return undefined;
+  // A format pi's image library does not read, such as TIFF: through pi's PNG conversion first.
   const { convertToPng } = await import("@earendil-works/pi-coding-agent");
   const png = await convertToPng(Buffer.from(bytes).toString("base64"), "application/octet-stream");
   if (!png) return undefined;
@@ -106,12 +105,11 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
     return undefined;
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let at = 2;
-    while (at + 9 <= bytes.length && bytes[at] === 0xff) {
-      const marker = bytes[at + 1]!;
-      // Start of frame (not DHT, JPG, DAC).
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
-      at += 2 + view.getUint16(at + 2);
+    for (const { marker, at } of jpegSegments(bytes)) {
+      // Start of frame (not DHT, JPG, DAC): its length, the precision, the height, the width.
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return at + 7 <= bytes.length ? { width: view.getUint16(at + 5), height: view.getUint16(at + 3) } : undefined;
+      }
     }
     return undefined;
   }
@@ -134,34 +132,46 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
   return undefined;
 }
 
+/**
+ * A JPEG's segments before its image data: each marker, and where its length is. Fill bytes (0xff) may come before a
+ * marker, and markers without a length (RSTn, TEM) are passed over.
+ */
+function* jpegSegments(bytes: Uint8Array): Generator<{ marker: number; at: number }> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 2;
+  while (at < bytes.length && bytes[at] === 0xff) {
+    while (at < bytes.length && bytes[at] === 0xff) at++;
+    const marker = bytes[at++];
+    if (marker === undefined || marker === 0xd9 || marker === 0xda) return;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (at + 2 > bytes.length) return;
+    yield { marker, at };
+    at += view.getUint16(at);
+  }
+}
+
 /** A JPEG's EXIF orientation (1 to 8), or 1. */
 export function exifOrientation(bytes: Uint8Array): number {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let at = 2;
-  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
-    const marker = bytes[at + 1]!;
-    const length = view.getUint16(at + 2);
-    if (marker === 0xda) break;
+  for (const { marker, at } of jpegSegments(bytes)) {
     // APP1 with "Exif\0\0".
-    if (marker === 0xe1 && at + 10 <= bytes.length && view.getUint32(at + 4) === 0x45786966) {
-      const tiff = at + 10;
-      if (tiff + 8 > bytes.length) return 1;
-      const little = view.getUint16(tiff) === 0x4949;
-      const ifd = tiff + view.getUint32(tiff + 4, little);
-      if (ifd + 2 > bytes.length) return 1;
-      const count = view.getUint16(ifd, little);
-      for (let i = 0; i < count; i++) {
-        const entry = ifd + 2 + i * 12;
-        if (entry + 12 > bytes.length) return 1;
-        if (view.getUint16(entry, little) === 0x0112) {
-          const value = view.getUint16(entry + 8, little);
-          return value >= 1 && value <= 8 ? value : 1;
-        }
+    if (marker !== 0xe1 || at + 8 > bytes.length || view.getUint32(at + 2) !== 0x45786966) continue;
+    const tiff = at + 8;
+    if (tiff + 8 > bytes.length) return 1;
+    const little = view.getUint16(tiff) === 0x4949;
+    const ifd = tiff + view.getUint32(tiff + 4, little);
+    if (ifd + 2 > bytes.length) return 1;
+    const count = view.getUint16(ifd, little);
+    for (let i = 0; i < count; i++) {
+      const entry = ifd + 2 + i * 12;
+      if (entry + 12 > bytes.length) return 1;
+      if (view.getUint16(entry, little) === 0x0112) {
+        const value = view.getUint16(entry + 8, little);
+        return value >= 1 && value <= 8 ? value : 1;
       }
-      return 1;
     }
-    at += 2 + length;
+    return 1;
   }
   return 1;
 }

@@ -54,7 +54,8 @@ export function mentionedPeople(messages: readonly LoggedMessage[]): Address[] {
 /**
  * The judge's input. top: the place's own messages (LogService.placeMessages), rootless: its threads whose first message
  * the log does not have; replies: the replies of every thread shown; root: the open thread's first message when it is
- * not among top; answered: the messages replies answer that are not shown; unread: the messages that came after the bot
+ * not among top; answered: the messages replies answer that are not shown; deleted: of those the log has no row of,
+ * the ones it knows were deleted; unread: the messages that came after the bot
  * last saw the place; images: images of the new messages the judge may look at, each shown where its file is.
  * The place view always has the messages the new events are, or are about, and the threads they are in (top and
  * rootless must have them), and the last `limit` items. me: the bot's own person in the place's channel account.
@@ -69,6 +70,8 @@ export function judgeInput(args: {
   readonly replies: readonly LoggedMessage[];
   readonly root?: LoggedMessage | undefined;
   readonly answered: readonly LoggedMessage[];
+  /** Messages replies answer that the log has no row of, but knows were deleted. */
+  readonly deleted?: ReadonlySet<Address>;
   readonly notices: readonly LoggedNotice[];
   readonly events: readonly NewEvent[];
   readonly unread: ReadonlySet<Address>;
@@ -239,10 +242,12 @@ export function judgeInput(args: {
     const shown = m.reply_to ? ids.get(m.reply_to) : undefined;
     const id = shown ? { id: shown } : {};
     const carried = parseQuote(m.quote);
-    if (carried?.deleted || (answer && answer.deleted_at !== null)) return { ...id, deleted: true };
+    if (carried?.deleted || (answer && answer.deleted_at !== null) || (!answer && m.reply_to !== null && args.deleted?.has(m.reply_to))) return { ...id, deleted: true };
     const { part, ...line } = carried ?? {};
-    if (answer && !(part && line.text !== undefined)) return { ...id, author: nameOf(answer.person, answer.from_me === 1, answer.person_name), text: start(answer.text) };
-    if (carried) return { ...id, ...(answer ? { author: nameOf(answer.person, answer.from_me === 1, answer.person_name) } : {}), ...line };
+    // The author as the reply shows them (a nickname in that place), else as the log knows them.
+    const author = answer ? { author: line.author ?? nameOf(answer.person, answer.from_me === 1, answer.person_name) } : {};
+    if (answer && !(part && line.text !== undefined)) return { ...id, ...author, text: start(answer.text) };
+    if (carried) return { ...id, ...line, ...author };
     return { notInLog: true };
   }
 
@@ -270,7 +275,7 @@ export function judgeInput(args: {
   ].sort((a, b) => a.at - b.at);
   // The lines before the first item are of a part of the place that is not shown.
   const first = placeLines.findIndex((line) => !("notice" in line.item) || "id" in line.item);
-  const placeView = placeLines.slice(Math.max(0, first)).map((line) => line.item);
+  const placeView = first < 0 ? [] : placeLines.slice(first).map((line) => line.item);
 
   const threadPane = open
     ? { firstMessage: root ? view(root, true) : rootless(open, true, (repliesOf.get(open) ?? [])[0]?.at ?? events[0]!.at), replies: threadLines(open) }

@@ -473,6 +473,30 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
     }
   });
 
+  it("keeps a draft per page file, so two answer pages under one link do not share theirs", async () => {
+    const html = formPage({});
+    const first = await chrome.open(html, { width: 390 });
+    const url = await first.eval<string>("location.href");
+    const second = await chrome.openUrl(chrome.serveFile(url, "other.html", html), { width: 390 });
+    try {
+      await first.eval("localStorage.clear()");
+      await first.eval(`document.querySelector('input[value="prod"]').click()`);
+      await first.eval(until(`${drafts}.length === 1`));
+      await second.reload();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The other page neither shows the first one's draft nor drops it.
+      expect(await second.eval(`document.querySelector('input[value="prod"]').checked`)).toBe(false);
+      expect(await second.eval(`${drafts}.length`)).toBe(1);
+      await second.eval(`document.querySelector('input[value="test"]').click()`);
+      await second.eval(until(`${drafts}.length === 2`));
+      await first.reload();
+      await first.eval(until(`document.querySelector('input[value="prod"]').checked`));
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
   it("sends what is filled from a bar that stays in view as a partial answer, marks what Pots has, and sends a changed answer again", async () => {
     const page = await chrome.open(formPage({ between: '<div style="height: 900px">Read this first.</div>' }), { width: 390, height: 700 });
     try {

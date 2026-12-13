@@ -1,8 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -26,7 +26,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
@@ -552,7 +552,7 @@ export class TeamsChannel implements ChannelAdapter {
 
   #save(): void {
     try {
-      writeState(this.#stateFile, this.#state);
+      writeState(this.#stateFile, this.#state, 2);
     } catch (error) {
       this.#env.log("could not keep what the channel learned", { error: String(error) });
     }
@@ -1776,15 +1776,3 @@ function readState(file: string): State {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

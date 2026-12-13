@@ -553,6 +553,24 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("shows when a run that failed before a restart ended, not when the gateway started again", async () => {
+    model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }));
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1 && failedRuns() === 1, { what: "the line, and the failed run" });
+    const shown = () => Date.parse(/last failed run (.+?): /.exec(gateway.pots("status"))?.[1] ?? "");
+    const before = shown();
+    expect(before).not.toBeNaN();
+    await gateway.kill();
+    // Long enough that the start's own time would show seconds later.
+    await pause(2_500);
+    await gateway.start();
+    // The time shown has whole seconds.
+    expect(Math.abs(shown() - before)).toBeLessThanOrEqual(1_000);
+    forget();
+  });
+
   it("also says so for a run that starts right after the failed one", async () => {
     model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }), { delayMs: 1_500 });
     gateway = new TestGateway({ model });
@@ -623,6 +641,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     const gaps = agentRequests(model)
       .map((request, index, list) => (index === 0 ? 0 : request.at - list[index - 1]!.at))
       .slice(1);
+    expect(gaps.length).toBeGreaterThanOrEqual(2);
     for (let each = 1; each < gaps.length; each++) expect(gaps[each]!).toBeGreaterThanOrEqual(gaps[each - 1]! - 50);
 
     down = false;

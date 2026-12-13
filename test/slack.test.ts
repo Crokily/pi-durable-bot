@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
-import { GatewaySlackAdapter } from "../src/channels/slack/sdk.ts";
+import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.ts";
 import type { ChannelAdapter, ChannelSink, FormOpening, Happening } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 
@@ -1026,6 +1026,17 @@ describe("sending", () => {
     // A send in the thread is found in the thread, not in the place's history.
     expect(await channel.findSent("slack:#C0GENERAL", "tool:2", since)).toBeUndefined();
     expect(await channel.findSent("slack:#C0GENERAL", "tool:9", since)).toBeUndefined();
+  });
+
+  it("does not take another bot's message with the same send ID for its own", async () => {
+    const { fake, channel } = await connect();
+    const since = Date.now();
+    // Another Pots bot in the workspace counts its own send IDs, and posted with "tool:1" too.
+    const metadata = { event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } };
+    fake.post(GENERAL.id, { user: "U0OTHERBOT", bot_id: "B0OTHER", bot_profile: { id: "B0OTHER", user_id: "U0OTHERBOT", name: "other" }, text: "not mine", ts: (since / 1000).toFixed(6), metadata } as never);
+    expect(await channel.findSent("slack:#C0GENERAL", "tool:1", since)).toBeUndefined();
+    const mine = await channel.send("slack:#C0GENERAL", "mine", "tool:1");
+    expect(await channel.findSent("slack:#C0GENERAL", "tool:1", since)).toMatchObject({ message: mine.message });
   });
 
   it("reacts by name, with or without colons, or by the emoji itself, and takes a reaction already there or already gone as done", async () => {

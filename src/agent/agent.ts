@@ -1289,11 +1289,21 @@ export class Agent {
     return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context), pricedIn(this.#models));
   }
 
-  /** Why the main conversation's last run ended without an answer, until a run starts again. */
-  async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[] } | undefined> {
+  /**
+   * Why the main conversation's last run ended without an answer, until a run starts again. endedAt: when the task that
+   * ended the run ended, in Unix ms, when pi-durable still has it.
+   */
+  async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[]; endedAt?: number } | undefined> {
     const failure = (await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.runFailure;
     if (!failure) return undefined;
-    return { task: String(failure.taskId), reason: failure.reason, ...(failure.detail === undefined ? {} : { detail: failure.detail }), inputs: failure.inputs.map(String) };
+    const endedAt = (await this.#harness.getTask(failure.taskId, context).catch(() => undefined))?.endedAt;
+    return {
+      task: String(failure.taskId),
+      reason: failure.reason,
+      ...(failure.detail === undefined ? {} : { detail: failure.detail }),
+      inputs: failure.inputs.map(String),
+      ...(endedAt === undefined ? {} : { endedAt }),
+    };
   }
 
   /**

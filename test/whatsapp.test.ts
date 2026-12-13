@@ -83,14 +83,14 @@ function sink(receive: ChannelSink["receive"] = async () => {}): ChannelSink & {
   };
 }
 
-function make(http: ChannelHttp = fakeHttp().http): ChannelAdapter {
-  return createChannel({ id: "whatsapp", type: "whatsapp", secrets: join(dir, "whatsapp.env") }, { botDir: dir, botName: "Pots", http, log: () => {} }, graph.url);
+function make(http: ChannelHttp = fakeHttp().http, requestMs?: number): ChannelAdapter {
+  return createChannel({ id: "whatsapp", type: "whatsapp", secrets: join(dir, "whatsapp.env") }, { botDir: dir, botName: "Pots", http, log: () => {} }, graph.url, undefined, requestMs);
 }
 
 /** A fresh page server and the channel it serves, started with this sink. */
-async function started(store: ReturnType<typeof sink> = sink()) {
+async function started(store: ReturnType<typeof sink> = sink(), requestMs?: number) {
   const page = fakeHttp();
-  channel = make(page.http);
+  channel = make(page.http, requestMs);
   await channel.start(store);
   return { page, store };
 }
@@ -577,6 +577,17 @@ describe("sending", () => {
     expect(graph.calls.at(-1)!.body).toMatchObject({ type: "reaction", reaction: { message_id: "wamid.in.1", emoji: "👍" } });
     await channel.react(message("wamid.in.1"), "👍", true);
     expect(graph.calls.at(-1)!.body.reaction.emoji).toBe("");
+  });
+
+  it("gives up on a request Meta does not answer, and does not send a message again that may have gone through", async () => {
+    await channel.stop();
+    await started(sink(), 300);
+    const before = graph.calls.length;
+    graph.script({ hang: true });
+    await expect(channel.send(place, "on it", "send-h")).rejects.toThrow(/did not answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again/);
+    expect(graph.calls.length).toBe(before + 1);
+    graph.script({ hang: true });
+    await expect(channel.call("GET /MEDIA1", {})).rejects.toThrow(/did not answer within 1 s$/);
   });
 
   it("marks the message read and shows the typing sign", async () => {

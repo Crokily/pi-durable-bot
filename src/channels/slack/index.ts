@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -25,7 +25,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
@@ -218,7 +218,7 @@ class SlackChannel implements ChannelAdapter {
     }
     const lastAlive = sink.lastAlive();
     if (lastAlive) state.fallback = earlier(state.fallback, (lastAlive / 1000).toFixed(6));
-    writeState(this.#stateFile, state);
+    writeState(this.#stateFile, state, 2);
     const sdk = new GatewaySlackAdapter({
       mode: "socket",
       appToken: tokens.SLACK_APP_TOKEN!,
@@ -800,7 +800,7 @@ class SlackChannel implements ChannelAdapter {
         if (!recovering[place.id] && state.fallback) recovering[place.id] = state.fallback;
         if (recovering[place.id]) places.push(place.id);
       }
-      writeState(this.#stateFile, state);
+      writeState(this.#stateFile, state, 2);
       for (const channel of places) {
         if (stopping.aborted) return;
         try {
@@ -833,7 +833,7 @@ class SlackChannel implements ChannelAdapter {
   /** Keep what is no longer needed: a write that fails only means a place is read again. */
   #save(): void {
     try {
-      writeState(this.#stateFile, this.#state);
+      writeState(this.#stateFile, this.#state, 2);
     } catch (error) {
       this.#env.log("could not keep where the backfill starts", { error: String(error) });
     }
@@ -961,7 +961,9 @@ class SlackChannel implements ChannelAdapter {
       : paginate((cursor) => this.#client.conversations.history({ channel, oldest, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }));
     for await (const page of pages) {
       for (const message of ((page as { messages?: SlackMessage[] }).messages ?? [])) {
-        if (message.metadata?.event_type === SEND_EVENT_TYPE && message.metadata.event_payload?.send_id === sendId && message.ts) {
+        // Other bots in the workspace count send IDs of their own: only this bot's message is its send.
+        const mine = (message.user ?? message.bot_profile?.user_id) === this.#botUserId;
+        if (mine && message.metadata?.event_type === SEND_EVENT_TYPE && message.metadata.event_payload?.send_id === sendId && message.ts) {
           return { message: this.message(channel, message.ts), place: this.place(channel), raw: { source: "history", channel, message } satisfies Raw };
         }
       }
@@ -1279,15 +1281,3 @@ function readState(file: string): State {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

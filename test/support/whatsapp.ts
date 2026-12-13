@@ -19,7 +19,8 @@ export interface Call {
   authorization: string | undefined;
 }
 
-type Answer = { status?: number; json?: unknown; bytes?: Uint8Array };
+/** An answer; with hang, none: the request waits until the client gives up. */
+type Answer = { status?: number; json?: unknown; bytes?: Uint8Array; hang?: boolean };
 
 /** Answers as the Graph API does for the endpoints the tests use. Every call is recorded. */
 export async function fakeWhatsApp() {
@@ -69,6 +70,7 @@ export async function fakeWhatsApp() {
       };
       calls.push(call);
       const result = answer(call);
+      if (result.hang) return;
       response.writeHead(result.status ?? 200, { "content-type": result.bytes ? "application/octet-stream" : "application/json" });
       response.end(result.bytes ?? JSON.stringify(result.json));
     });
@@ -88,6 +90,7 @@ export async function fakeWhatsApp() {
       files.set(id, bytes);
     },
     async close() {
+      server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

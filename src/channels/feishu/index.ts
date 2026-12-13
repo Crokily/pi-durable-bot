@@ -1,12 +1,12 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, openAsBlob, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { createHash } from "node:crypto";
+import { openAsBlob, readFileSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { keepLineBreaks } from "../markdown.ts";
 
 // Feishu and Lark: one platform, one API, two domains (open.feishu.cn, open.larksuite.com).
@@ -110,6 +110,13 @@ interface State {
    * stopped starts there again, also after a restart, though newer messages were logged meanwhile.
    */
   recovering: Record<string, number>;
+  /**
+   * The start, in Unix ms, of every chat not found yet, kept until a backfill at start found them all; the chats whose
+   * backfill ended meanwhile do not need it.
+   */
+  fallback?: number;
+  /** Chats whose backfill ended since the fallback was kept. */
+  ended?: string[];
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
@@ -136,6 +143,8 @@ const NO_REACTION_CODE = 231011;
 const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce";
 
 const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
+/** How long one request may take in all, its tries included; a download only until its answer begins. */
+const REQUEST_MS = 30_000;
 
 function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with FEISHU_APP_ID and FEISHU_APP_SECRET`);
@@ -147,8 +156,8 @@ export function validateChannel(config: ChannelConfig): void {
   baseUrl(config);
 }
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
-  return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env);
+export function createChannel(config: ChannelConfig, env: ChannelEnv, requestMs = REQUEST_MS): ChannelAdapter {
+  return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env, requestMs);
 }
 
 /** The OpenAPI's base: feishu (the default), lark, or the https URL of a private deployment. */
@@ -201,6 +210,7 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #secrets: string;
   readonly #base: string;
   readonly #env: ChannelEnv;
+  readonly #requestMs: number;
   readonly #stateFile: string;
   #state: State;
   #saveTimer?: NodeJS.Timeout;
@@ -221,16 +231,15 @@ export class FeishuChannel implements ChannelAdapter {
   #droppedAt?: number;
   /** Where the backfill that waits for its turn after a reconnect starts. */
   #pendingSince?: number;
-  /** Where the backfill starts in each known place, by chat ID, in Unix ms: read before the connection opens. */
-  #starts = new Map<string, number>();
   /** Lookups of people's names under way, so one person is asked once at a time. */
   readonly #lookups = new Map<string, Promise<void>>();
 
-  constructor(id: string, secrets: string, base: string, env: ChannelEnv) {
+  constructor(id: string, secrets: string, base: string, env: ChannelEnv, requestMs = REQUEST_MS) {
     this.id = id;
     this.#secrets = secrets;
     this.#base = base;
     this.#env = env;
+    this.#requestMs = requestMs;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
   }
@@ -265,15 +274,25 @@ export class FeishuChannel implements ChannelAdapter {
     const info = (await this.#api("GET", "/bot/v3/info", {}, { whole: true })) as { bot?: { open_id?: string; app_name?: string } };
     if (!info.bot?.open_id) throw new Error("Feishu did not say who the bot is: turn on the bot ability of the app (Features → Bot) and publish a version");
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
-    // Where the backfill starts in each known place, read before the connection opens: live messages logged after
-    // this must not move it past messages that came while the bot was down.
-    this.#starts = new Map();
-    for (const place of await sink.places()) {
-      const chat = this.#chatOf(place);
-      const newest = chat ? await sink.newestMessage(place) : undefined;
-      if (!chat || !newest) continue;
-      const at = (await sink.logged(newest).catch(() => [])).map((raw) => this.#timeOfRaw(raw, newest)).find((time) => time !== undefined);
-      if (at !== undefined) this.#starts.set(chat, at);
+    // Where the backfill starts in each known place, read and kept before the connection opens: live messages logged
+    // after this must not move it past messages that came while the bot was down. A place with nothing logged, or not
+    // known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end wins. A
+    // fallback kept by a backfill that did not find every place is the start of every place logged since: it may have
+    // been one of them. A start that cannot be kept fails the start. On the first start there is nothing to fill.
+    const lastAlive = sink.lastAlive();
+    if (lastAlive !== undefined) {
+      const state = this.#state;
+      for (const place of await sink.places()) {
+        const chat = this.#chatOf(place);
+        const newest = chat ? await sink.newestMessage(place) : undefined;
+        if (!chat || !newest) continue;
+        const at = (await sink.logged(newest).catch(() => [])).map((raw) => this.#timeOfRaw(raw, newest)).find((time) => time !== undefined);
+        if (at === undefined) continue;
+        state.recovering[chat] = Math.min(at, state.recovering[chat] ?? Infinity);
+        if (state.fallback !== undefined && !state.ended?.includes(chat)) state.recovering[chat] = Math.min(state.recovering[chat], state.fallback);
+      }
+      state.fallback = Math.min(state.fallback ?? Infinity, lastAlive);
+      writeState(this.#stateFile, state);
     }
     await this.#connect(sink);
   }
@@ -311,10 +330,10 @@ export class FeishuChannel implements ChannelAdapter {
         }
         this.#pendingSince = since;
         this.#refilling = this.#refilling
-          .then(() => {
+          .then(async () => {
             const from = this.#pendingSince ?? since;
             this.#pendingSince = undefined;
-            return this.#backfill(sink, () => from);
+            await this.#backfill(sink, () => from);
           })
           .catch((error) => sink.log("backfill failed", { error: String(error) }));
       },
@@ -465,10 +484,11 @@ export class FeishuChannel implements ChannelAdapter {
 
   // ---- Translate ----
 
-  async translate(value: unknown): Promise<Happening[]> {
+  /** receivedAt: the time of an event that has none of its own, also when it is translated again after a restart. */
+  async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
     if (raw.source === "history") {
-      const message = fromApi(raw.message);
+      const message = fromApi(raw.message, receivedAt);
       if (message.deleted) {
         // Recalled while the bot was down.
         return [
@@ -487,14 +507,14 @@ export class FeishuChannel implements ChannelAdapter {
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message)];
     }
     if (raw.source === "sent") {
-      const message = fromApi(raw.message);
+      const message = fromApi(raw.message, receivedAt);
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message, raw.sendId)];
     }
     const { header, event: e } = raw.event;
-    const at = Number(header.create_time) || Date.now();
+    const at = Number(header.create_time) || receivedAt;
     switch (header.event_type) {
       case "im.message.receive_v1": {
-        const message = fromEvent(e);
+        const message = fromEvent(e, receivedAt);
         return [await this.#message(message.type === "system" ? "system" : "message", message, e)];
       }
       case "im.message.recalled_v1": {
@@ -583,7 +603,7 @@ export class FeishuChannel implements ChannelAdapter {
       }
       case "card.action.trigger":
         // A callback's create_time is in microseconds.
-        return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || Date.now())];
+        return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || receivedAt)];
       default:
         return [];
     }
@@ -815,14 +835,19 @@ export class FeishuChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
-    const starts = this.#starts;
-    // One backfill at a time, with the one after a reconnect, and stop waits for it.
-    const work = this.#refilling.then(() => this.#backfill(sink, (chat) => starts.get(chat) ?? lastAlive));
-    this.#refilling = work.catch(() => {});
-    await work;
+    const state = this.#state;
+    // One backfill at a time, with the one after a reconnect, and stop waits for it. Each known place starts where the
+    // start kept it; the fallback stays until a backfill found every place.
+    const work = this.#refilling.then(() => this.#backfill(sink, (chat) => state.recovering[chat] ?? state.fallback ?? lastAlive));
+    this.#refilling = work.then(() => {}, () => {});
+    if (!(await work)) return;
+    delete state.fallback;
+    delete state.ended;
+    this.#save();
   }
 
-  async #backfill(sink: ChannelSink, startOf: (chat: string) => number): Promise<void> {
+  /** True when every place was found: then a place not read to the end has its own start kept. */
+  async #backfill(sink: ChannelSink, startOf: (chat: string) => number): Promise<boolean> {
     const signal = this.#stopping.signal;
     let added = 0;
     const chats = new Set<string>();
@@ -871,11 +896,15 @@ export class FeishuChannel implements ChannelAdapter {
       // A group left unfinished that is no longer in the chat list: the bot is not in it any more.
       for (const chat of known) if (!chats.has(chat)) delete recovering[chat];
       for (const chat of chats) {
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         try {
           const done = await this.#backfillChat(sink, chat, recovering[chat] ?? startOf(chat), signal);
           added += done.added;
-          if (done.complete) delete recovering[chat];
+          if (done.complete) {
+            delete recovering[chat];
+            const state = this.#state;
+            if (state.fallback !== undefined && !state.ended?.includes(chat)) (state.ended ??= []).push(chat);
+          }
           this.#save();
         } catch (error) {
           if (isQuota(error) || signal.aborted) throw error;
@@ -883,14 +912,16 @@ export class FeishuChannel implements ChannelAdapter {
         }
       }
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (isQuota(error)) {
         sink.log("backfill stopped: the monthly API quota is used up", { messages: added, error: String(error) });
-        return;
+        return false;
       }
       throw error;
     }
+    if (signal.aborted) return false;
     sink.log("backfill done", { messages: added });
+    return true;
   }
 
   /**
@@ -1193,6 +1224,8 @@ export class FeishuChannel implements ChannelAdapter {
   /**
    * One request with the tenant token. A token Feishu no longer takes is got again once, and the request tried once
    * more. A rate limit with a short wait (5 seconds at most) is waited for once; a quota error is never tried again.
+   * The request, its tries included, has REQUEST_MS in all, and stop ends it. A POST that got no answer once it went out
+   * fails with an error that says it may have gone through, and is not sent again.
    */
   async #request(
     method: string,
@@ -1203,19 +1236,39 @@ export class FeishuChannel implements ChannelAdapter {
     const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]));
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
     const what = `${method} ${path}`;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new Error(`no answer within ${Math.ceil(this.#requestMs / 1000)} s`)), this.#requestMs);
+    timer.unref();
+    const stopping = this.#stopping.signal;
+    const signal = AbortSignal.any([timeout.signal, stopping, ...(options.signal ? [options.signal] : [])]);
+    let sent = false;
+    try {
+      return await this.#tries(method, url, what, options, signal, () => (sent = true));
+    } catch (error) {
+      if (error instanceof FeishuError || options.signal?.aborted || !(timeout.signal.aborted || stopping.aborted)) throw error;
+      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(this.#requestMs / 1000)} s` : `channel ${this.id} stopped`;
+      throw new Error(method === "POST" && sent ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
+    } finally {
+      // A download's content is read after this returns, for as long as it takes; a JSON answer within the time.
+      if (options.download) clearTimeout(timer);
+    }
+  }
+
+  async #tries(method: string, url: string, what: string, options: { body?: unknown; form?: FormData; download?: boolean }, signal: AbortSignal, sending: () => void): Promise<Response> {
     for (let attempt = 1; ; attempt++) {
-      options.signal?.throwIfAborted();
-      const token = await abortable(this.#tenantToken(), options.signal);
+      signal.throwIfAborted();
+      const token = await abortable(this.#tenantToken(), signal);
       let response: Response;
       try {
+        sending();
         response = await fetch(url, {
           method,
           headers: { authorization: `Bearer ${token}`, ...(options.body !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}) },
           ...(options.form ? { body: options.form } : options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
+          signal,
         });
       } catch (error) {
-        if (options.signal?.aborted) throw error;
+        if (signal.aborted) throw error;
         throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const type = response.headers.get("content-type") ?? "";
@@ -1244,7 +1297,7 @@ export class FeishuChannel implements ChannelAdapter {
       }
       const limited = data.code === RATE_CODE || data.code === SEND_RATE_CODE || (response.status === 429 && data.code !== QUOTA_CODE);
       if (attempt === 1 && limited && error.retryAfter !== undefined && error.retryAfter <= 5) {
-        await sleep(Math.max(error.retryAfter, 0.2) * 1000, undefined, options.signal ? { signal: options.signal } : {});
+        await sleep(Math.max(error.retryAfter, 0.2) * 1000, undefined, { signal });
         continue;
       }
       throw error;
@@ -1316,7 +1369,8 @@ function quietLogger(log: ChannelSink["log"]) {
 
 // ---- Messages ----
 
-function fromEvent(e: { message: EventMessage; sender?: { sender_id?: UserId; sender_type?: string } }): Message {
+/** received: the time of a message without one of its own. */
+function fromEvent(e: { message: EventMessage; sender?: { sender_id?: UserId; sender_type?: string } }, received = Date.now()): Message {
   const m = e.message;
   const sender = e.sender?.sender_id?.open_id;
   return {
@@ -1328,7 +1382,7 @@ function fromEvent(e: { message: EventMessage; sender?: { sender_id?: UserId; se
     ...(m.thread_id ? { threadId: m.thread_id } : {}),
     type: m.message_type ?? "unknown",
     content: m.content ?? "",
-    at: Number(m.create_time) || Date.now(),
+    at: Number(m.create_time) || received,
     ...(m.update_time ? { updatedAt: Number(m.update_time) } : {}),
     updated: false,
     deleted: false,
@@ -1343,7 +1397,7 @@ function fromEvent(e: { message: EventMessage; sender?: { sender_id?: UserId; se
   };
 }
 
-function fromApi(m: ApiMessage): Message {
+function fromApi(m: ApiMessage, received = Date.now()): Message {
   return {
     id: m.message_id,
     chat: m.chat_id ?? "",
@@ -1352,7 +1406,7 @@ function fromApi(m: ApiMessage): Message {
     ...(m.thread_id ? { threadId: m.thread_id } : {}),
     type: m.msg_type ?? "unknown",
     content: m.body?.content ?? "",
-    at: Number(m.create_time) || Date.now(),
+    at: Number(m.create_time) || received,
     ...(m.update_time ? { updatedAt: Number(m.update_time) } : {}),
     updated: m.updated === true,
     deleted: m.deleted === true,
@@ -1709,21 +1763,18 @@ async function uploadForm(params: Record<string, unknown>): Promise<FormData | u
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { chats: value.chats ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, messages: value.messages ?? {}, reactions: value.reactions ?? {}, recovering: value.recovering ?? {} };
+    return {
+      chats: value.chats ?? {},
+      people: value.people ?? {},
+      dms: value.dms ?? {},
+      messages: value.messages ?? {},
+      reactions: value.reactions ?? {},
+      recovering: value.recovering ?? {},
+      ...(typeof value.fallback === "number" ? { fallback: value.fallback } : {}),
+      ...(value.ended ? { ended: value.ended } : {}),
+    };
   } catch {
     return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {}, recovering: {} };
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

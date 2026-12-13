@@ -127,7 +127,9 @@ async function status(base, qrcode, pin) {
   }
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Its waits are this much of their length: 1, but less in tests, as Pots' own (POTS_TEST_TIME_SCALE). */
+const TIME_SCALE = Number(process.env.POTS_TEST_TIME_SCALE) || 1;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms * TIME_SCALE));
 
 /** The pots command with these arguments, for this bot: its output, or an Error with why it failed. */
 function pots(bot, ...args) {

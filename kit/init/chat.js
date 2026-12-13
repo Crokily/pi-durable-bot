@@ -134,6 +134,8 @@ function chat() {
   let current;
   let since;
   let last;
+  // This browser's clock less the computer's, so that the bot's work since a time of the computer counts right here.
+  let skew = 0;
   function tick() {
     if (since == null) return;
     const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
@@ -163,7 +165,7 @@ function chat() {
                 : "online";
     const helpers = children === 1 ? W.helper : fill(W.helpers, { n: children });
     state.dataset.kind = kind;
-    since = kind === "working" ? busy.since ?? since ?? Date.now() : null;
+    since = kind === "working" ? (busy.since != null ? busy.since + skew : (since ?? Date.now())) : null;
     working.hidden = since === null;
     if (since !== null) tick();
     else state.textContent = kind === "helpers" ? helpers : W[kind];
@@ -190,6 +192,7 @@ function chat() {
     if (stopped(data)) return false;
     if (!data.status || !Array.isArray(data.lines) || !Array.isArray(data.open)) return offline({ code: "offline" });
     const first = !current;
+    if (typeof data.now === "number") skew = Date.now() - data.now;
     trouble.replaceChildren();
     status(data.status);
     const count = sync(data.lines, data.open);

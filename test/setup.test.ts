@@ -101,7 +101,7 @@ describe("the setup page", { timeout: 120_000 }, () => {
     expect(chatStart.json).toMatchObject({ ok: true });
     const chatCookie = String(chatStart.headers["set-cookie"]).split(";")[0]!;
     const state = await page("GET", `${chat}state`, { cookie: chatCookie });
-    expect(state.json).toMatchObject({ ok: true, status: { running: true, channels: ["terminal"] } });
+    expect(state.json).toMatchObject({ ok: true, status: { running: true, channels: [] } });
     expect((await page("POST", `${chat}send`, { body: { id: "first", text: "Olá, Ada" }, cookie: chatCookie })).json).toMatchObject({ ok: true });
     await waitFor(() => model.requests.some((each) => JSON.stringify(each).includes("Olá, Ada")), { what: "the message from the chat page" });
     // The bot made the link: pots page list shows it.

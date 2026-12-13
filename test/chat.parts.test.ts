@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
-import type { StatusFacts } from "../src/bot/status-facts.ts";
+import { type StatusFacts, statusFacts } from "../src/bot/status-facts.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
 import { CHAT_IDLE_MS, CHAT_UNOPENED_MS, chatTimes } from "../src/pages/chat.ts";
 import { PageHost } from "../src/pages/host.ts";
@@ -286,5 +286,16 @@ describe("the chat link", () => {
     const page = await http(f, "GET", path, { cookie });
     const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false });
+  });
+});
+
+describe("the chat's status facts", () => {
+  it("say since when the bot works, and list the chat apps it has besides this chat", () => {
+    const raw = { busy: true, busySince: 1_000, channels: [{ id: "terminal" }, { id: "slack" }] };
+    expect(statusFacts(raw, "terminal")).toEqual({ running: true, busy: { since: 1_000 }, channels: ["slack"] });
+    // A run whose start the gateway did not see: working, with no time.
+    expect(statusFacts({ busy: true, channels: [{ id: "terminal" }] }, "terminal")).toEqual({ running: true, busy: {}, channels: [] });
+    // A run that waits for its model is a wait.
+    expect(statusFacts({ busy: true, busySince: 1_000, waiting: { cause: "the model does not answer" } })).toEqual({ running: true, waiting: { cause: "the model does not answer" }, channels: [] });
   });
 });

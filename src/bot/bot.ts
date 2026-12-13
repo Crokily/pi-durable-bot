@@ -459,7 +459,8 @@ export class Bot implements WakeTarget {
       desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
       login: { models: () => env.models, ...piLoginHelpers },
       // The chat page's status line: the bot's own status, once the bot is made below.
-      chat: { status: async () => statusFacts(await statusOf.read?.()) },
+      // The page is the bot's terminal DM, so its terminal channel is not one of the chat apps the page lists.
+      chat: { status: async () => statusFacts(await statusOf.read?.(), current().channels.find((channel) => channel.type === "terminal")?.id) },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
     if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
@@ -1550,6 +1551,7 @@ export class Bot implements WakeTarget {
         model: this.#definition.model,
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
+        ...(this.#agent.runSince !== undefined ? { busySince: this.#agent.runSince } : {}),
         ...(this.#agent.runInputs ? await this.#waiting() : {}),
         ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,

@@ -5,6 +5,8 @@
 /** The bot's GET /status, as far as these facts need it. */
 export interface RawStatus {
   busy?: boolean;
+  /** When the run started, when the gateway saw it start. */
+  busySince?: number;
   waiting?: { since?: number; cause?: string; until?: number; next?: number };
   holds?: { model: string; why?: string }[];
   children?: number;
@@ -14,7 +16,7 @@ export interface RawStatus {
 
 export interface StatusFacts {
   running: boolean;
-  /** It works on something now. */
+  /** It works on something now: since when, when the gateway saw the run start. */
   busy?: { since?: number };
   /** Its model does not answer: the bot's own line on why (in its language), when it may again, and its next try. */
   waiting?: { cause: string; until?: number; next?: number };
@@ -26,22 +28,25 @@ export interface StatusFacts {
   lastError?: { at: number; error: string };
   /** Why it does not run: the first line of its bot.error, or that the gateway does not run it. */
   notRunning?: string;
-  /** The chat apps it has, by channel ID. */
+  /** The chat apps it has besides the chat these facts are shown in, by channel ID. */
   channels: string[];
 }
 
-/** The facts of a running bot's status, or of a bot that does not run (notRunning: why, when known). */
-export function statusFacts(raw: RawStatus | undefined, notRunning?: string): StatusFacts {
+/**
+ * The facts of a running bot's status, or of a bot that does not run (notRunning: why, when known). here: the channel
+ * of the chat they are shown in, which is not one of the chat apps it has.
+ */
+export function statusFacts(raw: RawStatus | undefined, here?: string, notRunning?: string): StatusFacts {
   if (!raw) return { running: false, ...(notRunning ? { notRunning } : {}), channels: [] };
   const waiting = raw.waiting?.cause !== undefined ? { cause: raw.waiting.cause, ...(raw.waiting.until ? { until: raw.waiting.until } : {}), ...(raw.waiting.next ? { next: raw.waiting.next } : {}) } : undefined;
   return {
     running: true,
     // A run that waits for its model is a wait, not work.
-    ...(raw.busy && !waiting ? { busy: {} } : {}),
+    ...(raw.busy && !waiting ? { busy: raw.busySince !== undefined ? { since: raw.busySince } : {} } : {}),
     ...(waiting ? { waiting } : {}),
     ...(raw.holds?.length ? { holds: raw.holds.map((hold) => ({ model: hold.model, why: hold.why ?? "" })) } : {}),
     ...(raw.children ? { children: raw.children } : {}),
     ...(raw.lastError ? { lastError: raw.lastError } : {}),
-    channels: (raw.channels ?? []).map((channel) => channel.id),
+    channels: (raw.channels ?? []).map((channel) => channel.id).filter((channel) => channel !== here),
   };
 }

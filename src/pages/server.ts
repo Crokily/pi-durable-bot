@@ -57,7 +57,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
 //   POST /c/<token>/start             {handoff?}: binds the link to this browser with a cookie; a link the setup page
 //                                     made takes its one-time hand-off code; {ok, expires}
-//   GET  /c/<token>/state[?after=c]   {ok, cursor, lines, open, status, expires}: lines of the DM ({id, type, at, from:
+//   GET  /c/<token>/state[?after=c]   {ok, cursor, lines, open, status, now, expires}: lines of the DM ({id, type, at, from:
 //                                     "bot" | "you", text?, message?, emoji?, files?: [{name, type}], secret?: {file,
 //                                     path, keys}, answers?}), the last 200 at first, then those after the cursor; open:
 //                                     the requests for secrets no line answers ({message, text, file, path, keys});

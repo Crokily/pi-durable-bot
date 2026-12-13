@@ -110,6 +110,8 @@ export interface ChatState {
   lines: ChatLine[];
   open: SecretAsk[];
   status: StatusFacts;
+  /** This computer's clock when the state was read, so that a page measures the bot's work with it. */
+  now: number;
   expires: number;
 }
 
@@ -248,7 +250,7 @@ export class BotChats {
       keys: [...line.secret!.keys],
     }));
     const row = (await this.#links.byId(own.id)) ?? own;
-    return { ok: true, cursor: cursor(read.offset, status), lines, open, status, expires: row.expires_at };
+    return { ok: true, cursor: cursor(read.offset, status), lines, open, status, now: this.#clock(), expires: row.expires_at };
   }
 
   /** The person's message into the DM, once per the page's send ID; it waits there while the bot does not run. */

@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
-import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Credential, CredentialStore, Models } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ADD_AGY, aiChoices, literalKey } from "../agent/ai-choices.ts";
-import { piFeatureOff } from "../agent/models.ts";
+import { KeyRefused, piFeatureOff, tryingKeys } from "../agent/models.ts";
 import type { Language } from "../core/language.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
-import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
+import { ENDED, STOPPING, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
 
 // Login pages: one-time links with which a person signs in to a model provider, with a subscription or an API key, from
 // any device. The login is pi's own (models.login), run in this process as pots login runs it in a terminal, so the
@@ -162,7 +162,7 @@ export type Outcome =
       readonly cancelled: boolean;
       /** A sign-in to the same provider that began later, on another link, took its place while it waited for the person. */
       readonly superseded?: boolean;
-      /** The provider refused the API key: pi has back what it had before. */
+      /** The provider refused the API key, which pi did not get. */
       readonly refused?: boolean;
       readonly error: string;
     };
@@ -545,7 +545,8 @@ export class BotLogins {
     const row = await this.#row(token);
     if (!row) return MISSING;
     if (!this.#mine(row, secret)) return refused(403, "elsewhere", "Only the device that pressed Start can use this link.");
-    if (this.#state(row) !== "started" || this.#stopped) return ENDED(this.#state(row));
+    if (this.#stopped && this.#state(row) === "started") return STOPPING;
+    if (this.#state(row) !== "started") return ENDED(this.#state(row));
     return { row, live: this.#liveOf(row.id) };
   }
 
@@ -565,7 +566,8 @@ export class BotLogins {
       live.beginning = false;
     }
     // The link may have ended while pi listed its providers.
-    if (this.#stopped || this.#live.get(row.id) !== live) return { ok: false, status: 410, code: "ended", error: "This link has ended." };
+    if (this.#stopped) return STOPPING;
+    if (this.#live.get(row.id) !== live) return { ok: false, status: 410, code: "ended", error: "This link has ended." };
     const choice = choices[way].find((item) => item.id === provider);
     if (!choice) return { ok: false, status: 400, error: `pi has no ${way === "oauth" ? "subscription login" : "API key"} for ${JSON.stringify(provider)}` };
     const confirmed = typeof replace === "string" && replace.length <= 100 ? { confirmed: replace } : {};
@@ -741,7 +743,6 @@ export class BotLogins {
     let committed = false;
     let failure: Extract<Outcome, { ok: false }> | undefined;
     let end: (() => void) | undefined;
-    let before: Credential | undefined;
     const contenders = signInsOf(models, login.provider);
     for (const older of contenders) if (!older.finishing) supersede(older);
     contenders.push(login);
@@ -752,11 +753,11 @@ export class BotLogins {
       });
       login.events = login.events.filter((item) => item.type !== "progress");
       await this.#checkReplaces(live, login);
-      // What an API key replaces, to put back when the provider refuses the new key.
-      if (login.way === "api_key") before = await credentialStore(models)?.read(login.provider).catch(() => undefined);
       const deviceId = this.#options.deviceId ? await this.#options.deviceId() : undefined;
+      // A typed API key is tried before pi gets it: one the provider refuses is never saved.
+      const interaction = login.way === "api_key" ? tryingKeys(models, login.provider, this.#interaction(live, login), await this.#defaultModel(login.provider), (model) => this.#trying(live, login, model)) : this.#interaction(live, login);
       try {
-        await models.login(login.provider, login.way, this.#interaction(live, login), deviceId ? { getDeviceId: () => deviceId } : {});
+        await models.login(login.provider, login.way, interaction, deviceId ? { getDeviceId: () => deviceId } : {});
       } catch (error) {
         // pi saved the login, and only its own models did not follow yet: the login counts.
         if (!(error instanceof CredentialSynchronizationError)) throw error;
@@ -766,9 +767,10 @@ export class BotLogins {
       saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
     } catch (error) {
       const superseded = login.stopped === "superseded";
+      const refusedKey = error instanceof KeyRefused && !login.stopped;
       const reason =
         login.stopped === "cancelled" ? "Cancelled." : superseded ? `A sign-in to ${login.name} that began later, on another link, took its place.` : safeReason(error, login.typed, "the sign-in failed");
-      failure = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), error: clip(reason) };
+      failure = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), ...(refusedKey ? { refused: true } : {}), error: clip(reason) };
     } finally {
       end?.();
       contenders.splice(contenders.indexOf(login), 1);
@@ -799,12 +801,8 @@ export class BotLogins {
     if (this.#stopped) return;
     login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: "Signed in. Trying a model…" }];
     this.#bump(live);
-    // A model that cannot be listed or tried does not undo the login; a provider that refuses an API key does.
+    // A model that cannot be listed or tried does not undo the login: the page and the bot are told.
     const tried = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: error instanceof Error ? error.message : String(error) }));
-    if (login.way === "api_key" && refusesKey(tried.modelProblem ?? tried.judgeProblem)) {
-      await this.#refused(row, live, login, n, before);
-      return;
-    }
     const safe = (problem: string | undefined) => (problem === undefined ? undefined : safeReason(problem, login.typed, "no answer"));
     const modelProblem = safe(tried.modelProblem);
     const judgeProblem = safe(tried.judgeProblem);
@@ -831,10 +829,7 @@ export class BotLogins {
     const base = { ok: true as const, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces };
     const chat = await models.getAvailable(login.provider);
     if (chat.length > 0) {
-      const preferred = await this.#options.defaultModel?.(login.provider).catch(async (error: unknown) => {
-        await piFeatureOff(this.#options.print, "pi's default model after a login", error);
-        return undefined;
-      });
+      const preferred = await this.#defaultModel(login.provider);
       const tried = chat.find((model) => model.id === preferred) ?? chat[0]!;
       const name = `${tried.provider}/${tried.id}`;
       const problem = this.#options.tryModel ? await this.#options.tryModel(models, name) : undefined;
@@ -849,31 +844,17 @@ export class BotLogins {
     return { ...base, models: 0 };
   }
 
-  /**
-   * The provider refused the API key this login stored: pi gets back what it had before (or nothing), the login is not
-   * written down, and the bot is not woken: nothing changed for it. The page says that the key was refused.
-   */
-  async #refused(row: LinkRow, live: Live, login: Running, n: number, before: Credential | undefined): Promise<void> {
-    const models = this.#models();
-    const store = credentialStore(models);
-    try {
-      if (before && store) {
-        await store.modify(login.provider, async () => before);
-        await models.refresh({ providers: [login.provider] });
-      } else await models.logout(login.provider);
-    } catch (error) {
-      this.#options.print("login page could not take back a refused key", { link: linkId(row), provider: login.provider, error: error instanceof Error ? error.message : String(error) });
-    }
-    saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
-    await this.#sql.transaction(async (tx) => {
-      await tx.run("DELETE FROM bot_logins WHERE link_id = ? AND n = ?", row.id, n);
-      await tx.run("UPDATE bot_login_links SET failed = failed + 1 WHERE id = ?", row.id);
+  /** pi's default model of a provider, when pi says. */
+  async #defaultModel(provider: string): Promise<string | undefined> {
+    return this.#options.defaultModel?.(provider).catch(async (error: unknown) => {
+      await piFeatureOff(this.#options.print, "pi's default model of a provider", error);
+      return undefined;
     });
-    this.#options.print("login page: the provider refused the key", { link: linkId(row), provider: login.provider });
-    if (this.#stopped) return;
-    if (live.login === login) live.login = undefined;
-    const failure: Outcome = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: false, refused: true, error: "The provider refused this key." };
-    if (login.stopped !== "ended") live.outcomes = [...live.outcomes, failure].slice(-10);
+  }
+
+  /** The typed key is tried now, before pi gets it: the page says so while it waits. */
+  #trying(live: Live, login: Running, model: string): void {
+    login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: `Trying the key with ${model}…` }];
     this.#bump(live);
   }
 
@@ -1009,18 +990,6 @@ export class BotLogins {
  * from the next without a secret: a login another page saved over the one a person confirmed to replace is a new one.
  */
 const saved = new Map<string, number>();
-
-/** A try's problem that says the provider refused the credential: HTTP 401 or 403. */
-const refusesKey = (problem: string | undefined) => problem !== undefined && /\b(?:401|403)\b/.test(problem);
-
-/**
- * pi's credential store behind a ModelRuntime, to put back the credential an API key replaced; undefined for a plain
- * Models. pi keeps it as a field of the runtime, with the CredentialStore interface pi-ai documents.
- */
-function credentialStore(models: Models): Pick<CredentialStore, "read" | "modify"> | undefined {
-  const store = (models as { credentials?: Partial<CredentialStore> }).credentials;
-  return typeof store?.read === "function" && typeof store.modify === "function" ? (store as Pick<CredentialStore, "read" | "modify">) : undefined;
-}
 
 /**
  * The providers pi has a login or key of now, each with a word for what is stored (Choice.stored). pi's ModelRuntime

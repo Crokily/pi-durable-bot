@@ -9,6 +9,7 @@ import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { PageHost, QUICK_TUNNEL_LOGIN_NOTE } from "../src/pages/host.ts";
 import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, shapeOptions } from "../src/pages/login.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
 import { recordWakes } from "./support/wakes.ts";
 
@@ -40,7 +41,14 @@ class FakeSite {
 
 function chat(id: string, name: string, auth: Provider["auth"]): Provider {
   const faux = fauxProvider({ provider: id, models: [{ id: `${id}-large` }, { id: `${id}-small` }] });
-  faux.appendResponses(Array.from({ length: 50 }, () => fauxAssistantMessage("OK")));
+  // As a provider does: 401 for a key with "refused" in it (echoed, as OpenAI's 401 does), 429 for one with "busy".
+  const answer = (_context: unknown, options: { apiKey?: string } | undefined) =>
+    options?.apiKey?.includes("refused")
+      ? fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 {"error":{"message":"Incorrect API key provided: ${options.apiKey}"}}` })
+      : options?.apiKey?.includes("busy")
+        ? fauxAssistantMessage("", { stopReason: "error", errorMessage: '429 {"error":{"message":"Rate limit reached"}}' })
+        : fauxAssistantMessage("OK");
+  faux.appendResponses(Array.from({ length: 200 }, () => answer));
   return { ...faux.provider, id, name, auth };
 }
 
@@ -158,9 +166,9 @@ async function open(dir: string, site: FakeSite, settings: Record<string, unknow
       defaultModel: async (provider) => (provider === "fake-device" ? "fake-device-small" : undefined),
       tryModel: async (models, model) => {
         await state.probe;
-        // The provider refuses a key with "refused" in it, and echoes it, as OpenAI's 401 does.
+        // As the provider's answers above: a key with "busy" in it reaches its limit.
         const key = (await models.getAuth(model.split("/")[0]!).catch(() => undefined))?.auth.apiKey;
-        if (key?.includes("refused")) return `401 {"error":{"message":"Incorrect API key provided: ${key}"}}`;
+        if (key?.includes("busy")) return '429 {"error":{"message":"Rate limit reached"}}';
         return model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded"}}' : undefined;
       },
     },
@@ -510,6 +518,30 @@ describe("login pages", { timeout: 60_000 }, () => {
   });
 });
 
+describe("an API key typed in pots login's terminal", () => {
+  it("is tried before pi gets it: a refused key is never written, an accepted one is, and another problem lets it through", async () => {
+    const dir = temp();
+    const auth = join(dir, "auth.json");
+    const models = await ModelRuntime.create({ authPath: auth, modelsPath: join(dir, "models.json"), refreshOnCreate: false });
+    for (const provider of providers(new FakeSite())) models.registerNativeProvider(provider);
+    const tried: string[] = [];
+    const typing = (key: string): AuthInteraction => ({ prompt: async () => key, notify: () => {} });
+    const login = (key: string) => models.login("fake-key", "api_key", tryingKeys(models, "fake-key", typing(key), "fake-key-small", (model) => tried.push(model)));
+    writeFileSync(auth, JSON.stringify({ "fake-paste": credential("paste-token") }, null, 2));
+    const before = readFileSync(auth, "utf8");
+    await expect(login("sk-refused-1")).rejects.toBeInstanceOf(KeyRefused);
+    expect(readFileSync(auth, "utf8")).toBe(before);
+    expect(tried).toEqual(["fake-key/fake-key-small"]);
+    await login("sk-good-1");
+    const good = readFileSync(auth, "utf8");
+    expect(good).toContain("sk-good-1");
+    await expect(login("sk-refused-2")).rejects.toBeInstanceOf(KeyRefused);
+    expect(readFileSync(auth, "utf8")).toBe(good);
+    await login("sk-busy-1");
+    expect(readFileSync(auth, "utf8")).toContain("sk-busy-1");
+  });
+});
+
 describe("login pages under load and with odd keys", { timeout: 60_000 }, () => {
   let f: Fixture;
   beforeEach(async () => {
@@ -557,23 +589,38 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     }
   });
 
-  it("takes back a key the provider refuses, puts back the key before it, says so, and wakes nobody", async () => {
+  it("never saves a key the provider refuses, leaves the login before it as it was, says so, and wakes nobody", async () => {
     const { path, cookie } = await started(f);
-    // No key before: a refused one leaves none, and the provider is not ready.
+    const auth = join(f.dir, "auth.json");
+    const file = () => (existsSync(auth) ? readFileSync(auth, "utf8") : undefined);
+    // An earlier login of another provider, and no key of this one: a refused key changes neither.
+    writeFileSync(auth, JSON.stringify({ "fake-paste": credential("paste-token") }, null, 2));
+    const untouched = file();
     const refused = await signInKey(path, cookie, "sk-refused-1");
     expect(refused.outcomes!.at(-1)).toEqual({ ok: false, provider: "fake-key", name: "Fake Key", way: "api_key", cancelled: false, refused: true, error: "The provider refused this key." });
-    expect(await f.models.listCredentials()).not.toContainEqual(expect.objectContaining({ providerId: "fake-key" }));
+    expect(file()).toBe(untouched);
     expect(await f.models.getAvailable("fake-key")).toEqual([]);
-    // A key that works, then a refused one that replaces it: the first comes back.
+    // A key that works is saved; a refused one after it is never written, and the first stays, byte for byte.
     expect((await signInKey(path, cookie, "sk-good-1")).outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key" });
     await waitFor(() => f.woke.length === 1, { what: "the good key's wake" });
+    const good = file();
+    expect(good).toContain("sk-good-1");
     expect((await signInKey(path, cookie, "sk-refused-2")).outcomes!.at(-1)).toMatchObject({ ok: false, refused: true });
+    expect(file()).toBe(good);
     expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-good-1");
-    expect(readFileSync(join(f.dir, "auth.json"), "utf8")).not.toContain("refused");
     // The bot heard only of the key that worked; the page's words never show a key.
     expect(f.woke).toHaveLength(1);
     expect(JSON.stringify(await stateOf(f, path, cookie))).not.toContain("sk-");
     expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 1 });
+  });
+
+  it("saves a key whose try fails for another reason, and says why", async () => {
+    const { path, cookie } = await started(f);
+    const busy = await signInKey(path, cookie, "sk-busy-1");
+    expect(busy.outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key", modelProblem: expect.stringContaining("429") });
+    expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-busy-1");
+    expect(readFileSync(join(f.dir, "auth.json"), "utf8")).toContain("sk-busy-1");
+    await waitFor(() => f.woke.length === 1, { what: "the wake of the saved key" });
   });
 
   it("names the providers as the setup page does, in the page's language, with their icons", async () => {

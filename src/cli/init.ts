@@ -199,8 +199,9 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
       const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
-      yield* Console.log(w.linkFailed(error));
+      // The reason is printed once: here before the question, else where the setup goes on in the terminal.
       if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;
+      yield* Console.log(w.linkFailed(error));
       const lan = yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
       if (!lan) return "terminal";
       return yield* linkHere(false);

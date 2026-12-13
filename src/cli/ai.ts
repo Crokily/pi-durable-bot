@@ -233,9 +233,15 @@ const tryModel = (models: Models, model: Model<Api>) => Effect.promise(async () 
 const tryLogin = (models: Models, providerId: string, type: AuthType) =>
   Effect.gen(function* () {
     const terminal = yield* Effect.context<Prompt.Environment>();
-    const deviceId = yield* Effect.promise(async () => (await piModels()).piDeviceId());
+    const pi = yield* Effect.promise(piModels);
+    const deviceId = yield* Effect.promise(() => pi.piDeviceId());
+    // A typed API key is tried before pi gets it: one the provider refuses is never saved.
+    const interaction =
+      type === "api_key"
+        ? pi.tryingKeys(models, providerId, terminalInteraction(terminal), yield* Effect.promise(() => pi.piDefaultModel(providerId).catch(() => undefined)), (model) => console.log(words().trying(model)))
+        : terminalInteraction(terminal);
     const error = yield* Effect.promise(() =>
-      models.login(providerId, type, terminalInteraction(terminal), { getDeviceId: () => deviceId }).then(
+      models.login(providerId, type, interaction, { getDeviceId: () => deviceId }).then(
         () => undefined,
         (error: unknown) => error,
       ),
@@ -248,6 +254,7 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
       return undefined;
     }
     if (Terminal.isQuitError(error)) return yield* Effect.fail(error);
+    if (error instanceof pi.KeyRefused) return words().providerRefusedKey;
     return error instanceof Error ? error.message : String(error);
   });
 

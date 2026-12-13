@@ -1,4 +1,4 @@
-import type { AnyModel, Api, Model, Models, Provider } from "@earendil-works/pi-ai";
+import type { AnyModel, Api, AuthInteraction, Model, Models, Provider } from "@earendil-works/pi-ai";
 import { type LazyStreamObserver, lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { type ClientIdentity, type ClientIdentityTarget, mergeClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -342,14 +342,56 @@ export async function piSettings(): Promise<() => SettingsManager> {
   };
 }
 
-/** Ask the model for a word. The reason it cannot answer, or undefined when it can. */
-export async function modelProblem(models: Models, model: Model<Api>): Promise<string | undefined> {
+/**
+ * Ask the model for a word. The reason it cannot answer, or undefined when it can. apiKey: try this key, not the one
+ * pi has; signal: the try is not needed any more.
+ */
+export async function modelProblem(models: Models, model: Model<Api>, apiKey?: string, signal?: AbortSignal): Promise<string | undefined> {
   try {
-    const reply = await models.completeSimple(model, { messages: [{ role: "user", content: "Say OK.", timestamp: Date.now() }] }, { signal: AbortSignal.timeout(60_000) });
+    const timeout = AbortSignal.timeout(60_000);
+    const reply = await models.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Say OK.", timestamp: Date.now() }] },
+      { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, ...(apiKey !== undefined ? { apiKey } : {}) },
+    );
     return reply.stopReason === "error" || reply.stopReason === "aborted" ? (reply.errorMessage ?? reply.stopReason) : undefined;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/** A try's problem that says the provider refused the credential: HTTP 401 or 403. */
+export const refusesKey = (problem: string | undefined) => problem !== undefined && /\b(?:401|403)\b/.test(problem);
+
+/** The provider refused the key that was typed: pi's login fails with it, so pi saves nothing. */
+export class KeyRefused extends Error {
+  constructor() {
+    super("The provider refused this key.");
+    this.name = "KeyRefused";
+  }
+}
+
+/**
+ * pi's interaction for an API key login, which tries each key typed before pi gets it: with pi's default model of the
+ * provider, else the first model pi lists for it. A key the provider refuses (401, 403) fails the login, and pi saves
+ * nothing. Another problem (the network, a limit, a model that is not there) lets the key through, as does a provider
+ * with no model to try before its login: then pi saves it, as pots login does, and the try after the login says more.
+ * trying: told the model, before the try.
+ */
+export function tryingKeys(models: Models, provider: string, interaction: AuthInteraction, defaultModel: string | undefined, trying?: (model: string) => void): AuthInteraction {
+  return {
+    ...interaction,
+    prompt: async (prompt) => {
+      const answer = await interaction.prompt(prompt);
+      if (prompt.type !== "secret" || answer.trim() === "") return answer;
+      const listed = models.getModels(provider);
+      const model = listed.find((item) => item.id === defaultModel) ?? listed[0];
+      if (!model) return answer;
+      trying?.(`${model.provider}/${model.id}`);
+      if (refusesKey(await modelProblem(models, model, answer, interaction.signal))) throw new KeyRefused();
+      return answer;
+    },
+  };
 }
 
 /** Ask the judge about one message. The reason it cannot answer, or undefined when it can. mainModel: the bot's, for "main". */

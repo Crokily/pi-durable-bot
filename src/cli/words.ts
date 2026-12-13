@@ -6,6 +6,9 @@ import { type Language, language } from "../core/language.ts";
 // products and commands stay as they are. What only a coding agent or a script reads, such as the errors of flags and
 // pots login --list, is English.
 
+/** A reason as a sentence: its own end mark when it has one (such as a question mark), else this one. */
+const ended = (reason: string, mark: string): string => (/[.?!。？！]$/.test(reason.trim()) ? reason.trim() : reason.trim() + mark);
+
 export interface Words {
   intro: string;
   gitBashMissing: string;
@@ -40,6 +43,7 @@ export interface Words {
   deviceCode: (url: string, code: string) => string;
   signInDone: string;
   signInFailed: (error: string) => string;
+  providerRefusedKey: string;
   signInAgain: string;
   cancelled: string;
   addingAgy: (source: string) => string;
@@ -163,6 +167,7 @@ const en: Words = {
   deviceCode: (url, code) => `Go to ${url}. Type the code ${code}.`,
   signInDone: "Signed in.",
   signInFailed: (error) => `The sign-in did not work: ${error}`,
+  providerRefusedKey: "The provider refused this key. Pots did not save it.",
   signInAgain: "Sign in again.",
   cancelled: "Cancelled.",
   addingAgy: (source) => `Adding pi-agy (${source}) to the extensions of Pots…`,
@@ -223,7 +228,7 @@ const en: Words = {
   pageLost: (reason) => `pots init cannot follow the setup page any more (${reason}). The page itself goes on; pots status shows the bot once it is made.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
   inTerminal: "Set up here in the terminal",
-  noPage: (reason) => `No setup page: ${reason}. The setup goes on here in the terminal.`,
+  noPage: (reason) => `No setup page: ${ended(reason, ".")} The setup goes on here in the terminal.`,
   whereSetUp: "Where do you want to set up your bot?",
   inBrowser: "In a browser on your phone or a computer (recommended)",
   onLan: "In a browser on this network: plain HTTP, only on a network that you trust",
@@ -276,6 +281,7 @@ const zh: Words = {
   deviceCode: (url, code) => `打开 ${url}，输入代码 ${code}。`,
   signInDone: "已登录。",
   signInFailed: (error) => `登录没成功：${error}`,
+  providerRefusedKey: "服务商拒绝了这个密钥。Pots 没有保存它。",
   signInAgain: "重新登录。",
   cancelled: "已取消。",
   addingAgy: (source) => `正在把 pi-agy（${source}）加进 Pots 的扩展…`,
@@ -335,7 +341,7 @@ const zh: Words = {
   pageLost: (reason) => `pots init 没法再跟进设置页面（${reason}）。页面本身照常；bot 建好后，pots status 会显示它。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
   inTerminal: "在这个终端里设置",
-  noPage: (reason) => `没法用设置页面：${reason}。下面在终端里接着设置。`,
+  noPage: (reason) => `没法用设置页面：${ended(reason, "。")}下面在终端里接着设置。`,
   whereSetUp: "你想在哪里设置你的 bot？",
   inBrowser: "在手机或电脑的浏览器里（推荐）",
   onLan: "在这个网络里的浏览器上：普通 HTTP，只在你信任的网络里用",
@@ -389,6 +395,7 @@ const pt: Words = {
   deviceCode: (url, code) => `Abra ${url}. Digite o código ${code}.`,
   signInDone: "Conectado.",
   signInFailed: (error) => `Não foi possível entrar: ${error}`,
+  providerRefusedKey: "O provedor recusou esta chave. O Pots não a salvou.",
   signInAgain: "Entre de novo.",
   cancelled: "Cancelado.",
   addingAgy: (source) => `Adicionando o pi-agy (${source}) às extensões do Pots…`,
@@ -449,7 +456,7 @@ const pt: Words = {
   pageLost: (reason) => `O pots init não consegue mais acompanhar a página de configuração (${reason}). A página continua; pots status mostra o bot quando ele for criado.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
   inTerminal: "Configurar aqui no terminal",
-  noPage: (reason) => `Sem página de configuração: ${reason}. A configuração continua aqui no terminal.`,
+  noPage: (reason) => `Sem página de configuração: ${ended(reason, ".")} A configuração continua aqui no terminal.`,
   whereSetUp: "Onde você quer configurar o seu bot?",
   inBrowser: "Em um navegador no celular ou em um computador (recomendado)",
   onLan: "Em um navegador nesta rede: HTTP simples, só em uma rede em que você confia",

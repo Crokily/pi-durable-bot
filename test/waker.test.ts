@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { type JudgeAnswer, type JudgeInput, type JudgeMessage, type JudgeThread, JudgeRefused } from "../src/core/judge.ts";
@@ -945,7 +945,7 @@ describe("what the judge sees", () => {
         yield* advance(4_000);
         yield* settleUntil(() => asked.length > 0);
         const input = asked[0]!;
-        assert.deepStrictEqual(input.images?.map((each) => each.path.split("/").at(-1)), ["b.png", "c.png"]);
+        assert.deepStrictEqual(input.images?.map((each) => basename(each.path)), ["b.png", "c.png"]);
         const files = (input.placeView.find((item) => (item as JudgeMessage).text === "see") as JudgeMessage).files;
         assert.deepStrictEqual(files?.map((file) => [file.name, file.image]), [
           ["b.png", 0],

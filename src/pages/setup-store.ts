@@ -24,7 +24,7 @@ export async function openSetupStore(options: {
   models: Models;
   print: Print;
   startBot: (id: string) => Promise<void>;
-  chatLink?: (bot: string, address: { local: boolean; lan: boolean }) => Promise<{ token: string; handoff: string } | undefined>;
+  chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | undefined>;
 }): Promise<SetupStore> {
   const dir = join(options.home, "setup");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -55,7 +55,7 @@ export async function openSetupStore(options: {
     ...(options.chatLink ? { chatLink: options.chatLink } : {}),
   });
   await setup.resume();
-  void setup.cleanup().catch((error: unknown) => print("setup links cleanup failed", { error: String(error) }));
+  setup.startCleanup();
   return {
     setup,
     pages,

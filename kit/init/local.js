@@ -97,7 +97,7 @@ export function localServer(api, servers, stopped, power) {
     action.replaceChildren(model ? W.addTry : W.find);
     if (model && data.ok) {
       key.value = "";
-      return power(data.name || model.value);
+      return power({ model: data.model, name: data.name || model.value });
     }
     if (!data.ok && (model || data.code !== "no-list")) {
       if (data.code === "unauthorized") {

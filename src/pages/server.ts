@@ -39,8 +39,9 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   GET  /i/<token>/                  the setup page, Pots' own, before any bot exists; its script is in the kit (kit/init/)
 //   GET  /i/<token>/state[?after=v]   {state, mine, v, now, expires, local}, and for the browser that pressed Start:
 //                                     login (the token of the page's /g/ link, or null), choice ({model, name, ok,
-//                                     reason?} or null), bot ({id, name, chat, handoff} once made, or null); with after,
-//                                     it waits until v is newer
+//                                     reason?} or null), bot ({id, name, chat, handoff} once made, or null), reserved
+//                                     ({id, name, model, modelName}: a bot begun that did not start, or null); with
+//                                     after, it waits until v is newer
 //   POST /i/<token>/start             the consent's "OK, continue": binds the link to this browser with a cookie;
 //                                     {ok, now, expires, login}
 //   POST /i/<token>/cancel            the person says no: the link ends and nothing is made
@@ -52,8 +53,11 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   POST /i/<token>/local             {server, baseUrl, apiKey?, model?, contextWindow?, replace?}: without model, the
 //                                     server's models {ok, models: [{id, name}]}; with it, adds it to pi and tries it
 //                                     as /try does, returning {ok, model, name}
-//   POST /i/<token>/create            {name}: makes the bot with the current choice and starts it; {ok, bot: {id, name},
-//                                     chat, handoff}; a press again only starts the same bot again
+//   POST /i/<token>/create            {name, model}: makes the bot with the current choice, which must be model, and
+//                                     starts it; {ok, bot: {id, name}, chat, handoff}; a press again only starts the same
+//                                     bot again
+//   POST /i/<token>/handoff           {ok, chat, handoff}: a fresh hand-off to the made bot's chat, for the browser that
+//                                     made it; the one before ends
 //   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
 //   POST /c/<token>/start             {handoff?}: binds the link to this browser with a cookie; a link the setup page
 //                                     made takes its one-time hand-off code; {ok, now, expires}
@@ -116,8 +120,8 @@ export interface PageServerHost {
   setup(): SetupLinks | undefined;
   /** The gateway's own store of pages, whose login links the setup page signs in with. */
   setupPages(): BotPages | undefined;
-  /** The bots this computer has, for the setup page's consent. */
-  botIds(): string[];
+  /** The names of the bots of this computer, for the setup page's consent. */
+  botNames(): string[];
   /** The kit folder shipped with Pots. */
   readonly kitDir: string;
   readonly print: Print;
@@ -440,9 +444,10 @@ export class PageRequests {
       if (!setup || !view) return html(response, 404, renderSetupEnded("missing", lang));
       if (refusedHere) return html(response, 403, renderSetupEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
-        return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botIds() }));
+        return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botNames() }));
       }
-      const resume = view.state === "made" && view.mine && !!(await setup.state(token, secret))?.bot?.chat;
+      // The browser that made the bot goes on to its chat, also when the hand-off must be made again.
+      const resume = view.state === "made" && view.mine && !!(await setup.state(token, secret))?.bot;
       return html(response, 410, renderSetupEnded(view.state, lang, resume));
     }
     const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
@@ -461,7 +466,7 @@ export class PageRequests {
         rest === "/ais" ? await setup.ais(token, secret, lang) : await setup.models(token, secret, new URLSearchParams(query.slice(1)).get("provider")?.slice(0, 200) || undefined);
       return result.ok ? json(response, 200, result) : fail(result);
     }
-    if (!["/start", "/cancel", "/login", "/agy", "/try", "/local", "/create"].includes(rest)) return text(response, 404, "Not found.");
+    if (!["/start", "/cancel", "/login", "/agy", "/try", "/local", "/create", "/handoff"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
     if (!this.#sameSite(request)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the setup page." });
     const body = await readBody(request);
@@ -492,7 +497,9 @@ export class PageRequests {
               ? await setup.try(token, secret, String(value.model ?? ""))
               : rest === "/local"
                 ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, contextWindow: value.contextWindow, replace: value.replace })
-                : await setup.make(token, secret, String(value.name ?? ""), lang);
+                : rest === "/handoff"
+                  ? await setup.handoff(token, secret)
+                  : await setup.make(token, secret, String(value.name ?? ""), lang, typeof value.model === "string" ? value.model : undefined);
     return result.ok ? json(response, 200, result) : fail(result);
   }
 

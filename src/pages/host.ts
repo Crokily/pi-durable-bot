@@ -6,7 +6,7 @@ import type { Print } from "../gateway/config.ts";
 import { ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
-import { botIds } from "../bot/new-bot.ts";
+import { listBots, nameOf } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
@@ -103,7 +103,7 @@ export class PageHost {
       channelRoute: (path) => this.#channels.get(path),
       setup: () => this.#setup,
       setupPages: () => [...this.#bots.values()].find((bot) => bot.id === SETUP_OWNER),
-      botIds: () => (options.botsDir ? botIds(options.botsDir) : []),
+      botNames: () => (options.botsDir ? listBots(options.botsDir).map((id) => nameOf(id, options.botsDir)) : []),
       kitDir: options.kitDir ?? KIT_DIR,
       print: options.print,
     });

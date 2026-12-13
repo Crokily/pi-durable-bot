@@ -97,7 +97,7 @@
     "@types/node": "26.6.11",
     "@types/ws": "8.18.2",
     "fast-check": "4.11.0",
-    "imapkit": "6.3.0",
+    "imapkit": "6.4.1",
     "knip": "6.51.0",
     "smtp-server": "3.21.9",
     "typescript": "7.0.2",

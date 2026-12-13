@@ -2,7 +2,9 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## 0.9.4 (unreleased)
+## 0.9.4 (2026-12-13)
+
+An HTML email from a stranger can no longer stall the gateway: the bot gets an email's plain text, and its HTML as a file. A routine whose time passed while the computer slept or the gateway was stopped now runs once when Pots can, and says how late it is. Binding WeChat gives the person one link whose page always shows the QR code that is valid now. GPT-6.3 Astra comes with pi 1.10.0.
 
 ### Changed
 - **pi 1.10.0** (was 1.9.0). What the bot gains:

@@ -1,3 +1,5 @@
+import { mount } from "./creature.js";
+
 /** An element: h("button.btn.ghost", { onclick }, "text", child…). Text is always text. */
 export function h(spec, attrs, ...children) {
   const [tag, ...classes] = spec.split(".");
@@ -169,8 +171,11 @@ export function show(...children) {
 export function heading(title) {
   return h("h1", { tabindex: -1 }, title);
 }
+/** A screen where the page's work ended: the Pots creature, as on every other screen, still. */
 export function end(title, note, ...actions) {
-  show(h("section.scene.center", {}, h("span.seal", { "aria-hidden": "true" }, "π"), heading(title), h("p", {}, note), actions));
+  const slot = h("div.welcome", { "aria-hidden": "true" });
+  show(h("section.scene.center", {}, slot, heading(title), h("p", {}, note), actions));
+  mount(slot, { still: true });
 }
 export function navigation(scope, back, step, mascot) {
   if (back)

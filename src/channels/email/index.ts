@@ -23,7 +23,7 @@ import { fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress
 
 /**
  * What the inbox stores for this channel: an email INBOX got, one AgentMail's WebSocket told of first, or one the bot
- * sent (by send, with its send ID, or by call). trim: it answers an email the channel knows, whose quote can go.
+ * sent (by send, with its send ID, or by call). trim: it answers an email the log keeps, whose quote can go.
  */
 type Raw =
   | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean; mail: Mail }
@@ -303,7 +303,7 @@ class EmailChannel implements ChannelAdapter {
     // A key DNS did not give now: IMAP brings it, and holds it until DNS answers.
     if (temporary || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
+    const trim = await this.#hasParent(mail);
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
     this.#remember(mail.id, conversation);
     this.#write(this.#kept);
@@ -382,7 +382,7 @@ class EmailChannel implements ChannelAdapter {
     // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new.
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
-      const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
+      const trim = await this.#hasParent(mail);
       const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
@@ -628,6 +628,16 @@ class EmailChannel implements ChannelAdapter {
   /** The Message-ID Pots gave a send before each bot had a key: a hash of the send ID alone. */
   #legacyId(sendId: string): string {
     return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
+  }
+
+  /**
+   * Whether the log keeps the email this one answers, so the bot has it and its quote can go. Not when the channel saw
+   * it but the log keeps only who, where and when, as for email from someone not on wakeFrom, nor when it is not in the
+   * log yet: then the quote is all the bot has of it.
+   */
+  async #hasParent(mail: Mail): Promise<boolean> {
+    const conversation = mail.inReplyTo === undefined ? undefined : this.#kept.ids[mail.inReplyTo]?.[0];
+    return conversation !== undefined && (await this.#logged(conversation, mail.inReplyTo!)) !== undefined;
   }
 
   /** An email the log keeps, by its conversation and Message-ID. */

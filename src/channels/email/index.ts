@@ -303,7 +303,7 @@ class EmailChannel implements ChannelAdapter {
     // A key DNS did not give now: IMAP brings it, and holds it until DNS answers.
     if (temporary || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = await this.#hasParent(mail);
+    const trim = await this.#hasParent(mail, conversation);
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
     this.#remember(mail.id, conversation);
     this.#write(this.#kept);
@@ -382,7 +382,7 @@ class EmailChannel implements ChannelAdapter {
     // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new.
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
-      const trim = await this.#hasParent(mail);
+      const trim = await this.#hasParent(mail, conversation);
       const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
@@ -631,13 +631,15 @@ class EmailChannel implements ChannelAdapter {
   }
 
   /**
-   * Whether the log keeps the email this one answers, so the bot has it and its quote can go. Not when the channel saw
-   * it but the log keeps only who, where and when, as for email from someone not on wakeFrom, nor when it is not in the
-   * log yet: then the quote is all the bot has of it.
+   * Whether the log keeps the whole text of the email this one answers (in the conversation the channel noted for it,
+   * else in this one's), so the bot has it and its quote can go. Not when the channel saw it but the log keeps only
+   * who, where and when, as for email from someone not on wakeFrom, nor when it is not in the log yet, nor when its text
+   * was cut or not read: then the quote is all the bot has of it.
    */
-  async #hasParent(mail: Mail): Promise<boolean> {
-    const conversation = mail.inReplyTo === undefined ? undefined : this.#kept.ids[mail.inReplyTo]?.[0];
-    return conversation !== undefined && (await this.#logged(conversation, mail.inReplyTo!)) !== undefined;
+  async #hasParent(mail: Mail, conversation: string): Promise<boolean> {
+    if (mail.inReplyTo === undefined) return false;
+    const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
+    return parent !== undefined && parent.cut === undefined && !parent.unread;
   }
 
   /** An email the log keeps, by its conversation and Message-ID. */

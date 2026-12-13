@@ -289,6 +289,24 @@ describe("email channel: receiving", () => {
     expect(reply!.text).not.toContain("left out");
   });
 
+  it("keeps the quote of an email the log keeps only cut", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored, { keep: true }));
+    const long = `${"word ".repeat(20_000)}THE END`;
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Notes", text: long, messageId: "<long@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    server.deliver(
+      await email(
+        { from: COLIN, to: BOT, subject: "Re: Notes", text: "See the end.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Colin <colin@example.com> wrote:\n> THE END\n", inReplyTo: "<long@x>", references: ["<long@x>"], messageId: "<end@x>" },
+        signed,
+      ),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const [notes, reply] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(notes!.text).toContain("(Cut here: the email's text has");
+    expect(reply!.text).toContain("> THE END");
+  });
+
   it("marks automatic email, reads the plain text part, and gives the HTML part and the attachments as files, read again from INBOX", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));

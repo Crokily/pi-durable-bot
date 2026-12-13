@@ -170,8 +170,8 @@ describe("the systemd service", () => {
     expect(commands).toEqual(["sudo systemctl show-environment", `sudo tee ${files.system}`]);
   });
 
-  it("leaves no half user unit when its write fails, as on a full disk", () => {
-    // A file size limit makes the write fail with EFBIG after part of the unit, as a full disk does.
+  // A file size limit (ulimit -f, a shell's) makes the write fail with EFBIG after part of the unit, as a full disk does.
+  it.skipIf(process.platform === "win32")("leaves no half user unit when its write fails, as on a full disk", () => {
     const dir = mkdtempSync(join(home, "full-"));
     const files = { user: join(dir, "user", "pots.service"), system: join(dir, "system", "pots.service") };
     const script = [

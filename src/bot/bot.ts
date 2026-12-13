@@ -725,7 +725,8 @@ export class Bot implements WakeTarget {
       }
       await timers.start();
       if (existsSync(paths.firstWake)) {
-        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"));
+        // Once, also when a crash came between the wake and the file's removal.
+        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"), { requestId: "first-wake" });
         unlinkSync(paths.firstWake);
       }
       statusOf.read = () => bot!.#status();

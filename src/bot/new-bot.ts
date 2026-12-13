@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { terminalPerson } from "../channels/terminal/index.ts";
+import { writeState } from "../core/env-file.ts";
 import { BOTS_DIR } from "../core/home.ts";
 import type { Language } from "../core/language.ts";
 import { BOT_ID, DEFAULT_JUDGE } from "./definition.ts";
@@ -36,16 +37,16 @@ export function idFor(name: string, botsDir: string = BOTS_DIR): string {
 }
 
 /** The IDs of the bots of this computer: the folders with a bot.json. */
-export function botIds(botsDir: string = BOTS_DIR): string[] {
+export function listBots(botsDir: string = BOTS_DIR): string[] {
   if (!existsSync(botsDir)) return [];
-  return readdirSync(botsDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && BOT_ID.test(entry.name) && existsSync(join(botsDir, entry.name, "bot.json")))
-    .map((entry) => entry.name)
+  // A folder or a link to one: what has a bot.json in it.
+  return readdirSync(botsDir)
+    .filter((name) => BOT_ID.test(name) && existsSync(join(botsDir, name, "bot.json")))
     .sort();
 }
 
 /** The name in a bot's bot.json, or its ID when the file has none or cannot be read. */
-function nameOf(id: string, botsDir: string = BOTS_DIR): string {
+export function nameOf(id: string, botsDir: string = BOTS_DIR): string {
   try {
     const name = (JSON.parse(readFileSync(join(botsDir, id, "bot.json"), "utf8")) as { name?: unknown }).name;
     return typeof name === "string" && name.trim() ? name : id;
@@ -156,6 +157,7 @@ export function createBot(bot: NewBot, botsDir: string = BOTS_DIR): string {
   writeFileSync(join(dir, "notes.md"), "");
   if (bot.firstWake) writeFileSync(join(dir, "first-wake.md"), bot.firstWake);
   const definition = { name: bot.name, model: bot.model, thinking: "medium", judge: bot.judge ?? DEFAULT_JUDGE, channels: [{ id: "terminal", type: "terminal" }] };
-  writeFileSync(join(dir, "bot.json"), `${JSON.stringify(definition, null, 2)}\n`);
+  // Whole or not at all: a bot.json is what tells that the bot was made.
+  writeState(join(dir, "bot.json"), definition, 2);
   return dir;
 }

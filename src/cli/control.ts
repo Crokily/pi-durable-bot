@@ -1,9 +1,10 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { CliError } from "effect/cli";
-import { BOT_ID, botPaths } from "../bot/definition.ts";
+import { botPaths } from "../bot/definition.ts";
+import { listBots } from "../bot/new-bot.ts";
 import { BOTS_DIR, gatewayControl, runningGateway } from "../core/home.ts";
 
 // What every command needs: the bots on this machine, which one a command is for, and its control endpoint.
@@ -11,12 +12,8 @@ import { BOTS_DIR, gatewayControl, runningGateway } from "../core/home.ts";
 /** A failure the user can act on, shown as one line. */
 export const userError = (message: string) => new CliError.UserError({ cause: message, userMessage: message });
 
-export function listBots(): string[] {
-  if (!existsSync(BOTS_DIR)) return [];
-  return readdirSync(BOTS_DIR)
-    .filter((name) => BOT_ID.test(name) && existsSync(join(BOTS_DIR, name, "bot.json")))
-    .sort();
-}
+/** The bots of this computer, by ID: one enumerator for the commands, the gateway and the setup page. */
+export { listBots };
 
 export const botDir = (id: string) => join(BOTS_DIR, id);
 

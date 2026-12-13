@@ -5,14 +5,18 @@ import { BadName, BadRoutine, BadTime, DeliverError, type LogError, message } fr
 import { db } from "./log.ts";
 import {
   DEFAULT_TIMEOUT_MS,
+  dueTimes,
   failed,
+  isLate,
   nameProblem,
   nextAfter,
   OutputTail,
   ROUTINE_ADDED_COLUMNS,
   ROUTINES_SCHEMA,
+  RUN_ADDED_COLUMNS,
   RUN_DAYS,
   type Routine,
+  type RoutineDue,
   type RoutineInput,
   type RoutineListing,
   type RoutineRun,
@@ -58,14 +62,14 @@ export interface Timer {
   source: string | null;
   /** pots wake --id. */
   request_id: string | null;
-  /** The routine's failed run that this wake is about. */
+  /** The routine's run that this wake is about: the --note routine's run, or a failed run. */
   run_id: number | null;
   /** The child whose commands set it with pots wake: $POTS_CHILD, which Pots sets only in a child's commands. */
   child: string | null;
   created_at: number;
 }
 
-/** A timer as the bot gets it when it fires: with its routine and the routine's failed run, when there are. */
+/** A timer as the bot gets it when it fires: with its routine and the routine's run, when there are. */
 export interface DueTimer extends Timer {
   routine?: Routine;
   run?: RoutineRun;
@@ -84,20 +88,29 @@ export type AddedTimer = Timer & { repeated?: true; state?: string };
 
 /** Look at the timers and the routines at least this often, so a changed clock or a missed change is noticed. */
 const CHECK_MS = 30_000;
-/** A routine's time that passed longer ago than this, for example while the computer slept, is missed, not made up. */
-const LATE_MS = 60_000;
 /** After a command is told to stop, wait at most this long for it to end. */
 const HALT_MS = 5_000;
 /** The next time of a routine whose time never comes again: the last time a Date can hold. */
 const NEVER = 8_640_000_000_000_000;
 const DAY_MS = 86_400_000;
 
+/**
+ * What a --run routine's command gets: POTS_FROM, the routine's name, so a pots wake in it comes from the routine;
+ * POTS_DUE, the time the run was due (ISO 8601, UTC); POTS_DUE_TIMES, how many of its times passed until the run.
+ */
+const runEnv = (name: string, due: RoutineDue): Record<string, string> => ({
+  POTS_FROM: name,
+  POTS_DUE: new Date(due.at).toISOString(),
+  POTS_DUE_TIMES: String(due.times),
+});
+
 const noRunner: RunCommand = async () => ({ error: "this gateway cannot run commands" });
 
 /**
  * Timed wakes and routines. The agent sets as many wakes as it likes. A routine wakes the bot with its note at its times, runs its command, or starts a
- * child with its brief; the command and the child decide themselves whether to wake the bot. A failed run, or a child
- * that could not start, wakes the bot once, until a run succeeds.
+ * child with its brief; the command and the child decide themselves whether to wake the bot. A time that passed while
+ * the timers could not look, as when the computer slept or the gateway was stopped, is made up: one run, told how late
+ * it is and for how many times. A failed run, or a child that could not start, wakes the bot once, until a run succeeds.
  */
 export class Timers extends Context.Service<
   Timers,
@@ -129,6 +142,7 @@ export class Timers extends Context.Service<
           await sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS bot_timers_request ON bot_timers (request_id) WHERE request_id IS NOT NULL");
           await sql.exec(ROUTINES_SCHEMA);
           await addMissingColumns(sql, ROUTINE_ADDED_COLUMNS.map(([name, type]) => ["bot_routines", name, type] as const));
+          await addMissingColumns(sql, RUN_ADDED_COLUMNS.map(([name, type]) => ["bot_routine_runs", name, type] as const));
           // The fallback check-in of earlier versions comes no more.
           await sql.run("UPDATE bot_timers SET state = 'replaced' WHERE state = 'pending' AND set_by = 'fallback'");
         });
@@ -157,7 +171,7 @@ export class Timers extends Context.Service<
           return (await tx.get<Timer>(`SELECT ${COLUMNS} FROM bot_timers WHERE id = last_insert_rowid()`))!;
         };
 
-        /** A routine's wake with its routine, and the failed run it is about. */
+        /** A routine's wake with its routine, and the run it is about. */
         const withRoutine = (timer: Timer): Effect.Effect<DueTimer, LogError> =>
           timer.set_by !== "routine"
             ? Effect.succeed(timer)
@@ -251,14 +265,14 @@ export class Timers extends Context.Service<
           );
 
         /** Run a routine's command, until it ends, its timeout comes or the gateway stops. */
-        const execute = (routine: Routine & { run: string }, runId: number) =>
+        const execute = (routine: Routine & { run: string }, runId: number, due: RoutineDue) =>
           Effect.gen(function* () {
             const output = new OutputTail();
             const controller = new AbortController();
             const runCommand = config.runCommand ?? noRunner;
             let ended: Promise<{ exitCode: number } | { error: string }>;
             try {
-              ended = runCommand(routine.run, { POTS_FROM: routine.name }, controller.signal, (text) => output.push(text)).catch((cause: unknown) => ({ error: message(cause) }));
+              ended = runCommand(routine.run, runEnv(routine.name, due), controller.signal, (text) => output.push(text)).catch((cause: unknown) => ({ error: message(cause) }));
             } catch (cause) {
               ended = Promise.resolve({ error: message(cause) });
             }
@@ -281,20 +295,22 @@ export class Timers extends Context.Service<
 
         /**
          * The routine's earlier child works again, since a message came to it after the routine looked: this time is
-         * skipped, as when the routine sees it, so the run is not kept.
+         * skipped, as when the routine sees it.
          */
         const skipChild = (name: string, runId: number, working: string) =>
-          db(() => sql.run("DELETE FROM bot_routine_runs WHERE id = ?", runId)).pipe(
+          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            db(() => sql.run("UPDATE bot_routine_runs SET result = 'skipped', ended_at = ?, output = ? WHERE id = ?", now, working, runId)),
+          ).pipe(
             lock.withPermits(1),
             Effect.andThen(Effect.sync(() => config.print("routine skipped: its last run still runs", { routine: name, run: runId, child: working }))),
             Effect.catch((error) => Effect.sync(() => config.print("routine run failed", { routine: name, run: runId, error: error.message }))),
           );
 
         /** Start a --child routine's child, and keep its ID, or why it could not start. */
-        const startChild = (routine: Routine & { child: string }, runId: number) =>
+        const startChild = (routine: Routine & { child: string }, runId: number, due: RoutineDue) =>
           Effect.promise(async () => {
             if (!config.startChild) return { error: "this gateway cannot start children" };
-            return config.startChild(routine.name, routine.child).catch((cause: unknown) => ({ error: message(cause) }));
+            return config.startChild(routine.name, routine.child, due).catch((cause: unknown) => ({ error: message(cause) }));
           }).pipe(
             Effect.flatMap((started) =>
               "child" in started
@@ -309,7 +325,11 @@ export class Timers extends Context.Service<
         /** Whether a child the routine started still works: the child keeps the routine's name, not this table. */
         const childWorks = (routine: string) => Effect.sync(() => config.childWorks?.(routine) ?? false);
 
-        /** Start what is due: a --note routine's wake, a --run routine's command, or a --child routine's child. Missed times are skipped. */
+        /**
+         * Start what is due: a --note routine's wake, a --run routine's command, or a --child routine's child. Times that
+         * passed while the timers could not look are made up by one run, which is told when it was due and for how many
+         * times; the next time is the next one from now. A time is skipped while the last run still runs.
+         */
         const routinesDue = Effect.gen(function* () {
           // The time it woke up for: before any read of the database, which lets the clock move on.
           const now = yield* Clock.currentTimeMillis;
@@ -318,26 +338,52 @@ export class Timers extends Context.Service<
           let woke = false;
           for (const routine of due) {
             const next = nextAfter(routine, now) ?? NEVER;
+            const when: RoutineDue = { at: routine.next_at, times: dueTimes(routine, routine.next_at, now), started: now };
             const setNext = (tx: SqlExecutor) => tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", next, routine.name);
-            const late = now - routine.next_at > LATE_MS;
+            const addRun = async (tx: SqlExecutor, result: RunResult, ended: number | null) => {
+              await tx.run(
+                "INSERT INTO bot_routine_runs (routine, started_at, ended_at, result, due_at, due_times) VALUES (?, ?, ?, ?, ?, ?)",
+                routine.name,
+                now,
+                ended,
+                result,
+                when.at,
+                when.times,
+              );
+              return (await tx.get<{ id: number }>("SELECT last_insert_rowid() AS id"))!.id;
+            };
+            const logged = { routine: routine.name, due: when.at, ...(when.times > 1 ? { times: when.times } : {}), next };
             // The last run still runs: its command, its child, or its wake that the bot has not taken yet.
             const busy =
-              !late &&
-              (routine.run !== null
+              routine.run !== null
                 ? yield* FiberMap.has(runs, routine.name)
                 : routine.child !== null
                   ? (yield* FiberMap.has(runs, routine.name)) || (yield* childWorks(routine.name))
-                  : (yield* db(() => sql.get("SELECT 1 AS x FROM bot_timers WHERE state = 'pending' AND set_by = 'routine' AND source = ? AND run_id IS NULL", routine.name))) !== undefined);
-            if (late || busy) {
-              yield* db(() => setNext(sql));
-              config.print(late ? "routine missed" : "routine skipped: its last run still runs", { routine: routine.name, due: routine.next_at, next });
-            } else if (routine.run === null && routine.child === null) {
+                  : (yield* db(() =>
+                      sql.get(
+                        "SELECT 1 AS x FROM bot_timers WHERE state = 'pending' AND set_by = 'routine' AND source = ? AND (run_id IS NULL OR run_id IN (SELECT id FROM bot_routine_runs WHERE result = 'woke'))",
+                        routine.name,
+                      ),
+                    )) !== undefined;
+            if (busy) {
               yield* db(() =>
                 sql.transaction(async (tx) => {
                   await setNext(tx);
-                  await tx.run("INSERT INTO bot_routine_runs (routine, started_at, ended_at, result) VALUES (?, ?, ?, 'woke')", routine.name, now, now);
+                  await addRun(tx, "skipped", now);
                   await pruneRuns(tx, now);
-                  await insertWake(tx, { dueAt: now, note: routine.note ?? "", setBy: "routine", source: routine.name, now });
+                }),
+              );
+              config.print("routine skipped: its last run still runs", logged);
+              continue;
+            }
+            if (isLate(when)) config.print("routine late: one run makes up its times", logged);
+            if (routine.run === null && routine.child === null) {
+              yield* db(() =>
+                sql.transaction(async (tx) => {
+                  await setNext(tx);
+                  const runId = await addRun(tx, "woke", now);
+                  await pruneRuns(tx, now);
+                  await insertWake(tx, { dueAt: when.at, note: routine.note ?? "", setBy: "routine", source: routine.name, runId, now });
                 }),
               );
               woke = true;
@@ -345,12 +391,11 @@ export class Timers extends Context.Service<
               const runId = yield* db(() =>
                 sql.transaction(async (tx) => {
                   await setNext(tx);
-                  await tx.run("INSERT INTO bot_routine_runs (routine, started_at, result) VALUES (?, ?, 'running')", routine.name, now);
-                  return (await tx.get<{ id: number }>("SELECT last_insert_rowid() AS id"))!.id;
+                  return addRun(tx, "running", null);
                 }),
               );
               config.print("routine started", { routine: routine.name, run: runId });
-              yield* FiberMap.run(runs, routine.name)(routine.run !== null ? execute({ ...routine, run: routine.run }, runId) : startChild({ ...routine, child: routine.child! }, runId));
+              yield* FiberMap.run(runs, routine.name)(routine.run !== null ? execute({ ...routine, run: routine.run }, runId, when) : startChild({ ...routine, child: routine.child! }, runId, when));
             }
           }
           return woke;
@@ -370,25 +415,21 @@ export class Timers extends Context.Service<
         const scheduleRoutines = Effect.suspend(() => (stopped ? Effect.void : FiberHandle.run(routineLoop, runRoutines).pipe(Effect.asVoid)));
 
         /**
-         * At the start: runs a stop or a crash cut off are stopped, and times that passed while the gateway was stopped
-         * are missed, so each routine's next time is its next one from now. A cron's next time is counted again in the
+         * At the start: runs a stop or a crash cut off are stopped. Times that passed while the gateway was stopped stay
+         * due, so the routines' loop makes them up at once. A cron's next time that has not come is counted again in the
          * computer's time zone now.
          */
         const settleRoutines = Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
-          const missed = yield* db(() =>
+          yield* db(() =>
             sql.transaction(async (tx) => {
               await tx.run("UPDATE bot_routine_runs SET result = 'stopped' WHERE result = 'running'");
               await tx.run("DELETE FROM bot_routine_runs WHERE started_at < ?", now - RUN_DAYS * DAY_MS);
-              const missed = await tx.all<Routine>("SELECT * FROM bot_routines WHERE next_at <= ?", now);
-              for (const routine of missed) await tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", nextAfter(routine, now) ?? NEVER, routine.name);
               // The computer's time zone may have changed while the gateway was stopped: a cron's next time is counted again.
               const crons = await tx.all<Routine>("SELECT * FROM bot_routines WHERE cron IS NOT NULL AND next_at > ?", now);
               for (const routine of crons) await tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", nextAfter(routine, now) ?? NEVER, routine.name);
-              return missed;
             }),
           );
-          for (const routine of missed) config.print("routine missed", { routine: routine.name, due: routine.next_at });
         });
 
         return Timers.of({
@@ -491,8 +532,13 @@ export class Timers extends Context.Service<
           routines: db(async () => {
             const routines: RoutineListing["routines"] = [];
             for (const routine of await sql.all<Routine>("SELECT * FROM bot_routines ORDER BY name")) {
-              const last = await sql.get<RoutineRun>("SELECT * FROM bot_routine_runs WHERE routine = ? ORDER BY id DESC LIMIT 1", routine.name);
-              routines.push(last ? { ...routine, last } : routine);
+              const last = await sql.get<RoutineRun>("SELECT * FROM bot_routine_runs WHERE routine = ? AND result != 'skipped' ORDER BY id DESC LIMIT 1", routine.name);
+              const skipped = await sql.get<{ times: number; last: number | null }>(
+                "SELECT count(*) AS times, max(started_at) AS last FROM bot_routine_runs WHERE routine = ? AND result = 'skipped' AND id > ?",
+                routine.name,
+                last?.id ?? 0,
+              );
+              routines.push({ ...routine, ...(last ? { last } : {}), ...(skipped?.times && skipped.last !== null ? { skipped: { times: skipped.times, last: skipped.last } } : {}) });
             }
             return { routines };
           }),

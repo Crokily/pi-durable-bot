@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS bot_routine_runs (
   ended_at INTEGER,
   result TEXT NOT NULL,
   exit_code INTEGER,
-  output TEXT NOT NULL DEFAULT ''
+  output TEXT NOT NULL DEFAULT '',
+  due_at INTEGER,
+  due_times INTEGER
 );
 CREATE INDEX IF NOT EXISTS bot_routine_runs_routine ON bot_routine_runs (routine, id);
 CREATE INDEX IF NOT EXISTS bot_routine_runs_started ON bot_routine_runs (started_at);
@@ -34,11 +36,20 @@ CREATE INDEX IF NOT EXISTS bot_routine_runs_started ON bot_routine_runs (started
 
 /** Columns of bot_routines that came after the table, added to a bot.sqlite from before them. */
 export const ROUTINE_ADDED_COLUMNS = [["child", "TEXT"]] as const;
+/** Columns of bot_routine_runs that came after the table. */
+export const RUN_ADDED_COLUMNS = [
+  ["due_at", "INTEGER"],
+  ["due_times", "INTEGER"],
+] as const;
 
 /** A command runs at most this long when its routine gives no timeout. */
 export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 /** Runs are kept as long as gw_spans. */
 export const RUN_DAYS = SPAN_RETENTION_DAYS;
+/** A run that starts longer than this after its time is late: its time was missed, and the run makes it up. */
+const LATE_MS = 60_000;
+/** The times a late run is for are counted up to this many. */
+export const MAX_DUE_TIMES = 1_000;
 /** What is kept of a command's output: its last lines, at most this many and this many characters. */
 const OUTPUT_LINES = 20;
 const OUTPUT_CHARS = 4_000;
@@ -68,8 +79,9 @@ export interface Routine {
  * How a run ended. running: it still runs. exit: the command ended, with exit_code. timeout: Pots stopped it at the
  * timeout. error: the command or the child could not start (output says why). stopped: the gateway stopped it, or a
  * crash cut it off. woke: a --note routine woke the bot. child: a --child routine started a child (output: its ID).
+ * skipped: the last run of the routine still ran, so this time did nothing (output: the child that still worked, if one did).
  */
-export type RunResult = "running" | "exit" | "timeout" | "error" | "stopped" | "woke" | "child";
+export type RunResult = "running" | "exit" | "timeout" | "error" | "stopped" | "woke" | "child" | "skipped";
 
 export interface RoutineRun {
   id: number;
@@ -80,6 +92,34 @@ export interface RoutineRun {
   exit_code: number | null;
   /** The last lines of the command's output, stdout and stderr as they came. */
   output: string;
+  /** The routine's time this run is for: the first of them when several passed. Null in runs of earlier versions. */
+  due_at: number | null;
+  /** How many of the routine's times had passed when it ran, at most MAX_DUE_TIMES: 1, or more when it ran late. */
+  due_times: number | null;
+}
+
+/** When a run was due, for whoever acts on it. */
+export interface RoutineDue {
+  /** The routine's time: the first of them when several passed. */
+  at: number;
+  /** How many of its times passed until the run: 1, or more after a sleep or a stop. */
+  times: number;
+  /** When the run started. */
+  started: number;
+}
+
+/** Whether a run started late, so it makes up its time. */
+export function isLate(due: RoutineDue): boolean {
+  return due.started - due.at > LATE_MS || due.times > 1;
+}
+
+/** How many of the routine's times are in [from, to], at most MAX_DUE_TIMES. from is one of them. */
+export function dueTimes(routine: Pick<Routine, "every_ms" | "cron" | "created_at">, from: number, to: number): number {
+  if (to < from) return 0;
+  if (routine.every_ms !== null) return Math.min(MAX_DUE_TIMES, Math.floor((to - from) / routine.every_ms) + 1);
+  let times = 1;
+  for (let at = nextAfter(routine, from); at !== undefined && at <= to && times < MAX_DUE_TIMES; at = nextAfter(routine, at)) times++;
+  return times;
 }
 
 /** What pots routine add gives. Times in ms. */
@@ -205,6 +245,16 @@ export function describeWork(routine: Pick<Routine, "note" | "run" | "child" | "
 
 /** How a run ended, in a few words: "exit code 2 after 3s, failed". */
 function describeRun(run: RoutineRun, now: number): string {
+  const late = run.due_at !== null && isLate({ at: run.due_at, times: run.due_times ?? 1, started: run.started_at });
+  return `${describeEnd(run, now)}${late ? `; ${took(run.started_at - run.due_at!)} late, for its time ${formatTime(run.due_at!)}${(run.due_times ?? 1) > 1 ? ` and ${describeTimes(run.due_times! - 1, run.due_times! >= MAX_DUE_TIMES)} after it` : ""}` : ""}`;
+}
+
+/** "1 time", "3 times", "999 or more times" when the count stopped. */
+function describeTimes(times: number, capped = false): string {
+  return `${times}${capped ? " or more" : ""} time${times === 1 ? "" : "s"}`;
+}
+
+function describeEnd(run: RoutineRun, now: number): string {
   const after = run.ended_at === null ? "" : ` after ${took(run.ended_at - run.started_at)}`;
   const fail = failed(run) ? ", failed" : "";
   switch (run.result) {
@@ -222,12 +272,15 @@ function describeRun(run: RoutineRun, now: number): string {
       return `${formatTime(run.started_at)}, could not start: ${run.output.split("\n")[0]}${fail}`;
     case "stopped":
       return `${formatTime(run.started_at)}, stopped when the gateway stopped`;
+    case "skipped":
+      return `${formatTime(run.started_at)}, skipped: its last run still ran`;
   }
 }
 
 /** The routines, as pots routine list gives them. */
 export interface RoutineListing {
-  routines: (Routine & { last?: RoutineRun })[];
+  /** last: its last run that was not skipped. skipped: the times skipped after it, while it still ran. */
+  routines: (Routine & { last?: RoutineRun; skipped?: { times: number; last: number } })[];
 }
 
 /** pots routine list, for people and the bot. */
@@ -237,6 +290,7 @@ export function renderRoutines(listing: RoutineListing, now: number): string {
     lines.push(`- ${routine.name}: ${describeSchedule(routine)}, ${describeWork(routine)}`);
     lines.push(`  next: ${formatTime(routine.next_at)}`);
     lines.push(`  last: ${routine.last ? describeRun(routine.last, now) : `none in the last ${RUN_DAYS} days`}`);
+    if (routine.skipped) lines.push(`  skipped since: ${describeTimes(routine.skipped.times)}, the last at ${formatTime(routine.skipped.last)}, as that run still ran`);
   }
   return [listing.routines.length === 0 ? "No routines added." : `Routines (${listing.routines.length}):`, ...lines].join("\n");
 }

@@ -3,6 +3,7 @@ import { Context } from "effect";
 import type { Address } from "../core/channel.ts";
 import type { Judge } from "../core/judge.ts";
 import type { Delivered } from "../core/wake.ts";
+import type { RoutineDue } from "./routines.ts";
 import type { DueTimer } from "./timers.ts";
 import type { WakerSettings } from "./waker.ts";
 
@@ -36,10 +37,10 @@ export interface GatewayOptions {
   /** Run a routine's command as the bot's bash tool runs one, with env added. Without it, routines with --run fail to start. */
   readonly runCommand?: RunCommand;
   /**
-   * Start a child for a routine, with its brief: the child's ID; why it could not start; or working: the routine's
-   * earlier child works, so none started. Without it, routines with --child fail to start.
+   * Start a child for a routine, with its brief and when the run was due: the child's ID; why it could not start; or
+   * working: the routine's earlier child works, so none started. Without it, routines with --child fail to start.
    */
-  readonly startChild?: (routine: string, brief: string) => Promise<{ child: string } | { error: string } | { working: string }>;
+  readonly startChild?: (routine: string, brief: string, due: RoutineDue) => Promise<{ child: string } | { error: string } | { working: string }>;
   /** Whether a child that this routine started still works. */
   readonly childWorks?: (routine: string) => boolean;
   /** Where the files of messages are saved, one folder per message. What is in it is deleted FILE_DAYS days after it was saved. */

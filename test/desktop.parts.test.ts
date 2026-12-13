@@ -5,13 +5,14 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { renderBusy, ScreenLeases } from "../src/agent/screen.ts";
 import { readDefinition, type VncSetting } from "../src/bot/definition.ts";
-import { BotDesktop, DESKTOP_UNOPENED_MS, desktopTimes } from "../src/pages/desktop.ts";
+import { BotDesktop, DESKTOP_UNOPENED_MS } from "../src/pages/desktop.ts";
 import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
 import { readDesktopLayout, readVncPassword, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
 import type { OwnVnc } from "../src/windows/ultravnc.ts";
 import { FakeVnc } from "./support/vnc.ts";
 import { waitFor } from "./support/gateway.ts";
+import { recordWakes } from "./support/wakes.ts";
 
 // The desktop page's parts on their own: Pots' side of the VNC protocol against a VNC server of the test's own, and a
 // bot's desktop links on a clock the test moves, with a screen lease file of the test's own.
@@ -112,7 +113,6 @@ async function fixture(server: FakeVnc | undefined, options: { screen?: string; 
   const leases = options.leases ?? new ScreenLeases(join(temp(), "leases.sqlite"));
   const state = { now: Date.now(), vnc: server ? ({ port: server.port, passwordFile: "vnc.env" } as VncSetting | undefined) : undefined, failWakes: 0 };
   const woke: Fixture["woke"] = [];
-  const seen = new Set<string>();
   const desktop = await BotDesktop.open({
     sql,
     dir,
@@ -122,15 +122,7 @@ async function fixture(server: FakeVnc | undefined, options: { screen?: string; 
     screen: () => ({ key: options.screen ?? "x11:local:91", label: "DISPLAY=:91", env: {} }),
     leases: () => leases,
     ...(options.own ? { ownVnc: () => options.own } : {}),
-    wake: async (note, requestId) => {
-      if (state.failWakes > 0) {
-        state.failWakes--;
-        throw new Error("database is locked");
-      }
-      if (seen.has(requestId)) return;
-      seen.add(requestId);
-      woke.push({ note, requestId });
-    },
+    wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
   });
@@ -301,19 +293,17 @@ describe("desktop links", () => {
     expect((await f.desktop.start(link.token, undefined)).ok).toBe(true);
   });
 
-  it("set a wake that failed again later, without a restart", async () => {
-    desktopTimes.wakeRetryMs = 5;
-    try {
-      const link = await f.desktop.create({ text: "Sign in" });
-      const start = await f.desktop.start(link.token, undefined);
-      if (!start.ok) throw new Error(start.error);
-      f.failWakes = 2;
-      expect(await f.desktop.end(link.token, start.secret, "done", "")).toEqual({ ok: true, restored: false });
-      await waitFor(() => f.woke.length === 1, { what: "the wake, tried again" });
-      expect(await f.sql.get("SELECT woken_at IS NOT NULL AS woken FROM bot_desktop_links")).toEqual({ woken: 1 });
-    } finally {
-      desktopTimes.wakeRetryMs = 10_000;
-    }
+  it("leave a wake that cannot be written to the next start", async () => {
+    const link = await f.desktop.create({ text: "Sign in" });
+    const start = await f.desktop.start(link.token, undefined);
+    if (!start.ok) throw new Error(start.error);
+    f.failWakes = 1;
+    expect(await f.desktop.end(link.token, start.secret, "done", "")).toEqual({ ok: true, restored: false });
+    expect(f.woke).toEqual([]);
+    expect(await f.sql.get("SELECT state, woken_at FROM bot_desktop_links")).toEqual({ state: "done", woken_at: null });
+    await f.desktop.resume();
+    expect(f.woke.map((wake) => wake.requestId)).toEqual(["desktop:D1"]);
+    expect(await f.sql.get("SELECT woken_at IS NOT NULL AS woken FROM bot_desktop_links")).toEqual({ woken: 1 });
   });
 });
 

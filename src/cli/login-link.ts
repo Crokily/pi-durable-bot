@@ -6,6 +6,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import { piLoginHelpers } from "../agent/models.ts";
 import { BIN_DIR, SECRETS_DIR } from "../core/home.ts";
 import { PageHost } from "../pages/host.ts";
+import { sayWakes } from "../pages/links.ts";
 import { LOGIN_MINUTES } from "../pages/login.ts";
 import { readSettings, SETTINGS_FILE } from "../pages/settings.ts";
 import { BotPages } from "../pages/store.ts";
@@ -59,7 +60,7 @@ export async function loginLink(models: Models, input: LinkInput): Promise<void>
       secretsDir: SECRETS_DIR,
       name: () => "Pots",
       // No bot to wake: the person or agent that runs the command reads it.
-      wake: async (note) => input.say(note.replace(/^login page: /, "")),
+      wakes: sayWakes((note) => input.say(note.replace(/^login page: /, ""))),
       print: quiet,
       login: { models: () => models, ...piLoginHelpers },
     });

@@ -10,6 +10,7 @@ import { PageHost, QUICK_TUNNEL_LOGIN_NOTE } from "../src/pages/host.ts";
 import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, shapeOptions } from "../src/pages/login.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { waitFor } from "./support/gateway.ts";
+import { recordWakes } from "./support/wakes.ts";
 
 // The login page from outside, in this process: a real page server and a bot's links in a SQLite file, pi's own
 // ModelRuntime with its auth.json in a temporary folder, and fake providers whose logins use pi's AuthInteraction as the
@@ -142,7 +143,6 @@ async function open(dir: string, site: FakeSite, settings: Record<string, unknow
   const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json"), refreshOnCreate: false });
   for (const provider of providers(site)) models.registerNativeProvider(provider);
   const sql = await openDatabase(join(dir, "bot.sqlite"));
-  const seen = new Set(woke.map((wake) => wake.requestId));
   const pages = await BotPages.open({
     id: "bot",
     dir,
@@ -150,15 +150,7 @@ async function open(dir: string, site: FakeSite, settings: Record<string, unknow
     secretsDir: join(dir, "secrets"),
     name: () => "Coworker",
     // As the timers do: one wake per request ID.
-    wake: async (note, requestId) => {
-      if (state.failWakes > 0) {
-        state.failWakes -= 1;
-        throw new Error("the bot's database is busy");
-      }
-      if (seen.has(requestId)) return;
-      seen.add(requestId);
-      woke.push({ note, requestId });
-    },
+    wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
     login: {
@@ -798,16 +790,14 @@ describe("login pages after a restart", { timeout: 60_000 }, () => {
     const idle = await started(f);
     await http(f, "POST", `${running.path}login`, { body: { provider: "fake-device", way: "oauth" }, cookie: running.cookie });
     await until(f, running.path, running.cookie, (s) => s.login?.question !== undefined, "the question");
-    // The first wake after the restart fails; it goes again.
-    loginTimes.wakeRetryMs = 50;
+    // The first wake after the restart cannot be written: the link stays as it was, and the next start ends it.
     state.failWakes = 1;
-    try {
-      await close(f);
-      f = await open(dir, site, { publicUrl: PUBLIC }, state, woke);
-      await waitFor(() => woke.length === 1, { what: "the wake", timeout: 5_000 });
-    } finally {
-      loginTimes.wakeRetryMs = 10_000;
-    }
+    await close(f);
+    f = await open(dir, site, { publicUrl: PUBLIC }, state, woke);
+    expect(woke).toEqual([]);
+    expect(await f.sql.get("SELECT state FROM bot_login_links WHERE id = 1")).toEqual({ state: "started" });
+    await close(f);
+    f = await open(dir, site, { publicUrl: PUBLIC }, state, woke);
     expect(woke).toEqual([
       {
         note: "login page: Pots restarted while someone was signing in to fake-device on link G1 (made for test:@alice), so that sign-in was lost and the link ended. A new link (pots page login) lets them try again.",

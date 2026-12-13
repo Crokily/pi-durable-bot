@@ -11,7 +11,8 @@ import { CLOUDFLARED_VERSION, downloadCloudflared, ensureCloudflared, untar } fr
 import { fileTestHooks, inside, openFile, pageFolder, pathSegments } from "../src/pages/files.ts";
 import { PageHost, QUICK_TUNNEL_NOTE } from "../src/pages/host.ts";
 import { readSettings } from "../src/pages/settings.ts";
-import { BotPages, PAGE_DAYS, SECRET_LINK_MS, secretWakeRetry } from "../src/pages/store.ts";
+import { BotPages, PAGE_DAYS, SECRET_LINK_MS } from "../src/pages/store.ts";
+import { recordWakes } from "./support/wakes.ts";
 import { QuickTunnel } from "../src/pages/tunnel.ts";
 import { waitFor } from "./support/gateway.ts";
 
@@ -138,7 +139,6 @@ async function fixture(): Promise<Fixture> {
   // From the wall clock: a written file's time is compared with it.
   const state = { now: Date.now(), failWakes: 0 };
   const woke: Fixture["woke"] = [];
-  const seen = new Set<string>();
   const pages = await BotPages.open({
     id: "bot",
     dir,
@@ -146,15 +146,7 @@ async function fixture(): Promise<Fixture> {
     secretsDir: secrets,
     name: () => "Coworker",
     // As the timers do: one wake per request ID.
-    wake: async (note, requestId) => {
-      if (state.failWakes > 0) {
-        state.failWakes--;
-        throw new Error("database is locked");
-      }
-      if (seen.has(requestId)) return;
-      seen.add(requestId);
-      woke.push({ note, requestId });
-    },
+    wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
   });
@@ -290,21 +282,19 @@ describe("password links", () => {
     expect(await f.sql.all("SELECT state, claim FROM bot_secret_links")).toEqual([{ state: "used", claim: null }]);
   });
 
-  it("say the values are saved when the bot's wake fails, and set the wake later, without a restart", async () => {
-    secretWakeRetry.ms = 5;
-    try {
-      const link = await f.pages.createSecretLink({ file: "a.env", keys: ["A"] });
-      // The first try and the first retry fail.
-      f.failWakes = 2;
-      expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
-      expect(f.woke).toEqual([]);
-      expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toContain("A=kept");
-      await waitFor(() => f.woke.length === 1);
-      expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]);
-      expect(await f.sql.get("SELECT state, woken_at IS NOT NULL AS woken FROM bot_secret_links")).toEqual({ state: "used", woken: 1 });
-    } finally {
-      secretWakeRetry.ms = 10_000;
-    }
+  it("say the values are saved when the bot's wake cannot be written, and mark the link used with its wake at the next start", async () => {
+    const link = await f.pages.createSecretLink({ file: "a.env", keys: ["A"] });
+    f.failWakes = 1;
+    expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
+    expect(f.woke).toEqual([]);
+    expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toContain("A=kept");
+    // The mark and the wake are one transaction: neither is there.
+    expect(await f.sql.get("SELECT state, woken_at FROM bot_secret_links")).toEqual({ state: "writing", woken_at: null });
+    expect(await f.pages.submitSecret(link.token, form({ A: "again" }))).toBe("used");
+    await f.pages.resume();
+    expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]);
+    expect(await f.sql.get("SELECT state, woken_at IS NOT NULL AS woken, claim FROM bot_secret_links")).toEqual({ state: "used", woken: 1, claim: null });
+    expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toBe("A=kept\n");
   });
 });
 

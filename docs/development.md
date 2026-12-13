@@ -100,7 +100,7 @@ The tests do not depend on who runs them, also from a bot's own shell. Before th
 | `crash-before-child-failure`, `crash-after-child-failure` | right before or right after a child's failure was handed to the main agent as a wake |
 | `crash-before-memory-pass` | right before a memory pass forks the main conversation |
 | `crash-before-secret-write` | after a password-page link was claimed, before its file was written |
-| `crash-after-secret-write`, `crash-after-secret-used` | right after a password page wrote its file, or marked its link used, before the bot's wake was set |
+| `crash-after-secret-write`, `crash-after-secret-used` | right after a password page wrote its file, before its link was marked used with the bot's wake in the same transaction; or right after that, before its claim line left the file |
 
 After the restart the bot must send once, be woken once, also for a child's failure, and make the memory pass, a stopped child must do nothing more, and a password page's submission must end with its link used and one wake.
 

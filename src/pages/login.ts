@@ -1,10 +1,11 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { offersLogin, piFeatureOff } from "../agent/models.ts";
 import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
+import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type StartedRow } from "./links.ts";
 
 // Login pages: one-time links with which a person signs in to a model provider, with a subscription or an API key, from
 // any device. The login is pi's own (models.login), run in this process as pots login runs it in a terminal, so the
@@ -25,12 +26,9 @@ export const LOGIN_UNOPENED_MS = 3_600_000;
 export const LOGIN_MINUTES = 15;
 /** The name of the cookie that binds a link to the browser that pressed Start. */
 export const LOGIN_COOKIE = "pots_login";
-/** How long a page's question for news waits, and when a failed wake is tried again. For tests: change them. */
-export const loginTimes = { waitMs: 20_000, wakeRetryMs: 10_000 };
+/** How long a page's question for news waits. For tests: change it. */
+export const loginTimes = { waitMs: 20_000 };
 
-const DAY_MS = 86_400_000;
-/** Login links are listed and kept this long after they were made. */
-const KEEP_MS = 7 * DAY_MS;
 const MAX_TEXT = 2_000;
 /** The longest answer to one of pi's questions: a key, a code or a pasted URL. */
 const MAX_ANSWER = 8_192;
@@ -70,27 +68,15 @@ CREATE TABLE IF NOT EXISTS bot_logins (
 
 type Stored = "open" | "started" | "done" | "expired" | "revoked" | "restarted";
 
-interface LinkRow {
-  id: number;
-  token: string;
+interface LinkRow extends StartedRow {
   /** The provider the bot made the link for, or null for any. */
   provider: string | null;
   text: string;
-  made_for: string | null;
-  created_at: number;
-  /** Before Start, when the link stops working unopened; after it, when it ends. */
-  expires_at: number;
   state: Stored;
-  started_at: number | null;
-  /** SHA-256 of the cookie of the browser that pressed Start. */
-  browser: string | null;
   /** The provider of the login that runs now: a restart in the middle of it loses it. */
   running: string | null;
   /** Logins of this link that did not succeed, for the wake at its end. */
   failed: number;
-  ended_at: number | null;
-  /** When the bot was woken about the end, or the end, when no such wake is due. */
-  woken_at: number | null;
 }
 
 interface LoginRow {
@@ -200,8 +186,8 @@ export interface LoginOptions {
   readonly sql: Sql;
   /** pi's model layer, shared by every bot of the process; undefined where there is none. */
   readonly models: () => Models | undefined;
-  /** Wake the bot now with this note, once per request ID. */
-  readonly wake: (note: string, requestId: string) => Promise<unknown>;
+  /** How the bot is woken after a login and when a link ends. */
+  readonly wakes: LinkWakes;
   readonly print: Print;
   readonly clock?: () => number;
   /** pi's own ID of this installation, which some logins send. */
@@ -215,7 +201,6 @@ export interface LoginOptions {
 
 /** What one started link has in this process: the login that runs, and what the page waits for. */
 interface Live {
-  timer?: ReturnType<typeof setTimeout>;
   version: number;
   waiters: Set<() => void>;
   /** A login request is between its checks and its start: another one waits for it. */
@@ -242,7 +227,6 @@ interface Running {
 }
 
 const linkId = (row: { id: number }) => `G${row.id}`;
-const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 const madeFor = (person: string | null) => person ?? "anyone";
 const wayWords = (way: AuthType) => (way === "oauth" ? "subscription" : "API key");
 const clip = (text: string) => (text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}…` : text);
@@ -253,12 +237,6 @@ function webUrl(value: unknown): string | undefined {
   const url = new URL(value);
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
 }
-
-/**
- * A key as pi stores it so that pi reads it back as it is. pi reads "$$" as "$" and "$!" as "!", and runs a value that
- * starts with "!" as a command; with every "$" and "!" written so, a key never runs a command or takes a variable.
- */
-export const literalKey = (key: string) => key.replace(/[$!]/g, (char) => `$${char}`);
 
 /**
  * Pots' logins of one provider, one at a time, for all bots that share pi's models in this process: a login checks
@@ -354,14 +332,20 @@ export function shapeOptions(options: readonly { id: string; label: string; desc
   };
 }
 
+/**
+ * A key as pi stores it so that pi reads it back as it is. pi reads "$$" as "$" and "$!" as "!", and runs a value that
+ * starts with "!" as a command; with every "$" and "!" written so, a key never runs a command or takes a variable.
+ */
+export const literalKey = (key: string) => key.replace(/[$!]/g, (char) => `$${char}`);
+
 /** The login links of one bot, in its bot.sqlite, and the logins that run on them. */
 export class BotLogins {
   readonly #options: LoginOptions;
   readonly #sql: Sql;
   readonly #clock: () => number;
+  readonly #links: Links<LinkRow>;
   readonly #live = new Map<number, Live>();
   #stopped = false;
-  #wakeRetry: ReturnType<typeof setTimeout> | undefined;
   /** For pots login --link: called when a link ends. */
   onEnd: ((id: string) => void) | undefined;
 
@@ -369,6 +353,7 @@ export class BotLogins {
     this.#options = options;
     this.#sql = options.sql;
     this.#clock = options.clock ?? Date.now;
+    this.#links = new Links<LinkRow>({ sql: options.sql, table: "bot_login_links", prefix: "G", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry() });
   }
 
   static async open(options: LoginOptions): Promise<BotLogins> {
@@ -420,32 +405,21 @@ export class BotLogins {
         throw new Error(`bad --provider ${JSON.stringify(provider)}: ${why}. pi's providers: ${ids.join(", ")}`);
       }
     } else this.#models();
-    const token = randomBytes(18).toString("base64url");
-    const now = this.#clock();
-    const expiresAt = now + LOGIN_UNOPENED_MS;
-    const id = await this.#sql.transaction(async (tx) => {
-      await tx.run("INSERT INTO bot_login_links (token, provider, text, made_for, created_at, expires_at, state) VALUES (?, ?, ?, ?, ?, ?, 'open')", token, provider, text, person, now, expiresAt);
-      return (await tx.get<{ id: number }>("SELECT last_insert_rowid() AS id"))!.id;
-    });
-    this.#arm(id, expiresAt);
-    this.#options.print("login link made", { link: `G${id}`, ...(provider ? { provider } : {}) });
-    return { id: `G${id}`, token, expiresAt };
+    const made = await this.#links.make({ provider, text, made_for: person }, this.#clock() + LOGIN_UNOPENED_MS);
+    this.#options.print("login link made", { link: made.link, ...(provider ? { provider } : {}) });
+    return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
 
-  async #row(token: string): Promise<LinkRow | undefined> {
-    return this.#sql.get<LinkRow>("SELECT * FROM bot_login_links WHERE token = ?", token);
+  #row(token: string): Promise<LinkRow | undefined> {
+    return this.#links.row(token);
   }
 
-  /** A row's state now: a live link past its time counts as expired, before its timer has run. */
   #state(row: LinkRow): Stored {
-    return (row.state === "open" || row.state === "started") && row.expires_at <= this.#clock() ? "expired" : row.state;
+    return this.#links.state(row) as Stored;
   }
 
   #mine(row: LinkRow, secret: string | undefined): boolean {
-    if (!row.browser || !secret) return false;
-    const given = Buffer.from(hash(secret), "hex");
-    const kept = Buffer.from(row.browser, "hex");
-    return given.length === kept.length && timingSafeEqual(given, kept);
+    return this.#links.mine(row, secret);
   }
 
   #view(row: LinkRow, secret?: string): LoginView {
@@ -521,40 +495,22 @@ export class BotLogins {
    */
   async start(token: string, secret: string | undefined): Promise<LoginStart> {
     const row = await this.#row(token);
-    if (!row) return { ok: false, status: 404, code: "missing", error: "This link does not work." };
-    const state = this.#state(row);
-    if (state === "started") {
-      if (!this.#mine(row, secret)) return { ok: false, status: 409, code: "elsewhere", error: "This link is open on another device." };
-      return { ok: true, secret: secret!, view: this.#view(row, secret) };
+    if (!row) return MISSING;
+    const bound = await this.#links.bind(row, secret, (_, now) => now + LOGIN_MINUTES * 60_000);
+    if (!bound.ok) return bound;
+    if (bound.secret !== secret) {
+      this.#liveOf(row.id);
+      this.#options.print("login page started", { link: linkId(row) });
     }
-    if (state !== "open") return { ok: false, status: 410, code: state, error: "This link has ended." };
-    const fresh = randomBytes(32).toString("base64url");
-    const now = this.#clock();
-    const bound = await this.#sql.transaction(async (tx) => {
-      const current = await tx.get<LinkRow>("SELECT * FROM bot_login_links WHERE id = ?", row.id);
-      if (!current || this.#state(current) !== "open") return current;
-      await tx.run("UPDATE bot_login_links SET state = 'started', started_at = ?, browser = ?, expires_at = ? WHERE id = ?", now, hash(fresh), now + LOGIN_MINUTES * 60_000, row.id);
-      return await tx.get<LinkRow>("SELECT * FROM bot_login_links WHERE id = ?", row.id);
-    });
-    if (!bound || bound.browser !== hash(fresh)) {
-      if (bound && this.#state(bound) === "started") {
-        if (this.#mine(bound, secret)) return { ok: true, secret: secret!, view: this.#view(bound, secret) };
-        return { ok: false, status: 409, code: "elsewhere", error: "This link is open on another device." };
-      }
-      return { ok: false, status: 410, code: bound ? this.#state(bound) : "missing", error: "This link has ended." };
-    }
-    this.#liveOf(row.id);
-    this.#arm(row.id, bound.expires_at);
-    this.#options.print("login page started", { link: linkId(row) });
-    return { ok: true, secret: fresh, view: this.#view(bound, fresh) };
+    return { ok: true, secret: bound.secret, view: this.#view(bound.row, bound.secret) };
   }
 
   /** A started link of this browser, or why the page cannot act on it. */
   async #own(token: string, secret: string | undefined): Promise<{ row: LinkRow; live: Live } | Extract<Acted, { ok: false }>> {
     const row = await this.#row(token);
-    if (!row) return { ok: false, status: 404, code: "missing", error: "This link does not work." };
-    if (!this.#mine(row, secret)) return { ok: false, status: 403, code: "elsewhere", error: "Only the device that pressed Start can use this link." };
-    if (this.#state(row) !== "started" || this.#stopped) return { ok: false, status: 410, code: this.#state(row), error: "This link has ended." };
+    if (!row) return MISSING;
+    if (!this.#mine(row, secret)) return refused(403, "elsewhere", "Only the device that pressed Start can use this link.");
+    if (this.#state(row) !== "started" || this.#stopped) return ENDED(this.#state(row));
     return { row, live: this.#liveOf(row.id) };
   }
 
@@ -629,12 +585,7 @@ export class BotLogins {
 
   /** pots page unlink: by link ID (G3) or token. The link ID, or undefined when it is not a login link of this bot. */
   async revoke(link: string): Promise<string | undefined> {
-    const number = /^G(\d+)$/.exec(link);
-    const row = number
-      ? await this.#sql.get<LinkRow>("SELECT * FROM bot_login_links WHERE id = ?", Number(number[1]))
-      : /^[A-Za-z0-9_-]{16,128}$/.test(link)
-        ? await this.#row(link)
-        : undefined;
+    const row = await this.#links.find(link);
     if (!row || row.state === "revoked") return undefined;
     await this.#finish(row.id, "revoked");
     return linkId(row);
@@ -806,12 +757,13 @@ export class BotLogins {
     // A model that cannot be listed or tried does not undo the login.
     const outcome = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: clip(error instanceof Error ? error.message : String(error)) }));
     const note = await this.#loginNote(row, outcome);
-    await this.#sql.run("UPDATE bot_logins SET note = ? WHERE link_id = ? AND n = ? AND woken_at IS NULL", note, row.id, n);
+    // The note with the models, and the bot's wake, in one transaction. A stop before it leaves the first note, which
+    // the next start sends.
     if (this.#stopped) return;
+    await this.#wakeLogin(row.id, n, note).catch((error: unknown) => this.#wakeFailed(linkId(row), error));
     if (live.login === login) live.login = undefined;
     if (login.stopped !== "ended") live.outcomes = [...live.outcomes, outcome].slice(-10);
     this.#bump(live);
-    await this.#wakeLogin(row.id, n);
   }
 
   /**
@@ -851,32 +803,23 @@ export class BotLogins {
     return noteText(row, outcome, listed && { chat: listed[0].map((model) => `${model.provider}/${model.id}`), judges: listed[1].map((model) => `${model.provider}/${model.id}`) });
   }
 
-  async #wakeLogin(linkRowId: number, n: number): Promise<void> {
-    const row = await this.#sql.get<LoginRow>("SELECT * FROM bot_logins WHERE link_id = ? AND n = ?", linkRowId, n);
-    if (!row || row.woken_at !== null) return;
-    try {
-      await this.#options.wake(row.note, `login:G${linkRowId}:${n}`);
-      await this.#sql.run("UPDATE bot_logins SET woken_at = ? WHERE link_id = ? AND n = ?", this.#clock(), linkRowId, n);
-    } catch (error) {
-      this.#options.print("login page wake failed", { link: `G${linkRowId}`, error: String(error) });
-      this.#retryWakes();
-    }
+  /** Wake the bot about a login, once: with this note, or the one kept. In one transaction with the note and woken_at. */
+  async #wakeLogin(linkRowId: number, n: number, note?: string): Promise<void> {
+    const woke = await this.#sql.transaction(async (tx) => {
+      const row = await tx.get<LoginRow>("SELECT * FROM bot_logins WHERE link_id = ? AND n = ?", linkRowId, n);
+      if (!row || row.woken_at !== null) return false;
+      await this.#options.wakes.add(tx, note ?? row.note, `login:G${linkRowId}:${n}`);
+      await tx.run("UPDATE bot_logins SET note = ?, woken_at = ? WHERE link_id = ? AND n = ?", note ?? row.note, this.#clock(), linkRowId, n);
+      return true;
+    });
+    if (woke) this.#links.woke();
   }
 
   // ---- Ends ----
 
-  /** Run checkExpiry when the link's time comes. */
-  #arm(id: number, expiresAt: number): void {
-    if (this.#stopped) return;
-    const live = this.#liveOf(id);
-    clearTimeout(live.timer);
-    live.timer = setTimeout(() => void this.checkExpiry(), Math.max(0, expiresAt - this.#clock()) + 50).unref();
-  }
-
   /** End the live links whose time has come. The timers call it; tests that move the clock call it too. */
   async checkExpiry(): Promise<void> {
-    const due = await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state IN ('open', 'started') AND expires_at <= ?", this.#clock());
-    for (const row of due) await this.#finish(row.id, "expired");
+    for (const row of await this.#links.due()) await this.#finish(row.id, "expired");
   }
 
   /**
@@ -885,19 +828,14 @@ export class BotLogins {
    * took back itself.
    */
   async #finish(id: number, state: "done" | "expired" | "revoked" | "restarted"): Promise<void> {
-    const now = this.#clock();
-    const ended = await this.#sql.transaction(async (tx) => {
-      const row = await tx.get<LinkRow>("SELECT * FROM bot_login_links WHERE id = ?", id);
-      if (!row || (row.state !== "open" && row.state !== "started")) return undefined;
+    const ended = await this.#links.end(id, state, {}, async (row, tx) => {
       const logins = (await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins WHERE link_id = ?", id))!.n;
       const due = state === "restarted" || (state !== "revoked" && logins === 0);
-      await tx.run("UPDATE bot_login_links SET state = ?, ended_at = ?, woken_at = ? WHERE id = ?", state, now, due ? null : now, id);
-      return { ...row, state, ended_at: now, woken_at: due ? null : now };
+      return due ? { note: this.#endNote(row), requestId: `login:${linkId(row)}:end` } : "none";
     });
     if (!ended) return;
     const live = this.#live.get(id);
     if (live) {
-      clearTimeout(live.timer);
       if (live.login) {
         live.login.stopped = "ended";
         live.login.abort.abort(new Error(state === "done" ? "The page was closed with Done." : "The link ended."));
@@ -906,18 +844,7 @@ export class BotLogins {
       this.#live.delete(id);
     }
     this.#options.print("login page ended", { link: linkId(ended), state });
-    if (ended.woken_at === null) await this.#wakeEnd(ended);
     this.onEnd?.(linkId(ended));
-  }
-
-  async #wakeEnd(row: LinkRow): Promise<void> {
-    try {
-      await this.#options.wake(this.#endNote(row), `login:${linkId(row)}:end`);
-      await this.#sql.run("UPDATE bot_login_links SET woken_at = ? WHERE id = ?", this.#clock(), row.id);
-    } catch (error) {
-      this.#options.print("login page wake failed", { link: linkId(row), error: String(error) });
-      this.#retryWakes();
-    }
   }
 
   #endNote(row: LinkRow): string {
@@ -931,21 +858,24 @@ export class BotLogins {
     return `login page: ${link} ended at ${formatTime(row.expires_at)}, ${LOGIN_MINUTES} minutes after Start, and nobody signed in.${failed}`;
   }
 
-  /** Send the wakes that failed after a while, and again while one fails; the next start does too. */
-  #retryWakes(): void {
-    if (this.#wakeRetry || this.#stopped) return;
-    this.#wakeRetry = setTimeout(() => {
-      this.#wakeRetry = undefined;
-      this.#wakePending().catch((error: unknown) => {
-        this.#options.print("login page wake failed", { error: String(error) });
-        this.#retryWakes();
-      });
-    }, loginTimes.wakeRetryMs).unref();
+  /** At a start: the wakes a stop or a crash cut off, or that an earlier version had not sent. */
+  async #wakePending(): Promise<void> {
+    for (const login of await this.#sql.all<LoginRow>("SELECT * FROM bot_logins WHERE woken_at IS NULL ORDER BY link_id, n")) {
+      await this.#wakeLogin(login.link_id, login.n).catch((error: unknown) => this.#wakeFailed(`G${login.link_id}`, error));
+    }
+    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state IN ('done', 'expired', 'restarted') AND woken_at IS NULL")) {
+      try {
+        await this.#sql.transaction((tx) => this.#links.wakeIn(tx, row, this.#endNote(row), `login:${linkId(row)}:end`));
+        this.#links.woke();
+      } catch (error) {
+        this.#wakeFailed(linkId(row), error);
+      }
+    }
   }
 
-  async #wakePending(): Promise<void> {
-    for (const login of await this.#sql.all<LoginRow>("SELECT * FROM bot_logins WHERE woken_at IS NULL ORDER BY link_id, n")) await this.#wakeLogin(login.link_id, login.n);
-    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state IN ('done', 'expired', 'restarted') AND woken_at IS NULL")) await this.#wakeEnd(row);
+  /** A wake could not be written: what it is about stays as it was, and the next start tries again. */
+  #wakeFailed(link: string, error: unknown): void {
+    this.#options.print("login page wake failed; the next start tries again", { link, error: error instanceof Error ? error.message : String(error) });
   }
 
   // ---- Start and stop ----
@@ -955,18 +885,18 @@ export class BotLogins {
    * restarted. Links whose time came while Pots was stopped end; the others get their timers. Wakes not sent yet go.
    */
   async resume(): Promise<void> {
-    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started' AND running IS NOT NULL")) await this.#finish(row.id, "restarted");
-    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state IN ('open', 'started')")) this.#arm(row.id, row.expires_at);
-    await this.checkExpiry();
+    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started' AND running IS NOT NULL")) {
+      await this.#finish(row.id, "restarted").catch((error: unknown) => this.#wakeFailed(linkId(row), error));
+    }
+    await this.#links.resume();
     await this.#wakePending();
   }
 
   /** The gateway stops: logins that run stop; their links end as restarted at the next start. */
   stop(): void {
     this.#stopped = true;
-    clearTimeout(this.#wakeRetry);
+    this.#links.stop();
     for (const live of this.#live.values()) {
-      clearTimeout(live.timer);
       live.login?.abort.abort(new Error("Pots is stopping."));
       for (const waiter of [...live.waiters]) waiter();
     }
@@ -976,7 +906,7 @@ export class BotLogins {
   /** Forget login links 7 days after they were made, once they ended and the bot heard of them. */
   async cleanup(): Promise<void> {
     const old = "SELECT id FROM bot_login_links WHERE created_at < ? AND state NOT IN ('open', 'started') AND woken_at IS NOT NULL";
-    const cutoff = this.#clock() - KEEP_MS;
+    const cutoff = this.#clock() - LINK_KEEP_MS;
     await this.#sql.transaction(async (tx) => {
       await tx.run(`DELETE FROM bot_logins WHERE woken_at IS NOT NULL AND link_id IN (${old})`, cutoff);
       await tx.run(`DELETE FROM bot_login_links WHERE id IN (${old}) AND id NOT IN (SELECT link_id FROM bot_logins)`, cutoff);

@@ -38,7 +38,7 @@ import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
-import type { DueTimer } from "../gateway/timers.ts";
+import { addWakeIn, type DueTimer } from "../gateway/timers.ts";
 import type { PageHost } from "../pages/host.ts";
 import { BotPages, secretCrashTests } from "../pages/store.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
@@ -446,14 +446,21 @@ export class Bot implements WakeTarget {
       if (!(await timers.routines()).routines.some((routine) => routine.name === LOOK.name)) await timers.addRoutine(LOOK);
       await sql.run("INSERT INTO bot_state (key, value) VALUES ('look_added', ?)", VERSION);
     }
-    // A page's answers and a password page's submission wake the bot now, as pots wake does, once per request ID.
+    // A page's answers and a one-time link that is used or ends wake the bot now, as pots wake does, once per request
+    // ID: written in the link's own transaction, then the timers look again.
     const pages = await BotPages.open({
       id,
       dir: paths.dir,
       sql,
       secretsDir: SECRETS_DIR,
       name: () => current().name,
-      wake: (note, requestId) => timers.add(Date.now(), note, { source: "pages", requestId }),
+      wakes: {
+        add: async (tx, note, requestId) => {
+          const now = Date.now();
+          await addWakeIn(tx, { dueAt: now, note, now, source: "pages", requestId });
+        },
+        added: () => void timers.changed().catch((error: unknown) => print("timers did not look again", { error: String(error) })),
+      },
       print,
       desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
       login: { models: () => env.models, ...piLoginHelpers },

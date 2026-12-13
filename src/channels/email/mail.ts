@@ -3,6 +3,7 @@ import { dkimVerify } from "mailauth";
 import { type AddressObject, type HeaderValue, type ParsedMail, simpleParser } from "mailparser";
 import { Marked } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
+import addressparser from "nodemailer/lib/addressparser";
 
 // One email, as the channel keeps it: parsed from the message's source with mailparser, its DKIM signatures checked
 // with mailauth. Its text is its plain text part; its HTML part, unchanged, is a file of it. Also the text of the bot's
@@ -232,13 +233,31 @@ async function readHead(headers: Buffer, at: number): Promise<Mail> {
   };
 }
 
-/** The Return-Path the last server added: the first one, at the top of the header. */
+/**
+ * The Return-Path the last server added: the first one, at the top of the header, parsed with nodemailer's
+ * addressparser (comments and quoted strings as RFC 5322 says). "" when it is null ("<>"), or anything but one plain
+ * address, so no automatic reply goes to a guess.
+ */
 function returnPath(parsed: ParsedMail): { returnPath?: string } {
-  const line = parsed.headerLines.find((each) => each.key === "return-path")?.line;
-  if (line === undefined) return {};
-  const value = line.slice(line.indexOf(":") + 1).trim();
-  const address = (/<([^<>]*)>/.exec(value)?.[1] ?? value).trim().toLowerCase();
-  return { returnPath: /^[^@\s]+@[^@\s]+$/.test(address) ? address : "" };
+  const value = fields(parsed.headerLines, "return-path")[0];
+  if (value === undefined) return {};
+  const paths = addressparser(value);
+  const path = paths.length === 1 && !paths[0]!.group && !paths[0]!.name ? paths[0]!.address : undefined;
+  return { returnPath: (path && plainAddress(path)) || "" };
+}
+
+/**
+ * An address as it goes to SMTP, in lower case: one addr-spec of plain characters, with no quoting, comment, space,
+ * comma or second "@", which every parser reads the same way. Undefined for anything else.
+ */
+export function plainAddress(address: string): string | undefined {
+  const value = address.trim();
+  return /^[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+@[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+$/.test(value) ? value.toLowerCase() : undefined;
+}
+
+/** Each header field of this name, as written (unfolded), in the order of the header. */
+function fields(lines: ParsedMail["headerLines"], name: string): string[] {
+  return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
 function list(value: string | string[] | undefined): string[] {
@@ -257,28 +276,22 @@ function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[
   });
 }
 
-/** Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's, a bulk sender's, a bounce. */
+/**
+ * Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's (RFC 2369 and 2919), a bulk
+ * sender's, a bounce. Each field of a name counts, as written: a header may have one twice.
+ */
 function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerLines"], from: AddressObject | undefined): { automatic?: string } {
-  const text = (name: string) => {
-    const value = headers.get(name);
-    if (value === undefined) return undefined;
-    if (typeof value === "string") return value.trim();
-    const object = value as { value?: unknown; text?: unknown };
-    return String(object.value ?? object.text ?? "").trim();
-  };
-  const submitted = text("auto-submitted");
-  if (submitted && submitted.toLowerCase() !== "no") return { automatic: `Auto-Submitted: ${submitted}` };
-  const precedence = text("precedence");
-  if (precedence && /^(bulk|list|junk|auto_reply)$/i.test(precedence)) return { automatic: `Precedence: ${precedence}` };
-  for (const [name, written] of [
-    ["x-autoreply", "X-Autoreply"],
-    ["x-autorespond", "X-Autorespond"],
-  ] as const) {
-    if (text(name) !== undefined) return { automatic: `${written}: ${text(name)}` };
+  // Auto-Submitted: a keyword, then perhaps parameters and comments; only "no" is a person's.
+  for (const value of fields(lines, "auto-submitted")) {
+    const keyword = value.replace(/\([^()]*\)/g, " ").split(";")[0]!.trim().toLowerCase();
+    if (keyword !== "no") return { automatic: `Auto-Submitted: ${value}` };
   }
-  // As written: mailparser gives the List-* headers as one "list", and misreads a List-Id of only "<…>".
-  const listId = lines.find((each) => each.key === "list-id")?.line.replace(/^[^:]*:\s*/, "").trim();
-  if (listId) return { automatic: `List-Id: ${listId}` };
+  const precedence = fields(lines, "precedence").find((value) => /^(bulk|list|junk|auto_reply)\b/i.test(value));
+  if (precedence !== undefined) return { automatic: `Precedence: ${precedence}` };
+  for (const written of ["X-Autoreply", "X-Autorespond", "List-Id", "List-Post", "List-Help", "List-Subscribe", "List-Unsubscribe", "List-Owner", "List-Archive"]) {
+    const value = fields(lines, written.toLowerCase())[0];
+    if (value !== undefined) return { automatic: `${written}: ${value}` };
+  }
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;
   if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value === "multipart/report") {

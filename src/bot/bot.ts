@@ -161,9 +161,13 @@ const NO_SKILLS = "Skills: none found.";
 const WORKING_RESPOND = 0.8;
 /**
  * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
- * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions.
+ * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
+ * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
+ * and one from before that rule rarely ends with its place.
  */
-const LINE_IDS = "(send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%')";
+const LINE_IDS =
+  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
+const LINE_ID = /^(stuck|paused|ended|unchecked):/;
 
 /**
  * The event of a wake that people wait on the bot for, so they see it typing while it works: a DM, a mention, a use of
@@ -1098,8 +1102,8 @@ export class Bot implements WakeTarget {
   /** answering: the message people waited on, which the line answers; email makes it an automatic reply to it. */
   async #postLineNow(sendId: string, place: Address, text: string, wakes: readonly string[], answering?: Address): Promise<void> {
     try {
-      const before = await this.#sql.get<{ send_id: string; text: string; state: string; message: string | null; at: number }>(
-        `SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at FROM gw_outbox WHERE to_address = ? AND ${LINE_IDS} ORDER BY created_at DESC LIMIT 1`,
+      const before = await this.#sql.get<{ send_id: string; text: string; state: string; message: string | null; at: number; answering: string | null }>(
+        `SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at, answering FROM gw_outbox WHERE to_address = ? AND ${LINE_IDS} ORDER BY created_at DESC LIMIT 1`,
         place,
       );
       let id = sendId;
@@ -1107,9 +1111,10 @@ export class Bot implements WakeTarget {
         const spoke = await this.#sql.get("SELECT 1 AS spoke FROM gw_messages WHERE place = ? AND from_me = 1 AND deleted_at IS NULL AND at > ? AND address IS NOT ?", place, before.at, before.message);
         if (!spoke) {
           if (before.state === "sent") return;
-          // The same line, which the chat app has not taken yet: it goes again, as itself.
           if (before.text !== text) return;
-          id = before.send_id;
+          // The same line, which the chat app has not taken yet, answering the same message: it goes again, as itself.
+          // One that answered another message keeps what it answered, so this one goes as a line of its own.
+          if ((before.answering ?? undefined) === answering) id = before.send_id;
         }
       }
       await this.#gateway.send(id, place, text, wakes, undefined, answering ? { answering } : undefined);
@@ -1215,6 +1220,7 @@ export class Bot implements WakeTarget {
 
   /** trace: the agent's tool call, when the action comes from one. */
   async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan) {
+    if (LINE_ID.test(sendId)) throw new Error(`send ID ${JSON.stringify(sendId)}: IDs that start with stuck:, paused:, ended: or unchecked: are Pots' own lines`);
     const started = Date.now();
     // The wakes the agent works on now: the send links to them.
     const sent = await this.#gateway.send(sendId, to, text, this.#agent.runInputs ?? [], trace);

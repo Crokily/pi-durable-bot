@@ -3,7 +3,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { CliError } from "effect/cli";
-import { BOT_ID, botPaths } from "../bot/definition.ts";
+import { botPaths } from "../bot/definition.ts";
 import { listBots } from "../bot/new-bot.ts";
 import { BOTS_DIR, gatewayControl, PID_FILE, runningGateway } from "../core/home.ts";
 

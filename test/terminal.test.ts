@@ -208,7 +208,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     // Back to the question, where the model pi now has is offered.
     expect(screen).toContain(`local/m does not answer. It stays in ${join(home, "pi", "models.json")}.`);
     expect(screen).toMatch(/It stays in [^\n]*\.\s+\? Which AI do you pay for\?/);
-    expect(screen).toMatch(/❯ local \(already set up\)\s+ChatGPT Plus or Pro/);
+    expect(screen).toMatch(/❯ 127\.0\.0\.1:9 \(already set up\)\s+ChatGPT Plus or Pro/);
     expect(screen).toContain("<<exited>>");
     expect(existsSync(join(home, "pots", "bots"))).toBe(false);
   });

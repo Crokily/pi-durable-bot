@@ -82,7 +82,7 @@ describe("the setup page", { timeout: 120_000 }, () => {
     // The login link it made is the setup store's, at /g/ of the same server.
     expect((await page("GET", `/g/${start.json.login}/state`)).json).toMatchObject({ state: "open" });
     expect((await page("POST", `${path}try`, { body: { model: "fake/coworker" }, cookie })).json).toMatchObject({ ok: true, model: "fake/coworker" });
-    const made = await page("POST", `${path}create`, { body: { name: "Ada" }, cookie });
+    const made = await page("POST", `${path}create`, { body: { name: "Ada", model: "fake/coworker" }, cookie });
     expect(made.json).toMatchObject({ ok: true, bot: { id: "ada", name: "Ada" }, chat: expect.stringMatching(/^\.\.\/\.\.\/c\/[A-Za-z0-9_-]{24}\/$/), handoff: expect.any(String) });
     // Reloading after creation can finish the hand-off. The code only travels in the owner's state response.
     const resume = await page("GET", path, { cookie });

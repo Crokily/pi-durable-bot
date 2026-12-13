@@ -27,6 +27,6 @@ function post(path: string, body: unknown, cookie?: string): Promise<{ json: Rec
 
 const start = await post(`${url.pathname}start`, {});
 const tried = await post(`${url.pathname}try`, { model }, start.cookie);
-const made = await post(`${url.pathname}create`, { name }, start.cookie);
+const made = await post(`${url.pathname}create`, { name, model }, start.cookie);
 console.log(JSON.stringify({ url: url.href, start: start.json.ok, tried: tried.json.ok, made: made.json.ok }));
 process.exit(0);

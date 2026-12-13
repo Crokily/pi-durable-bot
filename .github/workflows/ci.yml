@@ -70,8 +70,9 @@ jobs:
         run: node scripts/install-test.ts --system
 
   # The one-line install as a person runs it, curl … | sh or irm … | iex, on a computer without Node.js, in Chinese,
-  # with pots init in a terminal on Linux and macOS: scripts/install-script-test.ts. On Linux also in clean containers
-  # of three distributions, as root, where it only installs.
+  # with pots init in a terminal on Linux and macOS, which opens the setup page in this computer's browser, where the
+  # test makes the bot: scripts/install-script-test.ts. On Linux also in clean containers of three distributions, as
+  # root, where it only installs.
   install-script:
     strategy:
       fail-fast: false

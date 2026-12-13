@@ -76,7 +76,7 @@ Se o processo cair, ele retoma de onde parou. Se um serviço fica fora do ar ou 
 
 Ele também funciona em um PC Windows bloqueado.
 
-<p align="center"><img src="docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na instalação, e você também pode ver a tela dele no seu celular."></p>
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na configuração, e você também pode ver a tela dele no seu celular."></p>
 
 <a id="open-and-yours"></a>
 
@@ -229,7 +229,7 @@ Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). 
 
 Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
 
-O `pots init` inicia o gateway como serviço em segundo plano (e ele volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga) e abre a página de configuração no seu navegador. Num computador sem interface gráfica, como um servidor via SSH, ele pergunta onde você quer configurar: um link para o celular ou outro dispositivo (pelo endereço público do computador ou por um Quick Tunnel, com QR code), um link na sua rede local, ou este terminal. O `pots init --link` já mostra o link; o `pots init --terminal` configura no terminal. A página pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no seu idioma (inglês, chinês ou português do Brasil):
+O `pots init` inicia o gateway como serviço em segundo plano (e ele volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga) e abre a página de configuração no seu navegador. Num computador sem interface gráfica, como um servidor via SSH, ele pergunta onde você quer configurar: um link para o celular ou outro dispositivo (pelo endereço público do computador ou por um Quick Tunnel, com QR code), um link na sua rede local (quando o computador tem um endereço privado nela), ou este terminal. O `pots init --link` já mostra o link; o `pots init --terminal` configura no terminal. A página pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no seu idioma (inglês, chinês ou português do Brasil):
 
 1. **Qual IA ele vai usar?** Entre com a assinatura que você paga: ChatGPT, Claude, Google AI Pro ou Ultra (Gemini, pelo Antigravity), GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API ou um modelo local (Ollama, LM Studio, llama.cpp). Uma IA já conectada neste computador aparece primeiro.
 2. **Qual é o nome do bot?**

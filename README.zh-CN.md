@@ -80,7 +80,7 @@ Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams �
 
 锁着屏的 Windows 电脑，它也能用。
 
-<p align="center"><img src="docs/media/windows.webp" width="900" alt="有 Windows 电脑？锁上屏出门就行。1：它用你的 PIN 解锁。2：它干活，这里是装一个应用。3：它再锁上。Windows 只在安装时要一次管理员权限，手机上看它屏幕的页面在 Windows 上也能用。"></p>
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="有 Windows 电脑？锁上屏出门就行。1：它用你的 PIN 解锁。2：它干活，这里是装一个应用。3：它再锁上。Windows 只在设置时要一次管理员权限，手机上看它屏幕的页面在 Windows 上也能用。"></p>
 
 <a id="open-and-yours"></a>
 
@@ -233,7 +233,7 @@ irm https://pots.sh/install.ps1 | iex
 
 已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。
 
-`pots init` 先把网关（gateway）作为后台服务启动（之后会自己启动：在 macOS 和 Windows 上是登录电脑时，在 Linux 上是开机时），再在浏览器里打开设置页。在没有桌面的电脑上，比如通过 SSH 连的服务器，它会问你在哪里设置：给手机或别的设备的链接（走这台电脑的公网地址或 Quick Tunnel，带二维码）、局域网里的链接，或者就在这个终端里。`pots init --link` 直接给出链接；`pots init --terminal` 在终端里设置。设置页先请你确认 bot 可以完全控制这台电脑，然后问两件事，用你选的语言（中文、英文或巴西葡萄牙语）：
+`pots init` 先把网关（gateway）作为后台服务启动（之后会自己启动：在 macOS 和 Windows 上是登录电脑时，在 Linux 上是开机时），再在浏览器里打开设置页。在没有桌面的电脑上，比如通过 SSH 连的服务器，它会问你在哪里设置：给手机或别的设备的链接（走这台电脑的公网地址或 Quick Tunnel，带二维码）、局域网里的链接（电脑在局域网里有私有地址时），或者就在这个终端里。`pots init --link` 直接给出链接；`pots init --terminal` 在终端里设置。设置页先请你确认 bot 可以完全控制这台电脑，然后问两件事，用你选的语言（中文、英文或巴西葡萄牙语）：
 
 1. **它用什么 AI。** 用你已经付费的订阅登录：ChatGPT、Claude、Google AI Pro 或 Ultra（Gemini，通过 Antigravity）、GitHub Copilot、Grok、Kimi 等。也可以用 API key，或本地模型（Ollama、LM Studio、llama.cpp）。这台电脑上已经登录的 AI 排在最前面。
 2. **它叫什么。**

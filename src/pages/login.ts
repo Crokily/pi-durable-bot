@@ -1,3 +1,4 @@
+import { literalKey } from "../agent/ai-choices.ts";
 import { randomBytes } from "node:crypto";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -331,12 +332,6 @@ export function shapeOptions(options: readonly { id: string; label: string; desc
     hidden,
   };
 }
-
-/**
- * A key as pi stores it so that pi reads it back as it is. pi reads "$$" as "$" and "$!" as "!", and runs a value that
- * starts with "!" as a command; with every "$" and "!" written so, a key never runs a command or takes a variable.
- */
-export const literalKey = (key: string) => key.replace(/[$!]/g, (char) => `$${char}`);
 
 /** The login links of one bot, in its bot.sqlite, and the logins that run on them. */
 export class BotLogins {
@@ -963,7 +958,7 @@ function publicQuestion(question: NonNullable<Running["question"]>): Question {
 }
 
 /** One of pi's events as the page shows it, or undefined for one with no URL that can be opened. */
-export function showEvent(event: AuthEvent, now: number): Shown | undefined {
+function showEvent(event: AuthEvent, now: number): Shown | undefined {
   switch (event.type) {
     case "auth_url": {
       const url = webUrl(event.url);

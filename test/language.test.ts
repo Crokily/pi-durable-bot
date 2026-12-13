@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { firstWake } from "../src/cli/bots.ts";
-import { languageOf, systemLanguage } from "../src/cli/language.ts";
+import { firstWake } from "../src/bot/new-bot.ts";
+import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
+import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
 // The language pots init, pots login and pots chat speak, and that a new bot greets in: the computer's, when it is
 // English, Chinese or Portuguese, else English.
@@ -38,12 +39,20 @@ describe("what Pots says to people", () => {
     const keys = Object.keys(WORDS.en).sort();
     for (const [language, words] of Object.entries(WORDS)) {
       expect(Object.keys(words).sort(), language).toEqual(keys);
-      expect(Object.keys(words.page).sort(), `${language}.page`).toEqual(Object.keys(WORDS.en.page).sort());
-      // The words of pots init --browser, one level down.
-      const lines = [...Object.entries(words).filter(([key]) => key !== "page"), ...Object.entries(words.page).map(([key, value]) => [`page.${key}`, value] as const)];
-      for (const [key, value] of lines) {
+      for (const [key, value] of Object.entries(words)) {
         const text = typeof value === "function" ? (key === "otherBots" ? words.otherBots(["ada", "bob"]) : (value as (...args: string[]) => string)("A", "B")) : value;
         expect(String(text).trim(), `${language}.${key}`).not.toBe("");
+      }
+    }
+  });
+
+  it("has every line of the setup page in every language, with the same fields", () => {
+    const fields = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+    for (const [language, words] of Object.entries(SETUP_WORDS)) {
+      expect(Object.keys(words).sort(), language).toEqual(Object.keys(SETUP_WORDS.en).sort());
+      for (const [key, value] of Object.entries(words)) {
+        expect(value.trim(), `${language}.${key}`).not.toBe("");
+        expect(fields(value), `${language}.${key}`).toEqual(fields(SETUP_WORDS.en[key as keyof typeof words]));
       }
     }
   });

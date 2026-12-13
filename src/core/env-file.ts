@@ -51,12 +51,15 @@ export function removeClaim(path: string, claim: string): void {
   if (kept.length < lines.length) writeWhole(file, kept);
 }
 
-/** Write a file whole and readable only by this user: to a part file next to it, then renamed. */
 function writeWhole(file: string, lines: readonly string[]): void {
-  const text = lines.join("\n");
+  writeOwnerOnly(file, `${lines.join("\n")}\n`);
+}
+
+/** Write a file whole and readable only by this user: to a part file next to it, then renamed. */
+export function writeOwnerOnly(file: string, text: string): void {
   const part = `${file}.${randomBytes(6).toString("hex")}.part`;
   try {
-    writeFileSync(part, `${text}\n`, { mode: 0o600 });
+    writeFileSync(part, text, { mode: 0o600 });
     chmodSync(part, 0o600);
     renameSync(part, file);
   } catch (error) {

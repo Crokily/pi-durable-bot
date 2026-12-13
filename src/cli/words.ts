@@ -1,4 +1,4 @@
-import { type Language, language } from "./language.ts";
+import { type Language, language } from "../core/language.ts";
 
 // What pots init, pots login and pots chat say to people, in the languages Pots speaks, chosen by the language of this
 // computer. Each language says the same things in its own words, written to ASD-STE100 (Simplified Technical English,
@@ -7,8 +7,6 @@ import { type Language, language } from "./language.ts";
 // pots login --list, is English.
 
 export interface Words {
-  /** The language, in English, for a new bot's first instructions. */
-  name: string;
   intro: string;
   gitBashMissing: string;
   permission: (user: string) => string;
@@ -63,6 +61,7 @@ export interface Words {
   serverKey: string;
   modelId: string;
   noModelList: (url: string) => string;
+  keyRefused: (url: string) => string;
   contextWindow: string;
   addedTo: (model: string, file: string) => string;
   notFoundIn: (model: string, file: string) => string;
@@ -79,7 +78,6 @@ export interface Words {
   leave: string;
   running: (name: string) => string;
   /** What a new bot asks once its setup is done, to learn what the person wants it to do. */
-  firstQuestion: string;
   you: string;
   edited: string;
   reacted: (name: string, emoji: string) => string;
@@ -90,59 +88,10 @@ export interface Words {
   couldNotWork: (name: string, error: string) => string;
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
-  /** What the setup page of pots init --browser says beyond the words above. {name}-style fields are filled in on the page. */
-  page: PageWords;
-}
-
-interface PageWords {
-  title: string;
-  setUp: string;
-  go: string;
-  lead: string;
-  yourSubscription: string;
-  ready: string;
-  more: string;
-  back: string;
-  cancel: string;
-  tryAgain: string;
-  search: string;
-  noMatch: string;
-  keyNote: string;
-  signIn: string;
-  key: string;
-  openSignIn: string;
-  signInHint: string;
-  enterCode: string;
-  copy: string;
-  copied: string;
-  copyFailed: string;
-  open: string;
-  notOffered: string;
-  worksHere: string;
-  pasteHint: string;
-  pastePlaceholder: string;
-  continue: string;
-  empty: string;
-  waiting: string;
-  looking: string;
-  modelNote: string;
-  findModels: string;
-  addAndTry: string;
-  giveModelId: string;
-  thinkingWith: string;
-  bring: string;
-  waking: string;
-  making: string;
-  done: string;
-  ended: string;
-  endedText: string;
-  noScript: string;
-  /** In the terminal: how to open the page from another computer. */
-  forward: (port: number, user: string) => string;
+  answeredElsewhere: string;
 }
 
 const en: Words = {
-  name: "English",
   intro: "Pots: an AI coworker that lives on your computer.",
   gitBashMissing: "On Windows, Pots runs commands with Git Bash. Install Git for Windows (https://git-scm.com/download/win). Then run pots init again.",
   permission: (user) =>
@@ -198,6 +147,7 @@ const en: Words = {
   serverKey: 'API key (keep "none" if it needs no key)',
   modelId: "Which model?",
   noModelList: (url) => `There is no model list at ${url}. Type the model ID`,
+  keyRefused: (url) => `The server at ${url} does not accept this key.`,
   contextWindow: "Its context window in tokens (Pots needs 32768 or more)",
   addedTo: (model, file) => `Added ${model} to ${file}.`,
   notFoundIn: (model, file) => `pi does not find ${model} in ${file}.`,
@@ -214,7 +164,6 @@ const en: Words = {
     `${name} is running. Setup has 2 more steps: screen access and your chat app. ${name} helps you with them below. It does all the work that it can do. It asks you only for the work that it cannot do.`,
   leave: "To leave, press Ctrl+C. To continue later, type pots chat.",
   running: (name) => `${name} is running. Talk to it with pots chat. It helps you finish the setup there.`,
-  firstQuestion: "Let's talk a little: what do you want me to do for you?",
   you: "you",
   edited: "(edited)",
   reacted: (name, emoji) => `${name} reacted :${emoji}:`,
@@ -225,55 +174,10 @@ const en: Words = {
   couldNotWork: (name, error) => `${name} could not work: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} asks for ${keys}. What you type does not show. It goes only to ${file}, and ${name} does not see it. Press Enter on an empty line to skip one.`,
   couldNotSave: (error) => `It was not saved: ${error}`,
-  page: {
-    title: "Set up Pots",
-    setUp: "Let’s set you up.",
-    go: "OK, continue",
-    lead: "Sign in with a subscription that you pay for, use an API key, or use a model on your own computer.",
-    yourSubscription: "Your subscription",
-    ready: "ready",
-    more: "More subscriptions",
-    back: "Back",
-    cancel: "Cancel",
-    tryAgain: "Try again",
-    search: "Search providers",
-    noMatch: "No provider matches.",
-    keyNote: "The key stays on this computer. The bot does not see it.",
-    signIn: "Sign in: {name}",
-    key: "Your {name} API key",
-    openSignIn: "Open the sign-in page",
-    signInHint: "Sign in on the page of the provider. Then come back here.",
-    enterCode: "Go to {host}. Type this code:",
-    copy: "Copy",
-    copied: "Copied",
-    copyFailed: "Select it and copy it",
-    open: "Open {host}",
-    notOffered: "Not here: {ways}. For these, run pots login in a terminal.",
-    worksHere: "works from here",
-    pasteHint: "Did you sign in on another device? Then the provider shows a code, or the browser stops on a page that does not load (its address starts with http://localhost). Paste that code, or the full address of that page.",
-    pastePlaceholder: "The code, or the full address of the page",
-    continue: "Continue",
-    empty: "It cannot be empty.",
-    waiting: "Waiting…",
-    looking: "Looking…",
-    modelNote: "Pots tries the model that you choose first.",
-    findModels: "Find its models",
-    addAndTry: "Add it and try it",
-    giveModelId: "Type the model ID.",
-    thinkingWith: "It thinks with {model}",
-    bring: "Bring it to life",
-    waking: "Starting {name}…",
-    making: "Pots makes its folder and starts it. The first time, this can take a minute.",
-    done: "All done! You can close this window now.",
-    ended: "This setup has ended",
-    endedText: "For a new one, run pots init --browser again.",
-    noScript: "This page needs JavaScript. Or run pots init in a terminal.",
-    forward: (port, user) => `On another computer? First forward the port: ssh -L ${port}:127.0.0.1:${port} ${user}@<this computer>. Then open the address there.`,
-  },
+  answeredElsewhere: "This request was answered on the chat page already. Nothing was saved here.",
 };
 
 const zh: Words = {
-  name: "Simplified Chinese",
   intro: "Pots：一个住在你电脑上的 AI 同事。",
   gitBashMissing: "在 Windows 上，Pots 用 Git Bash 跑命令。请先装 Git for Windows（https://git-scm.com/download/win），再运行 pots init。",
   permission: (user) => `Pots 会用你现在登录的电脑账户（${user}），完全接管这台电脑。它会跑命令、装软件、用屏幕、鼠标和键盘，事先不问你。最好给它一台单独的电脑或虚拟机。继续吗？`,
@@ -328,6 +232,7 @@ const zh: Words = {
   serverKey: "API key（不需要的话，保留 none）",
   modelId: "哪个模型？",
   noModelList: (url) => `${url} 没有模型列表。输入模型 ID`,
+  keyRefused: (url) => `${url} 的服务器不接受这个密钥。`,
   contextWindow: "它的上下文长度，单位 token（Pots 要 32768 以上）",
   addedTo: (model, file) => `已把 ${model} 加进 ${file}。`,
   notFoundIn: (model, file) => `pi 在 ${file} 里找不到 ${model}。`,
@@ -343,7 +248,6 @@ const zh: Words = {
   setupLeft: (name) => `${name} 启动了。设置还剩 2 步：开屏幕权限、连聊天软件。${name} 在下面带你做完。它能做的，它自己做；做不了的，才找你。`,
   leave: "要走开，按 Ctrl+C。回来时输入 pots chat，接着做。",
   running: (name) => `${name} 启动了。用 pots chat 和它聊，它会带你做完设置。`,
-  firstQuestion: "我们简单聊聊吧：你希望我帮你做些什么？",
   you: "你",
   edited: "（改过）",
   reacted: (name, emoji) => `${name} 回应了 :${emoji}:`,
@@ -354,55 +258,10 @@ const zh: Words = {
   couldNotWork: (name, error) => `${name} 没法干活：${error}`,
   asksForSecrets: (name, keys, file) => `${name} 要 ${keys}。你输入的内容不显示，只写进 ${file}，${name} 看不到。直接按回车，就跳过这一项。`,
   couldNotSave: (error) => `没存上：${error}`,
-  page: {
-    title: "设置 Pots",
-    setUp: "开始设置吧。",
-    go: "好的，继续",
-    lead: "用你已经付费的订阅登录，或者用 API key，或者用你自己电脑上的模型。",
-    yourSubscription: "你的订阅",
-    ready: "可用",
-    more: "更多订阅",
-    back: "返回",
-    cancel: "取消",
-    tryAgain: "再试一次",
-    search: "搜索服务商",
-    noMatch: "没有匹配的服务商。",
-    keyNote: "key 只存在这台电脑上，bot 看不到它。",
-    signIn: "登录：{name}",
-    key: "你的 {name} API key",
-    openSignIn: "打开登录页面",
-    signInHint: "在服务商的页面上登录，然后回到这里。",
-    enterCode: "打开 {host}，输入这个码：",
-    copy: "复制",
-    copied: "已复制",
-    copyFailed: "请选中后复制",
-    open: "打开 {host}",
-    notOffered: "这里不提供：{ways}。这些请在终端里运行 pots login。",
-    worksHere: "在这里能用",
-    pasteHint: "在另一台设备上登录了？服务商会显示一个码，或者浏览器停在一个打不开的页面（地址以 http://localhost 开头）。把那个码，或那个页面的完整地址，粘贴到这里。",
-    pastePlaceholder: "那个码，或页面的完整地址",
-    continue: "继续",
-    empty: "不能为空。",
-    waiting: "等待中…",
-    looking: "查找中…",
-    modelNote: "Pots 会先试一下你选的模型。",
-    findModels: "查找它的模型",
-    addAndTry: "添加并试一下",
-    giveModelId: "请输入模型 ID。",
-    thinkingWith: "它用 {model} 思考",
-    bring: "让它醒来",
-    waking: "正在启动 {name}…",
-    making: "Pots 正在建它的文件夹并启动它。第一次可能要一分钟。",
-    done: "全部完成！现在可以关掉这个窗口了。",
-    ended: "这次设置已经结束",
-    endedText: "要重新设置，请再运行 pots init --browser。",
-    noScript: "这个页面需要 JavaScript。也可以在终端里运行 pots init。",
-    forward: (port, user) => `在另一台电脑上？先转发端口：ssh -L ${port}:127.0.0.1:${port} ${user}@<这台电脑>，再在那里打开这个地址。`,
-  },
+  answeredElsewhere: "这个请求已经在聊天页面上回答了。这里没有保存任何内容。",
 };
 
 const pt: Words = {
-  name: "Brazilian Portuguese",
   intro: "Pots: um colega de trabalho com IA que vive no seu computador.",
   gitBashMissing: "No Windows, o Pots usa o Git Bash para executar comandos. Instale o Git for Windows (https://git-scm.com/download/win). Depois, execute pots init de novo.",
   permission: (user) =>
@@ -458,6 +317,7 @@ const pt: Words = {
   serverKey: 'Chave de API (deixe "none" se ele não precisa de chave)',
   modelId: "Qual modelo?",
   noModelList: (url) => `Não há lista de modelos em ${url}. Digite o ID do modelo`,
+  keyRefused: (url) => `O servidor em ${url} não aceita esta chave.`,
   contextWindow: "A janela de contexto, em tokens (o Pots precisa de 32768 ou mais)",
   addedTo: (model, file) => `${model} foi adicionado a ${file}.`,
   notFoundIn: (model, file) => `O pi não encontra ${model} em ${file}.`,
@@ -474,7 +334,6 @@ const pt: Words = {
     `${name} está rodando. A configuração tem mais 2 passos: o acesso à tela e o seu app de chat. ${name} ajuda você com eles aqui embaixo. Ele faz tudo o que pode fazer. Ele pede a você só o que ele não pode fazer.`,
   leave: "Para sair, aperte Ctrl+C. Para continuar depois, digite pots chat.",
   running: (name) => `${name} está rodando. Fale com ele com pots chat. Lá, ele ajuda você a terminar a configuração.`,
-  firstQuestion: "Vamos conversar um pouco: o que você quer que eu faça por você?",
   you: "você",
   edited: "(editada)",
   reacted: (name, emoji) => `${name} reagiu :${emoji}:`,
@@ -485,51 +344,7 @@ const pt: Words = {
   couldNotWork: (name, error) => `${name} não conseguiu trabalhar: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} pede ${keys}. O que você digita não aparece. Vai só para ${file}, e ${name} não vê. Aperte Enter numa linha vazia para pular um.`,
   couldNotSave: (error) => `Não foi salvo: ${error}`,
-  page: {
-    title: "Configurar o Pots",
-    setUp: "Vamos configurar.",
-    go: "Certo, continuar",
-    lead: "Entre com uma assinatura que você já paga, use uma chave de API ou use um modelo no seu próprio computador.",
-    yourSubscription: "Sua assinatura",
-    ready: "pronto",
-    more: "Mais assinaturas",
-    back: "Voltar",
-    cancel: "Cancelar",
-    tryAgain: "Tentar de novo",
-    search: "Buscar provedores",
-    noMatch: "Nenhum provedor encontrado.",
-    keyNote: "A chave fica neste computador. O bot não a vê.",
-    signIn: "Entrar: {name}",
-    key: "Sua chave de API de {name}",
-    openSignIn: "Abrir a página de entrada",
-    signInHint: "Entre na página do provedor. Depois, volte aqui.",
-    enterCode: "Acesse {host}. Digite este código:",
-    copy: "Copiar",
-    copied: "Copiado",
-    copyFailed: "Selecione e copie",
-    open: "Abrir {host}",
-    notOffered: "Não disponível aqui: {ways}. Para estes, execute pots login em um terminal.",
-    worksHere: "funciona daqui",
-    pasteHint: "Entrou em outro aparelho? O provedor mostra um código, ou o navegador para em uma página que não carrega (o endereço começa com http://localhost). Cole esse código ou o endereço completo dessa página.",
-    pastePlaceholder: "O código, ou o endereço completo da página",
-    continue: "Continuar",
-    empty: "Não pode ficar vazio.",
-    waiting: "Aguardando…",
-    looking: "Procurando…",
-    modelNote: "O Pots testa primeiro o modelo que você escolher.",
-    findModels: "Encontrar os modelos",
-    addAndTry: "Adicionar e testar",
-    giveModelId: "Digite o ID do modelo.",
-    thinkingWith: "Ele pensa com {model}",
-    bring: "Dar vida a ele",
-    waking: "Iniciando {name}…",
-    making: "O Pots cria a pasta dele e o inicia. Na primeira vez, isto pode levar um minuto.",
-    done: "Tudo pronto! Você já pode fechar esta janela.",
-    ended: "Esta configuração terminou",
-    endedText: "Para uma nova, execute pots init --browser de novo.",
-    noScript: "Esta página precisa de JavaScript. Ou execute pots init em um terminal.",
-    forward: (port, user) => `Em outro computador? Primeiro encaminhe a porta: ssh -L ${port}:127.0.0.1:${port} ${user}@<este computador>. Depois, abra o endereço lá.`,
-  },
+  answeredElsewhere: "Este pedido já foi respondido na página de conversa. Nada foi salvo aqui.",
 };
 
 export const WORDS: Record<Language, Words> = { en, zh, pt };

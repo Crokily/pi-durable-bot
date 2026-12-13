@@ -10,6 +10,7 @@ import type { PlaceWake, WakeTarget } from "../../src/core/wake.ts";
 import type { GatewayOptions, RunCommand } from "../../src/gateway/config.ts";
 import { gatewayLayer } from "../../src/gateway/gateway.ts";
 import { MessageLog, type UndecidedEvent } from "../../src/gateway/log.ts";
+import type { RoutineDue } from "../../src/gateway/routines.ts";
 import type { DueTimer } from "../../src/gateway/timers.ts";
 import type { WakerSettings } from "../../src/gateway/waker.ts";
 
@@ -41,7 +42,7 @@ export class Recorder {
   /** The routines' commands that started, in order. */
   readonly commands: FakeCommand[] = [];
   /** The children routines started, in order; working: those that still work. */
-  readonly children: { id: string; routine: string; brief: string; at: number }[] = [];
+  readonly children: { id: string; routine: string; brief: string; due: RoutineDue; at: number }[] = [];
   readonly workingChildren = new Set<string>();
   /** Why the next children cannot start, while set. */
   refuseChildren?: string;
@@ -82,11 +83,11 @@ export class Recorder {
       this.commands.push(entry);
     });
 
-  readonly startChild = async (routine: string, brief: string): Promise<{ child: string } | { error: string } | { working: string }> => {
+  readonly startChild = async (routine: string, brief: string, due: RoutineDue): Promise<{ child: string } | { error: string } | { working: string }> => {
     if (this.refuseChildren !== undefined) return { error: this.refuseChildren };
     if (this.workingAgain !== undefined) return { working: this.workingAgain };
     const id = `c${this.children.length + 1}`;
-    this.children.push({ id, routine, brief, at: this.now() });
+    this.children.push({ id, routine, brief, due, at: this.now() });
     this.workingChildren.add(id);
     return { child: id };
   };

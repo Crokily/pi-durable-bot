@@ -10,7 +10,7 @@ import { formatTime } from "../core/time.ts";
 import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
-import { describeSchedule, describeWork, formatDuration } from "../gateway/routines.ts";
+import { describeSchedule, describeWork, formatDuration, isLate, MAX_DUE_TIMES, type RoutineDue } from "../gateway/routines.ts";
 import type { DueTimer } from "../gateway/timers.ts";
 import type { BotPaths } from "./definition.ts";
 import type { Machine } from "./machine.ts";
@@ -180,9 +180,9 @@ export function logSection(facts: PromptFacts): string {
 - Tables:
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.
-- bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, or its failed run run_id); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
+- bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, with its run run_id, or its failed run run_id); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
 - bot_routines(name, every_ms, cron, note, run, child, timeout_ms, created_at, next_at, failing): your routines. failing = 1: a failed run woke you, and the next failures do not until a run succeeds.
-- bot_routine_runs(id, routine, started_at, ended_at, result, exit_code, output): the runs of the last 7 days. result: running, exit (with exit_code), timeout, error (the command or the child could not start), stopped (the gateway stopped it), woke (a --note routine woke you) or child (a --child routine started the child whose ID is the output). output: the last lines of the command's output.
+- bot_routine_runs(id, routine, started_at, ended_at, result, exit_code, output, due_at, due_times): the runs of the last 7 days. result: running, exit (with exit_code), timeout, error (the command or the child could not start), stopped (the gateway stopped it), woke (a --note routine woke you), child (a --child routine started the child whose ID is the output) or skipped (the last run still ran; output: its child, if it worked again). output: the last lines of the command's output. due_at: the time the run is for, the first one when several passed; due_times: how many of its times passed until the run, more than 1 when it made up missed ones.
 - Tables that start with pi_ are your conversation storage (pi-durable).`;
 }
 
@@ -218,7 +218,7 @@ export function contextSection(facts: PromptFacts): string {
 # Timed wakes and routines
 - Use pots wake to set timed wakes. You can have several at once, and you choose the times: look in now and then at what people are talking about, or do something you promised when its time comes.
 - Scripts you write that call pots wake give --from <a short name>. Their wakes then say that they come from that command on this computer, not from a person, and that the note is what the command wrote. A second pots wake with the --id of an earlier one gives back the earlier wake and sets none.
-- Use pots routine for repeating work. --note wakes you with its note at each time. --run runs a command in your shell at each time, with POTS_FROM set to the routine's name, so a pots wake in it comes from the routine; the command decides whether to wake you. --child starts a child with its text as the brief at each time, without waking you; the child decides whether to wake you. A run is skipped while the last one still runs, also its child, and times missed while the gateway was stopped or the computer slept are not made up. A failed run (a non-zero exit code, its timeout: 10 minutes by default, or a child that could not start) wakes you once; the next failures do not, until a run succeeds.
+- Use pots routine for repeating work. --note wakes you with its note at each time. --run runs a command in your shell at each time, with POTS_FROM set to the routine's name, so a pots wake in it comes from the routine; the command decides whether to wake you. --child starts a child with its text as the brief at each time, without waking you; the child decides whether to wake you. A time is skipped while the last run still runs, also its child. A time missed while the gateway was stopped or the computer slept is made up when Pots can run it, by one run however many times passed, and the run says when it was due: the wake's Late line, POTS_DUE and POTS_DUE_TIMES for the command, the end of the child's brief. A failed run (a non-zero exit code, its timeout: 10 minutes by default, or a child that could not start) wakes you once; the next failures do not, until a run succeeds.
 - Pots added a default routine named ${LOOK.name} to each bot once: a --child routine that, ${LOOK_TIMES}, starts a child that looks, unasked, for what the people you work for would want to know or have done, and wakes you only when it finds something; you decide whether, when and how to tell them. It may since have been changed or removed, and Pots does not add it again; pots routine list says what runs now. When people want such looks at other times or not at all, change or remove the routine that does them.`;
 }
 
@@ -525,7 +525,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
 export function renderTimerWake(timer: DueTimer, status: ContextStatus, children: readonly ChildInfo[] = [], child?: ChildInfo): string {
   const now = Date.now();
   const lines: string[] = [];
-  if (timer.set_by === "routine" && timer.run_id !== null) lines.push(...renderRoutineFailure(timer, now));
+  if (timer.set_by === "routine" && timer.run_id !== null && timer.run?.result !== "woke") lines.push(...renderRoutineFailure(timer, now));
   else {
     let why: string;
     if (timer.set_by === "routine")
@@ -536,11 +536,28 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
       why = `timed wake from ${timer.source}: a command on this computer, not a person in a channel, set it with pots wake at ${formatTime(timer.created_at)}. Its note is what that command wrote`;
     else why = `timed wake, set with pots wake at ${formatTime(timer.created_at)}`;
     lines.push(`[wake] ${why}`, `Now: ${formatTime(now)}`, `Due: ${formatTime(timer.due_at)}`);
+    const run = timer.run;
+    if (run?.due_at != null) {
+      // Late as delivered now: the wake may have waited, after its run, for the bot or a stopped gateway.
+      const due = { at: run.due_at, times: run.due_times ?? 1, started: now };
+      if (isLate(due)) lines.push(`Late: ${renderLate(due)}`);
+    }
     if (timer.note) lines.push(`Note: ${timer.note.replace(/\r?\n/g, "\n  ")}`);
   }
   lines.push(...renderChildren(children, "Your children working now"));
   lines.push(renderContext(status));
   return lines.join("\n");
+}
+
+/** A run that makes up its routine's time: how late, and for how many of its times. */
+function renderLate(due: RoutineDue): string {
+  const times = due.times > 1 ? `, once for the ${due.times}${due.times >= MAX_DUE_TIMES ? " or more" : ""} times that passed` : "";
+  return `${age(due.started - due.at)}. Pots could not run it at its time (the computer slept, or the gateway was stopped or held up), so it runs now${times}.`;
+}
+
+/** A --child routine's brief, and, when the run is late, when it was due. */
+export function routineBrief(brief: string, due: RoutineDue): string {
+  return isLate(due) ? `${brief}\n\nThis run was due at ${formatTime(due.at)}. Late: ${renderLate(due)}` : brief;
 }
 
 /** A routine's run failed: how, and the last lines of its output, indented so they cannot look like the wake's lines. */

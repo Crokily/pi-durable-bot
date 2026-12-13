@@ -73,6 +73,7 @@ import {
   type StoppedChild,
   renderPlaceWake,
   renderTimerWake,
+  routineBrief,
   workSection,
 } from "./prompt.ts";
 
@@ -426,8 +427,8 @@ export class Bot implements WakeTarget {
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
       runCommand: commandRunner(paths.workspace, shellEnv, scopes),
       // A routine's child: no place, the main agent's model and the default thinking level.
-      startChild: async (routine, brief) => {
-        const started = await self().#agent.startChild(routine, brief);
+      startChild: async (routine, brief, due) => {
+        const started = await self().#agent.startChild(routine, routineBrief(brief, due));
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
       },
       childWorks: (routine) => self().#workingChildren().some((each) => each.routine === routine),

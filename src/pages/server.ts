@@ -108,6 +108,8 @@ export interface PageServerHost {
   channelRoute(path: string): ((request: ChannelRequest) => Promise<ChannelResponse>) | undefined;
   /** The gateway's setup links, when it has them. */
   setup(): SetupLinks | undefined;
+  /** The gateway's own store of pages, whose login links the setup page signs in with. */
+  setupPages(): BotPages | undefined;
   /** The bots this computer has, for the setup page's consent. */
   botIds(): string[];
   /** The kit folder shipped with Pots. */
@@ -138,6 +140,37 @@ export class PageRequests {
       else response.destroy();
     });
   };
+
+  /**
+   * A request on the LAN address: only the links made for the local network, the setup store's login links that their
+   * pages sign in with, and the kit. Every other path is not served there, as if it did not exist.
+   */
+  readonly handleLan = (request: IncomingMessage, response: ServerResponse): void => {
+    response.setHeader("referrer-policy", "no-referrer");
+    response.setHeader("x-content-type-options", "nosniff");
+    this.#lanAllowed(request.url ?? "/")
+      .then((allowed) => (allowed ? this.#route(request, response) : text(response, 404, "Not found.")))
+      .catch((error: unknown) => {
+        this.#host.print("page request failed", { error: error instanceof Error ? error.message : String(error) });
+        if (!response.headersSent) text(response, 500, "Something went wrong.");
+        else response.destroy();
+      });
+  };
+
+  async #lanAllowed(url: string): Promise<boolean> {
+    const path = url.split("?")[0]!;
+    if (path.startsWith("/__pots/kit/")) return true;
+    const setup = SETUP_PATH.exec(path)?.[1];
+    if (setup) return (await this.#host.setup()?.view(setup))?.lan === true;
+    const chat = CHAT_PATH.exec(path)?.[1];
+    if (chat) {
+      const bot = await this.#owner(chat, async (each) => (await each.chat.view(chat)) !== undefined);
+      return (await bot?.chat.view(chat))?.lan === true;
+    }
+    const login = LOGIN_PATH.exec(path)?.[1];
+    if (login) return (await this.#host.setupPages()?.login.view(login)) !== undefined;
+    return false;
+  }
 
   async #route(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const raw = request.url ?? "/";

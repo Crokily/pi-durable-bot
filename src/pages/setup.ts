@@ -4,7 +4,7 @@ import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { ADD_AGY, addLocalModel, aiChoices, type AIChoices, LOCAL_SERVERS, localProblem, serverModels } from "../agent/ai-choices.ts";
 import { botIds, createBot, firstWake, idFor } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
-import type { Sql } from "../core/sql.ts";
+import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import { ENDED, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
@@ -63,6 +63,8 @@ interface SetupRow extends StartedRow {
   state: SetupState;
   /** 1: the link is opened on this computer, at 127.0.0.1. */
   local: number;
+  /** 1: the link is opened over the local network, at this computer's LAN address. */
+  lan: number;
   /** The computer's language, as pots init gave it: the page's language when the browser names none Pots speaks. */
   language: Language;
   /** Who sets up: the user of this computer the gateway runs as. */
@@ -89,6 +91,7 @@ export interface SetupView {
   readonly expiresAt: number;
   readonly startedAt: number | null;
   readonly local: boolean;
+  readonly lan: boolean;
   readonly language: Language;
   readonly person: string;
 }
@@ -124,7 +127,7 @@ export interface SetupOptions {
   /** Start the bot of this folder now, in the gateway: resolves when it runs, or throws why it does not. */
   readonly startBot: (id: string) => Promise<void>;
   /** The bot's chat link for the page that made it, with a one-time hand-off code; undefined where there is none. */
-  readonly chatLink?: (bot: string, local: boolean) => Promise<{ token: string; handoff: string } | undefined>;
+  readonly chatLink?: (bot: string, address: { local: boolean; lan: boolean }) => Promise<{ token: string; handoff: string } | undefined>;
 }
 
 /** A reason for the page: one line, short, never a provider's raw JSON. */
@@ -172,6 +175,7 @@ export class SetupLinks {
 
   static async open(options: SetupOptions): Promise<SetupLinks> {
     await options.sql.exec(SCHEMA);
+    await addMissingColumns(options.sql, [["setup_links", "lan", "INTEGER NOT NULL DEFAULT 0"]]);
     return new SetupLinks(options);
   }
 
@@ -182,8 +186,8 @@ export class SetupLinks {
   }
 
   /** A new setup link, written before it is given out. */
-  async create(input: { local: boolean; language: Language; person: string }): Promise<{ id: string; token: string; expiresAt: number }> {
-    const made = await this.#links.make({ local: input.local ? 1 : 0, language: input.language, person: input.person }, this.#clock() + SETUP_UNOPENED_MS);
+  async create(input: { local: boolean; lan?: boolean; language: Language; person: string }): Promise<{ id: string; token: string; expiresAt: number }> {
+    const made = await this.#links.make({ local: input.local ? 1 : 0, lan: input.lan ? 1 : 0, language: input.language, person: input.person }, this.#clock() + SETUP_UNOPENED_MS);
     this.#options.print("setup link made", { link: made.link, local: input.local });
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
@@ -196,6 +200,7 @@ export class SetupLinks {
       expiresAt: row.expires_at,
       startedAt: row.started_at,
       local: row.local === 1,
+      lan: row.lan === 1,
       language: row.language,
       person: row.person,
     };
@@ -435,7 +440,7 @@ export class SetupLinks {
       }
       let chat: { token: string; handoff: string } | undefined;
       try {
-        chat = await this.#options.chatLink?.(id, row.local === 1);
+        chat = await this.#options.chatLink?.(id, { local: row.local === 1, lan: row.lan === 1 });
       } catch (error) {
         this.#options.print("setup page: no chat link", { bot: id, error: error instanceof Error ? error.message : String(error) });
       }
@@ -496,6 +501,11 @@ export class SetupLinks {
 
   async resume(): Promise<void> {
     await this.#links.resume();
+  }
+
+  /** Whether a link over the local network is live: the page server listens on the LAN address while one is. */
+  async lanLive(): Promise<boolean> {
+    return (await this.#links.live()).some((row) => row.lan === 1 && this.#links.state(row) !== "expired");
   }
 
   /** Forget links that ended a week ago. */

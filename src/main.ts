@@ -202,7 +202,7 @@ export async function runGateway(): Promise<void> {
   await rescan();
   const timer = setInterval(() => void rescan(), SCAN_MS);
   // The gateway's own pages: the setup links of pots init, before any bot exists.
-  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, local) => running.get(id)?.bot.setupChat(local) }).catch((error: unknown) => {
+  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address) => running.get(id)?.bot.setupChat(address) }).catch((error: unknown) => {
     log("setup pages failed", { error: String(error) });
     return undefined;
   });
@@ -248,10 +248,12 @@ export async function runGateway(): Promise<void> {
       return "stopping";
     },
     "GET /version": async () => ({ version: VERSION }),
-    // pots init: a setup link, for this computer's browser (local) or for any device.
+    // pots init: how a link for another device would go, before it asks for one, so it can say so first.
+    "GET /setup/address": async () => pages.addresses(),
+    // pots init: a setup link, for this computer's browser (local), over the local network (lan), or for any device.
     "POST /setup/link": async (body) => {
       const language = body.language === "zh" || body.language === "pt" ? body.language : "en";
-      return pages.setupLink({ local: body.local === true, language, person: userInfo().username });
+      return pages.setupLink({ local: body.local === true, lan: body.lan === true, language, person: userInfo().username });
     },
   });
   await control.start().catch((error: unknown) => {

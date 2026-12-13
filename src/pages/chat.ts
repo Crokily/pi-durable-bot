@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { StatusFacts } from "../bot/status-facts.ts";
 import { TerminalDm, type TerminalLine } from "../channels/terminal/dm.ts";
-import type { Sql } from "../core/sql.ts";
+import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
 
@@ -66,6 +66,8 @@ interface ChatRow extends StartedRow {
   handoff: string | null;
   /** 1: the link is opened on this computer, at 127.0.0.1. */
   local: number;
+  /** 1: the link is opened over the local network, at this computer's LAN address. */
+  lan: number;
 }
 
 export interface ChatView {
@@ -77,6 +79,7 @@ export interface ChatView {
   /** The setup page made it: it starts with the hand-off code, with no button. */
   readonly handoff: boolean;
   readonly local: boolean;
+  readonly lan: boolean;
 }
 
 /** A line of the DM as the page shows it. */
@@ -145,6 +148,7 @@ export class BotChats {
 
   static async open(options: ChatOptions): Promise<BotChats> {
     await options.sql.exec(SCHEMA);
+    await addMissingColumns(options.sql, [["bot_chat_links", "lan", "INTEGER NOT NULL DEFAULT 0"]]);
     return new BotChats(options);
   }
 
@@ -152,17 +156,17 @@ export class BotChats {
    * A chat link, written before it is given out. handoff: for the setup page that made the bot, a one-time code with
    * which that page, and only it, presses Start at once.
    */
-  async create(input: { person?: string; handoff?: boolean; local?: boolean } = {}): Promise<{ id: string; token: string; expiresAt: number; handoff?: string }> {
+  async create(input: { person?: string; handoff?: boolean; local?: boolean; lan?: boolean } = {}): Promise<{ id: string; token: string; expiresAt: number; handoff?: string }> {
     const person = input.person?.trim() || null;
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
     const code = input.handoff ? randomBytes(18).toString("base64url") : undefined;
-    const made = await this.#links.make({ made_for: person, handoff: code ? hash(code) : null, local: input.local ? 1 : 0 }, this.#clock() + CHAT_UNOPENED_MS);
+    const made = await this.#links.make({ made_for: person, handoff: code ? hash(code) : null, local: input.local ? 1 : 0, lan: input.lan ? 1 : 0 }, this.#clock() + CHAT_UNOPENED_MS);
     this.#options.print("chat link made", { link: made.link });
     return { id: made.link, token: made.token, expiresAt: made.expiresAt, ...(code ? { handoff: code } : {}) };
   }
 
   #view(row: ChatRow, secret?: string): ChatView {
-    return { id: this.#links.id(row), state: this.#links.state(row) as Stored, mine: this.#links.mine(row, secret), expiresAt: row.expires_at, startedAt: row.started_at, handoff: row.handoff !== null, local: row.local === 1 };
+    return { id: this.#links.id(row), state: this.#links.state(row) as Stored, mine: this.#links.mine(row, secret), expiresAt: row.expires_at, startedAt: row.started_at, handoff: row.handoff !== null, local: row.local === 1, lan: row.lan === 1 };
   }
 
   async view(token: string, secret?: string): Promise<ChatView | undefined> {
@@ -348,6 +352,11 @@ export class BotChats {
 
   async resume(): Promise<void> {
     await this.#links.resume();
+  }
+
+  /** Whether a link over the local network is live. */
+  async lanLive(): Promise<boolean> {
+    return (await this.#links.live()).some((row) => row.lan === 1 && this.#links.state(row) !== "expired");
   }
 
   /** Forget the links that ended a week ago, with their send IDs and the records of their uploads. */

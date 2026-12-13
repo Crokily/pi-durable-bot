@@ -6,7 +6,7 @@ import { envApiKeyAuth, fauxAssistantMessage, fauxProvider, type Provider } from
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
-import { PageHost } from "../src/pages/host.ts";
+import { LAN_NOTE, lanAddress, lanTimes, PageHost, QUICK_TUNNEL_SETUP_NOTE } from "../src/pages/host.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
@@ -96,7 +96,7 @@ interface Answer {
   json: Record<string, any>;
 }
 
-function http(f: Fixture, method: string, path: string, options: { body?: unknown; cookie?: string; origin?: string | null; host?: string; lang?: string } = {}): Promise<Answer> {
+function http(f: Fixture, method: string, path: string, options: { body?: unknown; cookie?: string; origin?: string | null; host?: string; lang?: string; at?: string } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
     if (options.body !== undefined) headers["content-type"] = "application/json";
@@ -104,7 +104,7 @@ function http(f: Fixture, method: string, path: string, options: { body?: unknow
     if (options.cookie) headers.cookie = options.cookie;
     if (options.host) headers.host = options.host;
     if (options.lang) headers["accept-language"] = options.lang;
-    const req = request({ host: "127.0.0.1", port: f.host.port, method, path, headers }, (res) => {
+    const req = request({ host: options.at ?? "127.0.0.1", port: f.host.port, method, path, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
@@ -291,6 +291,34 @@ describe("the setup link", () => {
     const local = await started(f, true);
     expect(await f.sql.all("SELECT local FROM bot_login_links ORDER BY id")).toEqual([{ local: 1 }]);
     expect((await http(f, "GET", `${local.path}state`, { cookie: local.cookie, origin: `http://127.0.0.1:${f.host.port}` })).json.local).toBe(true);
+  });
+
+  it("says how a link for another device would go, before it starts anything", async () => {
+    expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, ...(lanAddress() ? { lan: lanAddress() } : {}), lanNote: LAN_NOTE });
+    writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
+    expect(f.host.addresses()).toMatchObject({ via: "quick-tunnel", note: QUICK_TUNNEL_SETUP_NOTE });
+  });
+
+  it.runIf(lanAddress() !== undefined)("serves a link over the local network at the LAN address, and nothing else there, while one lives", async () => {
+    lanTimes.checkMs = 200;
+    const ip = lanAddress()!;
+    const made = await f.host.setupLink({ local: false, lan: true, language: "en", person: "mia" });
+    expect(made).toMatchObject({ via: "lan", url: `http://${ip}:${f.host.port}/i/${made.url.split("/")[4]}/`, note: LAN_NOTE });
+    const path = new URL(made.url).pathname;
+    const origin = `http://${ip}:${f.host.port}`;
+    expect((await http(f, "GET", path, { at: ip, origin: null })).status).toBe(200);
+    const start = await http(f, "POST", `${path}start`, { body: {}, at: ip, origin });
+    expect(start.json).toMatchObject({ ok: true, login: expect.any(String) });
+    // The page signs in on the setup store's login link, at the same address.
+    expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: ip, origin: null })).status).toBe(200);
+    // Another link, of the public address, is not served there.
+    const other = await f.host.setupLink({ local: false, language: "en", person: "mia" });
+    expect((await http(f, "GET", new URL(other.url).pathname, { at: ip, origin: null })).status).toBe(404);
+    expect((await http(f, "GET", "/__pots/kit/none.js", { at: ip, origin: null })).status).toBe(404);
+    // The link ends: the page server stops listening there.
+    await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: ip, origin });
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect((await http(f, "GET", path, { at: ip, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0);
   });
 
   it("keeps its links across a restart", async () => {

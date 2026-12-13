@@ -1533,7 +1533,7 @@ export class Bot implements WakeTarget {
           ...(optional(body.for) ? { person: optional(body.for)! } : {}),
         }),
       "GET /page/server": async () => this.#env.pages.status(),
-      "POST /page/chat": async (body: Record<string, unknown>) => this.#env.pages.chat(this.#pages, { local: body.local === true, ...(optional(body.for) ? { person: optional(body.for)! } : {}) }),
+      "POST /page/chat": async (body: Record<string, unknown>) => this.#env.pages.chat(this.#pages, { local: body.local === true, lan: body.lan === true, ...(optional(body.for) ? { person: optional(body.for)! } : {}) }),
       "GET /status": () => this.#status(),
     };
   }
@@ -1556,8 +1556,8 @@ export class Bot implements WakeTarget {
   }
 
   /** A chat link for the setup page that made this bot, with its one-time hand-off code. */
-  async setupChat(local: boolean): Promise<{ token: string; handoff: string }> {
-    const made = await this.#pages.chat.create({ handoff: true, local });
+  async setupChat(address: { local: boolean; lan: boolean }): Promise<{ token: string; handoff: string }> {
+    const made = await this.#pages.chat.create({ handoff: true, ...address });
     return { token: made.token, handoff: made.handoff! };
   }
 }

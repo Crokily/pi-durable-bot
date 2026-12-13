@@ -24,6 +24,7 @@ They hold for every design, prompt text and change, as the rules above do.
 6. A prompt says only what must be said. A longer prompt limits the model and can mislead it. "提示词越复杂反而越限制模型智力并增加误导的可能性…除非是啥必须说的"
 7. Chat channels are the agent's tools. It picks the right action itself, without extra code or rules. "把聊天渠道当 agent 的工具来用，agent 会自己用合适的操作，而不是加代码加规则"
 8. Give the agent the context a human coworker would have, instead of thinking up more cases. Then its judgment is close to a person's, and its mistakes are ones a person could make. "这道题的解法不应该是进一步思考各个场景，而是进一步完善上下文，尽可能把人类同等的上下文给到pots，这样pots大概率判断效果和人类相似，就算犯错了，也大概是人类有可能犯的错误"
+9. Before you fix a problem, find where its cause is. If the cause is in the design, or deeper still, fix it at its root; a patch in the code would only hide it. If the design is right and only the code is wrong, fix the code. "如果错是根源上的，设计上的，那就应该从设计上解决，而不是打补丁，如果设计上没有问题，那才该从下方进行修补。如果无论什么情况都只是发现一个问题补这个问题，那这个产品从根上就会是个很烂的产品"
 
 ## Code Review Rules
 

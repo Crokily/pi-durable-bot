@@ -74,7 +74,7 @@ export class Imap {
   /**
    * Watch INBOX until the signal ends it: connect, open INBOX read-only, call pull, then call it again when the server
    * says new mail came (IDLE), every few minutes, and after each new connection. A failed connection or pull is told
-   * to onError and tried again, the waits growing to 5 minutes. onConnected: each time INBOX is open.
+   * to onError and tried again, the waits growing to 5 minutes until a pull works. onConnected: each time INBOX is open.
    */
   async watch(pull: (inbox: Inbox) => Promise<void>, signal: AbortSignal, onConnected: () => void, onError: (error: unknown) => void): Promise<void> {
     let failures = 0;
@@ -103,11 +103,12 @@ export class Imap {
         await client.connect();
         const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
         onConnected();
-        failures = 0;
         while (!signal.aborted && !closed) {
           if (dirty) {
             dirty = false;
             await pull(inboxOf(client, Number(mailbox.uidValidity), () => Number(client.mailbox && client.mailbox.uidNext)));
+            // Only a pull that worked ends the backoff: a server that opens INBOX but refuses each search waits longer.
+            failures = 0;
             continue;
           }
           await new Promise<void>((resolve) => {
@@ -258,11 +259,13 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
       return uidNext();
     },
     uidsFrom: async (uid) => {
-      const found = (await client.search({ uid: `${uid}:*` }, { uid: true })) || [];
+      const found = await client.search({ uid: `${uid}:*` }, { uid: true });
+      if (!found) throw new Error("the IMAP server refused to search INBOX");
       return found.filter((each) => each >= uid).sort((a, b) => a - b);
     },
     uidsSince: async (at) => {
-      const found = (await client.search({ since: new Date(at) }, { uid: true })) || [];
+      const found = await client.search({ since: new Date(at) }, { uid: true });
+      if (!found) throw new Error("the IMAP server refused to search INBOX");
       return found.sort((a, b) => a - b);
     },
     fetch: async function* (uids) {

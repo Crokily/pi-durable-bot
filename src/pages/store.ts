@@ -167,8 +167,8 @@ export interface BotPagesOptions {
   };
   /** For login pages: pi's models of this process, and how a login is tried. Without it, no login link can be made. */
   readonly login?: Omit<LoginOptions, "sql" | "wakes" | "print" | "clock">;
-  /** For chat pages: the bot's status, as facts. */
-  readonly chat?: { readonly status: () => Promise<StatusFacts> };
+  /** For chat pages: the bot's status, as facts, and the folder of its terminal channel now (undefined: it has none). */
+  readonly chat?: { readonly status: () => Promise<StatusFacts>; readonly terminal?: () => string | undefined };
 }
 
 /** "made for X", for the notes and the page: who a link was made for, never who used it. */
@@ -244,6 +244,7 @@ export class BotPages {
       print: options.print,
       ...(options.clock ? { clock: options.clock } : {}),
       ...(options.chat ? { status: options.chat.status } : {}),
+      ...(options.chat?.terminal ? { terminal: options.chat.terminal } : {}),
     });
     return new BotPages(options, desktop, login, chat);
   }

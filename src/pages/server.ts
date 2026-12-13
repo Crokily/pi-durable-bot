@@ -4,7 +4,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type { Print } from "../gateway/config.ts";
 import { MAX_FILE_BYTES } from "../gateway/files.ts";
-import { CHAT_COOKIE } from "./chat.ts";
+import { CHAT_COOKIE, type StoppedChats } from "./chat.ts";
 import { renderChatEnded, renderChatPage } from "./chat-page.ts";
 import { DESKTOP_COOKIE } from "./desktop.ts";
 import { desktopHeaders, pickLang, renderDesktopEnded, renderDesktopPage } from "./desktop-page.ts";
@@ -118,6 +118,8 @@ export interface PageServerHost {
   setupPages(): BotPages | undefined;
   /** The bots this computer has, for the setup page's consent. */
   botIds(): string[];
+  /** The chat links of the bots that do not run now, read only. */
+  stoppedChats?(): StoppedChats | undefined;
   /** The kit folder shipped with Pots. */
   readonly kitDir: string;
   readonly print: Print;
@@ -502,47 +504,64 @@ export class PageRequests {
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.chat.view(token)) !== undefined);
     const secret = cookie(request, CHAT_COOKIE);
-    const view = bot ? await bot.chat.view(token, secret) : undefined;
+    // A link of a bot that does not run now: its page says so, from the bot's own links, and nothing is written.
+    const stopped = bot ? undefined : this.#host.stoppedChats?.()?.find(token, secret);
+    const view = bot ? await bot.chat.view(token, secret) : stopped?.view;
+    const name = bot?.botName ?? stopped?.name ?? "";
     const lang = pickLanguage(request.headers["accept-language"], "en");
     const refusedHere = view?.local === true && this.#viaPublicHost(request);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
-      if (!bot || !view) return html(response, 404, renderChatEnded("missing", lang));
+      if (!view) return html(response, 404, renderChatEnded("missing", lang));
       if (refusedHere) return html(response, 403, renderChatEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
-        if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang));
+        if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang, view.local));
+        if (stopped && !view.mine) return html(response, 503, renderChatEnded("not-running", lang, view.local, name));
         const quickTunnel = !view.local && !view.lan && this.#host.quickTunnel();
-        return html(response, 200, renderChatPage({ name: bot.botName, lang, mine: view.mine, local: view.local, lan: view.lan, quickTunnel }));
+        return html(response, 200, renderChatPage({ name, lang, mine: view.mine, local: view.local, lan: view.lan, quickTunnel }));
       }
-      return html(response, 410, renderChatEnded(view.state, lang));
+      return html(response, 410, renderChatEnded(view.state, lang, view.local));
     }
-    const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
-    if (!bot || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
+    const fail = (result: { status: number; code: string; error: string }, close = false) => json(response, result.status, { ok: false, code: result.code, error: result.error }, close);
+    if (!view) return fail({ status: 404, code: "missing", error: "This link does not work." });
     if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
+    // The page went away: a question for news that waits stops.
+    const gone = new AbortController();
+    response.on("close", () => gone.abort());
     if (rest === "/state") {
       if (method !== "GET") return text(response, 405, "Use GET.");
       const after = /[?&]after=(\d{1,15}\.[\da-f]{16})(?:&|$)/.exec(query)?.[1];
-      const state = await bot.chat.state(token, secret, after);
+      const state = bot ? await bot.chat.state(token, secret, after, gone.signal) : await this.#host.stoppedChats!()!.state(stopped!, after, gone.signal);
       if (response.destroyed) return;
       return state.ok ? json(response, 200, state) : fail(state);
     }
     if (!["/start", "/send", "/upload", "/secret", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#sameSite(request)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." });
+    if (!this.#sameSite(request)) return drained(request, () => json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." }, true));
+    if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
+    // The cookie lasts as long as the link: each action that is taken sends it again.
+    const keep = (value: string | undefined) => {
+      if (value) response.setHeader("set-cookie", `${CHAT_COOKIE}=${value}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+    };
     if (rest === "/upload") {
+      // Who may upload is looked at before the bytes are read; the bytes of a refused upload are read and dropped, so
+      // the browser gets the answer and not a connection that was cut.
+      const may = await bot.chat.may(token, secret);
+      if (!may.ok) return drained(request, () => fail(may, true));
       const bytes = await readBody(request, MAX_FILE_BYTES);
-      if (!bytes) return json(response, 413, { ok: false, code: "invalid", error: `The file is over ${MAX_FILE_BYTES / 1024 / 1024} MB.` }, true);
-      let name = "file";
+      if (!bytes) return drained(request, () => json(response, 413, { ok: false, code: "invalid", error: `The file is over ${MAX_FILE_BYTES / 1024 / 1024} MB.` }, true));
+      let fileName = "file";
       try {
-        name = decodeURIComponent(String(request.headers["x-file-name"] ?? "file"));
+        fileName = decodeURIComponent(String(request.headers["x-file-name"] ?? "file"));
       } catch {
         // A name that is not URI-encoded: the plain default.
       }
-      const result = await bot.chat.upload(token, secret, name, String(request.headers["content-type"] ?? ""), bytes);
+      const result = await bot.chat.upload(token, secret, fileName, String(request.headers["content-type"] ?? ""), bytes);
+      if (result.ok) keep(secret);
       return result.ok ? json(response, 200, result) : fail(result);
     }
     const body = await readBody(request);
-    if (!body) return json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true);
+    if (!body) return drained(request, () => json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true));
     let value: Record<string, unknown>;
     try {
       value = JSON.parse(body.toString("utf8") || "{}") as Record<string, unknown>;
@@ -554,7 +573,7 @@ export class PageRequests {
       const result = await bot.chat.start(token, secret, typeof value.handoff === "string" ? value.handoff : undefined);
       if (!result.ok) return fail(result);
       // No Path, as the other links: the browser takes /c/<token>. The link ends a day after the last action.
-      response.setHeader("set-cookie", `${CHAT_COOKIE}=${result.secret}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      keep(result.secret);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt });
     }
     const result =
@@ -563,6 +582,7 @@ export class PageRequests {
         : rest === "/secret"
           ? await bot.chat.secret(token, secret, { message: value.message, values: value.values })
           : await bot.chat.done(token, secret);
+    if (result.ok && rest !== "/done") keep(secret);
     return result.ok ? json(response, 200, result) : fail(result);
   }
 
@@ -699,16 +719,58 @@ function answerProblem(value: unknown): string | undefined {
 }
 
 /** The request's body, or undefined when it is larger than MAX_BODY. */
-async function readBody(request: IncomingMessage, max = MAX_BODY): Promise<Buffer | undefined> {
-  if (Number(request.headers["content-length"] ?? 0) > max) return undefined;
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += (chunk as Buffer).length;
-    if (size > max) return undefined;
-    chunks.push(chunk as Buffer);
+/** The most of a refused body that is read and dropped before the answer; past it, the connection is cut. */
+const MAX_DRAIN = 64 * 1024 * 1024;
+
+/**
+ * Answer after the rest of the request's body is read and dropped: a client that still sends gets the answer, where
+ * an answer before the end of its body makes some systems (Windows) cut the connection. A body past MAX_DRAIN is cut.
+ */
+async function drained(request: IncomingMessage, answer: () => void): Promise<void> {
+  if (!request.readableEnded) {
+    let size = 0;
+    try {
+      for await (const chunk of request) {
+        size += (chunk as Buffer).length;
+        if (size > MAX_DRAIN) break;
+      }
+    } catch {
+      // The client went away.
+    }
   }
-  return Buffer.concat(chunks);
+  answer();
+}
+
+/**
+ * The request's body, or undefined when it is over max. A body over max is still read to its end and dropped (up to
+ * MAX_DRAIN), so the client gets the answer: an answer before the end of the body makes some systems (Windows) cut the
+ * connection.
+ */
+function readBody(request: IncomingMessage, max = MAX_BODY): Promise<Buffer | undefined> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let over = Number(request.headers["content-length"] ?? 0) > max;
+    let settled = false;
+    const done = (value: Buffer | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > max) over = true;
+      if (!over) chunks.push(chunk);
+      else chunks.length = 0;
+      if (size > MAX_DRAIN) {
+        request.destroy();
+        done(undefined);
+      }
+    });
+    request.on("end", () => done(over ? undefined : Buffer.concat(chunks)));
+    request.on("error", () => done(undefined));
+    request.on("close", () => done(over || !request.readableEnded ? undefined : Buffer.concat(chunks)));
+  });
 }
 
 function text(response: ServerResponse, status: number, body: string): void {

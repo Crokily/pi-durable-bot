@@ -75,7 +75,7 @@ export async function runGateway(): Promise<void> {
   );
   const settings = await piSettings();
   // One page server for every bot, on its kept port; a port that is taken is reported, and the bots run without it.
-  const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log, botsDir: BOTS_DIR });
+  const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR });
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   /** The running bots and the bot.json text they run, which is none after an apply that failed. */

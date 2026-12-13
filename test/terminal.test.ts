@@ -420,6 +420,37 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     expect(said).toEqual(["(pots chat: wrote SLACK_BOT_TOKEN to " + join(home, "pots", "secrets", "slack.env") + ")", "half a sentence"]);
   });
 
+  it("chat shows what the person sends from the chat page, and lets go of a secret answered there", () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    execFileSync(process.execPath, [POTS, "bot", "new", "Tester", "--model", "fake/x"], { env: env() });
+    const platform = join(home, "pots", "bots", "tester", "terminal", "platform.jsonl");
+    mkdirSync(dirname(platform), { recursive: true });
+    const person = userInfo().username.toLowerCase().replace(/[^\w-]+/g, "-") || "you";
+    const line = (fields: Record<string, unknown>) => JSON.stringify({ type: "message", at: Date.now(), place: `dm-${person}`, person, ...fields });
+    const request = line({ id: "m-ask", person: "bot", text: "Your Slack token, please", secret: { file: "slack.env", keys: ["SLACK_BOT_TOKEN"] } });
+    const screen = inTerminal(
+      ["chat"],
+      [
+        ["press Ctrl+C", "half a sen"],
+        ["half a sen", { file: platform, line: request }],
+        ["SLACK_BOT_TOKEN: ", { file: platform, line: line({ id: "m-page", text: "sent from the page" }) }],
+        ["sent from the page", { file: platform, line: line({ id: "m-ask-answer", text: "(the chat page: wrote SLACK_BOT_TOKEN)", answers: "m-ask", saved: ["SLACK_BOT_TOKEN"], skipped: [] }) }],
+        // The chat comes back, with what the person was typing.
+        ["answered on the chat page", "tence\r"],
+        ["half a sentence", null],
+      ],
+    );
+    expect(screen).toContain("you: sent from the page");
+    expect(screen).toContain("SLACK_BOT_TOKEN saved");
+    const said = readFileSync(platform, "utf8")
+      .trim()
+      .split("\n")
+      .map((each) => JSON.parse(each) as { id: string; text: string })
+      .filter((each) => !["m-ask", "m-page", "m-ask-answer"].includes(each.id))
+      .map((each) => each.text);
+    expect(said).toEqual(["half a sentence"]);
+  });
+
   it("chat shows that the bot works in its prompt, under each new line, for as long as it works", async () => {
     home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
     execFileSync(process.execPath, [POTS, "bot", "new", "Tester", "--model", "fake/x"], { env: env() });

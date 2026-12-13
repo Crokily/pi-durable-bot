@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
 import type { ChannelAdapter, ChannelSink, FileInfo } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
+import { waitFor } from "./support/gateway.ts";
 import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
 
 // The WeChat channel against a small local iLink API and CDN: what it stores and when, what it makes of messages, what
@@ -473,74 +476,267 @@ describe("WeChat channel: addresses", () => {
 });
 
 describe("the wechat-channel skill's login.mjs", () => {
+  const BOT = "tester";
+  let home: string;
+  let page: string;
+  let control: Server;
+  /** What the bot was woken with, and the links made to its pages. */
+  let wakes: { note: string; from?: string; id?: string }[];
+  let links: string[];
+  /** Wakes the gateway takes, including those it refuses; how many of the next wakes and links it refuses. */
+  let tried: { id?: string }[];
+  let refuse: { wakes: number; links: number };
+
+  beforeEach(async () => {
+    home = join(dir, "home");
+    const bot = join(home, "bots", BOT);
+    mkdirSync(bot, { recursive: true });
+    writeFileSync(join(bot, "bot.json"), "{}");
+    page = join(bot, "pages", "wechat-login", "index.html");
+    wakes = [];
+    links = [];
+    tried = [];
+    refuse = { wakes: 0, links: 0 };
+    // The bot's control endpoint, as the gateway answers pots page link and pots wake.
+    control = createServer(async (request, response) => {
+      const body = JSON.parse(Buffer.concat(await request.toArray()).toString("utf8") || "{}");
+      let result: unknown = {};
+      if (request.url === "/wake") tried.push(body);
+      const refused = request.url === "/wake" ? refuse.wakes-- > 0 : request.url === "/page/link" ? refuse.links-- > 0 : false;
+      if (refused) return response.end(JSON.stringify({ ok: false, error: "the gateway restarts" }));
+      if (request.url === "/page/link") {
+        links.push(body.page);
+        result = { link: `L${links.length}`, url: `https://pages.example/p/token-${links.length}/`, via: "public-url" };
+      } else if (request.url === "/wake") wakes.push(body);
+      response.end(JSON.stringify({ ok: true, result }));
+    });
+    await new Promise<void>((resolve, reject) => control.once("error", reject).listen(botPaths(bot).socket, resolve));
+  });
+
+  afterEach(async () => {
+    // The binding's own process, still polling when a test ends.
+    const pid = (() => {
+      try {
+        return JSON.parse(readFileSync(join(dir, "new.env.login.json"), "utf8")).pid as number | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    try {
+      if (pid) process.kill(pid);
+    } catch {
+      // It ended.
+    }
+    await new Promise((resolve) => control.close(resolve));
+  });
+
   const login = (...args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
-      const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url, ...args]);
+      const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url, ...args], {
+        env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT },
+      });
       let out = "";
       let err = "";
       child.stdout.on("data", (chunk) => (out += chunk));
       child.stderr.on("data", (chunk) => (err += chunk));
       child.on("close", (code) => resolve({ code: code ?? -1, out, err }));
     });
+  const binding = () => JSON.parse(readFileSync(join(dir, "new.env.login.json"), "utf8"));
+  const shown = () => readFileSync(page, "utf8");
+  /** The QR code the page shows: the link it was drawn from. */
+  const qrOnPage = () => /<svg [^]*?<\/svg>/.exec(shown())?.[0];
 
-  it("prints the QR code's link, waits for the scan, and writes the login, readable only by this user", { timeout: 15_000 }, async () => {
-    wechat.script("get_qrcode_status", { status: "wait" }, { status: "scaned" }, { status: "confirmed", bot_token: "tok-new", ilink_bot_id: "b1@im.bot", ilink_user_id: ALICE, baseurl: "https://ilinkai.weixin.qq.com" });
+  it("prints a link to a page with the QR code and returns; the binding goes on, writes the login and wakes the bot", { timeout: 30_000 }, async () => {
+    wechat.script("get_qrcode_status", { status: "wait" }, { status: "wait" }, { status: "wait" }, { status: "wait" }, { status: "scaned" }, { status: "confirmed", bot_token: "tok-new", ilink_bot_id: "b1@im.bot", ilink_user_id: ALICE, baseurl: "https://ilinkai.weixin.qq.com" });
     const result = await login();
     expect(result.err).toBe("");
     expect(result.code).toBe(0);
-    expect(result.out).toContain("https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=qr-1&bot_type=3");
-    expect(result.out).toContain(`Bound. The bot is b1@im.bot; the person who scanned is ${ALICE}.`);
-    expect(result.out).not.toContain("tok-new");
+    expect(result.out).toContain("Give the person this link.");
+    expect(result.out).toContain("https://pages.example/p/token-1/");
+    expect(links).toEqual(["wechat-login"]);
+    // The page shows the QR code drawn from WeChat's link, and reloads itself when it changes.
+    expect(qrOnPage()).toContain("<path");
+    expect(shown()).toContain('data-pots-refresh="2"');
+    expect(shown()).toContain("用微信扫码");
+    const folder = statSync(dirname(page)).ino;
+    // While it goes on, a run says where it stands and starts no other binding.
+    const again = await login();
+    expect(again.code).toBe(0);
+    expect(again.out).toContain("A binding for this env file goes on already.");
+    expect(again.out).toContain("The page for the person: https://pages.example/p/token-1/");
+    expect(wechat.calls("get_bot_qrcode")).toHaveLength(1);
+
+    await waitFor(() => wakes.length > 0, { what: "the wake when the binding ends" });
+    expect(wakes[0]!.from).toBe("wechat-login");
+    expect(wakes[0]!.note).toContain(`Bound. The bot is b1@im.bot; the person who scanned is ${ALICE}.`);
     expect(readFileSync(join(dir, "new.env"), "utf8")).toBe(`WECHAT_TOKEN=tok-new\nWECHAT_BOT_ID=b1@im.bot\nWECHAT_USER_ID=${ALICE}\nWECHAT_BASE_URL=https://ilinkai.weixin.qq.com\n`);
     if (!windows) expect(statSync(join(dir, "new.env")).mode & 0o777).toBe(0o600);
+    expect(shown()).toContain("已绑定");
+    expect(qrOnPage()).toBeUndefined();
+    const status = await login("--status");
+    expect(status.code).toBe(0);
+    expect(status.out).toContain("Bound. The bot is b1@im.bot");
+    for (const text of [result.out, again.out, status.out, shown(), JSON.stringify(wakes), readFileSync(join(dir, "new.env.login.json"), "utf8")]) expect(text).not.toContain("tok-new");
     expect(wechat.calls("get_bot_qrcode")[0]).toMatchObject({ method: "POST", query: { bot_type: "3" }, body: { local_token_list: [] } });
     expect(wechat.calls("get_qrcode_status")[0]!.headers).toMatchObject({ "ilink-app-id": "bot", "ilink-app-clientversion": String(0x030000) });
-    expect(existsSync(join(dir, "new.env.login.json"))).toBe(false);
+    // The next run starts a new binding, on a new page folder of the same name: links to the last one stop working.
+    wechat.script("get_qrcode_status", { status: "binded_redirect" });
+    const next = await login();
+    expect(next.out).toContain("https://pages.example/p/token-2/");
+    expect(links).toEqual(["wechat-login", "wechat-login"]);
+    expect(statSync(dirname(page)).ino).not.toBe(folder);
+    await waitFor(() => wakes.length > 1, { what: "the second binding's end" });
+    expect(wakes[1]!.note).toContain("This WeChat is bound to the bot whose login is in");
+    expect(wechat.calls("get_bot_qrcode")[1]!.body).toEqual({ local_token_list: ["tok-new"] });
   });
 
-  it("stops for the digits the phone shows, and goes on with --pin; a new QR code when one expires", { timeout: 15_000 }, async () => {
-    wechat.script("get_qrcode_status", { status: "expired" }, { status: "need_verifycode" });
-    const first = await login();
-    expect(first.code).toBe(2);
-    expect(first.out).toContain("A new QR code: the last one expired.");
-    expect(first.out).toContain("--pin <digits>");
+  it("shows a new QR code on the page when one expires, wakes the bot for the digits the phone shows, and takes them with --pin", { timeout: 30_000 }, async () => {
+    wechat.script("get_qrcode_status", { status: "wait" }, { status: "expired" }, { status: "need_verifycode" });
+    expect((await login()).code).toBe(0);
+    await waitFor(() => wakes.length > 0, { what: "the wake for the digits" });
     expect(wechat.calls("get_bot_qrcode")).toHaveLength(2);
+    expect(wakes[0]!.note).toContain("The phone shows digits to type.");
+    expect(wakes[0]!.note).toContain("--pin <digits>");
+    expect(shown()).toContain("请输入数字");
+    const status = await login("--status");
+    expect(status.code).toBe(2);
+    expect(status.out).toContain("The phone shows digits to type.");
+
     wechat.script("get_qrcode_status", { status: "need_verifycode" }, { status: "scaned" }, { status: "confirmed", bot_token: "tok-2", ilink_bot_id: "b2@im.bot", ilink_user_id: ALICE });
     const wrong = await login("--pin", "1111");
     expect(wrong.code).toBe(2);
     expect(wrong.out).toContain("The digits do not match");
+    await waitFor(() => shown().includes("数字不对"), { what: "the page for wrong digits" });
     const right = await login("--pin", "424242");
     expect(right.code).toBe(0);
+    await waitFor(() => binding().state === "bound", { what: "the binding's end" });
     const statuses = wechat.calls("get_qrcode_status");
-    // The first code expired: the polls after it ask about the second.
-    expect(statuses[0]!.query).toEqual({ qrcode: "qr-1" });
-    expect(statuses[1]!.query).toEqual({ qrcode: "qr-2" });
-    expect(statuses.at(-3)!.query).toEqual({ qrcode: "qr-2", verify_code: "1111" });
-    expect(statuses.at(-2)!.query).toEqual({ qrcode: "qr-2", verify_code: "424242" });
-    // Once the digits are taken, the polls leave them out.
-    expect(statuses.at(-1)!.query).toEqual({ qrcode: "qr-2" });
+    // The first code expired: the polls after it ask about the second, and none while the digits are awaited.
+    expect(statuses.map((each) => each.query)).toEqual([
+      { qrcode: "qr-1" },
+      { qrcode: "qr-1" },
+      { qrcode: "qr-2" },
+      { qrcode: "qr-2", verify_code: "1111" },
+      { qrcode: "qr-2", verify_code: "424242" },
+      // Once the digits are taken, the polls leave them out.
+      { qrcode: "qr-2" },
+    ]);
     expect(readFileSync(join(dir, "new.env"), "utf8")).toContain("WECHAT_BOT_ID=b2@im.bot\n");
     // No binding waits any more.
     expect((await login("--pin", "1")).err).toContain("No binding waits for digits now");
   });
 
-  it("sends the bot's login only to WeChat or to this computer", async () => {
-    writeFileSync(join(dir, "new.env"), "WECHAT_TOKEN=tok-old\nWECHAT_BOT_ID=b0@im.bot\n");
-    const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", "http://example.com"]);
-    let err = "";
-    child.stderr.on("data", (chunk) => (err += chunk));
-    const code = await new Promise((resolve) => child.on("close", resolve));
-    expect(code).toBe(1);
-    expect(err).toContain("--api must be WeChat's");
+  it("shows the code that is valid now: a new page when the code changes", { timeout: 30_000 }, async () => {
+    await login();
+    const first = qrOnPage();
+    const folder = statSync(dirname(page)).ino;
+    wechat.script("get_qrcode_status", { status: "expired" });
+    await waitFor(() => shown().includes("第 2 个"), { what: "the second QR code on the page" });
+    expect(qrOnPage()).not.toBe(first);
+    // The same binding keeps its page folder, and so its links.
+    expect(statSync(dirname(page)).ino).toBe(folder);
+    expect((await login("--status")).out).toContain("QR code 2 of 3");
   });
 
-  it("sends the login it replaces, and says when WeChat is bound to that bot already", { timeout: 15_000 }, async () => {
-    writeFileSync(join(dir, "new.env"), "WECHAT_TOKEN=tok-old\nWECHAT_BOT_ID=b0@im.bot\n");
+  it("keeps the bot's login out of the page, the file, the wake and the output when WeChat echoes it in an error", { timeout: 30_000 }, async () => {
+    writeFileSync(join(dir, "new.env"), "WECHAT_TOKEN=tok-echoed\n");
+    await login();
+    wechat.script("get_bot_qrcode", { http: 400, text: '{"errmsg":"bad request","local_token_list":["tok-echoed"]}' });
+    wechat.script("get_qrcode_status", { status: "expired" });
+    await waitFor(() => wakes.length > 0, { what: "the wake" });
+    const status = await login("--status");
+    expect(status.out).toContain("WeChat did not give a QR code: HTTP 400");
+    for (const text of [status.out, shown(), JSON.stringify(wakes), readFileSync(join(dir, "new.env.login.json"), "utf8")]) expect(text).not.toContain("tok-echoed");
+  });
+
+  it("starts one binding when two runs start at once", { timeout: 30_000 }, async () => {
+    const both = await Promise.all([login(), login()]);
+    expect(both.map((each) => each.code)).toEqual([0, 0]);
+    expect(wechat.calls("get_bot_qrcode")).toHaveLength(1);
+    expect(links).toEqual(["wechat-login"]);
+    expect(both.some((each) => /Another run is starting a binding|goes on already/.test(each.out))).toBe(true);
+  });
+
+  it("gives digits only to the step that asked for them", { timeout: 30_000 }, async () => {
+    wechat.script("get_qrcode_status", { status: "need_verifycode" });
+    await login();
+    await waitFor(() => binding().state === "digits", { what: "the digits step" });
+    // Digits handed to an earlier step are not sent.
+    writeFileSync(join(dir, "new.env.login.pin"), JSON.stringify({ step: binding().step - 1, id: "old", pin: "999" }));
+    await waitFor(() => !existsSync(join(dir, "new.env.login.pin")), { what: "the old digits taken away" });
+    expect(binding().state).toBe("digits");
+    expect(wechat.calls("get_qrcode_status").some((each) => each.query.verify_code)).toBe(false);
+  });
+
+  it("ends a binding whose process should have ended long ago, though its PID is another process's now", { timeout: 30_000 }, async () => {
+    await login();
+    await waitFor(() => binding().pid !== undefined, { what: "the binding's process" });
+    process.kill(binding().pid);
+    // As after a reboot: the PID is a live process's, this one's, and the binding began an hour ago.
+    writeFileSync(join(dir, "new.env.login.json"), JSON.stringify({ ...binding(), pid: process.pid, since: Date.now() - 3_600_000 }));
+    const status = await login("--status");
+    expect(status.code).toBe(1);
+    expect(status.out).toContain("its process is gone");
+    expect(binding().state).toBe("failed");
+    expect(shown()).toContain("没有绑定");
+    expect((await login()).out).toContain("Give the person this link.");
+    expect(wechat.calls("get_bot_qrcode")).toHaveLength(2);
+  });
+
+  it.skipIf(windows || process.getuid?.() === 0)("keeps a binding bound and wakes the bot when its page cannot be written", { timeout: 30_000 }, async () => {
+    await login();
+    chmodSync(dirname(page), 0o500);
+    try {
+      wechat.script("get_qrcode_status", { status: "binded_redirect" });
+      await waitFor(() => wakes.length > 0, { what: "the wake" });
+      expect(binding().state).toBe("bound");
+      expect((await login("--status")).out).toContain("The page could not be updated");
+    } finally {
+      chmodSync(dirname(page), 0o700);
+    }
+  });
+
+  it("wakes the bot again, with the same wake ID, when the gateway did not take the wake", { timeout: 30_000 }, async () => {
+    refuse.wakes = 1;
+    await login();
     wechat.script("get_qrcode_status", { status: "binded_redirect" });
-    const result = await login();
-    expect(result.code).toBe(0);
-    expect(result.out).toContain("This WeChat is bound to the bot whose login is in");
-    expect(wechat.calls("get_bot_qrcode")[0]!.body).toEqual({ local_token_list: ["tok-old"] });
-    expect(readFileSync(join(dir, "new.env"), "utf8")).toBe("WECHAT_TOKEN=tok-old\nWECHAT_BOT_ID=b0@im.bot\n");
+    await waitFor(() => wakes.length > 0, { what: "the wake" });
+    expect(tried).toHaveLength(2);
+    expect(tried[1]!.id).toBe(tried[0]!.id);
+    expect((await login("--status")).out).not.toContain("You were not woken");
+  });
+
+  it("gives the QR code's own link when no page link can be made, and a run while the binding goes on makes one", { timeout: 30_000 }, async () => {
+    refuse.links = 1;
+    const first = await login();
+    expect(first.code).toBe(0);
+    expect(first.out).toContain("Could not make a link to the page");
+    expect(first.out).toContain("The QR code's link now (it changes when the code expires): https://liteapp.weixin.qq.com/");
+    const again = await login();
+    expect(again.out).toContain("The page for the person: https://pages.example/p/token-1/");
+    expect(wechat.calls("get_bot_qrcode")).toHaveLength(1);
+  });
+
+  it("ends when the QR code expired 3 times, and says so on the page and in a wake", { timeout: 30_000 }, async () => {
+    wechat.script("get_qrcode_status", { status: "expired" }, { status: "expired" }, { status: "expired" });
+    await login();
+    await waitFor(() => wakes.length > 0, { what: "the wake" });
+    expect(wakes[0]!.note).toContain("The QR code expired 3 times; nothing was bound.");
+    expect(shown()).toContain("没有绑定");
+    const status = await login("--status");
+    expect(status.code).toBe(1);
+  });
+
+  it("needs a bot for its page, and sends the bot's login only to WeChat or to this computer", async () => {
+    const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url], { env: { ...process.env, POTS_BOT: "" } });
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    expect(await new Promise((resolve) => child.on("close", resolve))).toBe(1);
+    expect(err).toContain("Name the bot whose page shows the QR code");
+    expect(wechat.calls("get_bot_qrcode")).toHaveLength(0);
+    writeFileSync(join(dir, "new.env"), "WECHAT_TOKEN=tok-old\nWECHAT_BOT_ID=b0@im.bot\n");
+    const result = await login("--api", "http://example.com");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("--api must be WeChat's");
   });
 });

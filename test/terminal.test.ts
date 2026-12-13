@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openBrowser } from "../src/cli/ai.ts";
+import { botPaths } from "../src/bot/definition.ts";
 
 // pots in a real terminal. Some bugs show only there, such as raw mode switched off under a prompt, so these tests
 // type keys into a pseudo-terminal from Python's pty module (Linux and macOS) and read the screen.
@@ -412,6 +413,51 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       .filter((line) => line.person !== "bot")
       .map((line) => line.text);
     expect(said).toEqual(["(pots chat: wrote SLACK_BOT_TOKEN to " + join(home, "pots", "secrets", "slack.env") + ")", "half a sentence"]);
+  });
+
+  it("chat shows that the bot works in its prompt, under each new line, for as long as it works", async () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    execFileSync(process.execPath, [POTS, "bot", "new", "Tester", "--model", "fake/x"], { env: env() });
+    const bot = join(home, "pots", "bots", "tester");
+    const platform = join(bot, "terminal", "platform.jsonl");
+    mkdirSync(dirname(platform), { recursive: true });
+    const person = userInfo().username.toLowerCase().replace(/[^\w-]+/g, "-") || "you";
+    const said = (id: string, text: string) => JSON.stringify({ id, type: "message", at: Date.now(), place: `dm-${person}`, person: "bot", text });
+    // The bot's control endpoint, in a process of its own (the terminal holds this one): busy while the last line of
+    // a file says so.
+    const busy = join(home, "busy");
+    writeFileSync(busy, "idle\n");
+    const script = `const { createServer } = await import("node:http"); const { readFileSync } = await import("node:fs");
+      createServer((request, response) => response.end(JSON.stringify({ ok: true, result: { busy: readFileSync(${JSON.stringify(busy)}, "utf8").trim().split("\\n").at(-1) === "busy" } })))
+        .on("error", (error) => { console.error(error); process.exit(1); })
+        .listen(${JSON.stringify(botPaths(bot).socket)}, () => console.log("listening"));`;
+    const server = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+      await new Promise((resolve, reject) => {
+        server.stdout.once("data", resolve);
+        server.once("exit", () => reject(new Error("the control endpoint did not start")));
+      });
+      const screen = inTerminal(
+        ["chat"],
+        [
+          ["press Ctrl+C", { file: busy, line: "busy" }],
+          ["Tester is working…", { file: platform, line: said("m-1", "halfway there") }],
+          ["Tester is working…", "more please\r"],
+          ["Tester is working…", { file: busy, line: "idle" }],
+          ["> ", { file: platform, line: said("m-2", "all done") }],
+          ["all done", null],
+        ],
+      );
+      // A reply midway, and a message the person sends meanwhile: the prompt still says the bot works.
+      expect(screen).toMatch(/Tester: halfway there[^]*Tester is working… > /);
+      expect(screen).toMatch(/more please[^]*Tester is working… > /);
+      // Done: the prompt is the plain one again.
+      const end = screen.slice(screen.lastIndexOf("Tester: all done"));
+      expect(end).toContain("> ");
+      expect(end).not.toContain("working");
+    } finally {
+      server.kill();
+    }
   });
 });
 

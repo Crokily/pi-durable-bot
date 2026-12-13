@@ -68,14 +68,10 @@ jobs:
           awk -v v="$VERSION" '/^## /{p = index($0, "## " v " ") == 1 || $0 == "## " v; next} p' CHANGELOG.md > "$RUNNER_TEMP/release/release-notes.md"
           [ -s "$RUNNER_TEMP/release/release-notes.md" ] || { echo "CHANGELOG.md has no section for $VERSION"; exit 1; }
 
-      # Users install without our lockfile, so a dependency's own loose range can pull in a version we never tested.
-      # This tarball is the one the publish job sends to npm.
-      - name: The packed package installs and runs as a user gets it
-        run: |
-          npm pack --silent --pack-destination "$RUNNER_TEMP/release"
-          npm install --global --prefix "$RUNNER_TEMP/global" --no-audit --no-fund "$RUNNER_TEMP"/release/pi-durable-bot-*.tgz
-          POTS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/global/bin/pots" --version
-          POTS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/global/bin/pots" status
+      # The artifact is uploaded before the check below runs the installed dependencies, so their code cannot change
+      # what the publish job gets. The publish job still runs only when this whole job, the check too, passes.
+      - name: Pack the package
+        run: npm pack --silent --pack-destination "$RUNNER_TEMP/release"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -84,6 +80,14 @@ jobs:
             ${{ runner.temp }}/release/pi-durable-bot-*.tgz
             ${{ runner.temp }}/release/release-notes.md
           if-no-files-found: error
+
+      # Users install without our lockfile, so a dependency's own loose range can pull in a version we never tested.
+      # This is the tarball the publish job sends to npm.
+      - name: The packed package installs and runs as a user gets it
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/global" --no-audit --no-fund "$RUNNER_TEMP"/release/pi-durable-bot-*.tgz
+          POTS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/global/bin/pots" --version
+          POTS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/global/bin/pots" status
 
   publish:
     needs: build
@@ -100,18 +104,33 @@ jobs:
         with:
           node-version: 24
 
+      # Trusted publishing needs npm 11.5.1 or later. An exact version, so no new npm release runs here unreviewed.
       - name: npm with trusted publishing
-        run: npm install --global --ignore-scripts 'npm@^11.5.1'
+        run: |
+          npm install --global --ignore-scripts npm@11.21.3
+          [ "$(npm --version)" = 11.21.3 ] || { echo "Expected npm 11.21.3, got $(npm --version)"; exit 1; }
 
       - name: Publish to npm
         working-directory: ${{ runner.temp }}/release
         run: |
           TARBALL=$(echo pi-durable-bot-*.tgz)
           [ "$TARBALL" = "pi-durable-bot-${RELEASE_TAG#v}.tgz" ] || { echo "Expected the tarball of $RELEASE_TAG, got $TARBALL"; exit 1; }
+          # npm takes the name, the version and publishConfig (a registry, a tag) from the package.json in the tarball.
+          tar -xzOf "$TARBALL" package/package.json > "$RUNNER_TEMP/package.json"
+          EXPECTED_VERSION=${RELEASE_TAG#v} REPO_URL="git+https://github.com/$GITHUB_REPOSITORY.git" node -e '
+            const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const repo = typeof p.repository === "string" ? p.repository : p.repository?.url;
+            const bad = [];
+            if (p.name !== "pi-durable-bot") bad.push("name " + p.name);
+            if (p.version !== process.env.EXPECTED_VERSION) bad.push("version " + p.version);
+            if (repo !== process.env.REPO_URL) bad.push("repository " + repo);
+            if ("publishConfig" in p) bad.push("publishConfig is set");
+            if (bad.length) { console.error("The package.json in the tarball is not as expected: " + bad.join(", ")); process.exit(1); }
+          ' "$RUNNER_TEMP/package.json"
           if [[ "$RELEASE_TAG" == *-* ]]; then
-            npm publish "./$TARBALL" --access public --provenance --ignore-scripts --tag next
+            npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts --tag next
           else
-            npm publish "./$TARBALL" --access public --provenance --ignore-scripts
+            npm publish "./$TARBALL" --registry https://registry.npmjs.org/ --access public --provenance --ignore-scripts
           fi
 
   release:
@@ -137,8 +156,17 @@ jobs:
       # A draft first, then its files, then publish: with immutable releases on, a published release's files cannot
       # change. A run again after a failure finishes a draft left behind and leaves a published release alone.
       - name: GitHub release
+        env:
+          PRERELEASE: ${{ contains(env.RELEASE_TAG, '-') }}
         run: |
-          DRAFT=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          # Only "release not found" means there is no release yet. Any other error stops the job.
+          if DRAFT=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/view-error"); then
+            :
+          elif grep -qx 'release not found' "$RUNNER_TEMP/view-error"; then
+            DRAFT=none
+          else
+            cat "$RUNNER_TEMP/view-error"; exit 1
+          fi
           if [ "$DRAFT" = false ]; then
             echo "The release $RELEASE_TAG is already published"; exit 0
           fi
@@ -148,8 +176,9 @@ jobs:
               -f tag_name="$RELEASE_TAG" -f name="$RELEASE_TAG" \
               -F body=@"$RUNNER_TEMP/release/release-notes.md" \
               -F generate_release_notes=true -F draft=true \
-              -F prerelease=${{ contains(env.RELEASE_TAG, '-') }} > /dev/null
+              -F prerelease="$PRERELEASE" > /dev/null
           fi
           # The one-line install: pots.sh/install.sh and pots.sh/install.ps1 lead to these of the latest release.
           gh release upload "$RELEASE_TAG" scripts/install.sh scripts/install.ps1 --clobber
-          gh release edit "$RELEASE_TAG" --draft=false
+          # The prerelease flag is set again here, so a draft left behind with a wrong one is published right.
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease="$PRERELEASE"

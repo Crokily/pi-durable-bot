@@ -1,0 +1,94 @@
+// The only wire adapter. A scope belongs to one screen. Requests with the same key
+// supersede one another, including after fetch resolves but before the body arrives.
+export function requests(prefix = "") {
+  const life = new AbortController();
+  const pending = new Map();
+  let sequence = 0;
+
+  function cancel(key) {
+    pending.get(key)?.controller.abort();
+    pending.delete(key);
+  }
+
+  async function call(path, body, key = path) {
+    cancel(key);
+    const action = { id: ++sequence, controller: new AbortController() };
+    pending.set(key, action);
+    const signal = AbortSignal.any([life.signal, action.controller.signal, AbortSignal.timeout(path.startsWith("state") ? 35000 : 120000)]);
+    const file = body instanceof File;
+    let result;
+    try {
+      const response = await fetch(prefix + path, {
+        signal,
+        cache: "no-store",
+        mode: "same-origin",
+        redirect: "error",
+        method: body === undefined ? "GET" : "POST",
+        headers: file
+          ? { "x-file-name": encodeURIComponent(body.name), "content-type": body.type || "application/octet-stream" }
+          : body === undefined
+            ? undefined
+            : { "content-type": "application/json" },
+        body: file ? body : JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
+      const ok = response.ok && data.ok !== false;
+      result = { ...data, ok, http: response.status };
+      if (!ok) {
+        result.code ??= response.status === 404 ? "missing" : response.status === 410 ? "ended" : "failed";
+      }
+    } catch {
+      result = { ok: false, code: "offline" };
+    }
+    if (life.signal.aborted || pending.get(key)?.id !== action.id) return;
+    pending.delete(key);
+    return result;
+  }
+
+  return {
+    signal: life.signal,
+    dispose: () => life.abort(),
+    cancel,
+    state: (after) => call(after == null ? "state" : "state?after=" + encodeURIComponent(after), undefined, "state"),
+    start: (handoff) => call("start", { handoff }),
+    decline: () => call("cancel", {}),
+    ais: () => call("ais"),
+    fresh: () => call("login", {}),
+    models: (provider) => call("models?provider=" + encodeURIComponent(provider)),
+    tryModel: (model) => call("try", { model }),
+    local: (settings) => call("local", settings),
+    create: (name) => call("create", { name }),
+    begin: (provider, way, replace) => call("login", { provider, way, replace }),
+    answer: (question, value) => call("answer", { question, value }, question),
+    send: (id, text, files) => call("send", { id, text, files }),
+    upload: (file, key) => call("upload", file, key),
+    secret: (message, values) => call("secret", { message, values }, "secret:" + message),
+    done: () => call("done", {}),
+  };
+}
+
+export const loginPath = (token) => `../../g/${encodeURIComponent(token)}/`;
+export const chatPath = (path) => (/^\.\.\/\.\.\/c\/[a-zA-Z0-9_-]+\/$/.test(path) ? path : null);
+
+// One outstanding poll. Do not redraw the question or log on a quiet timeout.
+export async function follow(api, after, receive, onFailure) {
+  let failures = 0;
+  while (!api.signal.aborted) {
+    const start = Date.now();
+    const state = await api.state(after);
+    if (!state) return;
+    let delay = 0;
+    if (!state.ok) {
+      if (onFailure(state, ++failures) === false) return;
+      delay = Math.min(5000, failures * 700);
+    } else {
+      const next = state.cursor ?? state.version ?? state.v;
+      if (receive(state, failures) === false) return;
+      if (after === next && Date.now() - start < 500) delay = 1000;
+      after = next;
+      failures = 0;
+    }
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}

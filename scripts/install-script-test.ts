@@ -203,7 +203,8 @@ if (!windows) {
 
   const again = await must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" });
   check(again.includes("✔ Node.js v24") && again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
-  check(/Restarted: Pots/.test(again), "the script did not restart the service");
+  // pots service install restarts it, once, and says what runs.
+  check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2, "the script did not restart the service once");
   check(again.includes("Pots 已更新到"), "the script did not say that it updated Pots");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await waitForBot(pots, clean, "pots");
@@ -221,24 +222,26 @@ if (!windows) {
 } else {
   // ---- A computer without Node.js, and PowerShell that runs no scripts: install, no console for pots init ----
 
-  // Windows PowerShell, as a person opens it: CI's steps run in PowerShell 7, whose PSModulePath would make Windows
-  // PowerShell load PowerShell 7's modules, which fail there.
-  const powershell = (command: string, env: NodeJS.ProcessEnv) => {
+  // A new Windows PowerShell, as a person opens it: CI's steps run in PowerShell 7, whose PSModulePath would make Windows
+  // PowerShell load PowerShell 7's modules, which fail there, and no policy of this process's goes to it.
+  const powershell = (command: string, env: NodeJS.ProcessEnv, options: readonly string[] = []) => {
     const own = { ...env };
-    for (const key of Object.keys(own)) if (key.toUpperCase() === "PSMODULEPATH") delete own[key];
-    return must("powershell.exe", ["-NoProfile", "-Command", command], own);
+    for (const key of Object.keys(own)) if (["PSMODULEPATH", "PSEXECUTIONPOLICYPREFERENCE"].includes(key.toUpperCase())) delete own[key];
+    return must("powershell.exe", ["-NoProfile", ...options, "-Command", command], own);
   };
   await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
-  const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean);
+  // Run with -ExecutionPolicy Bypass, as the install command often is: what counts is the policy of the next PowerShell.
+  const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean, ["-ExecutionPolicy", "Bypass"]);
   check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");
   check(installed.includes("There is no terminal here, so pots init did not run."), "the script did not say that pots init did not run");
   check(!installed.includes("Pots install:"), "the script failed");
-  check((await powershell("Get-ExecutionPolicy -Scope CurrentUser", process.env)).trim() === "RemoteSigned", "this user's PowerShell policy is not RemoteSigned");
+  check((await powershell("Get-ExecutionPolicy -Scope CurrentUser; Get-ExecutionPolicy", process.env)).trim().split(/\s+/).join(" ") === "RemoteSigned RemoteSigned", "a new PowerShell does not have this user's policy RemoteSigned");
   const userPath = (await powershell("[Environment]::GetEnvironmentVariable('Path', 'User')", process.env)).trim();
   check(userPath.split(";")[0]?.toLowerCase() === join(potsDir, "bin").toLowerCase(), "~\\.pots\\bin is not first on the user's PATH");
   // A new PowerShell and a new cmd, with the PATH Windows gives new programs.
   const fresh = withPath(clean, `${withoutNode((await powershell("[Environment]::GetEnvironmentVariable('Path', 'Machine')", process.env)).trim())};${userPath}`);
   check((await powershell("pots --version", fresh)).includes("pots v"), "a new PowerShell does not find pots");
+  check((await powershell("(Get-Command pots).Source", fresh)).trim().toLowerCase() === join(potsDir, "bin", "pots.ps1").toLowerCase(), "a new PowerShell does not run pots.ps1");
   check((await must("cmd.exe", ["/d", "/c", "pots --version"], fresh)).includes("pots v"), "a new cmd does not find pots");
 
   // ---- A bot with that Node.js, as a service ----
@@ -255,7 +258,7 @@ if (!windows) {
 
   const again = await powershell(`irm ${site}/install.ps1 | iex`, clean);
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
-  check(/Restarted: Pots/.test(again) && again.includes("Pots is now"), "the script did not update Pots and restart the service");
+  check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], fresh);
 }

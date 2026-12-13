@@ -171,12 +171,38 @@
   # letters outside ASCII, such as a user's name.
   [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n", (New-Object Text.UTF8Encoding $true))
   Add-ToPath $binDir
-  # PowerShell's default policy on Windows runs no scripts, and so not pots.ps1. Where nothing else set it, this user's
-  # policy becomes RemoteSigned, which runs the scripts on this computer. Where it stays so, pots.cmd is the command.
-  if ((Get-ExecutionPolicy) -eq 'Restricted' -and (Get-ExecutionPolicy -Scope CurrentUser) -eq 'Undefined') {
-    try { Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force; Say "PowerShell can now run this user's scripts (RemoteSigned), such as pots.ps1." } catch { }
+  # PowerShell's default policy on Windows client runs no scripts, and so not pots.ps1. What counts is the policy of a
+  # new PowerShell, where pots finds pots.ps1 first, not this one's: -ExecutionPolicy Bypass may change it. Where nothing
+  # else set it, this user's policy becomes RemoteSigned, which runs the scripts on this computer. pots.ps1 stays only
+  # where a new Windows PowerShell, and a new PowerShell 7 when this is one (it has a policy of its own), run it;
+  # elsewhere pots.cmd is the command.
+  function Invoke-PowerShell([string] $Exe, [string] $Command) {
+    # A child takes -ExecutionPolicy Bypass from PSExecutionPolicyPreference, and PowerShell 7's PSModulePath would make
+    # Windows PowerShell load modules it cannot use.
+    $policy = $env:PSExecutionPolicyPreference
+    $modules = $env:PSModulePath
+    $env:PSExecutionPolicyPreference = $null
+    $env:PSModulePath = $null
+    try {
+      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+      ((& $Exe -NoProfile -NonInteractive -EncodedCommand $encoded) -join ' ').Trim()
+    } catch { '' } finally {
+      $env:PSExecutionPolicyPreference = $policy
+      $env:PSModulePath = $modules
+    }
   }
-  if ((Get-ExecutionPolicy) -in @('Restricted', 'AllSigned')) { Remove-Item (Join-Path $binDir 'pots.ps1') -Force }
+  $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  if ((Invoke-PowerShell $windowsPowerShell 'Get-ExecutionPolicy; Get-ExecutionPolicy -Scope CurrentUser') -eq 'Restricted Undefined') {
+    Invoke-PowerShell $windowsPowerShell 'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force' | Out-Null
+    # Group Policy may still keep scripts from running.
+    if ((Invoke-PowerShell $windowsPowerShell 'Get-ExecutionPolicy -Scope CurrentUser; Get-ExecutionPolicy') -eq 'RemoteSigned RemoteSigned') { Say "PowerShell can now run this user's scripts (RemoteSigned), such as pots.ps1." }
+  }
+  $hosts = @($windowsPowerShell)
+  if ($PSVersionTable.PSEdition -eq 'Core') { $hosts += (Get-Process -Id $PID).Path }
+  # A policy that could not be read counts as one that does not run pots.ps1.
+  if (@($hosts | Where-Object { (Invoke-PowerShell $_ 'Get-ExecutionPolicy') -notin @('RemoteSigned', 'Unrestricted', 'Bypass') }).Count -gt 0) {
+    Remove-Item (Join-Path $binDir 'pots.ps1') -Force
+  }
 
   $version = (& $node $entry --version) -replace '^pots ', ''
   if ($LASTEXITCODE -ne 0 -or -not $version) { Fail 'the pots command does not run' }
@@ -185,10 +211,9 @@
   $bots = & $node $entry bot list
   if ($LASTEXITCODE -ne 0) { Fail 'pots bot list failed. Fix what it says above, then run this again.' }
   if ($bots) {
-    # An update: the bots are there. The service is written again, for this node and this package, and restarted.
+    # An update: the bots are there. The service is written again, for this node and this package; that restarts it.
     if ((& $node $entry status) -match '^service: installed') {
       & $node $entry service install
-      if ($LASTEXITCODE -eq 0) { & $node $entry service restart }
       if ($LASTEXITCODE -ne 0) { Fail 'Pots is updated, but its service did not start again. See pots service logs.' }
     }
     Words updated $version

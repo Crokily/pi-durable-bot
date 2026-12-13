@@ -122,10 +122,11 @@ const serviceInstall = Command.make(
   (input) =>
     Effect.gen(function* () {
       const service = yield* ServiceLayer.Service;
+      const before = ServiceLayer.beforeRestart();
       yield* service.install(input);
-      yield* Console.log(`Installed and started (${service.kind}).`);
+      yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
     }),
-).pipe(Command.withDescription("Run the gateway in the background, and again at every login. Restarts it when installed."));
+).pipe(Command.withDescription("Run the gateway in the background, and again at every login. Restarts it when installed, and says what runs once it is up."));
 
 const serviceUninstall = Command.make("uninstall", {}, () =>
   Effect.gen(function* () {

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
@@ -69,4 +69,19 @@ async function callEndpoint(socketPath: string, method: string, path: string, bo
   const answer = JSON.parse(text) as { ok: boolean; result?: unknown; error?: string };
   if (!answer.ok) throw new Error(answer.error ?? "failed");
   return answer.result;
+}
+
+/**
+ * A bot's bot.json.error: a mark that changes each time the gateway writes it (it writes a new file and renames it over
+ * the old one), and its first line with where it is. No mark when there is none.
+ */
+export function botError(id: string): { mark?: string; reason: string } {
+  const file = botPaths(botDir(id)).definitionError;
+  try {
+    const stat = statSync(file);
+    const first = readFileSync(file, "utf8").trim().split("\n")[0] ?? "";
+    return { mark: `${stat.ino}:${stat.mtimeMs}:${stat.size}`, reason: `${first.replace(/\.$/, "")} (${file})` };
+  } catch {
+    return { reason: "" };
+  }
 }

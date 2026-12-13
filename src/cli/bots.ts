@@ -3,10 +3,10 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { BOT_ID, DEFAULT_JUDGE, DEFAULT_MODEL } from "../bot/definition.ts";
+import { BOT_ID, DEFAULT_JUDGE, DEFAULT_MODEL, readDefinition } from "../bot/definition.ts";
 import { terminalPerson } from "../channels/terminal/index.ts";
 import { BOTS_DIR, runningGateway } from "../core/home.ts";
-import { botDir, control, listBots, userError } from "./control.ts";
+import { botDir, botError, control, listBots, userError } from "./control.ts";
 import { type Language, language } from "./language.ts";
 import { WORDS } from "./words.ts";
 
@@ -180,12 +180,23 @@ const create = Command.make(
 const list = Command.make("list", {}, () =>
   Effect.gen(function* () {
     for (const id of listBots()) {
-      const definition = JSON.parse(readFileSync(join(botDir(id), "bot.json"), "utf8")) as { name?: string; model?: string };
+      const file = join(botDir(id), "bot.json");
+      let definition: { name?: string; model?: string } = {};
+      // A bot.json that is not valid, read and checked as the gateway does: the bot is listed with why, as the gateway,
+      // which keeps it out, says in bot.json.error.
+      let invalid = "";
+      try {
+        definition = readDefinition(file).definition;
+      } catch (error) {
+        const kept = botError(id);
+        const message = String(error instanceof Error ? error.message : error).split("\n")[0]!;
+        invalid = `; bot.json is not valid: ${kept.mark !== undefined ? kept.reason : `${(message.startsWith(`${file}: `) ? message.slice(file.length + 2) : message).replace(/\.$/, "")} (${file})`}`;
+      }
       const status = yield* control(id, "GET", "/status").pipe(
         Effect.map((result) => ((result as { busy?: boolean }).busy ? "working" : "idle")),
         Effect.orElseSucceed(() => "not running"),
       );
-      yield* Console.log(`${id}\t${definition.name ?? ""}\t${definition.model ?? ""}\t${status}`);
+      yield* Console.log(`${id}\t${definition.name ?? ""}\t${definition.model ?? ""}\t${status}${invalid}`);
     }
   }),
 ).pipe(Command.withDescription("List the bots on this machine."));

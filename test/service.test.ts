@@ -11,10 +11,12 @@ const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 // Before service.ts reads it, so an install makes its folder here and never in ~/.pots.
 process.env.POTS_HOME = join(home, "pots");
 const { systemdManager } = await import("../src/cli/service.ts");
+const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-function setUp(systemUnitUser?: string) {
+/** fails: commands that fail, as systemctl does where there is no systemd manager. */
+function setUp(systemUnitUser?: string, fails: readonly string[] = []) {
   const dir = mkdtempSync(join(home, "units-"));
   const files = { user: join(dir, "user", "pots.service"), system: join(dir, "system", "pots.service") };
   if (systemUnitUser !== undefined) {
@@ -23,8 +25,9 @@ function setUp(systemUnitUser?: string) {
   }
   const commands: string[] = [];
   const manager = systemdManager(files, (command, args) => {
-    commands.push([command, ...args].join(" "));
-    return Effect.succeed("");
+    const line = [command, ...args].join(" ");
+    commands.push(line);
+    return fails.includes(line) ? Effect.fail(userError(`${line} failed: Failed to connect to bus: No medium found`)) : Effect.succeed("");
   });
   return { files, commands, manager };
 }
@@ -44,6 +47,7 @@ describe("the systemd service", () => {
     // The kernel's kill of one of its processes for memory, such as an MCP server's, does not stop the gateway.
     expect(readFileSync(files.user, "utf8")).toContain("\nOOMPolicy=continue\n");
     expect(commands).toEqual([
+      "systemctl --user show-environment",
       "systemctl --user daemon-reload",
       "systemctl --user enable pots.service",
       "systemctl --user restart pots.service",
@@ -81,6 +85,55 @@ describe("the systemd service", () => {
     await Effect.runPromise(manager.restart());
     expect(readFileSync(files.user, "utf8")).toBe(own);
     expect(commands).toEqual(["systemctl --user restart pots.service", "systemctl --user restart pots.service"]);
+  });
+
+  it("writes no unit where systemd's user manager does not answer, and takes back a new unit that did not start", async () => {
+    // A container, or WSL without systemd: nothing is written, so the service does not count as installed.
+    const none = setUp(undefined, ["systemctl --user show-environment"]);
+    const error = await Effect.runPromise(Effect.flip(none.manager.install({ system: false })));
+    expect(error.message).toBe(
+      "systemctl --user show-environment failed: Failed to connect to bus: No medium found. Without systemd's user manager, Pots cannot be a service here; run the gateway without one: pots start",
+    );
+    expect(none.commands).toEqual(["systemctl --user show-environment"]);
+    expect(existsSync(none.files.user)).toBe(false);
+    expect(none.manager.installed()).toBe(false);
+
+    // A step after the unit is written fails: a new unit goes again.
+    const fresh = setUp(undefined, ["systemctl --user restart pots.service"]);
+    await Effect.runPromise(Effect.flip(fresh.manager.install({ system: false })));
+    expect(fresh.commands).toEqual([
+      "systemctl --user show-environment",
+      "systemctl --user daemon-reload",
+      "systemctl --user enable pots.service",
+      "systemctl --user restart pots.service",
+      "systemctl --user disable pots.service",
+      "systemctl --user daemon-reload",
+    ]);
+    expect(fresh.manager.installed()).toBe(false);
+
+    // An installed service that does not start again after an update stays installed.
+    const update = setUp(undefined, ["systemctl --user restart pots.service"]);
+    mkdirSync(join(update.files.user, ".."));
+    writeFileSync(update.files.user, "# Written by pots service install.\n");
+    await Effect.runPromise(Effect.flip(update.manager.install({ system: false })));
+    expect(update.manager.installed()).toBe(true);
+
+    // The same with --system.
+    const noSystem = setUp(undefined, ["systemctl show-environment"]);
+    expect((await Effect.runPromise(Effect.flip(noSystem.manager.install({ system: true })))).message).toMatch(/^systemctl show-environment failed: .*\. Without systemd, Pots cannot be a service here; run the gateway without one: pots start$/);
+    expect(noSystem.commands).toEqual(["systemctl show-environment"]);
+    const system = setUp(undefined, ["sudo systemctl restart pots.service"]);
+    await Effect.runPromise(Effect.flip(system.manager.install({ system: true })));
+    expect(system.commands).toEqual([
+      "systemctl show-environment",
+      `sudo tee ${system.files.system}`,
+      "sudo systemctl daemon-reload",
+      "sudo systemctl enable pots.service",
+      "sudo systemctl restart pots.service",
+      "sudo systemctl disable pots.service",
+      `sudo rm -f ${system.files.system}`,
+      "sudo systemctl daemon-reload",
+    ]);
   });
 
   it("takes a system service that runs as this user as its own", async () => {
@@ -133,6 +186,44 @@ describe("pots service restart", () => {
       const errorFile = join(broken, "bot.json.error");
       const error = readFileSync(errorFile, "utf8").trim().split("\n")[0]!.replace(/\.$/, "");
       expect(result.stdout).toBe(`Restarted: Pots ${version} runs as process ${pid} with 1 of 2 bots: coworker.\nbroken is not running: ${error} (${errorFile}).\nSee pots service logs.\n`);
+    } finally {
+      await gateway.dispose();
+      await model.close();
+    }
+  });
+});
+
+describe("pots service install", () => {
+  it.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/pots.service"))("restarts the gateway once, waits for the new one, then says which Pots runs, with which bots", { timeout: 120_000 }, async () => {
+    const { TestGateway } = await import("./support/gateway.ts");
+    const { startFakeModel } = await import("./support/fake-model.ts");
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    // systemd played by scripts, as for pots service restart; the install's other steps only answer.
+    const bin = mkdtempSync(join(home, "bin-"));
+    writeFileSync(
+      join(bin, "systemctl"),
+      '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\n[ "$*" = "--user restart pots.service" ] || exit 0\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(join(bin, "loginctl"), '#!/bin/sh\necho "loginctl $*" >> "$(dirname "$0")/calls"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "sudo"), '#!/bin/sh\necho "sudo $*" >> "$(dirname "$0")/calls"\nexit 1\n', { mode: 0o755 });
+    const model = await startFakeModel();
+    const gateway = new TestGateway({ model });
+    try {
+      await gateway.start();
+      const userHome = mkdtempSync(join(home, "home-"));
+      const install = gateway.run(["service", "install"], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: userHome } });
+      expect(await gateway.exited()).toBe(0);
+      await gateway.start();
+      const result = await install;
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(readFileSync(join(bin, "calls"), "utf8")).toBe(
+        ["--user show-environment", "--user daemon-reload", "--user enable pots.service", "--user restart pots.service", `loginctl enable-linger ${userInfo().username}`, ""].join("\n"),
+      );
+      expect(existsSync(join(userHome, ".config/systemd/user/pots.service"))).toBe(true);
+      const pid = readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim();
+      expect(result.stdout).toBe(`Installed and started (systemd --user): Pots ${version} runs as process ${pid} with 1 bot: coworker.\n`);
     } finally {
       await gateway.dispose();
       await model.close();

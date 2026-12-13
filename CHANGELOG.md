@@ -45,6 +45,14 @@ In email, the bot now chooses whom each answer goes to; Pots no longer guesses. 
 - `pots send --id` no longer takes an ID that starts with `stuck:`, `paused:`, `ended:` or `unchecked:`: those are Pots' own lines.
 - A script that runs `pots send` to an email conversation or one of its emails now fails. Use `pots call email send '{"inReplyTo": "<message address>", "to": "…", "text": "…"}'` (with the channel's ID in place of `email`).
 
+### Fixed
+- **An update restarts the gateway once.** The install line ran `pots service install` and then `pots service restart`, so each update stopped and started the bots twice. Now it runs only `pots service install`, which restarts the gateway, waits for it, and says which Pots runs with which bots, as `pots service restart` does.
+- **Windows: an update no longer asks again to set up pots admin.** Each `pots service install`, so each update, showed Windows' administrator prompt again to a person who had said No. Now it asks only when the service is installed for the first time; `pots admin --setup` asks again.
+- **Linux without a systemd user manager** (containers, WSL without systemd, some servers): `pots service install` and `pots init` now say at once that there is no service here and that `pots start` runs the gateway. Before, a unit file stayed behind after the failure, the service counted as installed, and the next `pots init` or update failed again. A new unit that does not start is removed again.
+- **Windows: `pots` in PowerShell is no longer blocked after an install with `-ExecutionPolicy Bypass`.** The install line kept `pots.ps1` when only its own PowerShell could run scripts; a new Windows PowerShell then found `pots.ps1` first and refused to run it. Now it decides with the policy of a new Windows PowerShell, and keeps `pots.ps1` only where that runs it.
+- **`~/.pi/agent/models.json` is readable only by you** after `pots init` or `pots login` adds a local or OpenAI-compatible server, also when the file was there before. It holds the server's API key; it was readable by every user of the computer.
+- **`pots bot list` lists every bot when one `bot.json` is not valid.** One such file made the whole list fail, and with it an update by the install line. Now that bot is listed with the reason, from the gateway's `bot.json.error` when it wrote one.
+
 ## 0.9.4 (2026-12-13)
 
 An HTML email from a stranger can no longer stall the gateway: the bot gets an email's plain text, and its HTML as a file. A routine whose time passed while the computer slept or the gateway was stopped now runs once when Pots can, and says how late it is. Binding WeChat gives the person one link whose page always shows the QR code that is valid now. GPT-6.3 Astra comes with pi 1.10.0.

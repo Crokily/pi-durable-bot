@@ -1,14 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Context, Effect, Layer, Option, Schedule } from "effect";
-import { botPaths } from "../bot/definition.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { writeVbs } from "../windows/admin.ts";
-import { botDir, control, listBots, userError } from "./control.ts";
+import { botError, control, listBots, userError } from "./control.ts";
 
 // The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
 // and its browser. macOS: a LaunchAgent. Linux: a systemd user unit with lingering, or a system unit with --system for
@@ -201,6 +200,14 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
     const user = unitUser(files.system);
     return user !== undefined && !isMe(user) ? user : undefined;
   };
+  // Containers, WSL without systemd and some servers have no systemd manager, or none for this user: checked before a
+  // unit is written, so that no unit stays behind that counts as an installed service.
+  const answers = (scope: readonly string[]) =>
+    exec("systemctl", [...scope, "show-environment"]).pipe(
+      Effect.mapError((error) =>
+        userError(`${error.userMessage}. Without systemd${scope.length > 0 ? "'s user manager" : ""}, Pots cannot be a service here; run the gateway without one: pots start`),
+      ),
+    );
   const manager: ServiceManager = {
     get kind() {
       return ownSystem() ? "systemd" : "systemd --user";
@@ -212,19 +219,48 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
         if (system) {
           const other = otherUser();
           if (other) return yield* Effect.fail(userError(`a system service of user ${other} is installed (${files.system}); use a user service: pots service install`));
+          yield* answers([]);
           if (existsSync(files.user)) yield* manager.uninstall();
-          yield* exec("sudo", ["tee", files.system], { input: unitText(true) });
-          yield* exec("sudo", ["systemctl", "daemon-reload"]);
-          yield* exec("sudo", ["systemctl", "enable", "pots.service"]);
-          yield* exec("sudo", ["systemctl", "restart", "pots.service"]);
+          const fresh = !existsSync(files.system);
+          yield* Effect.gen(function* () {
+            yield* exec("sudo", ["tee", files.system], { input: unitText(true) });
+            yield* exec("sudo", ["systemctl", "daemon-reload"]);
+            yield* exec("sudo", ["systemctl", "enable", "pots.service"]);
+            yield* exec("sudo", ["systemctl", "restart", "pots.service"]);
+          }).pipe(
+            // A new unit that did not start goes again, so that the service does not count as installed.
+            Effect.tapError(() =>
+              fresh
+                ? Effect.gen(function* () {
+                    yield* exec("sudo", ["systemctl", "disable", "pots.service"], { quiet: true }).pipe(Effect.ignore);
+                    yield* exec("sudo", ["rm", "-f", files.system]).pipe(Effect.ignore);
+                    yield* exec("sudo", ["systemctl", "daemon-reload"], { quiet: true }).pipe(Effect.ignore);
+                  })
+                : Effect.void,
+            ),
+          );
           return;
         }
         if (ownSystem()) return yield* Effect.fail(userError(`a system service is installed (${files.system}); use pots service install --system, or uninstall it first`));
+        yield* answers(["--user"]);
+        const fresh = !existsSync(files.user);
         mkdirSync(dirname(files.user), { recursive: true });
         writeFileSync(files.user, unitText(false));
-        yield* exec("systemctl", ["--user", "daemon-reload"]);
-        yield* exec("systemctl", ["--user", "enable", "pots.service"]);
-        yield* exec("systemctl", ["--user", "restart", "pots.service"]);
+        yield* Effect.gen(function* () {
+          yield* exec("systemctl", ["--user", "daemon-reload"]);
+          yield* exec("systemctl", ["--user", "enable", "pots.service"]);
+          yield* exec("systemctl", ["--user", "restart", "pots.service"]);
+        }).pipe(
+          Effect.tapError(() =>
+            fresh
+              ? Effect.gen(function* () {
+                  yield* exec("systemctl", ["--user", "disable", "pots.service"], { quiet: true }).pipe(Effect.ignore);
+                  rmSync(files.user, { force: true });
+                  yield* exec("systemctl", ["--user", "daemon-reload"], { quiet: true }).pipe(Effect.ignore);
+                })
+              : Effect.void,
+          ),
+        );
         // Keep the user's services running without a login session, and start them at boot. Where polkit does not let a
         // user do that for themselves, sudo without a password often can, as on many cloud servers.
         const user = userInfo().username;
@@ -321,6 +357,7 @@ const windows: ServiceManager = {
   installed: () => existsSync(launcher),
   install: () =>
     Effect.gen(function* () {
+      const fresh = !existsSync(launcher);
       mkdirSync(dirname(launcher), { recursive: true });
       mkdirSync(LOGS_DIR, { recursive: true });
       // Starts the gateway without a window and starts it again if it stops with an error. A VBScript string doubles its quotes.
@@ -354,7 +391,9 @@ const windows: ServiceManager = {
           `Start-ScheduledTask -TaskName ${ps(TASK)}`,
         ].join("; "),
       );
-      // pots admin: Windows asks once, here, so that the bot runs administrator commands without a prompt each time.
+      // pots admin: Windows asks once, at the first install, so that the bot runs administrator commands without a prompt
+      // each time. An update does not ask again someone who said No; pots admin --setup does.
+      if (!fresh) return;
       const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
       const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
       if (!admin.ok) yield* Console.log(`pots admin is not set up (${admin.reason}), so the bot asks a person for administrator commands. pots admin --setup asks Windows again.`);
@@ -380,7 +419,7 @@ const windows: ServiceManager = {
   logs: (options) => tailFile(LOG_FILE, options),
 };
 
-/** How long pots service restart waits for the new gateway and its bots. */
+/** How long pots service restart and install wait for the new gateway and its bots. */
 const RESTART_WAIT_MS = 90_000;
 
 /** The gateway before a restart, to tell the new one from it: its process ID, and each bot's bot.json.error as it was. */
@@ -392,17 +431,17 @@ export interface BeforeRestart {
 export function beforeRestart(): BeforeRestart {
   const errors = new Map<string, string>();
   for (const id of listBots()) {
-    const { mark } = errorFile(id);
+    const { mark } = botError(id);
     if (mark !== undefined) errors.set(id, mark);
   }
   return { pid: runningGateway(), errors };
 }
 
 /**
- * After a restart: wait until a gateway other than the one before runs and each bot answers or fails to start, at most
- * RESTART_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
+ * After a restart or an install: wait until a gateway other than the one before runs and each bot answers or fails to
+ * start, at most RESTART_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
  */
-export const restarted = (before: BeforeRestart) =>
+export const restarted = (before: BeforeRestart, done = "Restarted") =>
   Effect.gen(function* () {
     const deadline = Date.now() + RESTART_WAIT_MS;
     const logs = "pots service logs";
@@ -434,7 +473,7 @@ export const restarted = (before: BeforeRestart) =>
         if (Option.isSome(status)) running.set(id, (status.value as { version?: string }).version);
         else {
           // The new gateway writes the bot.json.error of a bot it cannot start anew, even with the same reason.
-          const error = errorFile(id);
+          const error = botError(id);
           if (error.mark !== undefined && error.mark !== before.errors.get(id)) failed.set(id, error.reason);
         }
       }
@@ -442,7 +481,7 @@ export const restarted = (before: BeforeRestart) =>
       yield* Effect.sleep("500 millis");
     }
     const version = [...running.values()].find(Boolean);
-    const runs = `Restarted: ${version ? `Pots ${version}` : "the gateway"} runs as process ${pid}`;
+    const runs = `${done}: ${version ? `Pots ${version}` : "the gateway"} runs as process ${pid}`;
     if (bots.length === 0) return `${runs}, with no bots yet. pots init makes one.`;
     const named = [...running.keys()];
     const lines = [`${runs} with ${named.length === bots.length ? "" : `${named.length} of `}${bots.length} bot${bots.length === 1 ? "" : "s"}${named.length > 0 ? `: ${named.join(", ")}` : ""}.`];
@@ -453,21 +492,6 @@ export const restarted = (before: BeforeRestart) =>
     if (named.length < bots.length) lines.push(`See ${logs}.`);
     return lines.join("\n");
   });
-
-/**
- * A bot's bot.json.error: a mark that changes each time the gateway writes it (it writes a new file and renames it over
- * the old one), and its first line with where it is. No mark when there is none.
- */
-function errorFile(id: string): { mark?: string; reason: string } {
-  const file = botPaths(botDir(id)).definitionError;
-  try {
-    const stat = statSync(file);
-    const first = readFileSync(file, "utf8").trim().split("\n")[0] ?? "";
-    return { mark: `${stat.ino}:${stat.mtimeMs}:${stat.size}`, reason: `${first.replace(/\.$/, "")} (${file})` };
-  } catch {
-    return { reason: "" };
-  }
-}
 
 /** The service manager of this platform. */
 export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchd : process.platform === "win32" ? windows : systemdManager());

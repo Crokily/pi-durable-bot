@@ -203,7 +203,8 @@ if (!windows) {
 
   const again = await must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" });
   check(again.includes("✔ Node.js v24") && again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
-  check(/Restarted: Pots/.test(again), "the script did not restart the service");
+  // pots service install restarts it, once, and says what runs.
+  check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2, "the script did not restart the service once");
   check(again.includes("Pots 已更新到"), "the script did not say that it updated Pots");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await waitForBot(pots, clean, "pots");
@@ -255,7 +256,7 @@ if (!windows) {
 
   const again = await powershell(`irm ${site}/install.ps1 | iex`, clean);
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
-  check(/Restarted: Pots/.test(again) && again.includes("Pots is now"), "the script did not update Pots and restart the service");
+  check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], fresh);
 }

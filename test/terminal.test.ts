@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openBrowser } from "../src/cli/ai.ts";
+import { botPaths } from "../src/bot/definition.ts";
 
 // pots in a real terminal. Some bugs show only there, such as raw mode switched off under a prompt, so these tests
 // type keys into a pseudo-terminal from Python's pty module (Linux and macOS) and read the screen.
@@ -428,10 +429,14 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     writeFileSync(busy, "idle\n");
     const script = `const { createServer } = await import("node:http"); const { readFileSync } = await import("node:fs");
       createServer((request, response) => response.end(JSON.stringify({ ok: true, result: { busy: readFileSync(${JSON.stringify(busy)}, "utf8").trim().split("\\n").at(-1) === "busy" } })))
-        .listen(${JSON.stringify(join(bot, "control.sock"))}, () => console.log("listening"));`;
+        .on("error", (error) => { console.error(error); process.exit(1); })
+        .listen(${JSON.stringify(botPaths(bot).socket)}, () => console.log("listening"));`;
     const server = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
     try {
-      await new Promise((resolve) => server.stdout.once("data", resolve));
+      await new Promise((resolve, reject) => {
+        server.stdout.once("data", resolve);
+        server.once("exit", () => reject(new Error("the control endpoint did not start")));
+      });
       const screen = inTerminal(
         ["chat"],
         [

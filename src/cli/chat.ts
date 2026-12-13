@@ -163,9 +163,11 @@ export const chatInteractive = (id: string) =>
       const onClose = () => {
         if (!replacing) resume(Effect.void);
       };
-      // While the bot works, the prompt says so, under the newest message, until it is done.
+      // While the bot works, the prompt says so, under the newest message, until it is done. Output that is not a
+      // terminal cannot redraw a prompt: there it is said once, when the bot begins.
       let busy = false;
-      const chatPrompt = () => (busy ? `${dim(w.working(terminal.name))} > ` : "> ");
+      const redraw = process.stdout.isTTY === true;
+      const chatPrompt = () => (busy && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
       const chatLine = (typed = "") => {
         const next = createInterface({ input: process.stdin, output: process.stdout, prompt: chatPrompt() });
         next.on("line", onChat).on("close", onClose);
@@ -240,8 +242,10 @@ export const chatInteractive = (id: string) =>
         void statusOf(id).then((status) => {
           if ((status?.busy === true) !== busy) {
             busy = status?.busy === true;
-            rl.setPrompt(chatPrompt());
-            if (!asking) rl.prompt(true);
+            if (redraw) {
+              rl.setPrompt(chatPrompt());
+              if (!asking) rl.prompt(true);
+            } else if (busy) print(dim(w.working(terminal.name)));
           }
           if (status?.lastError && status.lastError.at > errorShown) {
             errorShown = status.lastError.at;

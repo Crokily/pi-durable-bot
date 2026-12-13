@@ -6,13 +6,14 @@
 // It writes the bot's page pages/wechat-login, which always shows the QR code that is valid now and where the binding
 // stands, prints a link to that page, and returns: the binding goes on in a process of its own, which keeps the page
 // current, shows a new QR code when one expires, and wakes the bot (pots wake) when the phone shows digits to type and
-// when the binding ends. Run again with the same --env, it says where the binding stands; with --pin, it gives WeChat
-// the digits. Once confirmed, it writes WECHAT_TOKEN, WECHAT_BOT_ID, WECHAT_USER_ID and WECHAT_BASE_URL to the env
+// when the binding ends. Run again with the same --env while the binding goes on, it says where it stands; with
+// --status, also after it ended; with --pin, it gives WeChat the digits. Each binding gets a page folder of its own, so
+// links to an earlier binding's page stop working. Once confirmed, it writes WECHAT_TOKEN, WECHAT_BOT_ID, WECHAT_USER_ID and WECHAT_BASE_URL to the env
 // file, readable only by this user, and never prints the token.
 //   node login.mjs --env <path> [--pin <digits>] [--status] [--bot <bot ID>]
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,8 @@ const version = (() => {
 const HEADERS = { "iLink-App-Id": "bot", "iLink-App-ClientVersion": String((PROTOCOL[0] << 16) | (PROTOCOL[1] << 8) | PROTOCOL[2]) };
 /** How long one binding may take, from the first QR code, as in Tencent's client. */
 const WAIT_MS = 480_000;
+/** A binding whose process should have ended by now: its last poll, QR code and wakes take less than this after WAIT_MS. */
+const STALE_MS = WAIT_MS + 180_000;
 /** How many QR codes one binding shows at most. */
 const MAX_CODES = 3;
 /** The bot's page for the person who binds. */
@@ -100,10 +103,15 @@ async function getQrCode(api, tokens) {
     redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`WeChat did not give a QR code: HTTP ${response.status} ${text.slice(0, 200)}`);
-  const answer = JSON.parse(text);
-  if (!answer.qrcode || !answer.qrcode_img_content) throw new Error(`WeChat did not give a QR code: ${text.slice(0, 200)}`);
+  // The answer may echo the request, and with it the bot's login: none of it goes into an error.
+  if (!response.ok) throw new Error(`WeChat did not give a QR code: HTTP ${response.status}`);
+  let answer;
+  try {
+    answer = JSON.parse(await response.text());
+  } catch {
+    throw new Error("WeChat did not give a QR code: its answer is not JSON");
+  }
+  if (!answer.qrcode || !answer.qrcode_img_content) throw new Error(`WeChat did not give a QR code${typeof answer.ret === "number" ? ` (ret ${answer.ret})` : ""}`);
   return { qrcode: answer.qrcode, link: answer.qrcode_img_content };
 }
 
@@ -222,7 +230,8 @@ function paths(given) {
   const env = resolve(given.env.startsWith("~/") ? `${homedir()}/${given.env.slice(2)}` : given.env);
   const bot = given.bot ?? process.env.POTS_BOT;
   const home = process.env.POTS_HOME ?? join(homedir(), ".pots");
-  return { env, bot, state: `${env}.login.json`, pin: `${env}.login.pin`, page: bot ? join(home, "bots", bot, "pages", PAGE) : undefined };
+  const page = bot ? join(home, "bots", bot, "pages", PAGE) : undefined;
+  return { env, bot, state: `${env}.login.json`, pin: `${env}.login.pin`, link: `${env}.login.link.json`, page, lock: page && `${page}.lock` };
 }
 
 function read(file) {
@@ -233,18 +242,106 @@ function read(file) {
   }
 }
 
-/** The binding as its file says, with a binding whose process is gone ended as failed. */
-function current(where) {
-  const login = read(where.state);
-  if (login && !ENDED.includes(login.state) && !alive(login.pid)) return { ...login, state: "failed", note: "The binding stopped before it ended: its process is gone. Run login.mjs again for a new QR code." };
-  return login;
+/** A folder's identity, as the page store keeps it: a new folder of the same name has another, and ends its links. */
+function folderOf(path) {
+  try {
+    const info = statSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+  } catch {
+    return undefined;
+  }
 }
 
+/** Whether the bot's page is this binding's: another binding may have taken it since. */
+const owns = (where, login) => Boolean(where.page && login.folder && folderOf(where.page) === login.folder);
+
+/** The page shows where the binding stands, while it is this binding's. */
+function publish(where, login) {
+  if (owns(where, login)) writeWhole(join(where.page, "index.html"), page(login));
+}
+
+/** A new page folder for a new binding, in place of the last one: links to the last one stop working. */
+function newPage(where, login) {
+  const part = join(dirname(where.page), `.${PAGE}-${login.id}.part`);
+  try {
+    writeWhole(join(part, "index.html"), page(login));
+    login.folder = folderOf(part);
+    rmSync(where.page, { recursive: true, force: true });
+    renameSync(part, where.page);
+  } catch (error) {
+    rmSync(part, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** A link to the page for this binding, made now: undefined, or why it could not be made. */
+function linkPage(where, login) {
+  const made = pots(where.bot, "page", "link", PAGE);
+  if (made instanceof Error) return made.message;
+  try {
+    const { url, note } = JSON.parse(made);
+    writeWhole(where.link, JSON.stringify({ id: login.id, url, note }));
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** The link to this binding's page, when one was made. */
+function linkOf(where, login) {
+  const link = read(where.link);
+  return link?.id === login.id && link.url ? link : undefined;
+}
+
+/**
+ * Only one run starts a binding on the bot's page at a time: true when this run may. A lock whose run is gone, or that
+ * is older than any start takes, is taken over.
+ */
+function lock(file) {
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      writeFileSync(file, JSON.stringify({ pid: process.pid }), { flag: "wx", mode: 0o600 });
+      return true;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    let age;
+    try {
+      age = Date.now() - statSync(file).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (age < 180_000 && (age < 5_000 || alive(read(file)?.pid))) return false;
+    rmSync(file, { force: true });
+  }
+  return false;
+}
+
+/**
+ * The binding as its file says. One whose process is gone, or that should have ended long ago (after a reboot its PID
+ * may be another process's), ended as failed: in its file and on its page.
+ */
+function current(where) {
+  const login = read(where.state);
+  if (!login || ENDED.includes(login.state) || (alive(login.pid) && Date.now() - login.since < STALE_MS)) return login;
+  const ended = { ...login, state: "failed", step: login.step + 1, note: "The binding stopped before it ended: its process is gone. Run login.mjs again for a new QR code." };
+  delete ended.qrcode;
+  delete ended.link;
+  try {
+    writeWhole(where.state, JSON.stringify(ended));
+    publish(where, ended);
+  } catch {
+    // Said again by the next run.
+  }
+  return ended;
+}
 function show(login, where) {
   const [code, text] = report(login, where.env);
-  if (login.url) console.log(`The page for the person: ${login.url}`);
+  const link = linkOf(where, login);
+  if (link) console.log(`The page for the person: ${link.url}${link.note ? `\n${link.note}` : ""}`);
   else if (login.state === "waiting") console.log(`The QR code's link now (it changes when the code expires): ${login.link}`);
   console.log(text);
+  if (login.pageError) console.log(`The page could not be updated: ${login.pageError}`);
+  if (login.wakeFailed) console.log(`You were not woken for this: ${login.wakeFailed}`);
   return code;
 }
 
@@ -258,7 +355,7 @@ async function worker(given, where, api) {
   login.pid = process.pid;
   save();
   /** A new state: in the file and on the page; the bot is woken when it must act. */
-  const set = (state, more = {}) => {
+  const set = async (state, more = {}) => {
     if (!mine()) return;
     login = { ...login, ...more, state, step: login.step + 1 };
     if (ENDED.includes(state)) {
@@ -266,10 +363,26 @@ async function worker(given, where, api) {
       delete login.link;
       rmSync(where.pin, { force: true });
     }
+    // The page is for the person to see: a page that cannot be written does not change where the binding stands.
+    try {
+      publish(where, login);
+      delete login.pageError;
+    } catch (error) {
+      login.pageError = error instanceof Error ? error.message : String(error);
+    }
     save();
-    if (where.page) writeWhole(join(where.page, "index.html"), page(login));
     if (state === "digits" || ENDED.includes(state)) {
-      pots(where.bot, "wake", "--from", "wechat-login", "--id", `wechat-login-${login.id}-${login.step}`, "--note", `WeChat binding (login.mjs --env ${where.env}): ${report(login, where.env)[1]}`);
+      // The same wake again while the gateway does not take it, such as while it restarts.
+      const note = `WeChat binding (login.mjs --env ${where.env}): ${report(login, where.env)[1]}`;
+      let woke;
+      for (const wait of [0, 2_000, 5_000, 10_000, 20_000]) {
+        await sleep(wait);
+        woke = pots(where.bot, "wake", "--from", "wechat-login", "--id", `wechat-login-${login.id}-${login.step}`, "--note", note);
+        if (!(woke instanceof Error)) break;
+      }
+      if (woke instanceof Error) login.wakeFailed = woke.message;
+      else delete login.wakeFailed;
+      if (mine()) save();
     }
   };
   try {
@@ -277,10 +390,15 @@ async function worker(given, where, api) {
     for (let first = true; Date.now() - login.since < WAIT_MS; first = false) {
       if (!mine()) return 1;
       if (existsSync(where.pin)) {
-        pin = readFileSync(where.pin, "utf8").trim();
+        // Digits go only to the step that asked for them.
+        const handed = read(where.pin);
         rmSync(where.pin, { force: true });
-        set("checking", { wrong: false });
-      } else if (login.state === "digits") {
+        if (login.state === "digits" && handed?.step === login.step) {
+          pin = String(handed.pin);
+          await set("checking", { wrong: false, submission: handed.id });
+        }
+      }
+      if (login.state === "digits") {
         // Waits for the digits; WeChat is asked again only with them, as in Tencent's client.
         await sleep(300);
         continue;
@@ -291,28 +409,28 @@ async function worker(given, where, api) {
       const state = String(answer.status ?? "wait");
       if (state.includes("need_verifycode")) {
         // The digits typed did not match, or none were typed yet.
-        set("digits", { wrong: pin !== undefined });
+        await set("digits", { wrong: pin !== undefined });
         pin = undefined;
       } else if (state === "scaned") {
         pin = undefined;
-        if (login.state !== "scanned") set("scanned");
+        if (login.state !== "scanned") await set("scanned");
       } else if (state === "scaned_but_redirect") {
         if (/^[a-z0-9.-]+\.qq\.com$/i.test(String(answer.redirect_host ?? ""))) login.base = `https://${answer.redirect_host}`;
         save();
       } else if (state === "expired" || state === "verify_code_blocked") {
         pin = undefined;
         if (login.codes >= MAX_CODES) {
-          set("failed", { note: `The QR code expired ${MAX_CODES} times${state === "verify_code_blocked" ? " (the last after wrong digits too many times)" : ""}; nothing was bound. Run login.mjs again later for a new binding.` });
+          await set("failed", { note: `The QR code expired ${MAX_CODES} times${state === "verify_code_blocked" ? " (the last after wrong digits too many times)" : ""}; nothing was bound. Run login.mjs again later for a new binding.` });
           return 1;
         }
         const code = await getQrCode(api, before.WECHAT_TOKEN ? [before.WECHAT_TOKEN] : []);
-        set("waiting", { ...code, base: api, codes: login.codes + 1, wrong: false });
+        await set("waiting", { ...code, base: api, codes: login.codes + 1, wrong: false });
       } else if (state === "binded_redirect") {
-        set("bound", { note: `This WeChat is bound to the bot whose login is in ${where.env} already; nothing changed.` });
+        await set("bound", { note: `This WeChat is bound to the bot whose login is in ${where.env} already; nothing changed.` });
         return 0;
       } else if (state === "confirmed") {
         if (!answer.bot_token || !answer.ilink_bot_id) {
-          set("failed", { note: "WeChat said confirmed but gave no bot token or bot ID; run login.mjs again." });
+          await set("failed", { note: "WeChat said confirmed but gave no bot token or bot ID; run login.mjs again." });
           return 1;
         }
         if (!mine()) return 1;
@@ -325,16 +443,26 @@ async function worker(given, where, api) {
           ...(before.WECHAT_BOT_ID && before.WECHAT_BOT_ID !== answer.ilink_bot_id ? [`It replaces the login of ${before.WECHAT_BOT_ID}.`] : []),
           "People report that WeChat keeps one bound bot per WeChat account: a bot this WeChat was bound to before, by any program, stops working now.",
         ].join(" ");
-        set("bound", { note });
+        await set("bound", { note });
         return 0;
       }
     }
-    set("failed", { note: "Nobody confirmed the binding in time; nothing was bound. Run login.mjs again for a new QR code." });
+    await set("failed", { note: "Nobody confirmed the binding in time; nothing was bound. Run login.mjs again for a new QR code." });
     return 1;
   } catch (error) {
-    set("failed", { note: `The binding failed: ${error instanceof Error ? error.message : String(error)}` });
+    await set("failed", { note: `The binding failed: ${error instanceof Error ? error.message : String(error)}` });
     return 1;
   }
+}
+
+/** A run while a binding goes on: where it stands, with a link to its page made now when none could be made before. */
+function goesOn(login, where) {
+  console.log("A binding for this env file goes on already.");
+  if (!linkOf(where, login) && where.bot && owns(where, login)) {
+    const error = linkPage(where, login);
+    if (error) console.log(`Could not make a link to the page ${where.page}: ${error}`);
+  }
+  return show(login, where);
 }
 
 async function main() {
@@ -360,56 +488,69 @@ async function main() {
     return show(now, where);
   }
   if (given.pin !== undefined) {
-    if (!now || !["digits", "checking"].includes(now.state)) {
+    if (now?.state !== "digits") {
       throw new Error(`No binding waits for digits now${now ? ` (${report(now, where.env)[1]})` : ""}. Run login.mjs again without --pin for a new QR code.`);
     }
-    writeWhole(where.pin, given.pin);
+    // For the step that asked for them; the binding's process says which digits it took.
+    const id = randomBytes(6).toString("hex");
+    writeWhole(where.pin, JSON.stringify({ step: now.step, id, pin: given.pin }));
     // WeChat's answer to the digits, when it comes within 40 seconds; else where the binding stands then.
     const deadline = Date.now() + 40_000;
     let login = now;
     for (;;) {
       await sleep(300);
       login = current(where) ?? login;
-      const answered = login.step > now.step && login.state !== "checking";
+      const answered = login.submission === id ? login.state !== "checking" : login.step > now.step;
       if (answered || ENDED.includes(login.state) || Date.now() > deadline) break;
     }
+    if (login.submission !== id && login.step > now.step) console.log("These digits did not go to WeChat: the binding moved on before they were taken.");
     return show(login, where);
   }
   // One binding at a time: a run while one goes on says where it stands.
-  if (now && !ENDED.includes(now.state)) {
-    console.log("A binding for this env file goes on already.");
-    return show(now, where);
-  }
+  if (now && !ENDED.includes(now.state)) return goesOn(now, where);
   if (!where.bot) throw new Error(`Name the bot whose page shows the QR code: run this in the bot's shell, or give --bot <bot ID>.\n${usage}`);
 
-  const before = readEnv(where.env);
-  const code = await getQrCode(api, before.WECHAT_TOKEN ? [before.WECHAT_TOKEN] : []);
-  let login = { id: randomBytes(8).toString("hex"), ...code, base: api, codes: 1, since: Date.now(), state: "waiting", step: 0 };
-  rmSync(where.pin, { force: true });
-  // The page's folder stays from one binding to the next: a new folder of the same name would end its links.
-  writeWhole(join(where.page, "index.html"), page(login));
-  const made = pots(where.bot, "page", "link", PAGE);
-  let linkError;
-  if (made instanceof Error) linkError = made.message;
-  else login.url = JSON.parse(made).url;
-  writeWhole(where.state, JSON.stringify(login));
-
-  const child = spawn(process.execPath, [SCRIPT, "--env", where.env, "--api", api, "--bot", where.bot, "--worker", login.id], { detached: true, stdio: "ignore", windowsHide: true });
-  child.unref();
-  // Started once it has taken the binding's file.
-  const started = Date.now() + 10_000;
-  while (!read(where.state)?.pid && Date.now() < started) await sleep(100);
-  login = current(where) ?? login;
-  if (linkError) {
-    console.log(`Could not make a link to the page ${where.page}: ${linkError}`);
-    return show(login, where);
+  mkdirSync(dirname(where.page), { recursive: true, mode: 0o700 });
+  if (!lock(where.lock)) {
+    console.log("Another run is starting a binding on this bot's page now. Run this again in a few seconds to see where it stands.");
+    return 0;
   }
+  let login;
+  try {
+    const again = current(where);
+    if (again && !ENDED.includes(again.state)) return goesOn(again, where);
+    const before = readEnv(where.env);
+    const code = await getQrCode(api, before.WECHAT_TOKEN ? [before.WECHAT_TOKEN] : []);
+    // This run holds the binding until its process takes it.
+    login = { id: randomBytes(8).toString("hex"), ...code, base: api, codes: 1, since: Date.now(), state: "waiting", step: 0, pid: process.pid };
+    rmSync(where.pin, { force: true });
+    newPage(where, login);
+    writeWhole(where.state, JSON.stringify(login));
+    const linkError = linkPage(where, login);
+
+    const child = spawn(process.execPath, [SCRIPT, "--env", where.env, "--api", api, "--bot", where.bot, "--worker", login.id], { detached: true, stdio: "ignore", windowsHide: true });
+    child.unref();
+    // Started once it has taken the binding's file; else the binding ends as failed once this run has ended.
+    const started = Date.now() + 10_000;
+    while (read(where.state)?.pid === process.pid && Date.now() < started) await sleep(100);
+    login = read(where.state) ?? login;
+    if (login.pid === process.pid) writeWhole(where.state, JSON.stringify((login = { ...login, pid: 0 })));
+    login = current(where) ?? login;
+    if (linkError) {
+      console.log(`Could not make a link to the page ${where.page}: ${linkError}`);
+      return show(login, where);
+    }
+  } finally {
+    rmSync(where.lock, { force: true });
+  }
+  const link = linkOf(where, login);
   console.log(
     "Give the person this link. The page shows the QR code to scan with WeChat (扫一扫) and where the binding stands, and changes by itself when a code expires or the binding goes on:",
   );
-  console.log(login.url);
+  console.log(link.url);
+  if (link.note) console.log(link.note);
   console.log(
-    `The binding goes on in the background, for up to ${WAIT_MS / 60_000} minutes; you are woken when the phone shows digits to type and when it ends. Run this again with the same --env, or with --status, to see where it stands.`,
+    `The binding goes on in the background, for up to ${WAIT_MS / 60_000} minutes; you are woken when the phone shows digits to type and when it ends. Run this again with the same --env while it goes on, or with --status at any time, to see where it stands.`,
   );
   return ENDED.includes(login.state) ? show(login, where) : 0;
 }

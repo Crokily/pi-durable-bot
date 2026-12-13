@@ -22,6 +22,16 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 export const newToken = (): string => randomBytes(TOKEN_BYTES).toString("base64url");
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
+/**
+ * Where a link works, one scope for its whole life and for the links made from it (a setup link's login and chat):
+ * local, only in this computer's browser at 127.0.0.1; lan, only at this computer's address on its local network;
+ * public, only at the public address (publicUrl or the Quick Tunnel). The page server checks it the same way on every
+ * route, with the Origin the page of that scope has.
+ */
+export type Scope = "local" | "lan" | "public";
+
+export const scopeOf = (link: { local?: number | boolean; lan?: number | boolean }): Scope => (link.lan ? "lan" : link.local ? "local" : "public");
+
 /** How the links wake the bot: in the transaction of the change, then the timers look again. */
 export interface LinkWakes {
   /** Write a wake of the bot, due now, in this transaction; once per request ID. */
@@ -30,20 +40,27 @@ export interface LinkWakes {
   added(): void;
 }
 
-/** Wakes for a store with no bot to wake: the note goes to say(), once per request ID, after the commit. */
-export function sayWakes(say: (note: string) => void): LinkWakes {
-  const seen = new Set<string>();
-  let waiting: string[] = [];
+/**
+ * Wakes for a store with no bot to wake: the note goes to say(), once per request ID, after the commit. The notes are
+ * written in the transaction of the change, as a bot's wakes are, so a change that rolls back says nothing.
+ */
+export function sayWakes(sql: Sql, say: (note: string) => void): LinkWakes {
+  let saying = Promise.resolve();
   return {
-    add: async (_tx, note, requestId) => {
-      if (seen.has(requestId)) return;
-      seen.add(requestId);
-      waiting.push(note);
+    add: async (tx, note, requestId) => {
+      await tx.exec("CREATE TABLE IF NOT EXISTS link_news (request_id TEXT PRIMARY KEY, note TEXT NOT NULL, said INTEGER NOT NULL DEFAULT 0)");
+      await tx.run("INSERT OR IGNORE INTO link_news (request_id, note) VALUES (?, ?)", requestId, note);
     },
     added: () => {
-      const notes = waiting;
-      waiting = [];
-      for (const note of notes) say(note);
+      saying = saying
+        .then(async () => {
+          const news = await sql.all<{ request_id: string; note: string }>("SELECT request_id, note FROM link_news WHERE said = 0 ORDER BY rowid");
+          for (const each of news) {
+            await sql.run("UPDATE link_news SET said = 1 WHERE request_id = ?", each.request_id);
+            say(each.note);
+          }
+        })
+        .catch(() => {});
     },
   };
 }
@@ -89,12 +106,23 @@ export interface LinksOptions {
   readonly clock: () => number;
   /** End the links whose time has come; the timer of a link calls it. Without it, a link only reads as expired. */
   readonly expire?: () => Promise<void>;
+  /**
+   * Finish what a failure or a crash left unfinished, with the same request IDs: the links whose time came, the wakes
+   * not written yet. At a start, and again later when a step failed; expire by default.
+   */
+  readonly finish?: () => Promise<void>;
+  /** Where a failed step is said; the step runs again later. */
+  readonly print?: (message: string, data?: Record<string, unknown>) => void;
 }
+
+/** The pauses before a failed step runs again: longer each time, then a minute each time, until it works. For tests: change it. */
+export const retryTimes = { ms: [1_000, 5_000, 30_000, 60_000] };
 
 /** The lifecycle of one kind of one-time link, in its table. */
 export class Links<Row extends LinkRow> {
   readonly #options: LinksOptions;
   readonly #timers = new Map<number, ReturnType<typeof setTimeout>>();
+  readonly #retry: { timer?: ReturnType<typeof setTimeout>; running: boolean; again: boolean; tries: number } = { running: false, again: false, tries: 0 };
   #stopped = false;
 
   constructor(options: LinksOptions) {
@@ -205,10 +233,22 @@ export class Links<Row extends LinkRow> {
     return { ok: true, secret: fresh, row: bound };
   }
 
-  /** The person acted on a started link: it works until this time now, as a link that ends a while after the last action. */
-  async touch(id: number, until: number): Promise<void> {
-    await this.#options.sql.run(`UPDATE ${this.#options.table} SET expires_at = ? WHERE id = ? AND state IN ('open', 'started') AND expires_at < ?`, until, id, until);
-    this.arm(id, until);
+  /**
+   * The person acted on a started link: it works until this time now, as a link that ends a while after the last action.
+   * In one transaction with the check that the link still lives, has not reached its time, and is this browser's: false
+   * when it is not, and nothing changes.
+   */
+  async touch(row: { id: number; browser: string | null }, until: number): Promise<boolean> {
+    const now = this.now();
+    const current = await this.#options.sql.transaction(async (tx) => {
+      const current = (await this.byId(row.id, tx)) as (Row & { browser: string | null }) | undefined;
+      if (!current || current.state !== "started" || current.expires_at <= now || current.browser !== row.browser) return undefined;
+      if (current.expires_at < until) await tx.run(`UPDATE ${this.#options.table} SET expires_at = ? WHERE id = ?`, until, row.id);
+      return current;
+    });
+    if (!current) return false;
+    this.arm(row.id, Math.max(current.expires_at, until));
+    return true;
   }
 
   /**
@@ -224,10 +264,17 @@ export class Links<Row extends LinkRow> {
     const names = Object.keys(change);
     const now = this.now();
     let woke = false;
+    let renewed: number | undefined;
     const ended = await this.#options.sql.transaction(async (tx) => {
+      renewed = undefined;
       woke = false;
       const row = await this.byId(id, tx);
       if (!row || (row.state !== "open" && row.state !== "started")) return undefined;
+      // Expiry looks at the deadline again here: an action may have renewed the link since it was found due.
+      if (state === "expired" && row.expires_at > now) {
+        renewed = row.expires_at;
+        return undefined;
+      }
       const hasEnded = "ended_at" in row;
       await tx.run(
         `UPDATE ${this.#options.table} SET state = ?${hasEnded ? ", ended_at = ?" : ""}${names.map((name) => `, ${name} = ?`).join("")} WHERE id = ?`,
@@ -247,7 +294,8 @@ export class Links<Row extends LinkRow> {
       woke = true;
       return { ...after, woken_at: this.now() };
     });
-    this.disarm(id);
+    if (renewed !== undefined) this.arm(id, renewed);
+    else this.disarm(id);
     if (woke) this.#options.wakes.added();
     return ended;
   }
@@ -274,7 +322,43 @@ export class Links<Row extends LinkRow> {
     const expire = this.#options.expire;
     if (this.#stopped || !expire) return;
     clearTimeout(this.#timers.get(id));
-    this.#timers.set(id, setTimeout(() => void expire(), Math.max(0, expiresAt - this.now()) + 50).unref());
+    this.#timers.set(
+      id,
+      setTimeout(() => void expire().catch((error: unknown) => this.later(error)), Math.max(0, expiresAt - this.now()) + 50).unref(),
+    );
+  }
+
+  /**
+   * A step failed (a wake not written, an end that failed): finish runs again after a pause, longer each time and at
+   * most a minute, until it works or the links stop. A restart is another way the same work gets done.
+   */
+  later(error?: unknown): void {
+    const finish = this.#options.finish ?? this.#options.expire;
+    if (error !== undefined) this.#options.print?.("a page link's step failed; Pots tries again", { table: this.#options.table, error: error instanceof Error ? error.message : String(error) });
+    const retry = this.#retry;
+    if (this.#stopped || !finish) return;
+    if (retry.running) {
+      retry.again = true;
+      return;
+    }
+    if (retry.timer) return;
+    const ms = retryTimes.ms[Math.min(retry.tries, retryTimes.ms.length - 1)]!;
+    retry.tries += 1;
+    retry.timer = setTimeout(() => {
+      retry.timer = undefined;
+      retry.running = true;
+      retry.again = false;
+      void finish()
+        .catch((error: unknown) => {
+          this.#options.print?.("a page link's step failed; Pots tries again", { table: this.#options.table, error: error instanceof Error ? error.message : String(error) });
+          retry.again = true;
+        })
+        .finally(() => {
+          retry.running = false;
+          if (retry.again) this.later();
+          else retry.tries = 0;
+        });
+    }, ms).unref();
   }
 
   disarm(id: number): void {
@@ -285,7 +369,7 @@ export class Links<Row extends LinkRow> {
   /** After a start: set the timers of the live links, and end those whose time came while Pots was stopped. */
   async resume(): Promise<void> {
     for (const row of await this.live()) this.arm(row.id, row.expires_at);
-    await this.#options.expire?.();
+    await (this.#options.finish ?? this.#options.expire)?.();
   }
 
   /** Forget the links made LINK_KEEP_MS ago that match where (SQL): those that ended and whose wakes are set. */
@@ -301,5 +385,7 @@ export class Links<Row extends LinkRow> {
     this.#stopped = true;
     for (const timer of this.#timers.values()) clearTimeout(timer);
     this.#timers.clear();
+    clearTimeout(this.#retry.timer);
+    this.#retry.timer = undefined;
   }
 }

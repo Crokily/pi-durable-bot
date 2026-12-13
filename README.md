@@ -76,7 +76,7 @@ It picks up where it stopped after a crash, waits out outages and spent usage li
 
 It works on a locked Windows PC too.
 
-<p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, at install, and its screen on your phone works there too."></p>
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, during setup, and its screen on your phone works there too."></p>
 
 ## Open and yours
 
@@ -223,7 +223,7 @@ Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots 
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
 
-`pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network, or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
+`pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network (when the computer has a private address there), or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
 
 1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
 2. **Its name.**

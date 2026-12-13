@@ -309,13 +309,14 @@ export class SetupLinks {
     if (!this.#links.mine(row, secret)) return refused(403, "elsewhere", "Only the device that pressed Start can use this link.");
     if (this.#links.state(row) !== "started" || this.#stopped) return ENDED(this.#links.state(row));
     const until = this.#clock() + SETUP_IDLE_MS;
-    await this.#links.touch(row.id, until);
+    // The link ended or reached its time since it was read: the action is refused, as on a link that ended.
+    if (!(await this.#links.touch(row, until))) return ENDED(this.#links.state((await this.#links.byId(row.id)) ?? row));
     return { ...row, expires_at: Math.max(row.expires_at, until) };
   }
 
   /** A login link for the page, in the setup store; the link keeps its token. */
   async #newLogin(row: SetupRow): Promise<SetupRow> {
-    const made = await this.#options.pages.login.create({ text: "", local: row.local === 1 });
+    const made = await this.#options.pages.login.create({ text: "", local: row.local === 1, lan: row.lan === 1 });
     await this.#sql.run("UPDATE setup_links SET login = ? WHERE id = ?", made.token, row.id);
     if (row.login) await this.#options.pages.revoke(row.login);
     this.#bump(row.id);

@@ -65,11 +65,20 @@ export const initCommand = Command.make(
 
       yield* Console.log(w.intro);
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
-      // The flags of scripts and AI agents keep the terminal's questions, as does --terminal.
-      const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || input.noChat || !interactive;
-      if (!input.terminal && !scripted) {
-        if (input.noService) yield* Console.log(w.noPage("--no-service: no Pots service runs to serve it"));
-        else if (yield* onPage(input)) return;
+      // The flags of scripts and AI agents keep the terminal's questions, as does --terminal: the page has no place for
+      // --judge or --about. --link alone asks nothing, so it needs no terminal to ask in.
+      const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || Option.isSome(input.judge) || Option.isSome(input.about) || input.noChat;
+      /** Why the service could not be installed or started, when the page could not be had for it. */
+      let serviceProblem: string | undefined;
+      if (!input.terminal && !scripted && (interactive || input.link)) {
+        // --no-service installs nothing; a gateway that runs already serves the page.
+        const page = input.noService && runningGateway() === undefined ? { reason: w.noServicePage } : yield* onPage({ ...input, interactive });
+        if (page === true) return;
+        if (page !== false) {
+          if (!interactive) return yield* Effect.fail(userError(page.reason));
+          yield* Console.log(w.noPage(page.reason));
+          if (page.service) serviceProblem = page.reason;
+        }
       }
       if (!input.yes) {
         const accepted = yield* ask(Prompt.Confirm({ message: w.permission(user), initial: false, ...confirmWords(w) }), "pass --yes to accept that the bot gets full control of this computer");
@@ -88,39 +97,36 @@ export const initCommand = Command.make(
       const name = Option.isSome(input.name) ? input.name.value : yield* ask(Prompt.String({ message: w.whatName, default: "Pots" }), "pass --name");
       const id = idFor(name);
       const judge = Option.isSome(input.judge) ? yield* checkJudge(models, input.judge.value, model) : "off";
-      const started = yield* makeAndStart({ id, name, model, judge, about: Option.getOrUndefined(input.about)?.trim(), others, noService: input.noService, system: input.system });
+      const started = yield* makeAndStart({ id, name, model, judge, about: Option.getOrUndefined(input.about)?.trim(), others, noService: input.noService, serviceProblem, system: input.system });
       if (started) yield* talk(id, name, !input.noChat && interactive);
     }),
 ).pipe(Command.withDescription("Set up your first bot (or another one) on this computer."));
 
+/** Why there is no setup page; service: the background service could not be installed or started. */
+type NoPage = { reason: string; service?: boolean };
+
 /**
  * The setup on the page: the service first, then a link, opened here or printed for another device; then wait and say
- * what happens. False when no page is possible, after saying why: the setup goes on in the terminal.
+ * what happens. True once the page took the setup; false when the person chose the terminal; else why no page is
+ * possible: the setup goes on in the terminal, when there is one.
  */
-const onPage = (input: { system: boolean; link: boolean }) =>
+const onPage = (input: { system: boolean; link: boolean; interactive: boolean }) =>
   Effect.gen(function* () {
-    const w = words();
-    const problem = yield* pageGateway(input.system);
+    const problem = yield* pageGateway(input.system, input.interactive);
     if (problem === "terminal") return false;
-    if (problem) {
-      yield* Console.log(w.noPage(problem));
-      return false;
-    }
+    if (problem) return problem;
     const where = input.link ? "remote" : hasDesktop() ? "local" : yield* askWhere();
     if (where === "terminal") return false;
-    const made = yield* setupLink(where);
+    const made = yield* setupLink(where, input.interactive);
     if (made === "terminal") return false;
-    if (typeof made === "string") {
-      yield* Console.log(w.noPage(made));
-      return false;
-    }
+    if (typeof made === "string") return { reason: made } satisfies NoPage;
     yield* showLink(made, where === "local");
-    yield* Console.log(`\n${w.pageWaiting}`);
+    yield* Console.log(`\n${words().pageWaiting}`);
     return yield* waitForPage(made.link);
   });
 
 /** The gateway that serves the setup page: the one that runs, else the service, started or installed now. Why not, or "terminal". */
-const pageGateway = (system: boolean) =>
+const pageGateway = (system: boolean, interactive: boolean) =>
   Effect.gen(function* () {
     const w = words();
     const service = yield* Service;
@@ -131,23 +137,28 @@ const pageGateway = (system: boolean) =>
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(error.message)),
       );
-      if (failed) return failed;
+      if (failed) return { reason: failed, service: true } as NoPage;
     }
+    let restarted = false;
     for (let tries = 0; tries < 60; tries++) {
       const answer = yield* gatewayCall("GET", "/setup/address");
       if (answer.ok) return undefined;
-      if (answer.why === "refused") return answer.error;
-      if (!answer.ok && answer.why === "old") {
+      if (answer.why === "refused") return { reason: answer.error };
+      if (answer.why === "old" && !restarted) {
+        // The service that runs is from before this pots command: it has no setup page until it restarts.
         yield* Console.log(w.oldGateway(VERSION));
+        if (!interactive) return { reason: w.restartOld };
         const choice = yield* Prompt.run(Prompt.Select({ message: w.whereSetUp, choices: [{ title: w.restartService, value: "restart" as const }, { title: w.inTerminal, value: "terminal" as const }] }));
         if (choice === "terminal") return "terminal";
         yield* service.restart();
+        restarted = true;
         continue;
       }
-      if (!answer.ok && answer.why === "not-running" && tries > 20) return "the Pots service did not start (pots service logs shows why)";
+      if (answer.why === "old") return { reason: w.restartOld };
+      if (answer.why === "not-running" && tries > 20) return { reason: "the Pots service did not start (pots service logs shows why)", service: true };
       yield* Effect.sleep("500 millis");
     }
-    return "the Pots service does not answer (pots service logs shows why)";
+    return { reason: "the Pots service does not answer (pots service logs shows why)", service: true };
   });
 
 type Where = "local" | "remote" | "lan" | "terminal";
@@ -173,19 +184,23 @@ interface MadeLink {
   note?: string;
 }
 
-/** A setup link from the gateway. For another device: the Quick Tunnel's note first, and this network when no tunnel can start. */
-const setupLink = (where: Exclude<Where, "terminal">) =>
+/**
+ * A setup link from the gateway. For another device: the Quick Tunnel's note first, and what happens while it starts;
+ * this network on the person's choice when no public address can be had (and only then).
+ */
+const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
   Effect.gen(function* () {
     const w = words();
     if (where === "remote") {
       const addresses = yield* gatewayCall("GET", "/setup/address");
-      const facts = addresses.ok ? (addresses.result as { note?: string; lan?: string }) : {};
+      const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; note?: string; lan?: string }) : {};
       if (facts.note) yield* Console.log(facts.note);
+      if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
       const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
       yield* Console.log(w.linkFailed(error));
-      if (!facts.lan) return error;
+      if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;
       const lan = yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
       if (!lan) return "terminal";
       return yield* linkHere(false);
@@ -219,10 +234,18 @@ const showLink = (made: MadeLink, local: boolean) =>
 const waitForPage = (link: string) =>
   Effect.gen(function* () {
     const w = words();
-    for (;;) {
+    for (let unanswered = 0; ; ) {
       yield* Effect.sleep("2 seconds");
       const answer = yield* gatewayCall("POST", "/setup/state", { link });
-      if (!answer.ok) continue;
+      if (!answer.ok) {
+        // The gateway said why (the link is gone): that does not pass. A gateway that restarts answers again soon.
+        if (answer.why === "refused" || answer.why === "old" || ++unanswered > 30) {
+          yield* Console.log(w.pageLost(answer.why === "refused" ? answer.error : answer.why));
+          return true;
+        }
+        continue;
+      }
+      unanswered = 0;
       const state = answer.result as { state: string; bot?: { id: string; name: string } };
       if (state.state === "made" && state.bot) {
         yield* Console.log(w.pageMade(state.bot.name));
@@ -236,7 +259,7 @@ const waitForPage = (link: string) =>
   });
 
 /** Make the bot's folder, and start it: with the gateway that runs, or the service, installed when it is not. False with --no-service. */
-const makeAndStart = (bot: { id: string; name: string; model: string; judge: string; about?: string; others: readonly string[]; noService: boolean; system: boolean }) =>
+const makeAndStart = (bot: { id: string; name: string; model: string; judge: string; about?: string; others: readonly string[]; noService: boolean; serviceProblem?: string | undefined; system: boolean }) =>
   Effect.gen(function* () {
     const w = words();
     const { id, name, about } = bot;
@@ -249,7 +272,9 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
       firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots init"), bot.others, { language: language() }),
     });
     yield* Console.log(w.created(dir));
-    if (bot.noService) {
+    // Without the service: no install now, or not again after it failed a moment ago.
+    if (bot.noService || (bot.serviceProblem !== undefined && runningGateway() === undefined)) {
+      if (bot.serviceProblem !== undefined) yield* Console.log(`\n${w.noServiceAfter(bot.serviceProblem)}`);
       yield* Console.log(`\n${w.noService(name)}`);
       return false;
     }

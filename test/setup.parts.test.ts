@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envApiKeyAuth, fauxAssistantMessage, fauxProvider, type Provider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { LAN_NOTE, lanAddress, lanTimes, PageHost, QUICK_TUNNEL_SETUP_NOTE } from "../src/pages/host.ts";
+import { qrCode } from "../src/cli/page-link.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
@@ -26,6 +27,10 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 process.env.FAKE_SETUP_KEY = "key-for-test";
+// The page server looks this often whether a LAN link lives, to listen there or stop.
+lanTimes.checkMs = 50;
+/** The LAN address the tests' page servers have: another loopback address, on Linux, where every 127.x.y.z is one. */
+const LAN_IP = "127.0.0.2";
 
 function chat(id: string): Provider {
   const faux = fauxProvider({ provider: id, models: [{ id: `${id}-large` }, { id: `${id}-small` }] });
@@ -111,7 +116,7 @@ async function open(dir: string, state: State = { now: Date.now(), failStarts: 0
   const cloudflared = async (): Promise<readonly string[]> => {
     throw new Error("no cloudflared in this test");
   };
-  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir });
+  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir, lanAddress: () => LAN_IP });
   await host.start();
   host.register(pages);
   host.serveSetup(setup);
@@ -133,9 +138,9 @@ interface Answer {
   json: Record<string, any>;
 }
 
-function http(f: Fixture, method: string, path: string, options: { body?: unknown; cookie?: string; origin?: string | null; host?: string; lang?: string; at?: string } = {}): Promise<Answer> {
+function http(f: Fixture, method: string, path: string, options: { body?: unknown; cookie?: string; origin?: string | null; host?: string; lang?: string; at?: string; headers?: Record<string, string> } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...options.headers };
     if (options.body !== undefined) headers["content-type"] = "application/json";
     if (options.origin !== null) headers.origin = options.origin ?? PUBLIC;
     if (options.cookie) headers.cookie = options.cookie;
@@ -346,35 +351,91 @@ describe("the setup link", () => {
   });
 
   it("says how a link for another device would go, before it starts anything", async () => {
-    expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, ...(lanAddress() ? { lan: lanAddress() } : {}), lanNote: LAN_NOTE });
+    expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, lan: LAN_IP, lanNote: LAN_NOTE });
     writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
     expect(f.host.addresses()).toMatchObject({ via: "quick-tunnel", note: QUICK_TUNNEL_SETUP_NOTE });
   });
 
-  it.runIf(lanAddress() !== undefined)("serves a link over the local network at the LAN address, and nothing else there, while one lives", async () => {
-    lanTimes.checkMs = 200;
-    const ip = lanAddress()!;
-    const made = await f.host.setupLink({ local: false, lan: true, language: "en", person: "mia" });
-    expect(made).toMatchObject({ via: "lan", url: `http://${ip}:${f.host.port}/i/${made.url.split("/")[4]}/`, note: LAN_NOTE });
+  it("has a LAN address only on a private network: never a public one, where plain HTTP would cross the internet", () => {
+    const nic = (address: string, family: "IPv4" | "IPv6" = "IPv4", internal = false) => ({ address, family, internal, netmask: "", mac: "", cidr: null }) as never;
+    expect(lanAddress({ eth0: [nic("203.0.113.7"), nic("2001:db8::7", "IPv6")], lo: [nic("127.0.0.1", "IPv4", true)] })).toBeUndefined();
+    expect(lanAddress({ eth0: [nic("203.0.113.7")], wlan0: [nic("192.168.1.20")] })).toBe("192.168.1.20");
+    expect(lanAddress({ eth0: [nic("172.32.0.1"), nic("172.20.0.5")] })).toBe("172.20.0.5");
+    expect(lanAddress({ eth0: [nic("fd12:3456::1", "IPv6"), nic("10.0.0.3")] })).toBe("10.0.0.3");
+    expect(lanAddress({ eth0: [nic("fd12:3456::1", "IPv6")] })).toBe("fd12:3456::1");
+  });
+
+  it("keeps a local link and its login link to this computer's address, also behind a proxy that rewrites Host", async () => {
+    const local = `http://127.0.0.1:${f.host.port}`;
+    const made = await f.host.setupLink({ local: true, language: "en", person: "mia" });
     const path = new URL(made.url).pathname;
-    const origin = `http://${ip}:${f.host.port}`;
-    const page = await http(f, "GET", path, { at: ip, origin: null });
+    // A proxy of the public address that sends Host 127.0.0.1 and no X-Forwarded-Host: the page's Origin is public.
+    expect((await http(f, "POST", `${path}start`, { body: {} })).json).toMatchObject({ ok: false, code: "origin" });
+    expect((await http(f, "POST", `${path}start`, { body: {}, origin: `http://localhost.evil.example:${f.host.port}` })).json).toMatchObject({ ok: false, code: "origin" });
+    // A proxy that keeps Host 127.0.0.1 and names the public host in X-Forwarded-Host: refused as through that host.
+    expect((await http(f, "POST", `${path}start`, { body: {}, origin: local, headers: { "x-forwarded-host": "pages.example.test" } })).json).toMatchObject({ ok: false, code: "local" });
+    const start = await http(f, "POST", `${path}start`, { body: {}, origin: local });
+    expect(start.json).toMatchObject({ ok: true });
+    const login = `/g/${start.json.login}/`;
+    // The login link has the setup link's scope: not through the public address, not with a public Origin.
+    expect((await http(f, "GET", login, { host: "pages.example.test", origin: null })).status).toBe(403);
+    expect((await http(f, "POST", `${login}start`, { body: {}, host: "pages.example.test" })).json).toMatchObject({ ok: false, code: "local" });
+    expect((await http(f, "POST", `${login}start`, { body: {} })).status).toBe(403);
+    expect((await http(f, "POST", `${login}start`, { body: {}, origin: local })).json).toMatchObject({ ok: true });
+  });
+
+  it("lists each chat and login link at the address of its own scope, also when no Quick Tunnel runs", async () => {
+    writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
+    const local = await f.host.chat(f.pages, { local: true });
+    const login = await f.pages.login.create({ local: true });
+    const listed = (await f.host.list(f.pages)) as { addressNote?: string; chatLinks: { url: string | null; scope: string }[]; loginLinks: { url: string | null; scope: string }[] };
+    expect(listed.chatLinks).toEqual([expect.objectContaining({ url: local.url, scope: "local" })]);
+    expect(listed.loginLinks).toEqual([expect.objectContaining({ url: `http://127.0.0.1:${f.host.port}/g/${login.token}/`, scope: "local" })]);
+    expect(listed.addressNote).toContain("a local link works at 127.0.0.1");
+  });
+
+  it("takes a public link's actions only from the public address's page", async () => {
+    const made = await f.host.setupLink({ local: false, language: "en", person: "mia" });
+    const path = new URL(made.url).pathname;
+    expect((await http(f, "POST", `${path}start`, { body: {}, origin: `http://127.0.0.1:${f.host.port}` })).json).toMatchObject({ ok: false, code: "origin" });
+    // Through a proxy that names the public host in X-Forwarded-Host, as through one that keeps Host.
+    expect((await http(f, "POST", `${path}start`, { body: {}, headers: { "x-forwarded-host": "pages.example.test" } })).json).toMatchObject({ ok: true });
+  });
+
+  it.runIf(process.platform === "linux")("serves a link over the local network at the LAN address, and nothing else there, while one lives", async () => {
+    const made = await f.host.setupLink({ local: false, lan: true, language: "en", person: "mia" });
+    expect(made).toMatchObject({ via: "lan", url: `http://${LAN_IP}:${f.host.port}/i/${made.url.split("/")[4]}/`, note: LAN_NOTE });
+    const path = new URL(made.url).pathname;
+    const origin = `http://${LAN_IP}:${f.host.port}`;
+    const page = await http(f, "GET", path, { at: LAN_IP, origin: null });
     expect(page.status).toBe(200);
     expect(page.body).toContain('<p class="notice">This connection is not encrypted.');
-    const start = await http(f, "POST", `${path}start`, { body: {}, at: ip, origin });
+    // Not at this computer's own address, nor with another page's Origin.
+    expect((await http(f, "GET", path, { origin: null })).status).toBe(404);
+    expect((await http(f, "POST", `${path}start`, { body: {}, at: LAN_IP })).json).toMatchObject({ ok: false, code: "origin" });
+    const start = await http(f, "POST", `${path}start`, { body: {}, at: LAN_IP, origin });
     expect(start.json).toMatchObject({ ok: true, login: expect.any(String) });
-    // The page signs in on the setup store's login link, at the same address.
-    expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: ip, origin: null })).status).toBe(200);
-    expect((await http(f, "GET", `/g/${start.json.login}/`, { at: ip, origin: null })).body).toContain('<p class="notice">This connection is not encrypted.');
-    // Another link, of the public address, is not served there.
-    const other = await f.host.setupLink({ local: false, language: "en", person: "mia" });
-    expect((await http(f, "GET", new URL(other.url).pathname, { at: ip, origin: null })).status).toBe(404);
+    // The page signs in on the setup store's login link, at the same address only.
+    expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: LAN_IP, origin: null })).status).toBe(200);
+    expect((await http(f, "GET", `/g/${start.json.login}/`, { at: LAN_IP, origin: null })).body).toContain('<p class="notice">This connection is not encrypted.');
+    expect((await http(f, "GET", `/g/${start.json.login}/state`, { origin: null })).status).toBe(404);
+    // Another link of the public address, and its login link, are not served there.
+    const other = await started(f);
+    expect((await http(f, "GET", other.path, { at: LAN_IP, origin: null })).status).toBe(404);
+    expect((await http(f, "GET", `/g/${other.login}/state`, { at: LAN_IP, origin: null })).status).toBe(404);
     // The kit the page loads is.
-    expect((await http(f, "GET", "/__pots/kit/init/init.js", { at: ip, origin: null })).status).toBe(200);
+    expect((await http(f, "GET", "/__pots/kit/init/init.js", { at: LAN_IP, origin: null })).status).toBe(200);
     // The link ends: the page server stops listening there.
-    await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: ip, origin });
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect((await http(f, "GET", path, { at: ip, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0);
+    await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: LAN_IP, origin });
+    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0), { timeout: 5_000, interval: 50 });
+  });
+
+  it.runIf(process.platform === "linux")("listens on the LAN address again after a restart while a LAN link lives", async () => {
+    const made = await f.host.setupLink({ local: false, lan: true, language: "en", person: "mia" });
+    const path = new URL(made.url).pathname;
+    await close(f);
+    f = await open(f.dir, f.state);
+    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(200), { timeout: 5_000, interval: 50 });
   });
 
   it("never keeps or shows a key the person typed in a reason, nor raw JSON", async () => {
@@ -508,5 +569,27 @@ describe("the setup link", () => {
     await close(f);
     f = await open(f.dir, f.state);
     expect((await http(f, "GET", `${path}state`, { cookie })).json).toMatchObject({ state: "started", choice: { model: "fake-key/fake-key-small", ok: true } });
+  });
+});
+
+describe("the QR code of a link in the terminal", () => {
+  it("draws its own black and white, so it reads the same on light and dark terminals, with a quiet zone of four modules", async () => {
+    const url = "https://example.trycloudflare.com/i/AbCdEfGhIjKlMnOpQrStUvWx/";
+    const { encode } = await import("uqr");
+    const { data, size } = encode(url, { border: 4 });
+    const drawn = await qrCode(url, true);
+    // Back from the colours of each half block: the upper module is the foreground, the lower one the background.
+    const modules: boolean[][] = [];
+    for (const line of drawn.split("\n")) {
+      const cells = [...line.matchAll(/\x1b\[38;5;(\d+);48;5;(\d+)m\u2580/g)];
+      expect(cells).toHaveLength(size);
+      modules.push(cells.map((cell) => cell[1] === "16"), cells.map((cell) => cell[2] === "16"));
+    }
+    expect(modules.slice(0, size)).toEqual(data);
+    // The quiet zone: four light modules on every side.
+    for (const row of [...modules.slice(0, 4), ...modules.slice(size - 4, size)]) expect(row.every((dark) => !dark)).toBe(true);
+    for (const row of modules.slice(0, size)) expect([...row.slice(0, 4), ...row.slice(size - 4)].every((dark) => !dark)).toBe(true);
+    // Without colours, the light characters keep the same quiet zone.
+    expect((await qrCode(url, false)).split("\n")[0]).toBe("\u2588".repeat(size));
   });
 });

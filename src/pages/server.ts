@@ -16,6 +16,7 @@ import { pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from ".
 import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, renderSecretSaved, renderSecretUsed, SECRET_PAGE_HEADERS } from "./secret-page.ts";
 import type { ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
+import { type Scope, scopeOf } from "./links.ts";
 
 // The page server's routes, on 127.0.0.1 and through the public address. The optional LAN listener serves only
 // LAN setup and chat links, setup sign-in and the kit:
@@ -114,6 +115,8 @@ export interface PageServerHost {
   quickTunnel(): boolean;
   /** The hosts people reach the page server at now (publicUrl's, the Quick Tunnel's), for the desktop page's origin checks. */
   publicHosts(): string[];
+  /** The origins of those addresses (scheme, host and port), which pages of public links have. */
+  publicOrigins(): string[];
   /** The handler a channel serves at this path, if one does. */
   channelRoute(path: string): ((request: ChannelRequest) => Promise<ChannelResponse>) | undefined;
   /** The gateway's setup links, when it has them. */
@@ -180,7 +183,7 @@ export class PageRequests {
       return (await bot?.chat.view(chat))?.lan === true;
     }
     const login = LOGIN_PATH.exec(path)?.[1];
-    if (login) return (await this.#host.setupPages()?.login.view(login)) !== undefined;
+    if (login) return (await this.#host.setupPages()?.login.view(login))?.scope === "lan";
     return false;
   }
 
@@ -213,9 +216,9 @@ export class PageRequests {
     const login = LOGIN_PATH.exec(path);
     if (login) return this.#login(request, response, login[1]!, login[2], query, lan);
     const setup = SETUP_PATH.exec(path);
-    if (setup) return this.#setup(request, response, setup[1]!, setup[2], query);
+    if (setup) return this.#setup(request, response, setup[1]!, setup[2], query, lan);
     const chat = CHAT_PATH.exec(path);
-    if (chat) return this.#chat(request, response, chat[1]!, chat[2], query);
+    if (chat) return this.#chat(request, response, chat[1]!, chat[2], query, lan);
     if (path.startsWith("/__pots/kit/")) return this.#kit(request, response, path.slice("/__pots/kit/".length));
     if (CHANNEL_PATH.test(path)) return this.#channel(request, response, path);
     return text(response, 404, "Not found.");
@@ -370,13 +373,19 @@ export class PageRequests {
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
     const secret = cookie(request, LOGIN_COOKIE);
+    const scope = (bot ? await bot.login.view(token) : undefined)?.scope ?? "public";
+    // Where the link works, as for setup and chat links: the setup page's login link has its setup link's scope.
+    if (bot && !this.#inScope(request, scope, lan)) {
+      if (rest !== "/") return json(response, scope === "local" ? 403 : 404, { ok: false, code: scope === "local" ? "local" : "missing", error: scope === "local" ? "This link works only on the computer it was made for." : "This link does not work." });
+      return scope === "local" ? html(response, 403, renderSetupEnded("local", lang)) : html(response, 404, renderLoginEnded("missing", "", lang));
+    }
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
       const view = bot ? await bot.login.view(token, secret) : undefined;
       if (!bot || !view) return html(response, 404, renderLoginEnded("missing", "", lang));
       if (view.state === "open" || view.state === "started") {
         const providerName = view.provider ? await bot.login.providerName(view.provider, lang) : undefined;
-        return html(response, 200, renderLoginPage(view, bot.botName, { lang, lan, quickTunnel: !lan && this.#host.quickTunnel(), minutes: LOGIN_MINUTES, ...(providerName ? { providerName } : {}) }));
+        return html(response, 200, renderLoginPage(view, bot.botName, { lang, lan, quickTunnel: scope === "public" && this.#host.quickTunnel(), minutes: LOGIN_MINUTES, ...(providerName ? { providerName } : {}) }));
       }
       return html(response, 410, renderLoginEnded(view.state, bot.botName, lang, view.signedIn > 0));
     }
@@ -390,7 +399,7 @@ export class PageRequests {
     }
     if (!["/start", "/login", "/answer", "/cancel", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#sameSite(request)) return json(response, 403, { ok: false, error: "This request did not come from the login page." });
+    if (!this.#scopeOrigin(request, scope)) return json(response, 403, { ok: false, error: "This request did not come from the login page." });
     if (!bot) return json(response, 404, { ok: false, code: "missing", error: "This link does not work." });
     if (rest === "/start") {
       request.resume();
@@ -430,7 +439,35 @@ export class PageRequests {
     return named.some((each) => each !== undefined && hosts.includes(each));
   }
 
-  async #setup(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
+  /**
+   * Whether a link of this scope works for this request, here: a local link on 127.0.0.1 and not through a public host;
+   * a LAN link only on the LAN listener; a public link not on the LAN listener. One check for the setup, login and chat
+   * links, with the Origin check of #scopeOrigin for what changes something.
+   */
+  #inScope(request: IncomingMessage, scope: Scope, lan: boolean): boolean {
+    if (scope === "lan") return lan;
+    if (lan) return false;
+    return scope === "public" || !this.#viaPublicHost(request);
+  }
+
+  /**
+   * Whether the request comes from the page of a link of this scope: its Origin is the complete origin (scheme, host,
+   * port) that pages of this scope have, 127.0.0.1's for a local link, the LAN address's for a LAN link, the public
+   * address's for a public link. A proxy that rewrites Host cannot make a public page pass for a local one.
+   */
+  #scopeOrigin(request: IncomingMessage, scope: Scope): boolean {
+    const origin = request.headers.origin?.toLowerCase();
+    if (!origin) return false;
+    const port = request.socket.localPort;
+    if (scope === "local") return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+    if (scope === "lan") {
+      const ip = request.socket.localAddress ?? "";
+      return origin === `http://${ip.includes(":") ? `[${ip}]` : ip}:${port}`;
+    }
+    return this.#host.publicOrigins().some((each) => each.toLowerCase() === origin);
+  }
+
+  async #setup(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
     // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
@@ -439,11 +476,12 @@ export class PageRequests {
     const secret = cookie(request, SETUP_COOKIE);
     const view = setup ? await setup.view(token, secret) : undefined;
     const lang = pickLanguage(request.headers["accept-language"], view?.language ?? "en");
-    // A link made for this computer does not work through the public address: a second guard behind Start.
-    const refusedHere = view?.local === true && this.#viaPublicHost(request);
+    // A link works only where its scope says: a local one not through the public address, a second guard behind Start.
+    const scope = view ? scopeOf(view) : "public";
+    const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
-      if (!setup || !view) return html(response, 404, renderSetupEnded("missing", lang));
+      if (!setup || !view || (refusedHere && scope !== "local")) return html(response, 404, renderSetupEnded("missing", lang));
       if (refusedHere) return html(response, 403, renderSetupEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
         return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botNames() }));
@@ -453,7 +491,7 @@ export class PageRequests {
       return html(response, 410, renderSetupEnded(view.state, lang, resume));
     }
     const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
-    if (!setup || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
+    if (!setup || !view || (refusedHere && scope !== "local")) return fail({ status: 404, code: "missing", error: "This link does not work." });
     if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
     if (rest === "/state" || rest === "/ais" || rest === "/models") {
       if (method !== "GET") return text(response, 405, "Use GET.");
@@ -470,7 +508,7 @@ export class PageRequests {
     }
     if (!["/start", "/cancel", "/login", "/agy", "/try", "/local", "/create", "/handoff"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#sameSite(request)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the setup page." });
+    if (!this.#scopeOrigin(request, scope)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the setup page." });
     const body = await readBody(request);
     if (!body) return json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true);
     let value: Record<string, unknown>;
@@ -505,7 +543,7 @@ export class PageRequests {
     return result.ok ? json(response, 200, result) : fail(result);
   }
 
-  async #chat(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
+  async #chat(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
@@ -516,10 +554,11 @@ export class PageRequests {
     const view = bot ? await bot.chat.view(token, secret) : stopped?.view;
     const name = bot?.botName ?? stopped?.name ?? "";
     const lang = pickLanguage(request.headers["accept-language"], "en");
-    const refusedHere = view?.local === true && this.#viaPublicHost(request);
+    const scope = view ? scopeOf(view) : "public";
+    const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
-      if (!view) return html(response, 404, renderChatEnded("missing", lang));
+      if (!view || (refusedHere && scope !== "local")) return html(response, 404, renderChatEnded("missing", lang));
       if (refusedHere) return html(response, 403, renderChatEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
         if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang, view.local));
@@ -530,7 +569,7 @@ export class PageRequests {
       return html(response, 410, renderChatEnded(view.state, lang, view.local));
     }
     const fail = (result: { status: number; code: string; error: string }, close = false) => json(response, result.status, { ok: false, code: result.code, error: result.error }, close);
-    if (!view) return fail({ status: 404, code: "missing", error: "This link does not work." });
+    if (!view || (refusedHere && scope !== "local")) return fail({ status: 404, code: "missing", error: "This link does not work." });
     if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
     // The page went away: a question for news that waits stops.
     const gone = new AbortController();
@@ -544,7 +583,7 @@ export class PageRequests {
     }
     if (!["/start", "/send", "/upload", "/secret", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#sameSite(request)) return drained(request, () => json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." }, true));
+    if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." }, true));
     if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
     // The cookie lasts as long as the link: each action that is taken sends it again.
     const keep = (value: string | undefined) => {

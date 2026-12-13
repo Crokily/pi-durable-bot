@@ -32,7 +32,7 @@ const link = Command.make(
 
 const unlink = Command.make(
   "unlink",
-  { link: Argument.String("link").pipe(Argument.withDescription("A link ID such as L3, S2, D1 or G1, or the link's URL.")), bot },
+  { link: Argument.String("link").pipe(Argument.withDescription("A link ID such as L3, S2, D1, G1 or C1, or the link's URL.")), bot },
   (input) =>
     Effect.gen(function* () {
       const id = yield* resolveBot(input.bot);

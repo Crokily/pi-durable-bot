@@ -9,7 +9,7 @@ import { addMissingColumns, type Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
-import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type StartedRow } from "./links.ts";
+import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
 
 // Login pages: one-time links with which a person signs in to a model provider, with a subscription or an API key, from
 // any device. The login is pi's own (models.login), run in this process as pots login runs it in a terminal, so the
@@ -83,6 +83,8 @@ interface LinkRow extends StartedRow {
   failed: number;
   /** 1: the page is on this computer (the setup page opened here), so pi's ways that work only here are offered too. */
   local: number;
+  /** 1: the page is opened over the local network (a setup page there), at this computer's LAN address only. */
+  lan: number;
 }
 
 interface LoginRow {
@@ -192,6 +194,8 @@ export interface LoginView {
   readonly madeFor: string | null;
   /** How many sign-ins through this link pi kept. */
   readonly signedIn: number;
+  /** Where the link works: a setup page's login link has the setup link's scope; a bot's is public. */
+  readonly scope: Scope;
 }
 
 export type LoginStart = { ok: true; secret: string; view: LoginView } | { ok: false; status: number; code: string; error: string };
@@ -367,12 +371,15 @@ export class BotLogins {
     this.#options = options;
     this.#sql = options.sql;
     this.#clock = options.clock ?? Date.now;
-    this.#links = new Links<LinkRow>({ sql: options.sql, table: "bot_login_links", prefix: "G", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry() });
+    this.#links = new Links<LinkRow>({ sql: options.sql, table: "bot_login_links", prefix: "G", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry(), finish: () => this.#finishAll(), print: options.print });
   }
 
   static async open(options: LoginOptions): Promise<BotLogins> {
     await options.sql.exec(SCHEMA);
-    await addMissingColumns(options.sql, [["bot_login_links", "local", "INTEGER NOT NULL DEFAULT 0"]]);
+    await addMissingColumns(options.sql, [
+      ["bot_login_links", "local", "INTEGER NOT NULL DEFAULT 0"],
+      ["bot_login_links", "lan", "INTEGER NOT NULL DEFAULT 0"],
+    ]);
     return new BotLogins(options);
   }
 
@@ -411,9 +418,9 @@ export class BotLogins {
 
   /**
    * pots page login: a link, written before it is given out. local: for the setup page opened on this computer, where
-   * pi's browser login and this computer's own ways work too.
+   * pi's browser login and this computer's own ways work too. lan: for the setup page opened over the local network.
    */
-  async create(input: { provider?: string; text?: string; person?: string; local?: boolean }): Promise<{ id: string; token: string; expiresAt: number }> {
+  async create(input: { provider?: string; text?: string; person?: string; local?: boolean; lan?: boolean }): Promise<{ id: string; token: string; expiresAt: number }> {
     const text = (input.text ?? "").trim();
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
     const person = input.person?.trim() || null;
@@ -428,7 +435,7 @@ export class BotLogins {
         throw new Error(`bad --provider ${JSON.stringify(provider)}: ${why}. pi's providers: ${ids.join(", ")}`);
       }
     } else this.#models();
-    const made = await this.#links.make({ provider, text, made_for: person, local: input.local ? 1 : 0 }, this.#clock() + LOGIN_UNOPENED_MS);
+    const made = await this.#links.make({ provider, text, made_for: person, local: input.local ? 1 : 0, lan: input.lan ? 1 : 0 }, this.#clock() + LOGIN_UNOPENED_MS);
     this.#options.print("login link made", { link: made.link, ...(provider ? { provider } : {}) });
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
@@ -457,6 +464,7 @@ export class BotLogins {
       startedAt: row.started_at,
       mine: this.#mine(row, secret),
       madeFor: row.made_for,
+      scope: scopeOf(row),
     };
   }
 
@@ -620,12 +628,13 @@ export class BotLogins {
   }
 
   /** For pots page list: the links of the last 7 days, with the providers signed in through each. */
-  async list(): Promise<{ link: string; token: string; for: string | null; provider: string | null; created: number; expires: number; state: Stored; started: number | null; ended: number | null; signedIn: string[] }[]> {
+  async list(): Promise<{ link: string; token: string; scope: Scope; for: string | null; provider: string | null; created: number; expires: number; state: Stored; started: number | null; ended: number | null; signedIn: string[] }[]> {
     const rows = await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state != 'revoked' ORDER BY id");
     const logins = await this.#sql.all<LoginRow>("SELECT * FROM bot_logins ORDER BY link_id, n");
     return rows.map((row) => ({
       link: linkId(row),
       token: row.token,
+      scope: scopeOf(row),
       for: row.made_for,
       provider: row.provider,
       created: row.created_at,
@@ -946,9 +955,16 @@ export class BotLogins {
     }
   }
 
-  /** A wake could not be written: what it is about stays as it was, and the next start tries again. */
+  /** The links whose time came end, and the wakes not written yet go: at a start, and again after a step failed. */
+  async #finishAll(): Promise<void> {
+    await this.checkExpiry();
+    await this.#wakePending();
+  }
+
+  /** A wake could not be written: what it is about stays as it was, and Pots tries again in a while, as at a start. */
   #wakeFailed(link: string, error: unknown): void {
-    this.#options.print("login page wake failed; the next start tries again", { link, error: error instanceof Error ? error.message : String(error) });
+    this.#options.print("login page wake failed; Pots tries again", { link, error: error instanceof Error ? error.message : String(error) });
+    this.#links.later();
   }
 
   // ---- Start and stop ----
@@ -964,7 +980,6 @@ export class BotLogins {
     // The started links' pages wait for news again.
     for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started'")) if (this.#state(row) === "started") this.#liveOf(row.id);
     await this.#links.resume();
-    await this.#wakePending();
   }
 
   /** The gateway stops: logins that run stop; their links end as restarted at the next start. */

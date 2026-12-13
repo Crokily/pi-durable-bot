@@ -48,8 +48,23 @@ export function openLink(url: string, home: string = POTS_HOME): string {
   return file;
 }
 
-/** A QR code of the link for a terminal, in characters that draw two rows each. */
-export async function qrCode(url: string): Promise<string> {
-  const { renderUnicodeCompact } = await import("uqr");
-  return renderUnicodeCompact(url, { border: 1 });
+/**
+ * A QR code of the link for a terminal, in characters that draw two rows each: dark modules black and light ones white,
+ * with colours of its own, so it reads the same on a light and a dark terminal, and with the quiet zone of four light
+ * modules around it that cameras need. Without colours (NO_COLOR), as light characters on a dark terminal.
+ */
+export async function qrCode(url: string, colour = !process.env.NO_COLOR): Promise<string> {
+  const { encode, renderUnicodeCompact } = await import("uqr");
+  if (!colour) return renderUnicodeCompact(url, { border: 4 });
+  const { data, size } = encode(url, { border: 4 });
+  const dark = (x: number, y: number) => y < size && data[y]![x] === true;
+  // The upper half block: its foreground is the upper module, its background the lower one.
+  const shade = (on: boolean) => (on ? 16 : 231);
+  const lines: string[] = [];
+  for (let y = 0; y < size; y += 2) {
+    let line = "";
+    for (let x = 0; x < size; x++) line += `\x1b[38;5;${shade(dark(x, y))};48;5;${shade(dark(x, y + 1))}m\u2580`;
+    lines.push(`${line}\x1b[0m`);
+  }
+  return lines.join("\n");
 }

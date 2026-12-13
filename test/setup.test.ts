@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { gatewayPipe } from "../src/core/home.ts";
 import { hasDesktop } from "../src/cli/page-link.ts";
@@ -154,11 +154,17 @@ describe("pots init on this computer", { timeout: 120_000 }, () => {
     // computer stay out of reach: they would replace the real gateway.
     const bin = join(gateway.home, "no-service-bin");
     mkdirSync(bin, { recursive: true });
-    for (const command of ["systemctl", "sudo", "loginctl", "launchctl"]) {
+    for (const command of ["systemctl", "sudo", "loginctl", "launchctl", "systemd-run"]) {
       writeFileSync(join(bin, command), `#!/bin/sh\necho "${command} is not for this test" >&2\nexit 1\n`);
       chmodSync(join(bin, command), 0o755);
     }
-    const env = { ...process.env, HOME: join(gateway.home, "user"), PATH: `${bin}:${process.env.PATH}`, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "", BROWSER: "true", LC_ALL: "en_US.UTF-8", NO_COLOR: "1" };
+    // The browser opener of this computer (xdg-open, or open on macOS): it writes down what it was given.
+    const opened = join(gateway.home, "opened.txt");
+    for (const command of ["xdg-open", "open"]) {
+      writeFileSync(join(bin, command), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${opened}"\n`);
+      chmodSync(join(bin, command), 0o755);
+    }
+    const env = { ...process.env, HOME: join(gateway.home, "user"), PATH: `${bin}:${process.env.PATH}`, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "", BROWSER: "", LC_ALL: "en_US.UTF-8", NO_COLOR: "1" };
     // Not spawnSync: the fake model answers from this process, so it must keep running while the page tries the model.
     const driver = spawn("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, "init"], { env, timeout: 100_000 });
     let screen = "";
@@ -171,6 +177,8 @@ describe("pots init on this computer", { timeout: 120_000 }, () => {
     const opener = readdirSync(join(gateway.home, "setup")).find((each) => each.startsWith("open-"))!;
     if (process.platform !== "win32") expect(statSync(join(gateway.home, "setup", opener)).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(gateway.home, "setup", opener), "utf8")).toMatch(/http-equiv="refresh" content="0;url=http:\/\/127\.0\.0\.1:\d+\/i\/[A-Za-z0-9_-]{24}\/"/);
+    // The opener got that file and nothing else: the link's token is not in its arguments.
+    expect(readFileSync(opened, "utf8").trim().split("\n")).toEqual([pathToFileURL(join(gateway.home, "setup", opener)).href]);
     expect(gateway.pots("status")).toMatch(/^bea: Bea, fake\/coworker, /m);
   });
 });

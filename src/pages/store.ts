@@ -192,6 +192,8 @@ export class BotPages {
   readonly #clock: () => number;
   /** The password links: no Start, and no timer, as a link past its time only reads as expired. */
   readonly #secrets: Links<SecretRow>;
+  /** The password links whose submission runs in this process now, between its steps. */
+  readonly #submitting = new Set<number>();
   #cleaning: ReturnType<typeof setInterval> | undefined;
   /** The cleanup that runs now, which a stop waits for, so it never runs on a closed database. */
   #cleanup: Promise<void> = Promise.resolve();
@@ -209,7 +211,7 @@ export class BotPages {
     this.#sql = options.sql;
     this.#options = options;
     this.#clock = options.clock ?? Date.now;
-    this.#secrets = new Links<SecretRow>({ sql: options.sql, table: "bot_secret_links", prefix: "S", wakes: options.wakes, clock: this.#clock });
+    this.#secrets = new Links<SecretRow>({ sql: options.sql, table: "bot_secret_links", prefix: "S", wakes: options.wakes, clock: this.#clock, finish: () => this.#finishSecrets(), print: options.print });
   }
 
   static async open(options: BotPagesOptions): Promise<BotPages> {
@@ -298,7 +300,14 @@ export class BotPages {
     await this.desktop.resume();
     await this.login.resume();
     await this.chat.resume();
+    await this.#secrets.resume();
+  }
+
+  /** What a failure, a stop or a crash left unfinished of password pages: at a start, and again after a step failed. */
+  async #finishSecrets(): Promise<void> {
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
+      // A submission of this process is between its steps: it finishes them itself.
+      if (this.#submitting.has(row.id)) continue;
       // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
       if (await this.#written(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
       else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
@@ -499,6 +508,16 @@ export class BotPages {
       return row;
     });
     if (typeof claimed === "string" || "problem" in claimed) return claimed;
+    this.#submitting.add(claimed.id);
+    try {
+      return await this.#write(claimed, form, claim);
+    } finally {
+      this.#submitting.delete(claimed.id);
+    }
+  }
+
+  /** The claimed link's values go into its file, then the link is used with the bot's wake. */
+  async #write(claimed: SecretRow, form: URLSearchParams, claim: string): Promise<SecretResult> {
     const keys = JSON.parse(claimed.keys) as string[];
     this.crashTests.beforeSecretWrite();
     try {
@@ -512,8 +531,8 @@ export class BotPages {
     try {
       await this.#used(claimed);
     } catch (error) {
-      // The values are in the file with the claim's line, so the person is done: the next start marks the link used
-      // and wakes the bot.
+      // The values are in the file with the claim's line, so the person is done: Pots marks the link used and wakes the
+      // bot in a while, or at the next start.
       this.#wakeFailed(claimed, error);
       return "saved";
     }
@@ -523,7 +542,8 @@ export class BotPages {
   }
 
   #wakeFailed(row: SecretRow, error: unknown): void {
-    this.#options.print("secret page wake failed; the next start tries again", { link: secretId(row), error: error instanceof Error ? error.message : String(error) });
+    this.#options.print("secret page wake failed; Pots tries again", { link: secretId(row), error: error instanceof Error ? error.message : String(error) });
+    this.#secrets.later();
   }
 
   /** The link's file is written: the link is used, and the bot's wake set, in one transaction. */

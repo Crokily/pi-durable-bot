@@ -11,6 +11,7 @@ import { listBots, nameOf } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
+import type { Scope } from "./links.ts";
 import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
 // The page server of a gateway: one per POTS_HOME, for every bot. Its port is chosen once and kept in settings.json; its
@@ -27,18 +28,40 @@ export type Via = "public-url" | "quick-tunnel" | "local" | "lan";
 /** What the terminal says with a link over the local network, which is plain HTTP. */
 export const LAN_NOTE = "This link is plain HTTP on your local network: use it only on a network that you trust, such as your home's. What is typed on the page, such as an API key, is not encrypted.";
 
-/** How often the page server looks whether a link over the local network still lives, to stop listening there. For tests: change it. */
+/** How often the page server looks whether a link over the local network lives, to listen there or stop. For tests: change it before start(). */
 export const lanTimes = { checkMs: 60_000 };
 
-/** This computer's address on its local network: its first private IPv4 address, else its first one that is not loopback. */
-export function lanAddress(): string | undefined {
-  const addresses = Object.values(networkInterfaces())
-    .flat()
-    .filter((each): each is NonNullable<typeof each> => each !== undefined && each.family === "IPv4" && !each.internal)
-    .map((each) => each.address);
-  const local = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
-  return addresses.find(local) ?? addresses[0];
+/** Whether ip is an address of a private network only: RFC 1918, IPv4 link-local, or an IPv6 unique local address. */
+export function privateAddress(ip: string): boolean {
+  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
 }
+
+/**
+ * This computer's address on its local network: its first private IPv4 address, else its first IPv6 unique local one.
+ * A computer with only public addresses (a VPS) has none: a plain-HTTP link there would go over the internet.
+ */
+export function lanAddress(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | undefined {
+  const addresses = Object.values(interfaces)
+    .flat()
+    .filter((each): each is NonNullable<typeof each> => each !== undefined && !each.internal)
+    .map((each) => each.address)
+    .filter(privateAddress);
+  return addresses.find((ip) => ip.includes(".")) ?? addresses[0];
+}
+
+/** An address as the host of a URL: an IPv6 address in brackets. */
+const urlHost = (ip: string) => (ip.includes(":") ? `[${ip}]` : ip);
+
+/**
+ * No public address for a link of another device could be had now (the Quick Tunnel did not start): the one failure
+ * after which a link over the local network may help. The control endpoints pass its code on.
+ */
+export class NoAddress extends Error {
+  readonly controlCode = "address";
+}
+
+/** What the terminal says while it waits for a new Quick Tunnel, which can take up to a minute. */
+export const QUICK_TUNNEL_STARTING = "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.";
 
 /** The facts the agent passes on when a link goes through a Quick Tunnel. */
 export const QUICK_TUNNEL_NOTE =
@@ -67,6 +90,8 @@ export interface PageHostOptions {
   readonly botsDir?: string;
   /** The secrets folder, for the chat pages of the bots that do not run now. */
   readonly secretsDir?: string;
+  /** This computer's LAN address; lanAddress() by default. For tests. */
+  readonly lanAddress?: () => string | undefined;
 }
 
 export interface PageServerStatus {
@@ -94,7 +119,9 @@ export class PageHost {
   #tunnel: QuickTunnel | undefined;
   #setup: SetupLinks | undefined;
   /** The listener on the LAN address, while a link over the local network lives. */
-  #lan: { server: Server; ip: string; check: ReturnType<typeof setInterval> } | undefined;
+  #lan: { server: Server; ip: string } | undefined;
+  #lanOpening: Promise<string> | undefined;
+  #lanCheck: ReturnType<typeof setInterval> | undefined;
   #stopped = false;
 
   constructor(options: PageHostOptions) {
@@ -105,6 +132,7 @@ export class PageHost {
       bots: () => this.#bots.values(),
       quickTunnel: () => this.#quickTunnel(),
       publicHosts: () => this.#publicHosts(),
+      publicOrigins: () => this.#publicOrigins(),
       channelRoute: (path) => this.#channels.get(path),
       setup: () => this.#setup,
       setupPages: () => [...this.#bots.values()].find((bot) => bot.id === SETUP_OWNER),
@@ -124,11 +152,13 @@ export class PageHost {
     stopLeftoverTunnel(this.#options.home, this.#options.print);
     await this.#listen();
     if (!this.#server) this.#retry = setInterval(() => void this.#listen(), RETRY_MS).unref();
+    this.#lanCheck = setInterval(() => void this.#syncLan(), lanTimes.checkMs).unref();
   }
 
   async stop(): Promise<void> {
     this.#stopped = true;
     clearInterval(this.#retry);
+    clearInterval(this.#lanCheck);
     await this.#tunnel?.stop();
     await this.#closeLan();
     const server = this.#server;
@@ -164,11 +194,13 @@ export class PageHost {
 
   register(bot: BotPages): void {
     this.#bots.set(bot.id, bot);
+    void this.#syncLan();
   }
 
   /** The gateway's setup links, served at /i/. */
   serveSetup(setup: SetupLinks): void {
     this.#setup = setup;
+    void this.#syncLan();
   }
 
   unregister(id: string): void {
@@ -242,6 +274,19 @@ export class PageHost {
     return hosts;
   }
 
+  /** The origins of the public addresses: publicUrl's, and the Quick Tunnel's. */
+  #publicOrigins(): string[] {
+    const origins: string[] = [];
+    try {
+      const publicUrl = readSettings(this.#options.settingsFile).publicUrl;
+      if (publicUrl) origins.push(new URL(publicUrl).origin);
+    } catch {
+      // settings.json is wrong; pots status says so
+    }
+    if (this.#tunnel?.address) origins.push(new URL(this.#tunnel.address).origin);
+    return origins;
+  }
+
   /**
    * The public address links use now. With publicUrl in settings.json, that one, and a Quick Tunnel that still runs is
    * stopped. Without it, the Quick Tunnel's address; start: start it if it does not run and wait for its address.
@@ -274,39 +319,52 @@ export class PageHost {
   /** The address of a new link: this computer's (local), the LAN's (lan), or the public one. */
   async #base(input: { local: boolean; lan?: boolean }): Promise<{ base?: string; via: Via }> {
     if (input.local) return { base: `http://127.0.0.1:${this.#port}`, via: "local" };
-    if (input.lan) return { base: `http://${await this.#openLan()}:${this.#port}`, via: "lan" };
-    return this.#address(true);
+    if (input.lan) return { base: `http://${urlHost(await this.#openLan())}:${this.#port}`, via: "lan" };
+    try {
+      return await this.#address(true);
+    } catch (error) {
+      throw new NoAddress(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Listen on the LAN address too, with the same port, for the links over the local network only. Its IP address. */
-  async #openLan(): Promise<string> {
-    if (this.#lan) return this.#lan.ip;
+  #openLan(): Promise<string> {
+    if (this.#lan) return Promise.resolve(this.#lan.ip);
+    this.#lanOpening ??= this.#listenLan().finally(() => (this.#lanOpening = undefined));
+    return this.#lanOpening;
+  }
+
+  async #listenLan(): Promise<string> {
     if (this.#stopped) throw new Error("the page server is stopping");
-    const ip = lanAddress();
-    if (!ip) throw new Error("this computer has no address on a local network");
+    if (this.#port === undefined) throw new Error(`the page server is not running: ${this.#problem ?? "it is starting"}`);
+    const ip = this.#lanAddress();
+    if (!ip) throw new Error("this computer has no address on a private local network");
     const server = createServer(this.#requests.handleLan);
     server.on("upgrade", (_request, socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.#port, ip, () => resolve());
     });
-    const check = setInterval(() => void this.#closeLanIfIdle(), lanTimes.checkMs);
-    check.unref();
-    this.#lan = { server, ip, check };
+    this.#lan = { server, ip };
     this.#options.print("page server listens on the local network", { ip, port: this.#port });
     return ip;
   }
 
-  async #closeLanIfIdle(): Promise<void> {
+  /**
+   * The LAN listener follows the LAN links: it listens while one lives, also again after a restart, and stops when none
+   * does. Called now and then, and when the setup links or a bot's links come.
+   */
+  async #syncLan(): Promise<void> {
     const live = (await this.#setup?.lanLive().catch(() => true)) || (await Promise.all([...this.#bots.values()].map((bot) => bot.chat.lanLive().catch(() => true)))).some(Boolean);
-    if (!live) await this.#closeLan();
+    if (live && !this.#lan && this.#server && !this.#stopped) {
+      await this.#openLan().catch((error: unknown) => this.#options.print("page server cannot listen on the local network", { error: error instanceof Error ? error.message : String(error) }));
+    } else if (!live && this.#lan) await this.#closeLan();
   }
 
   async #closeLan(): Promise<void> {
     const lan = this.#lan;
     if (!lan) return;
     this.#lan = undefined;
-    clearInterval(lan.check);
     lan.server.closeAllConnections();
     await new Promise<void>((resolve) => lan.server.close(() => resolve()));
     this.#options.print("page server stopped listening on the local network");
@@ -319,10 +377,14 @@ export class PageHost {
    */
   addresses(): { via: "public-url" | "quick-tunnel"; address?: string; note?: string; lan?: string; lanNote: string } {
     const settings = readSettings(this.#options.settingsFile);
-    const lan = lanAddress();
+    const lan = this.#lanAddress();
     const tail = { ...(lan ? { lan } : {}), lanNote: LAN_NOTE };
     if (settings.publicUrl) return { via: "public-url", address: settings.publicUrl, ...tail };
     return { via: "quick-tunnel", ...(this.#tunnel?.address ? { address: this.#tunnel.address } : {}), note: QUICK_TUNNEL_SETUP_NOTE, ...tail };
+  }
+
+  #lanAddress(): string | undefined {
+    return (this.#options.lanAddress ?? lanAddress)();
   }
 
   #ready(): void {
@@ -489,10 +551,15 @@ export class PageHost {
       problem = error instanceof Error ? error.message : String(error);
     }
     const url = (path: string) => (address.base ? `${address.base}${path}` : null);
+    // Each link at the address of its own scope: a local link at 127.0.0.1, a LAN link at the LAN address.
+    const scoped = (scope: Scope, path: string) =>
+      scope === "local" ? (this.#port === undefined ? null : `http://127.0.0.1:${this.#port}${path}`) : scope === "lan" ? (this.#lan ? `http://${urlHost(this.#lan.ip)}:${this.#port}${path}` : null) : url(path);
     return {
       via: address.via,
       address: address.base ?? null,
-      ...(address.base ? {} : { addressNote: problem ?? "no Quick Tunnel runs now; the next pots page link, secret, desktop or login starts one, and these links work again at its address" }),
+      ...(address.base
+        ? {}
+        : { addressNote: problem ?? "no Quick Tunnel runs now; the next pots page link, secret, desktop or login starts one, and the links of the public address work again at its address (a local link works at 127.0.0.1, in this computer's browser)" }),
       pages: listing.pages.map((page) => ({
         page: page.page,
         kept: page.kept,
@@ -526,7 +593,8 @@ export class PageHost {
       })),
       loginLinks: listing.loginLinks.map((link) => ({
         link: link.link,
-        url: url(`/g/${link.token}/`),
+        url: scoped(link.scope, `/g/${link.token}/`),
+        scope: link.scope,
         for: link.for,
         provider: link.provider,
         created: iso(link.created),
@@ -538,7 +606,8 @@ export class PageHost {
       })),
       chatLinks: listing.chatLinks.map((link) => ({
         link: link.link,
-        url: url(`/c/${link.token}/`),
+        url: scoped(link.scope, `/c/${link.token}/`),
+        scope: link.scope,
         for: link.for,
         created: iso(link.created),
         expires: iso(link.expires),

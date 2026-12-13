@@ -10,7 +10,7 @@ import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import { MAX_FILE_BYTES } from "../gateway/files.ts";
-import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
+import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
 
 // The chat links of a bot (/c/<token>/), in its bot.sqlite beside the login and desktop links: the chat page, a second
 // client of the bot's terminal DM, beside pots chat. The page reads and writes the DM through TerminalDm, the terminal
@@ -248,7 +248,8 @@ export class BotChats {
     if (this.#links.state(row) !== "started" || this.#stopped) return ENDED(this.#links.state(row));
     if (!act) return row;
     const until = this.#clock() + CHAT_IDLE_MS;
-    await this.#links.touch(row.id, until);
+    // The link ended or reached its time since it was read: the action is refused, as on a link that ended.
+    if (!(await this.#links.touch(row, until))) return ENDED(this.#links.state((await this.#links.byId(row.id)) ?? row));
     return { ...row, expires_at: Math.max(row.expires_at, until) };
   }
 
@@ -415,9 +416,9 @@ export class BotChats {
     return this.#links.id(row);
   }
 
-  async list(): Promise<{ link: string; token: string; for: string | null; created: number; expires: number; state: Stored; started: number | null; ended: number | null }[]> {
+  async list(): Promise<{ link: string; token: string; scope: Scope; for: string | null; created: number; expires: number; state: Stored; started: number | null; ended: number | null }[]> {
     const rows = await this.#sql.all<ChatRow>("SELECT * FROM bot_chat_links WHERE state != 'revoked' ORDER BY id");
-    return rows.map((row) => ({ link: this.#links.id(row), token: row.token, for: row.made_for, created: row.created_at, expires: row.expires_at, state: this.#links.state(row) as Stored, started: row.started_at, ended: row.ended_at }));
+    return rows.map((row) => ({ link: this.#links.id(row), token: row.token, scope: scopeOf(row), for: row.made_for, created: row.created_at, expires: row.expires_at, state: this.#links.state(row) as Stored, started: row.started_at, ended: row.ended_at }));
   }
 
   async resume(): Promise<void> {

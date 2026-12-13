@@ -36,17 +36,32 @@ export class ControlServer {
           payload = { ok: true, result: (await route(await readJson(request))) ?? null };
         } catch (error) {
           if (status === 200) status = 400;
-          payload = { ok: false, error: error instanceof Error ? error.message : String(error) };
+          // A failure of a kind the caller acts on (such as "address") says so.
+          const code = (error as { controlCode?: unknown } | undefined)?.controlCode;
+          payload = { ok: false, error: error instanceof Error ? error.message : String(error), ...(typeof code === "string" ? { code } : {}) };
         }
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify(payload));
       })();
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(this.#path, () => resolve());
-    });
-    if (!pipe) await chmod(this.#path, 0o600);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        // The socket is its owner's only from the moment it exists: the umask holds while listen() makes it.
+        const umask = pipe ? undefined : process.umask(0o177);
+        try {
+          server.listen(this.#path, () => resolve());
+        } finally {
+          if (umask !== undefined) process.umask(umask);
+        }
+      });
+      if (!pipe) await chmod(this.#path, 0o600);
+    } catch (error) {
+      // Nothing is left listening, or on disk, when the endpoint could not be made as it must be.
+      server.close();
+      if (!pipe && existsSync(this.#path)) unlinkSync(this.#path);
+      throw error;
+    }
     this.#server = server;
   }
 

@@ -2,6 +2,13 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.6 (unreleased)
+
+### Fixed
+- **Once Pots no longer checks a model, a routine and a new child make a try too.** After 6 hours without an answer and with no time named, Pots stops pinging a held model, and new work makes a try, at most once a minute. Only a new message did: a new child on that model, also a routine's, was refused until someone wrote, so a bot whose model came back could not tell by itself. Now a new child starts and its first request is the try; when it fails, the child stops at once, as a run does; `pots status` says so. A time such a try's response names brings back the checks after it.
+- **The bot learns of its children that stopped for their model also when the first request after an outage fails.** The note the main agent reads when its model answers again names those children. When the request that carried the note failed, Pots counted the children as told anyway, so the note that finally went through, and the wake when their model answered, left them out, and they waited for a message no one sent.
+- **Answers a restart cut off count toward the 3 requests that may have cost money, also when no request failed.** An answer cut off after it began may have cost money, and Pots counted it, but only when a failed request came with it since the model last answered. So restarts that kept cutting answers off, as a gateway that runs out of memory during a long answer does, sent the whole request again each time. Now such answers count on their own: after the third, no request goes out and the run stops, as the docs say, and the one try a stopped run makes when it goes on is used once a restart cuts it off.
+
 ## 0.9.5 (2026-12-13)
 
 In email, the bot now chooses whom each answer goes to; Pots no longer guesses. When the bot's model cannot answer, people waiting by email get one automatic reply, sent only to the address that standard says. Bots look for an app's own API, CLI or MCP server before they use its pages in a browser.
@@ -24,11 +31,6 @@ In email, the bot now chooses whom each answer goes to; Pots no longer guesses. 
 ### Upgrade notes
 - `pots send --id` no longer takes an ID that starts with `stuck:`, `paused:`, `ended:` or `unchecked:`: those are Pots' own lines.
 - A script that runs `pots send` to an email conversation or one of its emails now fails. Use `pots call email send '{"inReplyTo": "<message address>", "to": "…", "text": "…"}'` (with the channel's ID in place of `email`).
-
-### Fixed
-- **Once Pots no longer checks a model, a routine and a new child make a try too.** After 6 hours without an answer and with no time named, Pots stops pinging a held model, and new work makes a try, at most once a minute. Only a new message did: a new child on that model, also a routine's, was refused until someone wrote, so a bot whose model came back could not tell by itself. Now a new child starts and its first request is the try; when it fails, the child stops at once, as a run does; `pots status` says so. A time such a try's response names brings back the checks after it.
-- **The bot learns of its children that stopped for their model also when the first request after an outage fails.** The note the main agent reads when its model answers again names those children. When the request that carried the note failed, Pots counted the children as told anyway, so the note that finally went through, and the wake when their model answered, left them out, and they waited for a message no one sent.
-- **Answers a restart cut off count toward the 3 requests that may have cost money, also when no request failed.** An answer cut off after it began may have cost money, and Pots counted it, but only when a failed request came with it since the model last answered. So restarts that kept cutting answers off, as a gateway that runs out of memory during a long answer does, sent the whole request again each time. Now such answers count on their own: after the third, no request goes out and the run stops, as the docs say, and the one try a stopped run makes when it goes on is used once a restart cuts it off.
 
 ## 0.9.4 (2026-12-13)
 

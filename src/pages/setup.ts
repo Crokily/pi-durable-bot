@@ -429,7 +429,7 @@ export class SetupLinks {
         }
         if (!existsSync(join(this.#options.botsDir, id, "bot.json"))) {
           const others = botIds(this.#options.botsDir).filter((each) => each !== id);
-          const maker = { person: row.person, command: "pots init" } as const;
+          const maker = { person: row.person, command: "pots init", page: true } as const;
           createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language: row.language }) }, this.#options.botsDir);
         }
         await this.#options.startBot(id);

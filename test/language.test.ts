@@ -76,6 +76,14 @@ describe("a new bot's first start", () => {
     expect(firstWake({ id: "pots" }, person, [], { language: "pt" })).toContain("Vamos conversar um pouco: o que você quer que eu faça por você?");
   });
 
+  it("knows, when the setup page made it, that the person waits on the page, in the language they chose there", () => {
+    const wake = firstWake({ id: "pots" }, { ...person, page: true }, [], { language: "pt" });
+    expect(wake).toMatch(/mia just created you with pots init on this computer and is waiting on the setup page in their browser, your terminal channel terminal:@\S+ \(pots chat shows the same chat in a terminal\)\./);
+    expect(wake).toContain("They set you up in Brazilian Portuguese: talk to mia in it until they write in another language.");
+    expect(wake).toContain("which step waits on them, and that pots chat --browser (or pots chat) brings them back.");
+    expect(wake).not.toContain("This computer is set to");
+  });
+
   it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {
     const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
     expect(wake).toContain("First finish your setup with mia, before other work. It has 2 steps: screen access, then the chat app.");

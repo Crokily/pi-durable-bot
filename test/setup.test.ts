@@ -87,7 +87,7 @@ describe("the setup page", { timeout: 120_000 }, () => {
     // It runs now, with no wait for the gateway's next scan, and greets in the language of the page.
     expect(gateway.pots("status")).toMatch(/^ada: Ada, fake\/coworker, /m);
     // The bot takes its first wake from first-wake.md; it greets in the language of the page.
-    await waitFor(() => model.requests.some((each) => JSON.stringify(each).includes("This computer is set to Brazilian Portuguese")), { what: "the new bot's first wake" });
+    await waitFor(() => model.requests.some((each) => JSON.stringify(each).includes("They set you up in Brazilian Portuguese")), { what: "the new bot's first wake" });
     // The page moves to the bot's chat link with the hand-off code, in one step, and talks in the bot's terminal DM.
     const chat = new URL(made.json.chat, `http://127.0.0.1${path}`).pathname;
     const chatStart = await page("POST", `${chat}start`, { body: { handoff: made.json.handoff } });

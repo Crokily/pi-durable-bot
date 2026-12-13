@@ -56,9 +56,10 @@ function nameOf(id: string, botsDir: string = BOTS_DIR): string {
 
 /**
  * Who makes a new bot: another bot of this computer, when the command runs in its shell ($POTS_BOT), or else the
- * person at this computer, in a terminal or through an AI agent that works for them.
+ * person at this computer, in a terminal or through an AI agent that works for them. page: pots init's setup page in
+ * the person's browser made it, and they wait there.
  */
-export type Maker = { bot: string; name: string } | { person: string; command: "pots init" | "pots bot new" };
+export type Maker = { bot: string; name: string } | { person: string; command: "pots init" | "pots bot new"; page?: true };
 
 export function makerOf(command: "pots init" | "pots bot new"): Maker {
   const id = process.env.POTS_BOT;
@@ -76,6 +77,7 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
   const platform = options.platform ?? process.platform;
   const address = `terminal:@${terminalPerson()}`;
   const byBot = "bot" in maker;
+  const page = !byBot && maker.page === true;
   const w = options.language && !byBot ? GREETING[options.language] : undefined;
   const lines: string[] = [];
   let them: string;
@@ -89,7 +91,11 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
   } else if (maker.command === "pots init") {
     them = maker.person;
     subject = "They";
-    lines.push(`This is your first start. ${maker.person} just created you with pots init on this computer and is waiting in their terminal: ${address}. You talk there until you join other chat apps.`);
+    lines.push(
+      page
+        ? `This is your first start. ${maker.person} just created you with pots init on this computer and is waiting on the setup page in their browser, your terminal channel ${address} (pots chat shows the same chat in a terminal). You talk there until you join other chat apps.`
+        : `This is your first start. ${maker.person} just created you with pots init on this computer and is waiting in their terminal: ${address}. You talk there until you join other chat apps.`,
+    );
   } else {
     them = maker.person;
     subject = "They";
@@ -97,7 +103,7 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
       `This is your first start. ${maker.person} just created you with pots bot new on this computer, in a terminal or through an AI agent that works for them. They talk with you in your terminal channel (${address}) with pots chat --bot ${bot.id} until you join other chat apps; what you send there waits until they open it.`,
     );
   }
-  if (w) lines.push(`This computer is set to ${w.name}: talk to ${them} in it until they write in another language.`);
+  if (w) lines.push(`${page ? `They set you up in ${w.name}` : `This computer is set to ${w.name}`}: talk to ${them} in it until they write in another language.`);
   lines.push(
     bot.about
       ? `${subject} described you in one sentence: "${bot.about}". Write your AGENTS.md and responsibilities.md from it, and refine them as you learn more.`
@@ -107,7 +113,7 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
     `First finish your setup with ${them}, before other work. It has 2 steps: screen access, then the chat app. ${byBot ? `Say hello in your terminal channel, which ${maker.name} passes on; then` : "Say hello there in a line or two; then"} start the first step, and after each step say what is left. When they ask something else, answer it in a line or two and come back to the current step in the same message; do the rest of it after the setup. Keep the setup's checklist in notes.md: the steps done and left, and what they asked for on the way. Update it after each step, and read it when they come back after a break.`,
   );
   lines.push(
-    `Do the setup's work yourself, also in the browser on this computer, with the sign-ins it has: that ${them} chose an app is their consent, so you allow and approve what it asks of them. Ask ${them} only for what needs them, such as a sign-in you cannot do or a code that comes to their phone. When a step waits on ${them}, or they stop answering, and nothing happens for a while, remind them once${byBot ? `, through ${maker.name}` : " in your terminal channel"}: which step waits on them${byBot ? "" : ", and that pots chat brings them back"}. When they come back, go on from that step.`,
+    `Do the setup's work yourself, also in the browser on this computer, with the sign-ins it has: that ${them} chose an app is their consent, so you allow and approve what it asks of them. Ask ${them} only for what needs them, such as a sign-in you cannot do or a code that comes to their phone. When a step waits on ${them}, or they stop answering, and nothing happens for a while, remind them once${byBot ? `, through ${maker.name}` : " in your terminal channel"}: which step waits on them${byBot ? "" : page ? ", and that pots chat --browser (or pots chat) brings them back" : ", and that pots chat brings them back"}. When they come back, go on from that step.`,
   );
   lines.push(
     `1. Screen access. Check that you can see and use this computer's screen. If something that only ${them} can do stands in the way, such as a permission the system asks for, help them do it now, step by step${byBot ? "" : ": they are at the computer now, and may not be later"}. If there is no desktop, tell them, and work without one until you need a screen.`,

@@ -5,7 +5,7 @@ import { type Api, type AssistantMessage, isRetryableAssistantError, type Model,
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it } from "vitest";
-import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing } from "../src/agent/availability.ts";
+import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack, renderModelReturn } from "../src/bot/prompt.ts";
 import { carriesOn, endedBy, endedLine, GAVE_UP, noUsageLeft, OUTAGE_LINES, outageLines, stopError, stopOf, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
@@ -122,6 +122,16 @@ describe("a conversation's failures, from its journal", () => {
     const signedIn = (await readFailing(journal([held(300), entry(failed("503 overloaded", 400)), entry(failed("503 overloaded", 500))])))!;
     expect(signedIn.unknownSince).toBe(400);
     expect(signedIn.cause).toBe("overloaded");
+  });
+
+  it("count the answers a restart cut off after they had begun also when no request failed since the model last answered", async () => {
+    const begun = (timestamp: number) => entry(answer("aborted", { timestamp, content: [{ type: "text", text: "Here" }] }));
+    const tries = await readTries(journal([entry(answer("stop", { timestamp: 1 })), wake(10), begun(100), entry(answer("aborted", { timestamp: 150 })), begun(200)]));
+    // No failure, so no failing; but two answers that had begun, the first at 100.
+    expect(tries.failing).toBeUndefined();
+    expect(tries.cut).toEqual({ since: 100, costly: 2 });
+    expect(await readFailing(journal([begun(100)]))).toBeUndefined();
+    expect(await readTries(journal([entry(answer("stop", { timestamp: 1 })), entry(answer("aborted", { timestamp: 150 }))]))).toEqual({});
   });
 });
 
@@ -424,9 +434,15 @@ describe("Pots' watch on model requests", () => {
     expect(unchecked).toEqual(["anthropic/opus"]);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: true });
     expect(availability.held("anthropic", "opus")?.next).toBeUndefined();
+    // A new child may start: its first request makes the try, as a new message's does.
+    expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
     // A new message still makes a try.
     await run(availability, watched, model("opus"), failingOf({ since, failures: 9, sent: 8, stopped: true }));
     expect(requests.at(-1)).toBe("anthropic/opus");
+    // Within the minute after it, a new child would get Pots' stop at once: it does not start.
+    expect(availability.refusesChild("anthropic", "opus")).toBe(availability.held("anthropic", "opus")!.stop);
+    now += MINUTE;
+    expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
   it("moves the next ping to a time a ping's response names", async () => {
@@ -507,6 +523,23 @@ describe("Pots' watch on model requests", () => {
     expect(afterLimit.result.errorMessage).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
     // After a refused login it is not: the run asks again.
     expect((await once(overloaded, failingOf({ failures: 1, sent: 1, stopped: true, stopError: "401 invalid x-api-key" }))).result.errorMessage).toBe("503 overloaded");
+    // 3 answers that restarts cut off, and no failed request: no 4th goes out.
+    const cutOnly = provider(overloaded);
+    const cutWatch = new Availability({ now: clock });
+    const signal = new AbortController().signal;
+    cutWatch.request(signal, undefined, { since: now - MINUTE, costly: 3 });
+    const cut = await ask(cutWatch.wrap(cutOnly.models), model("opus"), signal);
+    expect(cutOnly.requests).toEqual([]);
+    expect(cut.errorMessage).toBe("Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.");
+    expect(cutWatch.held("anthropic", "opus")).toMatchObject({ cause: "slow", since: now - MINUTE });
+    // 2 cut off, and a request that may have cost money fails: the run stops.
+    const third = provider({ status: 504, message: { errorMessage: "upstream request timeout", durationMs: COSTLY_MS } });
+    const thirdWatch = new Availability({ now: clock });
+    const thirdSignal = new AbortController().signal;
+    thirdWatch.request(thirdSignal, undefined, { since: now - MINUTE, costly: 2 });
+    const stopped = await ask(thirdWatch.wrap(third.models), model("opus"), thirdSignal);
+    expect(third.requests).toEqual(["anthropic/opus"]);
+    expect(stopped.errorMessage).toBe("Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.");
     // 3 requests that may have cost money, the 3rd cut off by a restart: no 4th goes out.
     const costly = await once(overloaded, failingOf({ failures: 2, sent: 2, costly: 3 }));
     expect(costly.requests).toEqual([]);

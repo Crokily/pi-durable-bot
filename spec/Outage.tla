@@ -18,6 +18,13 @@
 (* now and then, until a tiny request (a ping) gets an answer, or the      *)
 (* process dies. Then the bot goes on by itself: a new run, which makes    *)
 (* one try. A new wake starts such a run too, also while the model is held.*)
+(* With no time named, the pings end after 6 hours: then only new work (a  *)
+(* new message, a routine, a new child) makes a try, and Pots says so in   *)
+(* the place, once.                                                        *)
+(*                                                                         *)
+(* An answer a crash cut off after it began may have cost money: it counts *)
+(* with the failures that may have, also when no request failed, and once  *)
+(* they reach CostlyTries, Pots stops the run without a request.           *)
 (*                                                                         *)
 (* While the run sleeps, once the failing is long enough to tell, Pots     *)
 (* posts one line in the place: send ID per outage, kept in the outbox     *)
@@ -51,20 +58,22 @@ CONSTANTS
 \* limit is reached or names a far time.
 Kinds == {"fail", "costly", "known", "spent"}
 Sent == {"fail", "costly", "known"}
-Lines == {"stuck", "ended"}
+\* Entries that are failures: the tries that went out and failed, and Pots' stops; not a cut-off answer ("cut").
+Failed == Sent \cup {"stop"}
+Lines == {"stuck", "ended", "unchecked"}
 
 VARIABLES
-    journal,   \* durable: the conversation after the wake: "fail", "costly", "known", "stop", "note", "answer"
-    platform,  \* the place's messages in order: "stuck" and "ended" (Pots' lines) and "answer" (the agent's)
+    journal,   \* durable: the conversation after the wake: "fail", "costly", "known", "stop", "cut", "note", "answer"
+    platform,  \* the place's messages in order: "stuck", "ended" and "unchecked" (Pots' lines) and "answer" (the agent's)
     outbox,    \* durable: each line's send ID, "none", "sending" or "sent"
     pc,        \* "request": a try is due; "sleep": waits to try again; "ended": stopped; "noted": the note is kept, the answer not yet; "done"
     note,      \* in memory: the request that is out carries a note
     posting,   \* in memory: the lines whose post is on its way
-    held,      \* in memory: Pots holds the model's requests
+    hold,      \* in memory: "none"; "checking": Pots holds the model's requests and pings it; "unchecked": holds them, no pings
     tries,
     crashes
 
-vars == <<journal, platform, outbox, pc, note, posting, held, tries, crashes>>
+vars == <<journal, platform, outbox, pc, note, posting, hold, tries, crashes>>
 
 Init ==
     /\ journal = <<>>
@@ -73,7 +82,7 @@ Init ==
     /\ pc = "request"
     /\ note = FALSE
     /\ posting = {}
-    /\ held = FALSE
+    /\ hold = "none"
     /\ tries = 1
     /\ crashes = 0
 
@@ -84,12 +93,18 @@ Failures(j) ==
     LET ends == {i \in 1..Len(j) : j[i] \in {"note", "answer"}}
         from == IF ends = {} THEN 1 ELSE (CHOOSE i \in ends : \A k \in ends : k <= i) + 1
     IN SubSeq(j, from, Len(j))
-\* The tries that went out and failed, and of them those that may have cost money; not Pots' stops.
+\* The failures since then, without the cut-off answers: readFailing gives none when there are only those.
+FailCount(j) == Count(Failures(j), Failed)
+\* The tries that went out and failed, and those that may have cost money, with the answers a crash cut off; not Pots' stops.
 Tried(j) == Count(Failures(j), Sent)
-Costly(j) == Count(Failures(j), {"costly"})
-Told(j) == Len(Failures(j)) >= Notice \/ "stop" \in Range(Failures(j))
+Costly(j) == Count(Failures(j), {"costly", "cut"})
+Told(j) == FailCount(j) >= Notice \/ "stop" \in Range(Failures(j))
 \* The newest failure ended a run: a try now is a new run's, which makes one.
-Stopped(j) == Len(j) > 0 /\ j[Len(j)] = "stop"
+Stopped(j) == LET f == SelectSeq(j, LAMBDA x : x # "cut") IN Len(f) > 0 /\ f[Len(f)] = "stop"
+\* CostlyTries requests that may have cost money, and no stop since: the next try gets Pots' stop without a request.
+Spent(j) == ~Stopped(j) /\ Costly(j) >= CostlyTries
+\* A stop holds the model; one that is held already stays as it is.
+Holds == hold' = IF hold = "none" THEN "checking" ELSE hold
 
 \* A try goes out and fails. Pots' stop takes the failure's place, and holds the model, when the failure says the usage
 \* limit is reached, or is the StopTries-th failed try, or the CostlyTries-th that may have cost money, or is the one try
@@ -97,10 +112,21 @@ Stopped(j) == Len(j) > 0 /\ j[Len(j)] = "stop"
 Fail(kind) ==
     /\ pc = "request"
     /\ tries < MaxTries
+    /\ ~Spent(journal)
     /\ LET stop == kind = "spent" \/ Stopped(journal) \/ Tried(journal) + 1 >= StopTries \/ (kind = "costly" /\ Costly(journal) + 1 >= CostlyTries)
        IN /\ journal' = Append(journal, IF stop THEN "stop" ELSE kind)
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
-          /\ held' = (held \/ stop)
+          /\ IF stop THEN Holds ELSE UNCHANGED hold
+    /\ note' = FALSE
+    /\ UNCHANGED <<platform, outbox, posting, tries, crashes>>
+
+\* CostlyTries requests that may have cost money: the try gets Pots' stop without a request, and the run ends.
+CostlyStop ==
+    /\ pc = "request"
+    /\ Spent(journal)
+    /\ journal' = Append(journal, "stop")
+    /\ pc' = "ended"
+    /\ Holds
     /\ note' = FALSE
     /\ UNCHANGED <<platform, outbox, posting, tries, crashes>>
 
@@ -108,16 +134,22 @@ Fail(kind) ==
 Refuse ==
     /\ pc = "request"
     /\ tries < MaxTries
-    /\ held
+    /\ hold # "none"
     /\ journal' = Append(journal, "stop")
     /\ pc' = "ended"
     /\ note' = FALSE
-    /\ UNCHANGED <<platform, outbox, posting, held, tries, crashes>>
+    /\ UNCHANGED <<platform, outbox, posting, hold, tries, crashes>>
 
 \* A ping gets an answer: the hold ends.
 Back ==
-    /\ held
-    /\ held' = FALSE
+    /\ hold = "checking"
+    /\ hold' = "none"
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, posting, tries, crashes>>
+
+\* No time named, and 6 hours without an answer: no more pings.
+GiveUp ==
+    /\ hold = "checking"
+    /\ hold' = "unchecked"
     /\ UNCHANGED <<journal, platform, outbox, pc, note, posting, tries, crashes>>
 
 NextTry == tries' = IF tries < MaxTries THEN tries + 1 ELSE tries
@@ -127,51 +159,53 @@ Try ==
     /\ pc = "sleep"
     /\ pc' = "request"
     /\ NextTry
-    /\ UNCHANGED <<journal, platform, outbox, note, posting, held, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, note, posting, hold, crashes>>
 
 \* A run that stopped goes on by itself once its model is not held: a new run, which makes one try.
 CarryOn ==
     /\ pc = "ended"
-    /\ ~held
+    /\ hold = "none"
     /\ pc' = "request"
     /\ NextTry
-    /\ UNCHANGED <<journal, platform, outbox, note, posting, held, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, note, posting, hold, crashes>>
 
-\* A new wake starts a run after one that ended, also while the model is held.
+\* New work starts a run after one that ended, also while the model is held: a wake, a routine, or a new child, which
+\* starts once Pots no longer checks the model.
 Wake ==
     /\ pc = "ended"
-    /\ tries < MaxTries
+    /\ tries < MaxTries \/ hold = "unchecked"
     /\ pc' = "request"
     /\ NextTry
-    /\ UNCHANGED <<journal, platform, outbox, note, posting, held, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, note, posting, hold, crashes>>
 
 \* beforeRequest: the request carries a note when the failing is long enough to tell and the context has none for it.
 Carry ==
     /\ pc = "request"
     /\ ~note
-    /\ Len(Failures(journal)) > 0 /\ Told(journal)
+    /\ FailCount(journal) > 0 /\ Told(journal)
     /\ note' = TRUE
-    /\ UNCHANGED <<journal, platform, outbox, pc, posting, held, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, posting, hold, tries, crashes>>
 
 \* The model answers, which ends the hold. afterResponse keeps the note the request carried, in a commit before
 \* pi-durable keeps the answer.
 Answer ==
     /\ pc = "request"
-    /\ (Len(Failures(journal)) > 0 /\ Told(journal)) => note
+    /\ ~Spent(journal)
+    /\ (FailCount(journal) > 0 /\ Told(journal)) => note
     /\ IF note
        THEN /\ journal' = Append(journal, "note")
             /\ pc' = "noted"
        ELSE /\ journal' = Append(journal, "answer")
             /\ pc' = "done"
     /\ note' = FALSE
-    /\ held' = FALSE
+    /\ hold' = "none"
     /\ UNCHANGED <<platform, outbox, posting, tries, crashes>>
 
 KeepAnswer ==
     /\ pc = "noted"
     /\ journal' = Append(journal, "answer")
     /\ pc' = "done"
-    /\ UNCHANGED <<platform, outbox, note, posting, held, tries, crashes>>
+    /\ UNCHANGED <<platform, outbox, note, posting, hold, tries, crashes>>
 
 \* The agent's answer goes out in the place, after the lines on their way there.
 Speak ==
@@ -179,18 +213,20 @@ Speak ==
     /\ "answer" \notin Range(platform)
     /\ posting = {}
     /\ platform' = Append(platform, "answer")
-    /\ UNCHANGED <<journal, outbox, pc, note, posting, held, tries, crashes>>
+    /\ UNCHANGED <<journal, outbox, pc, note, posting, hold, tries, crashes>>
 
-\* A line starts: the stuck one while the run sleeps and the failing is long enough, the ended one once it stopped. One
-\* that a crash left unclear starts again only while the run still waits.
+\* A line starts: the stuck one while the run sleeps and the failing is long enough, the ended one once it stopped, and
+\* once Pots no longer checks the model, while the run that stopped has not gone on, the unchecked one where a line
+\* said the bot would go on by itself. One that a crash left unclear starts again only while the run still waits.
 StartLine(l) ==
-    /\ l = "stuck" => pc = "sleep" /\ Len(Failures(journal)) >= Notice
+    /\ l = "stuck" => pc = "sleep" /\ FailCount(journal) >= Notice
     /\ l = "ended" => pc = "ended" /\ outbox[l] = "none"
+    /\ l = "unchecked" => hold = "unchecked" /\ pc = "ended" /\ outbox[l] = "none" /\ \E told \in {"stuck", "ended"} : outbox[told] # "none"
     /\ outbox[l] # "sent"
     /\ l \notin posting
     /\ outbox' = [outbox EXCEPT ![l] = "sending"]
     /\ posting' = posting \cup {l}
-    /\ UNCHANGED <<journal, platform, pc, note, held, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, pc, note, hold, tries, crashes>>
 
 \* The chat app takes it; the outbox finds a post that is there already by its send ID, and does not post it again.
 Post(l) ==
@@ -198,40 +234,44 @@ Post(l) ==
     /\ platform' = IF l \in Range(platform) THEN platform ELSE Append(platform, l)
     /\ outbox' = [outbox EXCEPT ![l] = "sent"]
     /\ posting' = posting \ {l}
-    /\ UNCHANGED <<journal, pc, note, held, tries, crashes>>
+    /\ UNCHANGED <<journal, pc, note, hold, tries, crashes>>
 
-\* The process dies: what is in memory is gone, also the hold. A try that was out counts as a failed one and is made
-\* again; a run that kept the note but not the answer asks the model again.
+\* The process dies: what is in memory is gone, also the hold. A try that was out is made again; an answer that had
+\* begun stays in the journal as cut off (cut). A run that kept the note but not the answer asks the model again.
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ note' = FALSE
     /\ posting' = {}
-    /\ held' = FALSE
+    /\ hold' = "none"
     /\ pc' = IF pc = "noted" THEN "request" ELSE pc
-    /\ UNCHANGED <<journal, platform, outbox, tries>>
+    /\ \/ journal' = journal
+       \/ pc \in {"request", "noted"} /\ journal' = Append(journal, "cut")
+    /\ UNCHANGED <<platform, outbox, tries>>
 
 Next ==
     \/ \E kind \in Kinds : Fail(kind)
-    \/ Refuse \/ Back
+    \/ CostlyStop \/ Refuse \/ Back \/ GiveUp
     \/ Try \/ CarryOn \/ Wake \/ Carry \/ Answer \/ KeepAnswer \/ Speak
     \/ \E l \in Lines : StartLine(l) \/ Post(l)
     \/ Crash
 
-\* The model answers in the end: after MaxTries, a try no longer fails, and a ping gets its answer.
+\* The model answers in the end: after MaxTries, a try no longer fails, and a ping gets its answer. Once Pots no longer
+\* checks the model, the bot goes on only with new work, which comes in the end.
 Spec ==
     Init /\ [][Next]_vars
     /\ WF_vars(Try) /\ WF_vars(Back) /\ WF_vars(CarryOn) /\ WF_vars(Carry) /\ WF_vars(Answer) /\ WF_vars(KeepAnswer) /\ WF_vars(Speak)
+    /\ WF_vars(CostlyStop) /\ WF_vars(Wake /\ hold = "unchecked")
     /\ \A l \in Lines : WF_vars(Post(l))
 
 TypeOK ==
-    /\ journal \in Seq(Sent \cup {"stop", "note", "answer"})
+    /\ journal \in Seq(Failed \cup {"cut", "note", "answer"})
     /\ platform \in Seq(Lines \cup {"answer"})
     /\ outbox \in [Lines -> {"none", "sending", "sent"}]
     /\ pc \in {"request", "sleep", "ended", "noted", "done"}
     /\ note \in BOOLEAN
     /\ posting \subseteq Lines
-    /\ held \in BOOLEAN
+    /\ hold \in {"none", "checking", "unchecked"}
     /\ tries \in 1..MaxTries
     /\ crashes \in 0..MaxCrashes
 
@@ -252,7 +292,7 @@ OneNote ==
 NoteBeforeAnswer ==
     \A i \in Positions(journal, "answer") :
         LET before == SubSeq(journal, 1, i - 1)
-        IN ~(Len(Failures(before)) > 0 /\ Told(before))
+        IN ~(FailCount(before) > 0 /\ Told(before))
 
 \* No asking without end: a run that waits to try again has fewer failed tries than StopTries, and fewer that may have
 \* cost money than CostlyTries.

@@ -1199,8 +1199,11 @@ export class Bot implements WakeTarget {
     return { waiting: { since: failing.since, cause: this.#lines()[failing.cause], ...(until === undefined ? {} : { until }), ...(next === undefined ? {} : { next }), error: failing.error } };
   }
 
-  /** The note for the agent when its model answers again; undefined when the failing was too short to tell. */
-  async #modelBack(failing: Failing, now: number): Promise<string | undefined> {
+  /**
+   * The note for the agent when its model answers again; undefined when the failing was too short to tell. The children
+   * it names count as told while it goes out, so a wake does not tell them too, and as untold again when it is not kept.
+   */
+  async #modelBack(failing: Failing, now: number): Promise<{ text: string; dropped: () => void } | undefined> {
     const posted = await this.#sql.all<PostedLine>(
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
@@ -1212,8 +1215,15 @@ export class Bot implements WakeTarget {
       stoppedChildren(this.#agent.children, this.#definition.model).filter(({ model }) => !heldModel(this.#env.availability, model)),
     );
     if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
-    for (const each of children) this.#toldBack.add(toldKey(each));
-    return renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children);
+    const told = children.map(toldKey);
+    for (const each of told) this.#toldBack.add(each);
+    const dropped = () => told.forEach((each) => this.#toldBack.delete(each));
+    try {
+      return { text: renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children), dropped };
+    } catch (error) {
+      dropped();
+      throw error;
+    }
   }
 
   // ---- Actions, for the agent's tools and the command line ----

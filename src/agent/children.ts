@@ -328,7 +328,7 @@ export interface ChildrenHost {
   mainModel(): ModelRef;
   /** The model of "provider/modelId", or why a child cannot have it: unknown, or not signed in on this computer. */
   childModel(model: string): Promise<{ model: ModelRef } | { refused: string }>;
-  /** Why a new child cannot have this model now, while Pots holds its requests; undefined when it can. */
+  /** Why a new child cannot have this model now, while Pots holds its requests and would stop its first; undefined when it can. */
   held?(model: ModelRef): string | undefined;
   /** How many children may work at once. */
   max(): number;

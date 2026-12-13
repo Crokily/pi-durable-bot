@@ -400,6 +400,24 @@ describe("email channel: receiving", () => {
     server.deliver(await email({ from: COLIN, to: BOT, subject: "three", text: "x", messageId: "<three@x>" }, signed));
     await vi.waitFor(() => expect(stored.map((each) => each.id)).toEqual(["message:<one@x>", "message:<two@x>", "message:<three@x>"]), { timeout: 10_000 });
   });
+
+  it.each([
+    ["a fetch fails", "UID FETCH"],
+    ["the server refuses the search", "UID SEARCH"],
+  ])("reads the email of the last day again after INBOX was renumbered when %s the first time", { timeout: 30_000 }, async (_, command) => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "one", text: "x", messageId: "<one@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    await channel!.stop();
+    server.control.resetUidValidity("INBOX", { uids: "renumber" });
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "two", text: "x", messageId: "<two@x>" }, signed));
+    const [refusal] = server.imap.script.add([{ on: "command", command, times: 1, send: "$TAG NO [UNAVAILABLE] Try again later\r\n" }]);
+    await make().start(sink(stored));
+    await vi.waitFor(() => expect(stored.map((each) => each.id)).toEqual(["message:<one@x>", "message:<two@x>"]), { timeout: 20_000 });
+    expect(refusal.hits).toBe(1);
+    expect(state().uid).toBe(2);
+  });
 });
 
 describe("email channel: sending", () => {

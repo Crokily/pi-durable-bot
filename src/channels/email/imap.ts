@@ -258,11 +258,13 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
       return uidNext();
     },
     uidsFrom: async (uid) => {
-      const found = (await client.search({ uid: `${uid}:*` }, { uid: true })) || [];
+      const found = await client.search({ uid: `${uid}:*` }, { uid: true });
+      if (!found) throw new Error("the IMAP server refused to search INBOX");
       return found.filter((each) => each >= uid).sort((a, b) => a - b);
     },
     uidsSince: async (at) => {
-      const found = (await client.search({ since: new Date(at) }, { uid: true })) || [];
+      const found = await client.search({ since: new Date(at) }, { uid: true });
+      if (!found) throw new Error("the IMAP server refused to search INBOX");
       return found.sort((a, b) => a - b);
     },
     fetch: async function* (uids) {

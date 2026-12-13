@@ -318,16 +318,19 @@ class EmailChannel implements ChannelAdapter {
     }
     if (state.uidValidity !== inbox.uidValidity) {
       // The old UIDs mean nothing now. The email of the last day is read again, and what the log has is not stored
-      // twice; the cursor goes to the end, so the mailbox's history is not read.
+      // twice; then the cursor goes to where INBOX ended when the reading began, so the mailbox's history is not read.
+      // The cursor moves only when all of it was read: a reading that fails is done again from the start.
       this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
+      const end = Math.max(0, inbox.uidNext - 1);
       const again = await inbox.uidsSince((state.at ?? Date.now()) - 24 * 60 * 60_000);
       const ids = Object.fromEntries(Object.entries(state.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
-      this.#write({ ...state, ids, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) });
+      this.#state = { ...state, ids };
       this.#done.clear();
       for (let i = 0; i < again.length; i += BATCH) {
         for await (const message of inbox.fetch(again.slice(i, i + BATCH))) await this.#take(message, inbox.uidValidity, true);
         this.#write(this.#kept);
       }
+      this.#write({ ...this.#kept, uidValidity: inbox.uidValidity, uid: end });
     }
     const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#done.has(uid));
     let held = false;

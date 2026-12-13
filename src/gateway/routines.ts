@@ -117,8 +117,9 @@ export function isLate(due: RoutineDue): boolean {
 export function dueTimes(routine: Pick<Routine, "every_ms" | "cron" | "created_at">, from: number, to: number): number {
   if (to < from) return 0;
   if (routine.every_ms !== null) return Math.min(MAX_DUE_TIMES, Math.floor((to - from) / routine.every_ms) + 1);
+  const next = nextTimes(routine);
   let times = 1;
-  for (let at = nextAfter(routine, from); at !== undefined && at <= to && times < MAX_DUE_TIMES; at = nextAfter(routine, at)) times++;
+  for (let at = next(from); at !== undefined && at <= to && times < MAX_DUE_TIMES; at = next(at)) times++;
   return times;
 }
 
@@ -180,17 +181,23 @@ const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone
  * computer's time zone. Undefined when its time never comes.
  */
 export function nextAfter(routine: Pick<Routine, "every_ms" | "cron" | "created_at">, after: number): number | undefined {
-  if (routine.every_ms !== null) {
-    const steps = Math.max(0, Math.floor((after - routine.created_at) / routine.every_ms)) + 1;
-    return routine.created_at + steps * routine.every_ms;
-  }
+  return nextTimes(routine)(after);
+}
+
+/** nextAfter for one routine, with its cron parsed once, for counting many of its times. */
+function nextTimes(routine: Pick<Routine, "every_ms" | "cron" | "created_at">): (after: number) => number | undefined {
+  const { every_ms: every, created_at: created } = routine;
+  if (every !== null) return (after) => created + (Math.max(0, Math.floor((after - created) / every)) + 1) * every;
   const parsed = Cron.parse(routine.cron ?? "", localZone());
-  if (Result.isFailure(parsed)) return undefined;
-  try {
-    return Cron.next(parsed.success, new Date(after)).getTime();
-  } catch {
-    return undefined;
-  }
+  if (Result.isFailure(parsed)) return () => undefined;
+  const cron = parsed.success;
+  return (after) => {
+    try {
+      return Cron.next(cron, new Date(after)).getTime();
+    } catch {
+      return undefined;
+    }
+  };
 }
 
 /** The end of a command's output, as it comes. */

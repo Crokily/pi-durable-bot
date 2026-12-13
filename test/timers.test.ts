@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import type { Sql } from "../src/core/sql.ts";
 import { renderTimerWake, routineBrief } from "../src/bot/prompt.ts";
@@ -456,23 +456,98 @@ describe("routines", () => {
         yield* settle;
         assert.strictEqual(recorder.commands.length, 1);
         assert.deepStrictEqual(yield* runsOf(sql, "watch"), [["running", 10 * MINUTE, 1, 10 * MINUTE], ["skipped", 20 * MINUTE, 3, 40 * MINUTE]]);
+        // pots routine list counts the times of the skipped run, not the run.
+        assert.deepStrictEqual((yield* timers.routines).routines[0]!.skipped, { times: 3, last: 40 * MINUTE });
       }),
     );
   });
 
   it("say in the wake and in the child's brief when a late run was due", () => {
-    const run: RoutineRun = { id: 1, routine: "tick", started_at: Date.parse("2026-12-12T18:35:00Z"), ended_at: null, result: "woke", exit_code: null, output: "", due_at: Date.parse("2026-12-12T14:00:00Z"), due_times: 2 };
-    const timer: DueTimer = { id: 1, due_at: run.due_at!, note: "the morning brief", set_by: "routine", source: "tick", request_id: null, run_id: 1, child: null, created_at: run.started_at, run };
+    // The wake is late by what it waited until now, after its run too: due 4.6 hours ago.
+    const due_at = Date.now() - (4 * 60 + 35) * MINUTE;
+    const run: RoutineRun = { id: 1, routine: "tick", started_at: due_at + 2 * MINUTE, ended_at: null, result: "woke", exit_code: null, output: "", due_at, due_times: 2 };
+    const timer: DueTimer = { id: 1, due_at, note: "the morning brief", set_by: "routine", source: "tick", request_id: null, run_id: 1, child: null, created_at: run.started_at, run };
     const status = { used: 1000, window: 200_000, compactAt: 180_000 };
     const wake = renderTimerWake(timer, status);
     assert.match(wake, /^\[wake\] routine tick \(removed since\): its time came\./);
     assert.include(wake, "\nLate: 4.6 h. Pots could not run it at its time (the computer slept, or the gateway was stopped or held up), so it runs now, once for the 2 times that passed.\nNote: the morning brief\n");
+    // Its run on time, its delivery late: still late.
+    assert.include(renderTimerWake({ ...timer, run: { ...run, due_times: 1, started_at: due_at } }, status), "\nLate: 4.6 h. Pots could not run it at its time");
     // On time: no Late line, and a brief as it was given.
-    assert.notInclude(renderTimerWake({ ...timer, run: { ...run, due_times: 1, started_at: run.due_at! + 5 * SECOND } }, status), "Late:");
-    const due = { at: run.due_at!, times: 1, started: run.started_at };
+    const onTime = Date.now() - 5 * SECOND;
+    assert.notInclude(renderTimerWake({ ...timer, due_at: onTime, run: { ...run, due_at: onTime, due_times: 1, started_at: onTime } }, status), "Late:");
+    const due = { at: due_at, times: 1, started: due_at + (4 * 60 + 35) * MINUTE };
     assert.match(routineBrief("look around", due), /^look around\n\nThis run was due at .+\. Late: 4\.6 h\. Pots could not run it at its time \(the computer slept, or the gateway was stopped or held up\), so it runs now\.$/);
     assert.strictEqual(routineBrief("look around", { ...due, started: due.at + 5 * SECOND }), "look around");
   });
+
+  it.effect("wake the bot once at the start when a --note routine's wake is still pending, and skip the times that passed", () => {
+    let failing = true;
+    return withCore({ failTimer: () => failing }, (recorder, sql) =>
+      Effect.gen(function* () {
+        const timers = yield* Timers;
+        yield* timers.start;
+        yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "check the build" });
+        // The wake at 10 minutes cannot be delivered; the gateway stops, and starts again at 45 minutes.
+        yield* pass(10 * MINUTE);
+        yield* timers.stop;
+        yield* advance(35 * MINUTE);
+        failing = false;
+        yield* timers.start;
+        yield* settle;
+        assert.deepStrictEqual(routineWakes(recorder), [["tick", "note", 45 * MINUTE]]);
+        const wake = recorder.timers[0]!.timer;
+        assert.strictEqual(wake.due_at, 10 * MINUTE);
+        assert.deepStrictEqual(yield* runsOf(sql, "tick"), [["woke", 10 * MINUTE, 1, 10 * MINUTE], ["skipped", 20 * MINUTE, 3, 45 * MINUTE]]);
+        yield* pass(5 * MINUTE);
+        assert.deepStrictEqual(routineWakes(recorder).at(-1), ["tick", "note", 50 * MINUTE]);
+      }),
+    );
+  });
+
+  it.effect("keep the run of a wake still pending after 7 days, so it is delivered as the routine's note", () => {
+    let failing = true;
+    return withCore({ failTimer: () => failing }, (recorder, sql) =>
+      Effect.gen(function* () {
+        const timers = yield* Timers;
+        yield* timers.start;
+        yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "check the build" });
+        yield* pass(10 * MINUTE);
+        yield* timers.stop;
+        yield* advance(8 * DAY);
+        failing = false;
+        yield* timers.start;
+        yield* settle;
+        assert.strictEqual(recorder.timers.length, 1);
+        const wake = recorder.timers[0]!.timer;
+        assert.deepStrictEqual([wake.note, wake.run?.result, wake.run?.due_at], ["check the build", "woke", 10 * MINUTE]);
+        // Once fired, it goes with the next prune.
+        yield* pass(10 * MINUTE);
+        assert.notInclude((yield* runsOf(sql, "tick")).map((run) => run[3]), 10 * MINUTE);
+      }),
+    );
+  });
+
+  it.effect("count each routine's times to when it is claimed, so a slow one before it does not make it run twice", () =>
+    withCore({}, (recorder, sql) =>
+      Effect.gen(function* () {
+        const timers = yield* Timers;
+        yield* timers.start;
+        yield* timers.addRoutine({ name: "a", every: 10 * MINUTE, run: "./slow.sh" });
+        yield* timers.addRoutine({ name: "b", every: 5 * MINUTE, note: "" });
+        yield* pass(5 * MINUTE);
+        // Claiming "a" at 10 minutes takes 6 minutes, as a long count would: "b", due at 10, is claimed at 16, past 15.
+        const clock = (yield* Clock.Clock) as unknown as { currentTimestamp: number };
+        const push = recorder.prints.push.bind(recorder.prints);
+        recorder.prints.push = (...prints) => {
+          if (prints.some((print) => print.message === "routine started" && print.data?.routine === "a")) clock.currentTimestamp += 6 * MINUTE;
+          return push(...prints);
+        };
+        yield* pass(5 * MINUTE);
+        assert.deepStrictEqual(yield* runsOf(sql, "b"), [["woke", 5 * MINUTE, 1, 5 * MINUTE], ["woke", 10 * MINUTE, 2, 16 * MINUTE]]);
+        assert.strictEqual((yield* timers.routines).routines.find((routine) => routine.name === "b")?.next_at, 20 * MINUTE);
+      }),
+    ));
 
   it.effect("keep a replaced routine's run that still runs apart from the routine that replaced it", () =>
     withCore({}, (recorder) =>

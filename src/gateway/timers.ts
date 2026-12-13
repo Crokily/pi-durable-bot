@@ -228,8 +228,12 @@ export class Timers extends Context.Service<
 
         // ---- Routines ----
 
-        /** Runs are kept RUN_DAYS days; one that still runs is kept until it ends. */
-        const pruneRuns = (tx: SqlExecutor, now: number) => tx.run("DELETE FROM bot_routine_runs WHERE started_at < ? AND result != 'running'", now - RUN_DAYS * DAY_MS);
+        /** Runs are kept RUN_DAYS days; one that still runs is kept until it ends, and one a pending wake is about until it fires. */
+        const pruneRuns = (tx: SqlExecutor, now: number) =>
+          tx.run(
+            "DELETE FROM bot_routine_runs WHERE started_at < ? AND result != 'running' AND id NOT IN (SELECT run_id FROM bot_timers WHERE state = 'pending' AND run_id IS NOT NULL)",
+            now - RUN_DAYS * DAY_MS,
+          );
 
         /**
          * A run ended: keep how, and wake the bot about a failure, once until a run of the routine succeeds. A run the
@@ -332,11 +336,13 @@ export class Timers extends Context.Service<
          */
         const routinesDue = Effect.gen(function* () {
           // The time it woke up for: before any read of the database, which lets the clock move on.
-          const now = yield* Clock.currentTimeMillis;
+          const woken = yield* Clock.currentTimeMillis;
           if (stopped) return false;
-          const due = yield* db(() => sql.all<Routine>("SELECT * FROM bot_routines WHERE next_at <= ? ORDER BY next_at, name", now));
+          const due = yield* db(() => sql.all<Routine>("SELECT * FROM bot_routines WHERE next_at <= ? ORDER BY next_at, name", woken));
           let woke = false;
           for (const routine of due) {
+            // Each routine's times are counted to when it is claimed: the ones before it can take a while.
+            const now = Math.max(woken, yield* Clock.currentTimeMillis);
             const next = nextAfter(routine, now) ?? NEVER;
             const when: RoutineDue = { at: routine.next_at, times: dueTimes(routine, routine.next_at, now), started: now };
             const setNext = (tx: SqlExecutor) => tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", next, routine.name);
@@ -416,7 +422,7 @@ export class Timers extends Context.Service<
 
         /**
          * At the start: runs a stop or a crash cut off are stopped. Times that passed while the gateway was stopped stay
-         * due, so the routines' loop makes them up at once. A cron's next time that has not come is counted again in the
+         * due, so start makes them up at once. A cron's next time that has not come is counted again in the
          * computer's time zone now.
          */
         const settleRoutines = Effect.gen(function* () {
@@ -424,7 +430,7 @@ export class Timers extends Context.Service<
           yield* db(() =>
             sql.transaction(async (tx) => {
               await tx.run("UPDATE bot_routine_runs SET result = 'stopped' WHERE result = 'running'");
-              await tx.run("DELETE FROM bot_routine_runs WHERE started_at < ?", now - RUN_DAYS * DAY_MS);
+              await pruneRuns(tx, now);
               // The computer's time zone may have changed while the gateway was stopped: a cron's next time is counted again.
               const crons = await tx.all<Routine>("SELECT * FROM bot_routines WHERE cron IS NOT NULL AND next_at > ?", now);
               for (const routine of crons) await tx.run("UPDATE bot_routines SET next_at = ? WHERE name = ?", nextAfter(routine, now) ?? NEVER, routine.name);
@@ -436,6 +442,9 @@ export class Timers extends Context.Service<
           start: Effect.gen(function* () {
             stopped = false;
             yield* settleRoutines.pipe(lock.withPermits(1));
+            // Before a wake left from before the stop is delivered, so a --note routine whose wake is still pending
+            // skips the times that passed, instead of waking the bot twice.
+            yield* routinesDue;
             yield* schedule;
             yield* scheduleRoutines;
           }),
@@ -534,7 +543,7 @@ export class Timers extends Context.Service<
             for (const routine of await sql.all<Routine>("SELECT * FROM bot_routines ORDER BY name")) {
               const last = await sql.get<RoutineRun>("SELECT * FROM bot_routine_runs WHERE routine = ? AND result != 'skipped' ORDER BY id DESC LIMIT 1", routine.name);
               const skipped = await sql.get<{ times: number; last: number | null }>(
-                "SELECT count(*) AS times, max(started_at) AS last FROM bot_routine_runs WHERE routine = ? AND result = 'skipped' AND id > ?",
+                "SELECT sum(coalesce(due_times, 1)) AS times, max(started_at) AS last FROM bot_routine_runs WHERE routine = ? AND result = 'skipped' AND id > ?",
                 routine.name,
                 last?.id ?? 0,
               );

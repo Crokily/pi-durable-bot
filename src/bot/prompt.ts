@@ -538,7 +538,8 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
     lines.push(`[wake] ${why}`, `Now: ${formatTime(now)}`, `Due: ${formatTime(timer.due_at)}`);
     const run = timer.run;
     if (run?.due_at != null) {
-      const due = { at: run.due_at, times: run.due_times ?? 1, started: run.started_at };
+      // Late as delivered now: the wake may have waited, after its run, for the bot or a stopped gateway.
+      const due = { at: run.due_at, times: run.due_times ?? 1, started: now };
       if (isLate(due)) lines.push(`Late: ${renderLate(due)}`);
     }
     if (timer.note) lines.push(`Note: ${timer.note.replace(/\r?\n/g, "\n  ")}`);

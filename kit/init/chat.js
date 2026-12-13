@@ -15,7 +15,7 @@ function close(done = false, elsewhere = false) {
   app.classList.remove("chat");
   app.removeAttribute("style");
   if (elsewhere) end(W.elsewhere, W.otherBrowser);
-  else end(done ? W.chatDone : W.ended, W.newChat);
+  else end(done ? W.chatDone : W.ended, facts.local ? W.newChatHere : W.newChat);
 }
 
 function stopped(result) {
@@ -67,7 +67,8 @@ function chat() {
     "btn",
   );
   const top = h("header", {}, h("div.identity", {}, avatar, h("div.grow", {}, heading(name), state), done), info, trouble, doneError);
-  const log = h("div.log", { role: "log", "aria-label": title, "aria-relevant": "additions text" });
+  // Quiet while the first history goes in; then new messages are announced.
+  const log = h("div.log", { role: "log", "aria-label": title, "aria-relevant": "additions text", "aria-live": "off" });
   const sync = thread(api, log, stopped);
   const small = h("div.mini");
   const working = h("div.working", { hidden: true }, small, fill(W.workingLine, { name }));
@@ -89,9 +90,14 @@ function chat() {
         [{ transform: `translate(${innerWidth / 2 - rect.x - rect.width / 2}px,${innerHeight / 2 - rect.y - 60}px) scale(2.5)` }, { transform: "none" }],
         { duration: 460, easing: "cubic-bezier(.2,.6,.2,1)" },
       );
-      flight.onfinish = () => top.classList.remove("arriving");
+      // The skip listeners go with the flight, whichever ends first.
+      const skipping = new AbortController();
+      flight.onfinish = () => {
+        top.classList.remove("arriving");
+        skipping.abort();
+      };
       const skip = () => flight.finish();
-      for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, skip, { signal, once: true });
+      for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, skip, { signal: AbortSignal.any([signal, skipping.signal]), once: true });
     }
   }
 
@@ -197,6 +203,7 @@ function chat() {
     status(data.status);
     const count = sync(data.lines, data.open);
     blank.hidden = !!log.childElementCount;
+    if (first) log.setAttribute("aria-live", "polite");
     if (first || pinned) scroll();
     else if (count) jump.hidden = false;
     if (!first && document.hidden && count) {

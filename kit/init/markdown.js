@@ -4,16 +4,16 @@ import { copyButton, h, outLink } from "./ui.js";
 // images) stays text. No remote resources, even for a valid Markdown image.
 function inline(node, text, depth = 0) {
   if (depth > 6) return node.append(text);
-  const token = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(\*\*|__)(.+?)\4|\*([^*\n]+)\*|https?:\/\/[^\s<>"'，。！？、）]+/gi;
+  const token = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(\*\*|__)(.+?)\4|\*([^*\n]+)\*|~~(?!~)(.+?)~~|https?:\/\/[^\s<>"'，。！？、）]+/gi;
   let start = 0;
   for (const match of text.matchAll(token)) {
-    const [all, code, label, href, bold, strong, em] = match;
+    const [all, code, label, href, bold, strong, em, struck] = match;
     node.append(text.slice(start, match.index));
     if (code) node.append(h("code", {}, code));
     else if (href) node.append(outLink(href, label));
-    else if (bold || em) {
-      const child = h(bold ? "strong" : "em");
-      inline(child, strong || em, depth + 1);
+    else if (bold || em || struck) {
+      const child = h(bold ? "strong" : em ? "em" : "del");
+      inline(child, strong || em || struck, depth + 1);
       node.append(child);
     } else {
       const url = all.replace(/[.,;:!?)]+$/, "");

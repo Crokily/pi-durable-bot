@@ -3,6 +3,9 @@ import { W, alertBox, button, facts, fill, h, icon, reason, say, spinner } from 
 // crypto.randomUUID isn't available over a plain HTTP LAN connection.
 const makeId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+// The server's limits for one message, from the page's facts.
+const limits = { text: 20000, files: 10, fileBytes: 10 * 1024 * 1024, ...facts.limits };
+
 export function composer(api, stopped, scroll) {
   const queue = new Map();
   const files = h("div.attachments");
@@ -61,7 +64,11 @@ export function composer(api, stopped, scroll) {
     if (sending) return;
     error.replaceChildren();
     for (const file of list) {
-      if (file.size > 10 * 1024 * 1024) {
+      if (queue.size >= limits.files) {
+        error.textContent = fill(W.tooMany, { n: limits.files });
+        break;
+      }
+      if (file.size > limits.fileBytes) {
         error.textContent = fill(W.tooBig, { file: file.name });
         continue;
       }
@@ -109,7 +116,7 @@ export function composer(api, stopped, scroll) {
     const ids = [...queue.values()].map((entry) => entry.id);
     const value = text.value.trim();
     const body = JSON.stringify({ text: value, files: ids });
-    if (new Blob([body]).size > 65536 - 64) return (error.textContent = W.tooLarge);
+    if (value.length > limits.text || new Blob([body]).size > 65536 - 64) return (error.textContent = W.tooLarge);
     // A lost POST reply may still have written the message. Reuse its ID on retry.
     if (previous?.body !== body) previous = { id: makeId(), body };
     error.replaceChildren();

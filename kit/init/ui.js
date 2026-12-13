@@ -100,6 +100,8 @@ export function reason(result, fallback) {
     missing: W.missing,
     ended: W.ended,
     origin: W.failed,
+    "not-running": fill(W.notSent, facts),
+    "no-terminal": W.failed,
   };
   if (Object.hasOwn(words, result.code)) return words[result.code];
   // What Pots says of an input is in English; a provider's or a server's error is in its own words.

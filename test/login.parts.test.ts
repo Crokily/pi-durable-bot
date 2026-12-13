@@ -220,9 +220,10 @@ const cookieOf = (answer: Answer) => {
 };
 
 /** A browser that opened the link and pressed Start. */
-async function started(f: Fixture, input: { provider?: string; text?: string; person?: string } = {}): Promise<{ path: string; cookie: string; link: string }> {
-  const made = await f.host.login(f.pages, input);
-  const path = pathOf(made.url);
+async function started(f: Fixture, input: { provider?: string; text?: string; person?: string; local?: boolean } = {}): Promise<{ path: string; cookie: string; link: string }> {
+  // A local link is the setup page's: the page server serves it at /g/ as any other.
+  const made = input.local ? await f.pages.login.create(input).then((link) => ({ link: link.id, path: `/g/${link.token}/` })) : await f.host.login(f.pages, input).then((link) => ({ link: link.link, path: pathOf(link.url) }));
+  const path = made.path;
   const start = await http(f, "POST", `${path}start`, { body: {} });
   expect(start.status).toBe(200);
   return { path, cookie: cookieOf(start), link: made.link };
@@ -434,6 +435,20 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
     await waitFor(() => f.woke.length === 1, { what: "the wake" });
     expect(f.woke[0]).toEqual({ note: "login page: someone pressed Done on link G1 (made for anyone) without signing in to anything.", requestId: "login:G1:end" });
+  });
+
+  it("offers every way of pi's on a link of the setup page opened on this computer", async () => {
+    const { path, cookie } = await started(f, { local: true });
+    await http(f, "POST", `${path}login`, { body: { provider: "fake-aws", way: "api_key" }, cookie });
+    const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "select", "the question");
+    expect(asked.login!.question).toMatchObject({
+      options: [
+        { id: "bearer-token", label: "Bearer token" },
+        { id: "aws-profile", label: "AWS profile" },
+        { id: "credential-chain", label: "Existing AWS credential chain" },
+      ],
+      hidden: [],
+    });
   });
 
   it("ends at its time: unopened after an hour, and 15 minutes after Start, stopping the sign-in that runs", async () => {

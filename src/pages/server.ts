@@ -8,6 +8,8 @@ import { desktopHeaders, pickLang, renderDesktopEnded, renderDesktopPage } from 
 import { contentType, openFile, pageFolder, pathSegments, type Resolved } from "./files.ts";
 import { LOGIN_COOKIE, LOGIN_MINUTES } from "./login.ts";
 import { renderLoginEnded, renderLoginPage } from "./login-page.ts";
+import { SETUP_COOKIE, type SetupLinks } from "./setup.ts";
+import { pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
 import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, renderSecretSaved, renderSecretUsed, SECRET_PAGE_HEADERS } from "./secret-page.ts";
 import type { ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
@@ -30,6 +32,26 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   POST /g/<token>/answer            {"question", "value"}: the answer to pi's open question
 //   POST /g/<token>/cancel            the sign-in that runs stops
 //   POST /g/<token>/done              the person is done: the link ends
+//   GET  /i/<token>/                  the setup page, Pots' own, before any bot exists; its script is in the kit (kit/init/)
+//   GET  /i/<token>/state[?after=v]   {state, mine, v, now, expires, local}, and for the browser that pressed Start:
+//                                     login (the token of the page's /g/ link, or null), choice ({model, name, ok,
+//                                     reason?} or null), bot ({id, name, chat, handoff} once made, or null); with after,
+//                                     it waits until v is newer
+//   POST /i/<token>/start             the consent's "OK, continue": binds the link to this browser with a cookie;
+//                                     {ok, expires, login}
+//   POST /i/<token>/cancel            the person says no: the link ends and nothing is made
+//   GET  /i/<token>/ais               {ok, ready, subscriptions, more, apiKey, local}: what pots init offers, structured
+//   POST /i/<token>/login             {ok, login}: the page's login link, a fresh one when the last one ended
+//   POST /i/<token>/agy               {ok, provider: "agy"}: adds pi-agy for a Google AI subscription; then sign in to agy
+//   GET  /i/<token>/models?provider=  {ok, models: [{ref, name, recommended?}]}, pi's default model first
+//   POST /i/<token>/try               {model}: asks it for a word; {ok, model, name} makes it the current choice
+//   POST /i/<token>/local             {server, baseUrl, apiKey?, model?, contextWindow?, replace?}: without model, the
+//                                     server's models {ok, models: [{id, name}]}; with it, adds it to pi and tries it
+//   POST /i/<token>/create            {name}: makes the bot with the current choice and starts it; {ok, bot: {id, name},
+//                                     chat, handoff}; a press again only starts the same bot again
+//   Errors of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, ended or expired 410 (code: the
+//   state), elsewhere 403, busy 409, no-model 409, invalid 400, unreachable 502, unauthorized 401, no-list 422,
+//   failed 502 (a model or pi) or 500 (the bot's start), local 403 (a local link asked through a public address).
 //   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
 //                                     channel checks them itself
 // Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
@@ -48,6 +70,7 @@ const SECRET_PATH = new RegExp(`^/s/(${TOKEN})/?$`);
 const DESKTOP_PATH = new RegExp(`^/d/(${TOKEN})(/.*)?$`);
 const DESKTOP_SOCKET = new RegExp(`^/d/(${TOKEN})/ws$`);
 const LOGIN_PATH = new RegExp(`^/g/(${TOKEN})(/.*)?$`);
+const SETUP_PATH = new RegExp(`^/i/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
 /** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
 const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
@@ -65,6 +88,10 @@ export interface PageServerHost {
   publicHosts(): string[];
   /** The handler a channel serves at this path, if one does. */
   channelRoute(path: string): ((request: ChannelRequest) => Promise<ChannelResponse>) | undefined;
+  /** The gateway's setup links, when it has them. */
+  setup(): SetupLinks | undefined;
+  /** The bots this computer has, for the setup page's consent. */
+  botIds(): string[];
   /** The kit folder shipped with Pots. */
   readonly kitDir: string;
   readonly print: Print;
@@ -122,6 +149,8 @@ export class PageRequests {
     if (desktop) return this.#desktop(request, response, desktop[1]!, desktop[2], query);
     const login = LOGIN_PATH.exec(path);
     if (login) return this.#login(request, response, login[1]!, login[2], query);
+    const setup = SETUP_PATH.exec(path);
+    if (setup) return this.#setup(request, response, setup[1]!, setup[2], query);
     if (path.startsWith("/__pots/kit/")) return this.#kit(request, response, path.slice("/__pots/kit/".length));
     if (CHANNEL_PATH.test(path)) return this.#channel(request, response, path);
     return text(response, 404, "Not found.");
@@ -326,6 +355,86 @@ export class PageRequests {
             : await bot.login.done(token, secret);
     if (!result.ok) return json(response, result.status, { ok: false, ...(result.code ? { code: result.code } : {}), error: result.error });
     json(response, 200, result);
+  }
+
+  /** Whether the request names a public host of the page server, in Host or X-Forwarded-Host. */
+  #viaPublicHost(request: IncomingMessage): boolean {
+    const forwarded = request.headers["x-forwarded-host"];
+    const named = [request.headers.host, ...(Array.isArray(forwarded) ? forwarded : forwarded ? forwarded.split(",") : [])].map((each) => each?.trim().toLowerCase());
+    const hosts = this.#host.publicHosts().map((each) => each.toLowerCase());
+    return named.some((each) => each !== undefined && hosts.includes(each));
+  }
+
+  async #setup(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
+    const method = request.method ?? "GET";
+    // Relative links in the page need the closing "/", as a page's.
+    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    for (const [name, value] of Object.entries(setupHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
+    const setup = this.#host.setup();
+    const secret = cookie(request, SETUP_COOKIE);
+    const view = setup ? await setup.view(token, secret) : undefined;
+    const lang = pickLanguage(request.headers["accept-language"], view?.language ?? "en");
+    // A link made for this computer does not work through the public address: a second guard behind Start.
+    const refusedHere = view?.local === true && this.#viaPublicHost(request);
+    if (rest === "/") {
+      if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
+      if (!setup || !view) return html(response, 404, renderSetupEnded("missing", lang));
+      if (refusedHere) return html(response, 403, renderSetupEnded("revoked", lang));
+      if (view.state === "open" || view.state === "started") {
+        return html(response, 200, renderSetupPage(view, { lang, quickTunnel: !view.local && this.#host.quickTunnel(), lan: false, others: this.#host.botIds() }));
+      }
+      const state = await setup.state(token, secret);
+      return html(response, 410, renderSetupEnded(view.state, lang, state?.bot?.chat ? { chat: state.bot.chat } : {}));
+    }
+    const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
+    if (!setup || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
+    if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
+    if (rest === "/state" || rest === "/ais" || rest === "/models") {
+      if (method !== "GET") return text(response, 405, "Use GET.");
+      if (rest === "/state") {
+        const after = /[?&]after=(\d{1,15})(?:&|$)/.exec(query)?.[1];
+        const state = await setup.state(token, secret, after === undefined ? undefined : Number(after));
+        if (!state) return fail({ status: 404, code: "missing", error: "This link does not work." });
+        if (response.destroyed) return;
+        return json(response, 200, state);
+      }
+      const result =
+        rest === "/ais" ? await setup.ais(token, secret, lang) : await setup.models(token, secret, new URLSearchParams(query.slice(1)).get("provider")?.slice(0, 200) || undefined);
+      return result.ok ? json(response, 200, result) : fail(result);
+    }
+    if (!["/start", "/cancel", "/login", "/agy", "/try", "/local", "/create"].includes(rest)) return text(response, 404, "Not found.");
+    if (method !== "POST") return text(response, 405, "Use POST.");
+    if (!this.#sameSite(request)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the setup page." });
+    const body = await readBody(request);
+    if (!body) return json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true);
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(body.toString("utf8") || "{}") as Record<string, unknown>;
+      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("not an object");
+    } catch {
+      return json(response, 400, { ok: false, code: "invalid", error: "the body is not a JSON object" });
+    }
+    if (rest === "/start") {
+      const result = await setup.start(token, secret);
+      if (!result.ok) return fail(result);
+      // No Path: the browser takes the folder of this request's path, /i/<token>, with any path a proxy put in front.
+      // The link ends an hour after the last action; the cookie may outlive it, as the link decides.
+      response.setHeader("set-cookie", `${SETUP_COOKIE}=${result.secret}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, login: result.login });
+    }
+    const result =
+      rest === "/cancel"
+        ? await setup.cancel(token, secret)
+        : rest === "/login"
+          ? await setup.login(token, secret)
+          : rest === "/agy"
+            ? await setup.addAgy(token, secret)
+            : rest === "/try"
+              ? await setup.try(token, secret, String(value.model ?? ""))
+              : rest === "/local"
+                ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, contextWindow: value.contextWindow, replace: value.replace })
+                : await setup.make(token, secret, String(value.name ?? ""));
+    return result.ok ? json(response, 200, result) : fail(result);
   }
 
   /** The link with this token and its bot; it counts as opened now. */

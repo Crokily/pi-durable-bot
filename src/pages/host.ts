@@ -5,6 +5,9 @@ import type { Print } from "../gateway/config.ts";
 import { ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
+import { botIds } from "../bot/new-bot.ts";
+import type { Language } from "../core/language.ts";
+import type { SetupLinks } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
@@ -17,7 +20,7 @@ const KIT_DIR = fileURLToPath(new URL("../../kit/", import.meta.url));
 const RETRY_MS = 30_000;
 const DAY_MS = 86_400_000;
 
-export type Via = "public-url" | "quick-tunnel";
+export type Via = "public-url" | "quick-tunnel" | "local";
 
 /** The facts the agent passes on when a link goes through a Quick Tunnel. */
 export const QUICK_TUNNEL_NOTE =
@@ -26,6 +29,8 @@ export const QUICK_TUNNEL_SECRET_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see what is typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 export const QUICK_TUNNEL_LOGIN_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, and Cloudflare can see what the page shows and what is typed on it. A device code is safe there. A copy code or a pasted address is not: Cloudflare sees it and the sign-in link, which can be enough to finish the sign-in (Anthropic's sign-in link holds its PKCE verifier). An API key typed on the page is seen as on the password page. Cloudflare says Quick Tunnels are for testing and development.";
+export const QUICK_TUNNEL_SETUP_NOTE =
+  "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, and Cloudflare can see what the page shows and what is typed on it, such as an API key. Cloudflare says Quick Tunnels are for testing and development.";
 export const QUICK_TUNNEL_DESKTOP_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see your screen and every key typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 
@@ -40,6 +45,8 @@ export interface PageHostOptions {
   /** The command that runs cloudflared; tests give a fake one. */
   readonly cloudflared?: () => Promise<readonly string[]>;
   readonly tunnel?: Pick<TunnelOptions, "backoff" | "startTimeoutMs" | "ready">;
+  /** The bots' folders, for the setup page; none by default. */
+  readonly botsDir?: string;
 }
 
 export interface PageServerStatus {
@@ -65,6 +72,7 @@ export class PageHost {
   #problem: string | undefined;
   #retry: ReturnType<typeof setInterval> | undefined;
   #tunnel: QuickTunnel | undefined;
+  #setup: SetupLinks | undefined;
   #stopped = false;
 
   constructor(options: PageHostOptions) {
@@ -74,6 +82,8 @@ export class PageHost {
       quickTunnel: () => this.#quickTunnel(),
       publicHosts: () => this.#publicHosts(),
       channelRoute: (path) => this.#channels.get(path),
+      setup: () => this.#setup,
+      botIds: () => (options.botsDir ? botIds(options.botsDir) : []),
       kitDir: options.kitDir ?? KIT_DIR,
       print: options.print,
     });
@@ -128,6 +138,11 @@ export class PageHost {
 
   register(bot: BotPages): void {
     this.#bots.set(bot.id, bot);
+  }
+
+  /** The gateway's setup links, served at /i/. */
+  serveSetup(setup: SetupLinks): void {
+    this.#setup = setup;
   }
 
   unregister(id: string): void {
@@ -317,6 +332,31 @@ export class PageHost {
       expires: new Date(made.expiresAt).toISOString(),
       via: address.via,
       ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_LOGIN_NOTE } : {}),
+    };
+  }
+
+  /**
+   * pots init: a setup link. local: for a browser on this computer, at 127.0.0.1 and the page server's port, with no
+   * tunnel; else at the public address, as the other links.
+   */
+  async setupLink(input: { local: boolean; language: Language; person: string }): Promise<{ link: string; url: string; expires: string; via: Via; note?: string }> {
+    this.#ready();
+    const setup = this.#setup;
+    if (!setup) throw new Error("this gateway has no setup links");
+    const made = await setup.create(input);
+    let address: { base?: string; via: Via };
+    try {
+      address = input.local ? { base: `http://127.0.0.1:${this.#port}`, via: "local" } : await this.#address(true);
+    } catch (error) {
+      await setup.revoke(made.id);
+      throw error;
+    }
+    return {
+      link: made.id,
+      url: `${address.base}/i/${made.token}/`,
+      expires: new Date(made.expiresAt).toISOString(),
+      via: address.via,
+      ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_SETUP_NOTE } : {}),
     };
   }
 

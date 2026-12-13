@@ -1,9 +1,9 @@
-import { literalKey } from "../agent/ai-choices.ts";
 import { randomBytes } from "node:crypto";
 import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { literalKey } from "../agent/ai-choices.ts";
 import { offersLogin, piFeatureOff } from "../agent/models.ts";
-import type { Sql } from "../core/sql.ts";
+import { addMissingColumns, type Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type StartedRow } from "./links.ts";
@@ -78,6 +78,8 @@ interface LinkRow extends StartedRow {
   running: string | null;
   /** Logins of this link that did not succeed, for the wake at its end. */
   failed: number;
+  /** 1: the page is on this computer (the setup page opened here), so pi's ways that work only here are offered too. */
+  local: number;
 }
 
 interface LoginRow {
@@ -214,6 +216,8 @@ interface Running {
   readonly provider: string;
   readonly name: string;
   readonly way: AuthType;
+  /** The link's page is on this computer: pi's choices are shown as pi gives them. */
+  readonly local: boolean;
   /** From the person's choice; checked again when the login gets its turn. */
   replaces: boolean;
   /** The stored login the person confirmed to replace on the page (Choice.stored), if any. */
@@ -353,6 +357,7 @@ export class BotLogins {
 
   static async open(options: LoginOptions): Promise<BotLogins> {
     await options.sql.exec(SCHEMA);
+    await addMissingColumns(options.sql, [["bot_login_links", "local", "INTEGER NOT NULL DEFAULT 0"]]);
     return new BotLogins(options);
   }
 
@@ -384,8 +389,11 @@ export class BotLogins {
 
   // ---- Links ----
 
-  /** pots page login: a link, written before it is given out. */
-  async create(input: { provider?: string; text?: string; person?: string }): Promise<{ id: string; token: string; expiresAt: number }> {
+  /**
+   * pots page login: a link, written before it is given out. local: for the setup page opened on this computer, where
+   * pi's browser login and this computer's own ways work too.
+   */
+  async create(input: { provider?: string; text?: string; person?: string; local?: boolean }): Promise<{ id: string; token: string; expiresAt: number }> {
     const text = (input.text ?? "").trim();
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
     const person = input.person?.trim() || null;
@@ -400,7 +408,7 @@ export class BotLogins {
         throw new Error(`bad --provider ${JSON.stringify(provider)}: ${why}. pi's providers: ${ids.join(", ")}`);
       }
     } else this.#models();
-    const made = await this.#links.make({ provider, text, made_for: person }, this.#clock() + LOGIN_UNOPENED_MS);
+    const made = await this.#links.make({ provider, text, made_for: person, local: input.local ? 1 : 0 }, this.#clock() + LOGIN_UNOPENED_MS);
     this.#options.print("login link made", { link: made.link, ...(provider ? { provider } : {}) });
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
@@ -529,7 +537,7 @@ export class BotLogins {
     const choice = choices[way].find((item) => item.id === provider);
     if (!choice) return { ok: false, status: 400, error: `pi has no ${way === "oauth" ? "subscription login" : "API key"} for ${JSON.stringify(provider)}` };
     const confirmed = typeof replace === "string" && replace.length <= 100 ? { confirmed: replace } : {};
-    const login: Running = { provider, name: choice.name, way, replaces: choice.replaces, ...confirmed, abort: new AbortController(), events: [] };
+    const login: Running = { provider, name: choice.name, way, local: row.local === 1, replaces: choice.replaces, ...confirmed, abort: new AbortController(), events: [] };
     live.login = login;
     await this.#sql.run("UPDATE bot_login_links SET running = ? WHERE id = ?", provider, row.id);
     this.#bump(live);
@@ -651,7 +659,8 @@ export class BotLogins {
         const signals = [login.abort.signal, ...(prompt.signal ? [prompt.signal] : [])];
         const id = randomBytes(9).toString("base64url");
         if (prompt.type === "select") {
-          const shaped = shapeOptions(prompt.options);
+          // On this computer every way of pi's works, its browser login too: pi's choices as pi gives them.
+          const shaped = login.local ? { options: prompt.options.map((option) => ({ ...option })), hidden: [] } : shapeOptions(prompt.options);
           if (shaped.options.length === 0) throw new Error(`${shaped.hidden.join(", ")} must be set up on the computer itself, not from a page.`);
           return this.#ask(live, login, { id, type: "select", message: clip(prompt.message), options: shaped.options, hidden: shaped.hidden }, signals);
         }

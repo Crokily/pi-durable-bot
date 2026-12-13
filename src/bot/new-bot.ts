@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { terminalPerson } from "../channels/terminal/index.ts";
@@ -33,6 +33,15 @@ export function idFor(name: string, botsDir: string = BOTS_DIR): string {
   let id = base;
   for (let n = 2; existsSync(join(botsDir, id)); n++) id = `${base}-${n}`;
   return id;
+}
+
+/** The IDs of the bots of this computer: the folders with a bot.json. */
+export function botIds(botsDir: string = BOTS_DIR): string[] {
+  if (!existsSync(botsDir)) return [];
+  return readdirSync(botsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && BOT_ID.test(entry.name) && existsSync(join(botsDir, entry.name, "bot.json")))
+    .map((entry) => entry.name)
+    .sort();
 }
 
 /** The name in a bot's bot.json, or its ID when the file has none or cannot be read. */

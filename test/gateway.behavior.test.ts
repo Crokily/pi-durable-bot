@@ -842,7 +842,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(pinged).toBeGreaterThanOrEqual(3);
     await pause(500);
     expect(model.requests.filter(isPing).length).toBe(pinged);
-    expect(gateway.pots("status")).toMatch(/no checks since .+: a new message or pots login makes a try/);
+    expect(gateway.pots("status")).toMatch(/no checks since .+: a new message, a new child or pots login makes a try/);
 
     // A new message makes one try; it fails, and the place hears nothing twice.
     const before = agentRequests(model).length;

@@ -1,4 +1,4 @@
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -32,5 +32,17 @@ describe.skipIf(process.platform === "win32")("a private file", () => {
     writePrivateFile(dangling, "first\n");
     expect(lstatSync(dangling).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(dir, "later.json"), "utf8")).toBe("first\n");
+  });
+
+  it("follows a relative link with .. from the folder it is in as the file system finds it, also a folder reached through a link", () => {
+    // agent -> real/agent, and real/agent/models.json -> ../models.json, which is real/models.json.
+    const top = mkdtempSync(join(dir, "linked-folder-"));
+    mkdirSync(join(top, "real", "agent"), { recursive: true });
+    writeFileSync(join(top, "real", "models.json"), "old\n");
+    symlinkSync(join(top, "real", "agent"), join(top, "agent"));
+    symlinkSync("../models.json", join(top, "real", "agent", "models.json"));
+    writePrivateFile(join(top, "agent", "models.json"), "new\n");
+    expect(readFileSync(join(top, "real", "models.json"), "utf8")).toBe("new\n");
+    expect(() => statSync(join(top, "models.json"))).toThrow();
   });
 });

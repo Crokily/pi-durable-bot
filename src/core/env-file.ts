@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 
@@ -72,6 +72,15 @@ export function writePrivateFile(file: string, text: string): void {
   }
 }
 
+/** A folder as the file system finds it, its links followed; as given when it cannot be found. */
+function realFolder(folder: string): string {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return folder;
+  }
+}
+
 /** The file a path names after its symbolic links, as writeFileSync follows them; the path itself when it is no link. */
 function linkTarget(file: string): string {
   let path = file;
@@ -84,6 +93,7 @@ function linkTarget(file: string): string {
       return path;
     }
     if (links >= 40) throw new Error(`${file}: too many symbolic links`);
-    path = resolve(dirname(path), link);
+    // From the folder the link is in, as the file system finds it, also when that folder is reached through a link.
+    path = resolve(realFolder(dirname(path)), link);
   }
 }

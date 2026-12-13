@@ -300,13 +300,14 @@ describe("the setup link", () => {
     expect((await http(f, "GET", path, { cookie })).status).toBe(410);
     // The bot knows the person waits on another device: the link was for one.
     expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("is waiting on the setup page, which pots init gave them as a link for another device, such as their phone:");
-    // A second setup link takes the next free ID. Its bot greets in the language picked in the page's menu.
+    // A second setup link takes the next free ID. Its bot greets in the language of the page the person saw, which the
+    // page sends: here not the computer's (zh), the browser's (en) nor the menu's cookie, which another tab changed.
     const second = await started(f, true);
-    const local = { cookie: `${second.cookie}; pots_lang=zh`, lang: "en-US", origin: `http://127.0.0.1:${f.host.port}` };
+    const local = { cookie: `${second.cookie}; pots_lang=en`, lang: "en-US", origin: `http://127.0.0.1:${f.host.port}` };
     expect((await http(f, "POST", `${second.path}try`, { body: { model: "fake-key/fake-key-small" }, ...local })).json).toMatchObject({ ok: true });
-    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, ...local })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
+    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small", language: "pt" }, ...local })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
     const wake = readFileSync(join(f.botsDir, "ada-2", "first-wake.md"), "utf8");
-    expect(wake).toContain("They set you up in Simplified Chinese");
+    expect(wake).toContain("They set you up in Brazilian Portuguese");
     // And knows that the person waits on this computer's screen: the link was for this computer's browser.
     expect(wake).toContain("is waiting on the setup page in this computer's browser, on its screen:");
   });

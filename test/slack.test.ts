@@ -583,9 +583,19 @@ describe("translate", () => {
     ]);
     // A link preview: Slack changed the message, nobody edited it.
     const [preview] = await receive(
-      changed("1793080301.000200", { text: "see <https://example.com>", attachments: [{ from_url: "https://example.com", title: "Example" }] }, { text: "see <https://example.com>" }),
+      changed(
+        "1793080301.000200",
+        { text: "see <https://example.com>", attachments: [{ from_url: "https://example.com", service_name: "Example site", title: "Example", text: "An example" }, { text: "a bot's card" }] },
+        { text: "see <https://example.com>" },
+      ),
     );
-    expect(preview).toMatchObject({ kind: "update", message: `slack:#C0GENERAL/${TS}`, fromMe: false });
+    // The preview as the app shows it under the message; a bot's card that previews no link is none.
+    expect(preview).toMatchObject({
+      kind: "update",
+      message: `slack:#C0GENERAL/${TS}`,
+      fromMe: false,
+      previews: [{ url: "https://example.com", site: "Example site", title: "Example", text: "An example" }],
+    });
     expect(preview!.person).toBeUndefined();
     expect(preview!.text).toBeUndefined();
     // An edit of a reply keeps its thread.

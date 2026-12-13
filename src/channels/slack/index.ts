@@ -20,6 +20,7 @@ import type {
   Happening,
   PersonInfo,
   PlaceInfo,
+  PreviewInfo,
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
@@ -81,6 +82,8 @@ type SlackMessage = SlackEvent & {
   blocks?: unknown[];
   /** On a reply also sent to the channel (thread_broadcast): the thread's first message, whole. */
   root?: SlackMessage;
+  /** Link previews (unfurls) and a bot's legacy attachments. */
+  attachments?: { from_url?: string; original_url?: string; title_link?: string; service_name?: string; title?: string; text?: string }[];
 };
 
 type SlackRawEvent = SlackMessage & {
@@ -459,10 +462,10 @@ class SlackChannel implements ChannelAdapter {
         // A thread's first message, deleted while it has replies, stays as a tombstone.
         if (inner.subtype === "tombstone") return [{ kind: "delete", ...common, ...person }];
         // Not an edit: Slack changed the message (a link preview, the reply count). Nobody did it, so no person.
-        if (!textChanged && !huddleChanged) return [{ kind: "update", ...common, ...files(inner) }];
+        if (!textChanged && !huddleChanged) return [{ kind: "update", ...common, ...files(inner), ...previews(inner) }];
         const translated = await this.#sdk!.translate(inner);
         const text = huddle ?? markdownOf(translated);
-        return [{ kind: "edit", ...common, ...person, text, mentionsMe: translated.isMention === true, mentions: this.#mentions(inner), ...files(inner) }];
+        return [{ kind: "edit", ...common, ...person, text, mentionsMe: translated.isMention === true, mentions: this.#mentions(inner), ...files(inner), ...previews(inner) }];
       }
       case "message_deleted": {
         const before = event.previous_message;
@@ -531,6 +534,7 @@ class SlackChannel implements ChannelAdapter {
       text: (await this.#huddleText(message)) ?? markdownOf(translated),
       mentions: this.#mentions(message),
       ...files(message),
+      ...previews(message),
       ...(sendId ? { sendId } : {}),
       raw: message,
       ...this.#nested(message),
@@ -1179,6 +1183,21 @@ function files(message: SlackMessage): { files?: FileInfo[] } {
       ...(file.url_private ? { url: file.url_private } : {}),
       ...(typeof file.size === "number" ? { size: file.size } : {}),
     })),
+  };
+}
+
+/**
+ * The link previews Slack shows under a message: its unfurls, the attachments with the link they preview. A message
+ * whose data has no attachments gives none, so a change that does not say keeps them as they were.
+ */
+function previews(message: SlackMessage): { previews?: PreviewInfo[] } {
+  if (!Array.isArray(message.attachments)) return {};
+  return {
+    previews: message.attachments.flatMap((a) => {
+      const url = a.from_url ?? a.original_url;
+      if (!url) return [];
+      return [{ url, ...(a.service_name ? { site: a.service_name } : {}), ...(a.title ? { title: a.title } : {}), ...(a.text ? { text: a.text } : {}) }];
+    }),
   };
 }
 

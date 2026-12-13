@@ -35,6 +35,7 @@ import type { Delivered, PlaceWake, WakeEvent, WakeTarget } from "../core/wake.t
 import type { Print, RunCommand } from "../gateway/config.ts";
 import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
+import { LINE_ID, LINE_IDS } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
@@ -159,15 +160,6 @@ const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none f
 const NO_SKILLS = "Skills: none found.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
 const WORKING_RESPOND = 0.8;
-/**
- * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
- * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
- * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
- * and one from before that rule rarely ends with its place.
- */
-const LINE_IDS =
-  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
-const LINE_ID = /^(stuck|paused|ended|unchecked):/;
 
 /**
  * The event of a wake that people wait on the bot for, so they see it typing while it works: a DM, a mention, a use of

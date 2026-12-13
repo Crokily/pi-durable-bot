@@ -16,7 +16,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { replySubject, withoutQuote } from "../src/channels/email/mail.ts";
+import { conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
@@ -113,6 +113,7 @@ describe("email channel: receiving", () => {
       kind: "message",
       at: at.getTime(),
       place: { kind: "dm" },
+      placeName: "Booth quote",
       message: `${h.place!.address}/q1@example.com`,
       person: { address: "email:@colin@example.com", name: "Colin" },
       fromMe: false,
@@ -955,6 +956,10 @@ describe("email channel: bot.json", () => {
     expect(replySubject("Trip")).toBe("Re: Trip");
     expect(replySubject("RE: Trip")).toBe("RE: Trip");
     expect(replySubject("回复：行程")).toBe("回复：行程");
+    // A conversation is named as mail apps show it, without the replies' and forwards' prefixes.
+    expect(conversationName("Re: Fwd: RE[2]: Trip")).toBe("Trip");
+    expect(conversationName("回复：转发: 行程")).toBe("行程");
+    expect(conversationName("Report: Q3")).toBe("Report: Q3");
     expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
     // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
@@ -996,7 +1001,8 @@ describe("email channel: wakeFrom in the log", () => {
     };
     const owner = await decide(new Set(["email:@colin@example.com"]));
     expect(owner.decided).toEqual(["to the waker", "unlisted", "unlisted", "unlisted"]);
-    for (const table of ["gw_inbox", "gw_events", "gw_messages"]) {
+    // Nor the subject, which names the conversation only for listed mail.
+    for (const table of ["gw_inbox", "gw_events", "gw_messages", "gw_places", "gw_threads"]) {
       for (const { name } of await owner.sql.all<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)) {
         expect(await owner.sql.all(`SELECT 1 FROM ${table} WHERE CAST("${name}" AS TEXT) LIKE '%SECRET%'`)).toEqual([]);
       }

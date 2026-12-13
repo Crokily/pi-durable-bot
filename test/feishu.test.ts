@@ -12,6 +12,8 @@ import { Bytes, FakeFeishu, Reply } from "./support/feishu.ts";
 
 const GROUP = "oc_group0000000000000000000000001";
 const DM = "oc_dm00000000000000000000000000001";
+const TOPICS = "oc_topic0000000000000000000000001";
+const THREADED = "oc_thread000000000000000000000001";
 const ALICE = "ou_alice";
 const BOB = "ou_bob";
 const TIME = 1_764_750_000_000;
@@ -118,7 +120,16 @@ async function fakeFeishu(): Promise<FakeFeishu> {
   fake.route("GET", "/contact/v3/users/(ou_\\w+)", (_request, match) =>
     match[1] === ALICE ? { user: { open_id: ALICE, name: "Alice" } } : match[1] === BOB ? { user: { open_id: BOB, name: "Bob" } } : new Reply(400, { code: 41050, msg: "no user authority error" }),
   );
-  fake.route("GET", "/im/v1/chats/(oc_\\w+)", (_request, match) => (match[1] === GROUP ? { name: "Lab", description: "the lab's group", chat_mode: "group" } : { chat_mode: "p2p" }));
+  fake.route("GET", "/im/v1/chats/(oc_\\w+)", (_request, match) => (match[1] === GROUP
+      ? { name: "Lab", description: "the lab's group", chat_mode: "group", group_message_type: "chat" }
+      : match[1] === TOPICS
+        ? { name: "Ideas", chat_mode: "topic" }
+        : match[1] === THREADED
+          ? { name: "Threads", chat_mode: "group", group_message_type: "thread" }
+          : match[1]!.startsWith("oc_dm")
+            ? { chat_mode: "p2p" }
+            : { chat_mode: "group" }),
+  );
   let posted = 0;
   // As Feishu does, a second request with a uuid it has seen gives the first message.
   const byUuid = new Map<string, unknown>();
@@ -283,7 +294,7 @@ describe("Feishu channel: receiving", () => {
     };
     const [h] = await one(received({ message_id: "om_p1", message_type: "post", content: JSON.stringify(content), mentions: [{ key: "@_user_1", id: { open_id: BOB }, name: "Bob" }] }));
     expect(h!.text).toBe("**Plan**\n**bold** and [link](https://example.com)\n@Bob\n(image)");
-    expect(h!.files).toEqual([{ name: "image.png", url: "feishu-file:om_p1/img_1?type=image" }]);
+    expect(h!.files).toEqual([{ name: "image.png", type: "image/*", url: "feishu-file:om_p1/img_1?type=image" }]);
   });
 
   it("gives a text someone edited, which Feishu gives as HTML, as plain lines, and the bot's md without its hard-break spaces", async () => {
@@ -301,7 +312,7 @@ describe("Feishu channel: receiving", () => {
   it("gives images, files, audio and video as files that fetchFile downloads, and a card as short text", async () => {
     const { one, channel, fake } = await connect();
     const [image] = await one(received({ message_id: "om_i1", message_type: "image", content: JSON.stringify({ image_key: "img_v3_1" }) }));
-    expect(image!.files).toEqual([{ name: "image.png", url: "feishu-file:om_i1/img_v3_1?type=image" }]);
+    expect(image!.files).toEqual([{ name: "image.png", type: "image/*", url: "feishu-file:om_i1/img_v3_1?type=image" }]);
     const [file] = await one(received({ message_id: "om_f1", message_type: "file", content: JSON.stringify({ file_key: "file_v3_1", file_name: "report.pdf" }) }));
     expect(file!.files).toEqual([{ name: "report.pdf", url: "feishu-file:om_f1/file_v3_1?type=file" }]);
     const [video] = await one(received({ message_id: "om_v1", message_type: "media", content: JSON.stringify({ file_key: "file_v3_2", image_key: "img_2", file_name: "clip.mp4", duration: 3000 }) }));
@@ -330,11 +341,32 @@ describe("Feishu channel: receiving", () => {
   it("gives a recall as a delete, and system messages as system events", async () => {
     const { one } = await connect();
     const [deleted] = await one(pushed("im.message.recalled_v1", { message_id: "om_1", chat_id: GROUP, recall_time: String(TIME + 5), recall_type: "message_owner" }));
-    expect(deleted).toMatchObject({ kind: "delete", at: TIME + 5, message: `feishu:#${GROUP}/om_1`, place: { address: `feishu:#${GROUP}` } });
+    expect(deleted).toMatchObject({ kind: "delete", at: TIME + 5, message: `feishu:#${GROUP}/om_1`, place: { address: `feishu:#${GROUP}` }, placeholder: "recalled a message" });
+    const [byAdmin] = await one(pushed("im.message.recalled_v1", { message_id: "om_2", chat_id: GROUP, recall_time: String(TIME + 6), recall_type: "group_manager" }));
+    expect(byAdmin).toMatchObject({ placeholder: "message recalled by a group admin" });
     const [system] = await one(
       received({ message_id: "om_s1", message_type: "system", content: JSON.stringify({ template: "{from_user} invited {to_chatters} to this chat.", from_user: ["Alice"], to_chatters: ["Bob", "Carol"] }) }),
     );
     expect(system).toMatchObject({ kind: "system", text: "Alice invited Bob, Carol to this chat." });
+  });
+
+  it("gives a topic group and a group in topic form as forums, and a bot by the name its mention gives", async () => {
+    const { one } = await connect();
+    const [post] = await one(received({ message_id: "om_t1", chat_id: TOPICS, thread_id: "omt_1", content: JSON.stringify({ text: "an idea" }) }));
+    expect(post!.place).toMatchObject({ address: `feishu:#${TOPICS}`, name: "Ideas", kind: "forum" });
+    const [threaded] = await one(received({ message_id: "om_t2", chat_id: THREADED, content: JSON.stringify({ text: "hi" }) }));
+    expect(threaded!.place).toMatchObject({ name: "Threads", kind: "forum" });
+    const [normal] = await one(received({ message_id: "om_t3", content: JSON.stringify({ text: "hi" }) }));
+    expect(normal!.place).toMatchObject({ name: "Lab", kind: "channel" });
+    await one(
+      received({
+        message_id: "om_t4",
+        content: JSON.stringify({ text: "@_user_1 help" }),
+        mentions: [{ key: "@_user_1", id: { open_id: "ou_otherbot" }, name: "小投", mentioned_type: "bot" }],
+      }),
+    );
+    const [fromBot] = await one(received({ message_id: "om_t5", content: JSON.stringify({ text: "ok" }) }, "ou_otherbot", "app"));
+    expect(fromBot!.person).toMatchObject({ address: "feishu:@ou_otherbot", name: "小投" });
   });
 
   it("finds the chat of a reaction's message: from what it saw, else with one request", async () => {

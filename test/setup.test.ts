@@ -1,8 +1,11 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { gatewayPipe } from "../src/core/home.ts";
+import { hasDesktop } from "../src/cli/page-link.ts";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
@@ -98,3 +101,62 @@ describe("the setup page", { timeout: 120_000 }, () => {
     expect(gateway.pots("page", "list", "--bot", "ada")).toContain("/c/");
   });
 });
+
+const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
+const BROWSER = fileURLToPath(new URL("./support/setup-browser.ts", import.meta.url));
+const python = process.platform !== "win32" && spawnSync("python3", ["-c", "import pty"]).status === 0;
+
+// pots init in a pseudo-terminal: each step waits until the screen shows a text, then runs a command (the browser).
+const DRIVER = `
+import json, os, pty, select, subprocess, sys, time
+steps = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[2], sys.argv[2:])
+screen = b""
+def read_until(text, seconds=20):
+    global screen
+    end = time.time() + seconds
+    while text.encode() not in screen and time.time() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            try: screen += os.read(fd, 65536)
+            except OSError: break
+for wait, command in steps:
+    read_until(wait)
+    if command:
+        try: screen += subprocess.run(command, capture_output=True, timeout=30).stdout
+        except subprocess.TimeoutExpired as e: screen += (e.stdout or b"") + b"<<browser timed out>>"
+read_until("never", 1)
+try: os.kill(pid, 9)
+except OSError: pass
+sys.stdout.write(screen.decode(errors="replace"))
+`;
+
+describe("pots init on this computer", { timeout: 120_000 }, () => {
+  it("opens the setup page in this computer's browser, with no token in the browser's command line, and says when the bot is made", async () => {
+    expect(hasDesktop({ DISPLAY: ":0" }, "linux")).toBe(true);
+    expect(hasDesktop({}, "linux")).toBe(false);
+    expect(hasDesktop({ DISPLAY: ":0", SSH_CONNECTION: "1 2 3 4" }, "linux")).toBe(false);
+    expect(hasDesktop({}, "darwin")).toBe(true);
+    if (!python) return;
+    const steps = [
+      ["Do not share it", [process.execPath, BROWSER, gateway.home, "fake/coworker", "Bea"]],
+      ["Bea is made", null],
+    ];
+    const env = { ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "", BROWSER: "true", LC_ALL: "en_US.UTF-8", NO_COLOR: "1" };
+    // Not spawnSync: the fake model answers from this process, so it must keep running while the page tries the model.
+    const driver = spawn("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, "init"], { env, timeout: 100_000 });
+    let screen = "";
+    driver.stdout.on("data", (chunk: Buffer) => (screen += chunk.toString("utf8")));
+    await new Promise((resolve) => driver.on("close", resolve));
+    expect(screen).toContain("Opening the setup page in your browser.");
+    expect(screen).toContain('"made":true');
+    expect(screen).toContain("Bea is made and runs. It talks with you on the page; pots chat shows the same chat here.");
+    // The browser got a file that only this user can read, which sends it on to the link.
+    const opener = readdirSync(join(gateway.home, "setup")).find((each) => each.startsWith("open-"))!;
+    if (process.platform !== "win32") expect(statSync(join(gateway.home, "setup", opener)).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(gateway.home, "setup", opener), "utf8")).toMatch(/http-equiv="refresh" content="0;url=http:\/\/127\.0\.0\.1:\d+\/i\/[A-Za-z0-9_-]{24}\/"/);
+    expect(gateway.pots("status")).toMatch(/^bea: Bea, fake\/coworker, /m);
+  });
+});
+

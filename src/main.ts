@@ -255,6 +255,8 @@ export async function runGateway(): Promise<void> {
       const language = body.language === "zh" || body.language === "pt" ? body.language : "en";
       return pages.setupLink({ local: body.local === true, lan: body.lan === true, language, person: userInfo().username });
     },
+    // pots init, while it waits: what happens to its link.
+    "POST /setup/state": async (body) => pages.setupState(String(body.link ?? "")),
   });
   await control.start().catch((error: unknown) => {
     log("control endpoint failed", { error: String(error) });

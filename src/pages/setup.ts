@@ -491,6 +491,15 @@ export class SetupLinks {
     for (const row of await this.#links.due()) await this.#end(row.id, "expired");
   }
 
+  /** For pots init, which waits and says what happens: the link's state, and the bot once it is made. */
+  async status(link: string): Promise<{ state: SetupState; bot?: { id: string; name: string } } | undefined> {
+    const row = await this.#links.find(link);
+    if (!row) return undefined;
+    if (this.#links.state(row) !== row.state) await this.checkExpiry();
+    const now = (await this.#links.byId(row.id)) ?? row;
+    return { state: this.#links.state(now) as SetupState, ...(now.state === "made" && now.bot ? { bot: { id: now.bot, name: now.bot_name ?? now.bot } } : {}) };
+  }
+
   /** pots service, or a new pots init: end a link. */
   async revoke(link: string): Promise<string | undefined> {
     const row = await this.#links.find(link);

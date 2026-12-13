@@ -18,8 +18,11 @@ export interface ServiceManager {
   /** "launchd", "systemd --user", "systemd" or "Task Scheduler". */
   readonly kind: string;
   readonly installed: () => boolean;
-  /** Write the service and (re)start it. */
-  readonly install: (options: { system: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
+  /**
+   * Write the service and (re)start it. admin: on Windows, set up pots admin, for which Windows asks once; false when
+   * the person has not agreed yet that the bot gets full control (pots init's setup page): the bot sets it up later.
+   */
+  readonly install: (options: { system: boolean; admin?: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly uninstall: () => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly restart: () => Effect.Effect<void, ReturnType<typeof userError>>;
   /** Show the gateway's output: the last lines, then new ones with follow. */
@@ -319,7 +322,7 @@ const stopWindowsGateway = Effect.gen(function* () {
 const windows: ServiceManager = {
   kind: "Task Scheduler",
   installed: () => existsSync(launcher),
-  install: () =>
+  install: (options) =>
     Effect.gen(function* () {
       mkdirSync(dirname(launcher), { recursive: true });
       mkdirSync(LOGS_DIR, { recursive: true });
@@ -355,6 +358,8 @@ const windows: ServiceManager = {
         ].join("; "),
       );
       // pots admin: Windows asks once, here, so that the bot runs administrator commands without a prompt each time.
+      // Not before the person agreed that the bot gets full control: then the bot asks for it with pots admin --setup.
+      if (options.admin === false) return;
       const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
       const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
       if (!admin.ok) yield* Console.log(`pots admin is not set up (${admin.reason}), so the bot asks a person for administrator commands. pots admin --setup asks Windows again.`);

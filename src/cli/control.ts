@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { CliError } from "effect/cli";
 import { BOT_ID, botPaths } from "../bot/definition.ts";
-import { BOTS_DIR } from "../core/home.ts";
+import { BOTS_DIR, gatewayControl, runningGateway } from "../core/home.ts";
 
 // What every command needs: the bots on this machine, which one a command is for, and its control endpoint.
 
@@ -52,21 +52,50 @@ export const control = (bot: string, method: "GET" | "POST", path: string, body?
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
 
+/**
+ * Call the running gateway's own control endpoint. not-running: no gateway runs; starting: it runs, and its endpoint
+ * does not answer (yet); old: it runs, and has no such route (a gateway from before it, such as one that was not
+ * restarted after an update); refused: the route said why.
+ */
+export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown) =>
+  Effect.promise(async (): Promise<{ ok: true; result: unknown } | { ok: false; why: "not-running" | "starting" | "old" } | { ok: false; why: "refused"; error: string }> => {
+    const pid = runningGateway();
+    if (pid === undefined) return { ok: false, why: "not-running" };
+    const answer = await rawCall(gatewayControl(pid), method, path, body).catch(() => undefined);
+    if (!answer) return { ok: false, why: "starting" };
+    if (answer.status === 404) return { ok: false, why: "old" };
+    if (!answer.body.ok) return { ok: false, why: "refused", error: answer.body.error ?? "failed" };
+    return { ok: true, result: answer.body.result };
+  });
+
 /** Print a command's result: text as it is, anything else as JSON. */
 export const printResult = (result: unknown) => Console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
 
 async function callEndpoint(socketPath: string, method: string, path: string, body: unknown): Promise<unknown> {
+  const answer = await rawCall(socketPath, method, path, body).catch((error: unknown) => {
+    throw new Error(`the bot is not running (${error instanceof Error ? error.message : String(error)}); start it with pots service install or pots start`);
+  });
+  if (!answer.body.ok) throw new Error(answer.body.error ?? "failed");
+  return answer.body.result;
+}
+
+/** One request to a control endpoint: its HTTP status and its answer. Rejects only when it cannot connect. */
+function rawCall(socketPath: string, method: string, path: string, body: unknown): Promise<{ status: number; body: { ok: boolean; result?: unknown; error?: string } }> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
-  const text = await new Promise<string>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const req = request({ socketPath, method, path, headers: payload ? { "content-type": "application/json" } : {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) as { ok: boolean; result?: unknown; error?: string } });
+        } catch {
+          resolve({ status: res.statusCode ?? 0, body: { ok: false, error: `not an answer of Pots: ${text.slice(0, 200)}` } });
+        }
+      });
     });
-    req.on("error", (error) => reject(new Error(`the bot is not running (${error.message}); start it with pots service install or pots start`)));
+    req.on("error", reject);
     req.end(payload);
   });
-  const answer = JSON.parse(text) as { ok: boolean; result?: unknown; error?: string };
-  if (!answer.ok) throw new Error(answer.error ?? "failed");
-  return answer.result;
 }

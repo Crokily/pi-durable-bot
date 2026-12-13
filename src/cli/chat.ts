@@ -2,11 +2,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { Effect, Option } from "effect";
-import { Command, Flag } from "effect/cli";
+import { Console, Effect, Option } from "effect";
+import { Command, Flag, Prompt } from "effect/cli";
+import { type RawStatus, type StatusFacts, statusFacts } from "../bot/status-facts.ts";
 import { type TerminalLine as Line, TerminalDm, unanswered } from "../channels/terminal/dm.ts";
 import { SECRETS_DIR } from "../core/home.ts";
 import { botDir, control, resolveBot, userError } from "./control.ts";
+import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
 // pots chat: talk to a bot in this terminal. What you type goes into its terminal channel; what it sends there shows up
@@ -47,13 +49,11 @@ function answerSecret(terminal: Terminal, request: Line, values: Record<string, 
   return [answer.saved.length > 0 ? `wrote ${answer.saved.join(", ")} to ${answer.path}` : "", answer.skipped.length > 0 ? `skipped ${answer.skipped.join(", ")}` : ""].filter(Boolean).join("; ");
 }
 
-interface Status {
-  busy: boolean;
-  lastError?: { at: number; error: string };
-}
-
 /** The bot's status, or undefined when it is not running. */
-const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status").pipe(Effect.map((status) => status as Status | undefined), Effect.orElseSucceed(() => undefined)));
+const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status").pipe(Effect.map((status) => status as RawStatus | undefined), Effect.orElseSucceed(() => undefined)));
+
+/** What the bot does now, as the chat page says it: work, a wait for its model, or nothing. */
+const doing = (facts: StatusFacts) => (facts.waiting ? "waiting" : facts.busy ? "working" : "idle");
 
 /** Talk until Ctrl+C or Ctrl+D. */
 export const chatInteractive = (id: string) =>
@@ -80,9 +80,9 @@ export const chatInteractive = (id: string) =>
       };
       // While the bot works, the prompt says so, under the newest message, until it is done. Output that is not a
       // terminal cannot redraw a prompt: there it is said once, when the bot begins.
-      let busy = false;
+      let now: "idle" | "working" | "waiting" = "idle";
       const redraw = process.stdout.isTTY === true;
-      const chatPrompt = () => (busy && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
+      const chatPrompt = () => (now === "working" && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
       const chatLine = (typed = "") => {
         const next = createInterface({ input: process.stdin, output: process.stdout, prompt: chatPrompt() });
         next.on("line", onChat).on("close", onClose);
@@ -158,18 +158,32 @@ export const chatInteractive = (id: string) =>
         pending.push(...unanswered(next.lines));
         if (!asking) askNext();
       }, 300);
+      // The same facts as the chat page's status line: a model that does not answer is a wait, said once with why.
+      let waitShown = "";
+      let heldShown = "";
+      let helpersShown = 0;
       const status = setInterval(() => {
-        void statusOf(id).then((status) => {
-          if ((status?.busy === true) !== busy) {
-            busy = status?.busy === true;
+        void statusOf(id).then((raw) => {
+          const facts = statusFacts(raw);
+          const next = doing(facts);
+          if (next !== now) {
+            now = next;
             if (redraw) {
               rl.setPrompt(chatPrompt());
               if (!asking) rl.prompt(true);
-            } else if (busy) print(dim(w.working(terminal.name)));
+            } else if (now === "working") print(dim(w.working(terminal.name)));
           }
-          if (status?.lastError && status.lastError.at > errorShown) {
-            errorShown = status.lastError.at;
-            print(w.couldNotWork(terminal.name, status.lastError.error));
+          const wait = facts.waiting?.cause ?? "";
+          if (wait && wait !== waitShown) print(dim(w.waitingModel(terminal.name, wait)));
+          waitShown = wait;
+          const held = (facts.holds ?? []).map((hold) => `${hold.model}: ${hold.why}`).join("\n");
+          if (held && held !== heldShown) for (const hold of facts.holds ?? []) print(dim(w.modelHeld(terminal.name, hold.model, hold.why)));
+          heldShown = held;
+          if ((facts.children ?? 0) !== helpersShown && facts.children) print(dim(w.helpers(terminal.name, facts.children)));
+          helpersShown = facts.children ?? 0;
+          if (facts.lastError && facts.lastError.at > errorShown) {
+            errorShown = facts.lastError.at;
+            print(w.couldNotWork(terminal.name, facts.lastError.error));
           }
         });
       }, 1_000);
@@ -225,11 +239,42 @@ export const chatCommand = Command.make(
     bot: Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot.")),
     message: Flag.String("message").pipe(Flag.withAlias("m"), Flag.optional, Flag.withDescription("Print what the bot sent since pots chat last showed it, send this, print the answer and leave.")),
     timeout: Flag.Int("timeout").pipe(Flag.withDefault(600), Flag.withDescription("With --message: seconds to wait for the answer.")),
+    browser: Flag.Boolean("browser").pipe(Flag.withDefault(false), Flag.withDescription("Open the same chat on a page in this computer's browser.")),
+    link: Flag.Boolean("link").pipe(Flag.withDefault(false), Flag.withDescription("Give a link to the same chat on a page, with a QR code, for your phone or another computer.")),
   },
   (input) =>
     Effect.gen(function* () {
       const id = yield* resolveBot(input.bot);
       if (Option.isSome(input.message)) return yield* chatOnce(id, input.message.value, input.timeout * 1000);
+      if (input.browser || input.link) return yield* chatPage(id, input.browser);
       yield* chatInteractive(id);
     }),
-).pipe(Command.withDescription("Talk to a bot in this terminal."));
+).pipe(Command.withDescription("Talk to a bot in this terminal, or on a page."));
+
+/**
+ * The chat page: a link made by the bot, opened in this computer's browser, or printed with a QR code for another
+ * device; over the local network on the person's choice, when no link for another device can be made.
+ */
+const chatPage = (id: string, here: boolean) =>
+  Effect.gen(function* () {
+    const w = words();
+    if (here) {
+      const made = (yield* control(id, "POST", "/page/chat", { local: true })) as { url: string };
+      openLink(made.url);
+      return yield* Console.log(`${w.openingPage}\n${w.ifNotOpened(made.url)}`);
+    }
+    const made = yield* control(id, "POST", "/page/chat", { local: false }).pipe(
+      Effect.map((made) => made as { url: string; via: string; note?: string }),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* Console.log(w.linkFailed(error.message));
+          if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(error);
+          return (yield* control(id, "POST", "/page/chat", { lan: true })) as { url: string; via: string; note?: string };
+        }),
+      ),
+    );
+    if (made.via === "quick-tunnel" && made.note) yield* Console.log(made.note);
+    yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
+    yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
+    if (made.via === "lan" && made.note) yield* Console.log(made.note);
+  });

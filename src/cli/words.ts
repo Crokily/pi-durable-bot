@@ -89,6 +89,29 @@ export interface Words {
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
   answeredElsewhere: string;
+  /** The setup page, from pots init. */
+  serviceFirst: (kind: string) => string;
+  oldGateway: (version: string) => string;
+  restartService: string;
+  inTerminal: string;
+  noPage: (reason: string) => string;
+  whereSetUp: string;
+  inBrowser: string;
+  onLan: string;
+  openingPage: string;
+  ifNotOpened: (url: string) => string;
+  openOnDevice: string;
+  linkFailed: (error: string) => string;
+  useLan: string;
+  pageWaiting: string;
+  pageMade: (name: string) => string;
+  pageEnded: string;
+  /** The chat page, from pots chat. */
+  chatOnDevice: string;
+  /** The bot's state, as the chat page shows it too. */
+  waitingModel: (name: string, cause: string) => string;
+  modelHeld: (name: string, model: string, why: string) => string;
+  helpers: (name: string, count: number) => string;
 }
 
 const en: Words = {
@@ -175,6 +198,26 @@ const en: Words = {
   asksForSecrets: (name, keys, file) => `${name} asks for ${keys}. What you type does not show. It goes only to ${file}, and ${name} does not see it. Press Enter on an empty line to skip one.`,
   couldNotSave: (error) => `It was not saved: ${error}`,
   answeredElsewhere: "This request was answered on the chat page already. Nothing was saved here.",
+  serviceFirst: (kind) => `First Pots starts its background service (${kind}): it serves the setup page, and it starts again when you log in.`,
+  oldGateway: (version) => `The Pots service that runs is older than this pots command (${version}). It has no setup page.`,
+  restartService: "Restart it now (pots service restart), then open the setup page",
+  inTerminal: "Set up here in the terminal",
+  noPage: (reason) => `No setup page: ${reason}. The setup goes on here in the terminal.`,
+  whereSetUp: "Where do you want to set up your bot?",
+  inBrowser: "In a browser on your phone or a computer (recommended)",
+  onLan: "In a browser on this network: plain HTTP, only on a network that you trust",
+  openingPage: "Opening the setup page in your browser.",
+  ifNotOpened: (url) => `If it did not open, open this address in a browser on this computer. Do not share it:\n  ${url}`,
+  openOnDevice: "Open this link on your phone or another computer. It works for an hour. Do not share it:",
+  linkFailed: (error) => `Pots cannot make a link for another device: ${error}`,
+  useLan: "Use a link on this network instead (plain HTTP: only on a network that you trust)?",
+  pageWaiting: "Waiting for the setup on the page. You can close this terminal: the page does not need it.",
+  pageMade: (name) => `${name} is made and runs. It talks with you on the page; pots chat shows the same chat here.`,
+  pageEnded: "The setup link ended. For a new one, run pots init again.",
+  chatOnDevice: "Open this link on your phone or another computer. Do not share it:",
+  waitingModel: (name, cause) => `${name} waits for its model: ${cause} It tries again by itself; your messages are not lost.`,
+  modelHeld: (name, model, why) => `${name} does not use ${model} now: ${why}`,
+  helpers: (name, count) => `${name} has ${count} helper${count === 1 ? "" : "s"} at work.`,
 };
 
 const zh: Words = {
@@ -259,6 +302,26 @@ const zh: Words = {
   asksForSecrets: (name, keys, file) => `${name} 要 ${keys}。你输入的内容不显示，只写进 ${file}，${name} 看不到。直接按回车，就跳过这一项。`,
   couldNotSave: (error) => `没存上：${error}`,
   answeredElsewhere: "这个请求已经在聊天页面上回答了。这里没有保存任何内容。",
+  serviceFirst: (kind) => `Pots 先启动后台服务（${kind}）：设置页面由它提供。以后你登录电脑，它会自己启动。`,
+  oldGateway: (version) => `正在运行的 Pots 服务比这个 pots 命令（${version}）旧，没有设置页面。`,
+  restartService: "现在重启它（pots service restart），然后打开设置页面",
+  inTerminal: "在这个终端里设置",
+  noPage: (reason) => `没法用设置页面：${reason}。下面在终端里接着设置。`,
+  whereSetUp: "你想在哪里设置你的 bot？",
+  inBrowser: "在手机或电脑的浏览器里（推荐）",
+  onLan: "在这个网络里的浏览器上：普通 HTTP，只在你信任的网络里用",
+  openingPage: "正在浏览器里打开设置页面。",
+  ifNotOpened: (url) => `如果没打开，在这台电脑的浏览器里打开这个地址。不要分享给别人：\n  ${url}`,
+  openOnDevice: "在手机或另一台电脑上打开这个链接。1 小时内有效。不要分享给别人：",
+  linkFailed: (error) => `Pots 没法生成给其他设备用的链接：${error}`,
+  useLan: "改用这个网络里的链接吗？（普通 HTTP，只在你信任的网络里用）",
+  pageWaiting: "正在等你在页面上完成设置。可以关掉这个终端：页面不需要它。",
+  pageMade: (name) => `${name} 建好了，正在运行。它在页面上和你聊；pots chat 在这里显示同一个聊天。`,
+  pageEnded: "设置链接已失效。要新的，请再运行 pots init。",
+  chatOnDevice: "在手机或另一台电脑上打开这个链接。不要分享给别人：",
+  waitingModel: (name, cause) => `${name} 在等它的模型：${cause} 它会自己再试；你的消息不会丢。`,
+  modelHeld: (name, model, why) => `${name} 现在不用 ${model}：${why}`,
+  helpers: (name, count) => `${name} 有 ${count} 个助手在干活。`,
 };
 
 const pt: Words = {
@@ -345,6 +408,26 @@ const pt: Words = {
   asksForSecrets: (name, keys, file) => `${name} pede ${keys}. O que você digita não aparece. Vai só para ${file}, e ${name} não vê. Aperte Enter numa linha vazia para pular um.`,
   couldNotSave: (error) => `Não foi salvo: ${error}`,
   answeredElsewhere: "Este pedido já foi respondido na página de conversa. Nada foi salvo aqui.",
+  serviceFirst: (kind) => `Primeiro o Pots inicia o serviço em segundo plano (${kind}): ele serve a página de configuração e inicia de novo quando você entra no computador.`,
+  oldGateway: (version) => `O serviço do Pots que está rodando é mais antigo que este comando pots (${version}). Ele não tem a página de configuração.`,
+  restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
+  inTerminal: "Configurar aqui no terminal",
+  noPage: (reason) => `Sem página de configuração: ${reason}. A configuração continua aqui no terminal.`,
+  whereSetUp: "Onde você quer configurar o seu bot?",
+  inBrowser: "Em um navegador no celular ou em um computador (recomendado)",
+  onLan: "Em um navegador nesta rede: HTTP simples, só em uma rede em que você confia",
+  openingPage: "Abrindo a página de configuração no navegador.",
+  ifNotOpened: (url) => `Se ela não abriu, abra este endereço em um navegador neste computador. Não o compartilhe:\n  ${url}`,
+  openOnDevice: "Abra este link no celular ou em outro computador. Ele vale por uma hora. Não o compartilhe:",
+  linkFailed: (error) => `O Pots não consegue fazer um link para outro dispositivo: ${error}`,
+  useLan: "Usar um link nesta rede (HTTP simples: só em uma rede em que você confia)?",
+  pageWaiting: "Esperando a configuração na página. Você pode fechar este terminal: a página não precisa dele.",
+  pageMade: (name) => `${name} foi criado e está rodando. Ele fala com você na página; pots chat mostra a mesma conversa aqui.`,
+  pageEnded: "O link de configuração terminou. Para um novo, execute pots init de novo.",
+  chatOnDevice: "Abra este link no celular ou em outro computador. Não o compartilhe:",
+  waitingModel: (name, cause) => `${name} espera o modelo: ${cause} Ele tenta de novo sozinho; suas mensagens não se perdem.`,
+  modelHeld: (name, model, why) => `${name} não usa ${model} agora: ${why}`,
+  helpers: (name, count) => `${name} tem ${count} ajudante${count === 1 ? "" : "s"} trabalhando.`,
 };
 
 export const WORDS: Record<Language, Words> = { en, zh, pt };

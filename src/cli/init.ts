@@ -9,14 +9,20 @@ import { checkJudge, checkModel, confirmWords, setUpModel } from "./ai.ts";
 import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
-import { listBots, userError } from "./control.ts";
+import { gatewayCall, listBots, userError } from "./control.ts";
+import { hasDesktop, openLink, qrCode } from "./page-link.ts";
+import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { Service } from "./service.ts";
 import { words } from "./words.ts";
 
-// pots init: 1 give the bot an AI, 2 name it, then talk to it in this terminal. The rest of the setup the bot does
-// with the person: it checks the screen, joins their chat app and sets up who decides on group messages, asking only
-// for what it cannot do itself, like signing in. It speaks the language of this computer, as pots init does.
+// pots init: the setup page first, served by the gateway, which pots init starts as a background service: opened at
+// once in this computer's browser when the person sits at it, else a link for their phone or another computer. There
+// they agree, give the bot an AI and a name, and talk with it. In the terminal instead (--terminal, the flags of
+// scripts, or when no page is possible): 1 give the bot an AI, 2 name it, then talk to it in this terminal. The rest of
+// the setup the bot does with the person: it checks the screen, joins their chat app and sets up who decides on group
+// messages, asking only for what it cannot do itself, like signing in. It speaks the language of this computer, as
+// pots init does.
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
 
@@ -47,6 +53,8 @@ export const initCommand = Command.make(
     noService: Flag.Boolean("no-service").pipe(Flag.withDefault(false), Flag.withDescription("Do not install the background service; run pots start yourself.")),
     noChat: Flag.Boolean("no-chat").pipe(Flag.withDefault(false), Flag.withDescription("Do not open the chat at the end.")),
     system: Flag.Boolean("system").pipe(Flag.withDefault(false), Flag.withDescription("Linux: install a system service (needs sudo) instead of a user service.")),
+    terminal: Flag.Boolean("terminal").pipe(Flag.withDefault(false), Flag.withDescription("Set up here in the terminal, not on the setup page.")),
+    link: Flag.Boolean("link").pipe(Flag.withDefault(false), Flag.withDescription("Give a link to the setup page for your phone or another computer, without asking.")),
   },
   (input) =>
     Effect.gen(function* () {
@@ -57,6 +65,12 @@ export const initCommand = Command.make(
 
       yield* Console.log(w.intro);
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
+      // The flags of scripts and AI agents keep the terminal's questions, as does --terminal.
+      const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || input.noChat || !interactive;
+      if (!input.terminal && !scripted) {
+        if (input.noService) yield* Console.log(w.noPage("--no-service: no Pots service runs to serve it"));
+        else if (yield* onPage(input)) return;
+      }
       if (!input.yes) {
         const accepted = yield* ask(Prompt.Confirm({ message: w.permission(user), initial: false, ...confirmWords(w) }), "pass --yes to accept that the bot gets full control of this computer");
         if (!accepted) return;
@@ -78,6 +92,148 @@ export const initCommand = Command.make(
       if (started) yield* talk(id, name, !input.noChat && interactive);
     }),
 ).pipe(Command.withDescription("Set up your first bot (or another one) on this computer."));
+
+/**
+ * The setup on the page: the service first, then a link, opened here or printed for another device; then wait and say
+ * what happens. False when no page is possible, after saying why: the setup goes on in the terminal.
+ */
+const onPage = (input: { system: boolean; link: boolean }) =>
+  Effect.gen(function* () {
+    const w = words();
+    const problem = yield* pageGateway(input.system);
+    if (problem === "terminal") return false;
+    if (problem) {
+      yield* Console.log(w.noPage(problem));
+      return false;
+    }
+    const where = input.link ? "remote" : hasDesktop() ? "local" : yield* askWhere();
+    if (where === "terminal") return false;
+    const made = yield* setupLink(where);
+    if (made === "terminal") return false;
+    if (typeof made === "string") {
+      yield* Console.log(w.noPage(made));
+      return false;
+    }
+    yield* showLink(made, where === "local");
+    yield* Console.log(`\n${w.pageWaiting}`);
+    return yield* waitForPage(made.link);
+  });
+
+/** The gateway that serves the setup page: the one that runs, else the service, started or installed now. Why not, or "terminal". */
+const pageGateway = (system: boolean) =>
+  Effect.gen(function* () {
+    const w = words();
+    const service = yield* Service;
+    if (runningGateway() === undefined) {
+      yield* Console.log(w.serviceFirst(service.kind));
+      // Windows' prompt for pots admin waits: the person has not agreed yet that the bot gets full control.
+      const failed = yield* (service.installed() ? service.restart() : service.install({ system, admin: false })).pipe(
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      );
+      if (failed) return failed;
+    }
+    for (let tries = 0; tries < 60; tries++) {
+      const answer = yield* gatewayCall("GET", "/setup/address");
+      if (answer.ok) return undefined;
+      if (answer.why === "refused") return answer.error;
+      if (!answer.ok && answer.why === "old") {
+        yield* Console.log(w.oldGateway(VERSION));
+        const choice = yield* Prompt.run(Prompt.Select({ message: w.whereSetUp, choices: [{ title: w.restartService, value: "restart" as const }, { title: w.inTerminal, value: "terminal" as const }] }));
+        if (choice === "terminal") return "terminal";
+        yield* service.restart();
+        continue;
+      }
+      if (!answer.ok && answer.why === "not-running" && tries > 20) return "the Pots service did not start (pots service logs shows why)";
+      yield* Effect.sleep("500 millis");
+    }
+    return "the Pots service does not answer (pots service logs shows why)";
+  });
+
+type Where = "local" | "remote" | "lan" | "terminal";
+
+/** One question, where nothing says where the person sits: a browser on their phone or a computer, this network, or here. */
+const askWhere = () =>
+  Effect.gen(function* () {
+    const w = words();
+    const addresses = yield* gatewayCall("GET", "/setup/address");
+    const lan = addresses.ok && typeof (addresses.result as { lan?: unknown }).lan === "string";
+    return yield* Prompt.run(
+      Prompt.Select<Where>({
+        message: w.whereSetUp,
+        choices: [{ title: w.inBrowser, value: "remote" }, ...(lan ? [{ title: w.onLan, value: "lan" as const }] : []), { title: w.inTerminal, value: "terminal" }],
+      }),
+    );
+  });
+
+interface MadeLink {
+  link: string;
+  url: string;
+  via: string;
+  note?: string;
+}
+
+/** A setup link from the gateway. For another device: the Quick Tunnel's note first, and this network when no tunnel can start. */
+const setupLink = (where: Exclude<Where, "terminal">) =>
+  Effect.gen(function* () {
+    const w = words();
+    if (where === "remote") {
+      const addresses = yield* gatewayCall("GET", "/setup/address");
+      const facts = addresses.ok ? (addresses.result as { note?: string; lan?: string }) : {};
+      if (facts.note) yield* Console.log(facts.note);
+      const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
+      if (answer.ok) return answer.result as MadeLink;
+      const error = answer.why === "refused" ? answer.error : answer.why;
+      yield* Console.log(w.linkFailed(error));
+      if (!facts.lan) return error;
+      const lan = yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false, ...confirmWords(w) }));
+      if (!lan) return "terminal";
+      return yield* linkHere(false);
+    }
+    return yield* linkHere(where === "local");
+  });
+
+/** A setup link for this computer's browser, or over the local network. */
+const linkHere = (local: boolean) =>
+  Effect.gen(function* () {
+    const answer = yield* gatewayCall("POST", "/setup/link", { local, lan: !local, language: language() });
+    if (answer.ok) return answer.result as MadeLink;
+    return answer.why === "refused" ? answer.error : answer.why;
+  });
+
+/** The link: opened in this computer's browser, or printed with a QR code for another device, with its note. */
+const showLink = (made: MadeLink, local: boolean) =>
+  Effect.gen(function* () {
+    const w = words();
+    if (local) {
+      openLink(made.url);
+      yield* Console.log(`${w.openingPage}\n${w.ifNotOpened(made.url)}`);
+      return;
+    }
+    yield* Console.log(`\n${w.openOnDevice}\n  ${made.url}\n`);
+    yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
+    if (made.via === "lan" && made.note) yield* Console.log(made.note);
+  });
+
+/** Say what happens on the page until the bot is made or the link ends. The page does not need this terminal. */
+const waitForPage = (link: string) =>
+  Effect.gen(function* () {
+    const w = words();
+    for (;;) {
+      yield* Effect.sleep("2 seconds");
+      const answer = yield* gatewayCall("POST", "/setup/state", { link });
+      if (!answer.ok) continue;
+      const state = answer.result as { state: string; bot?: { id: string; name: string } };
+      if (state.state === "made" && state.bot) {
+        yield* Console.log(w.pageMade(state.bot.name));
+        return true;
+      }
+      if (state.state !== "open" && state.state !== "started") {
+        yield* Console.log(w.pageEnded);
+        return true;
+      }
+    }
+  });
 
 /** Make the bot's folder, and start it: with the gateway that runs, or the service, installed when it is not. False with --no-service. */
 const makeAndStart = (bot: { id: string; name: string; model: string; judge: string; about?: string; others: readonly string[]; noService: boolean; system: boolean }) =>

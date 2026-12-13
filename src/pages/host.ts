@@ -458,6 +458,13 @@ export class PageHost {
     };
   }
 
+  /** For pots init: a setup link's state. */
+  async setupState(link: string): Promise<unknown> {
+    const found = await this.#setup?.status(link);
+    if (!found) throw new Error(`there is no setup link ${JSON.stringify(link)}`);
+    return found;
+  }
+
   /** pots page unlink: by link ID or by URL. */
   async unlink(bot: BotPages, link: string): Promise<string> {
     const token = /\/(?:p|s|d|g|c)\/([A-Za-z0-9_-]{16,128})(?:\/|$)/.exec(link)?.[1];

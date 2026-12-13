@@ -157,13 +157,15 @@ export class BotDesktop {
   readonly #clock: () => number;
   readonly #links: Links<DesktopRow>;
   readonly #live = new Map<number, Live>();
+  /** The links whose end is being finished now, so a retry does not finish one twice at once. */
+  readonly #settling = new Set<number>();
   #stopped = false;
 
   private constructor(options: DesktopOptions) {
     this.#options = options;
     this.#sql = options.sql;
     this.#clock = options.clock ?? Date.now;
-    this.#links = new Links<DesktopRow>({ sql: options.sql, table: "bot_desktop_links", prefix: "D", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry() });
+    this.#links = new Links<DesktopRow>({ sql: options.sql, table: "bot_desktop_links", prefix: "D", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry(), finish: () => this.#finishAll(), print: options.print });
   }
 
   static async open(options: DesktopOptions): Promise<BotDesktop> {
@@ -414,6 +416,15 @@ export class BotDesktop {
    * and wake the bot. A crash before that transaction sets the size back and wakes the bot at the next start.
    */
   async #settle(row: DesktopRow, live: Live | undefined): Promise<string | undefined> {
+    this.#settling.add(row.id);
+    try {
+      return await this.#settleNow(row, live);
+    } finally {
+      this.#settling.delete(row.id);
+    }
+  }
+
+  async #settleNow(row: DesktopRow, live: Live | undefined): Promise<string | undefined> {
     let restored: string | undefined;
     const restore = row.started_at !== null && row.restored_at === null;
     if (restore) {
@@ -429,7 +440,8 @@ export class BotDesktop {
         if (wake) await this.#links.wakeIn(tx, row, this.#endNote(row, restored), `desktop:${linkId(row)}`);
       });
     } catch (error) {
-      this.#options.print("desktop page wake failed; the next start tries again", { link: linkId(row), error: error instanceof Error ? error.message : String(error) });
+      this.#options.print("desktop page wake failed; Pots tries again", { link: linkId(row), error: error instanceof Error ? error.message : String(error) });
+      this.#links.later();
       return restored;
     }
     if (wake) this.#links.woke();
@@ -679,10 +691,15 @@ export class BotDesktop {
    */
   async resume(): Promise<void> {
     await this.#links.resume();
+  }
+
+  /** The links whose time came end, and ends left unfinished finish: at a start, and again after a step failed. */
+  async #finishAll(): Promise<void> {
+    await this.checkExpiry();
     const unfinished = await this.#sql.all<DesktopRow>(
       "SELECT * FROM bot_desktop_links WHERE state IN ('done', 'cannot', 'expired', 'revoked') AND ((started_at IS NOT NULL AND restored_at IS NULL) OR (state != 'revoked' AND woken_at IS NULL))",
     );
-    for (const row of unfinished) await this.#settle(row, undefined);
+    for (const row of unfinished) if (!this.#settling.has(row.id)) await this.#settle(row, undefined);
   }
 
   /** The gateway stops: close the connections, and set the desktop's size back. The links stay; after the start they go on. */

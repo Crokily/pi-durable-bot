@@ -36,7 +36,7 @@ export async function openSetupStore(options: {
     sql,
     secretsDir: options.secretsDir,
     name: () => "Pots",
-    wakes: sayWakes((note) => print("setup page news", { note })),
+    wakes: sayWakes(sql, (note) => print("setup page news", { note })),
     print,
     login: { models: () => options.models, ...piLoginHelpers },
   });

@@ -11,8 +11,23 @@ import type { Print } from "../gateway/config.ts";
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
 /** cloudflared says this once a connection to Cloudflare works; the address is reachable from then on. */
 const CONNECTED = /Registered tunnel connection/;
-/** Lines of cloudflared's output kept, for a failure's message. */
+/** Lines of cloudflared's output kept, for the log when it fails. */
 const TAIL_LINES = 8;
+/** A run of cloudflared shorter than this, without an address, ended "at once". */
+const QUICK_EXIT_MS = 5_000;
+/** After so many such runs in a row, the links that wait for an address hear that it does not start. */
+const QUICK_EXITS = 3;
+
+/**
+ * Why a Quick Tunnel did not start, in a person's words, from what cloudflared said: never its raw output, which goes
+ * to the log.
+ */
+function tunnelProblem(tail: readonly string[], ended?: string): string {
+  const text = tail.join("\n");
+  if (/\b429\b|Too Many Requests/i.test(text)) return "Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes";
+  if (/no such host|dial tcp|i\/o timeout|network is unreachable|connection refused/i.test(text)) return "cloudflared could not reach Cloudflare: is this computer online?";
+  return ended ? `cloudflared ended at once (${ended})` : "cloudflared gave no address";
+}
 
 export interface TunnelOptions {
   /** The page server, such as http://127.0.0.1:41234. */
@@ -84,6 +99,8 @@ export class QuickTunnel {
   #tail: string[] = [];
   #waiters = new Set<{ resolve: (address: string) => void; reject: (error: Error) => void }>();
   #endPause: (() => void) | undefined;
+  /** Told when the run of cloudflared now gives an address. */
+  #connected: (() => void) | undefined;
 
   constructor(options: TunnelOptions) {
     this.#options = options;
@@ -119,8 +136,8 @@ export class QuickTunnel {
       const timeout = this.#options.startTimeoutMs ?? 60_000;
       const timer = setTimeout(() => {
         this.#waiters.delete(waiter);
-        const output = this.#tail.length > 0 ? `; cloudflared said:\n${this.#tail.join("\n")}` : "";
-        reject(new Error(`the Cloudflare Quick Tunnel had no address after ${Math.round(timeout / 1000)} seconds${this.#error ? ` (${this.#error})` : ""}${output}`));
+        this.#options.print("quick tunnel had no address in time", { seconds: Math.round(timeout / 1000), cloudflared: this.#tail.join("\n") });
+        reject(new Error(`the Cloudflare Quick Tunnel had no address after ${Math.round(timeout / 1000)} seconds: ${tunnelProblem(this.#tail)}`));
       }, timeout);
       this.#waiters.add(waiter);
     });
@@ -147,6 +164,7 @@ export class QuickTunnel {
 
   async #supervise(): Promise<void> {
     let pause = this.#backoff.firstMs;
+    let quickExits = 0;
     while (!this.#stopped) {
       let command: readonly string[];
       try {
@@ -159,13 +177,18 @@ export class QuickTunnel {
       }
       if (this.#stopped) return;
       const started = Date.now();
-      const code = await this.#run(command);
+      let hadAddress = false;
+      const code = await this.#run(command, () => (hadAddress = true));
       this.#address = undefined;
       this.#pending = undefined;
       if (this.#stopped) return;
       if (Date.now() - started >= this.#backoff.resetAfterMs) pause = this.#backoff.firstMs;
+      quickExits = !hadAddress && Date.now() - started < QUICK_EXIT_MS ? quickExits + 1 : 0;
       this.#error = `cloudflared ended (${code}); starting it again`;
-      this.#options.print("quick tunnel ended", { exit: code, again: pause });
+      this.#options.print("quick tunnel ended", { exit: code, again: pause, ...(hadAddress ? {} : { cloudflared: this.#tail.join("\n") }) });
+      // cloudflared ends at once each time: the links that wait hear why now, not after the whole wait. It goes on
+      // starting it again, with longer pauses, for the next link.
+      if (quickExits >= QUICK_EXITS && this.#waiters.size > 0) this.#fail(tunnelProblem(this.#tail, code));
       this.#state = "waiting";
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, pause);
@@ -180,7 +203,8 @@ export class QuickTunnel {
   }
 
   /** Run cloudflared once, until it ends. Resolves with how it ended. */
-  #run(command: readonly string[]): Promise<string> {
+  #run(command: readonly string[], connected: () => void): Promise<string> {
+    this.#connected = connected;
     this.#state = "starting";
     this.#tail = [];
     stopLeftoverTunnel(this.#options.home, this.#options.print, this.#child?.pid);
@@ -241,6 +265,7 @@ export class QuickTunnel {
           this.#state = "ready";
           this.#error = undefined;
           this.#options.print("quick tunnel ready", { address: pending });
+          this.#connected?.();
           for (const waiter of this.#waiters) waiter.resolve(pending);
           this.#waiters.clear();
         });
@@ -249,7 +274,7 @@ export class QuickTunnel {
 
   #fail(error: string): void {
     this.#error = error;
-    this.#options.print("quick tunnel failed", { error });
+    this.#options.print("quick tunnel failed", { error, ...(this.#tail.length > 0 ? { cloudflared: this.#tail.join("\n") } : {}) });
     for (const waiter of this.#waiters) waiter.reject(new Error(error));
     this.#waiters.clear();
   }

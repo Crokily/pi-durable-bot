@@ -224,7 +224,8 @@ async function started(f: Fixture, input: { provider?: string; text?: string; pe
   // A local link is the setup page's: the page server serves it at /g/ as any other.
   const made = input.local ? await f.pages.login.create(input).then((link) => ({ link: link.id, path: `/g/${link.token}/` })) : await f.host.login(f.pages, input).then((link) => ({ link: link.link, path: pathOf(link.url) }));
   const path = made.path;
-  const start = await http(f, "POST", `${path}start`, { body: {} });
+  // A local link takes actions only from a page at this computer's address.
+  const start = await http(f, "POST", `${path}start`, { body: {}, ...(input.local ? { origin: `http://127.0.0.1:${f.host.port}` } : {}) });
   expect(start.status).toBe(200);
   return { path, cookie: cookieOf(start), link: made.link };
 }
@@ -444,7 +445,7 @@ describe("login pages", { timeout: 60_000 }, () => {
 
   it("offers every way of pi's on a link of the setup page opened on this computer", async () => {
     const { path, cookie } = await started(f, { local: true });
-    await http(f, "POST", `${path}login`, { body: { provider: "fake-aws", way: "api_key" }, cookie });
+    await http(f, "POST", `${path}login`, { body: { provider: "fake-aws", way: "api_key" }, cookie, origin: `http://127.0.0.1:${f.host.port}` });
     const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "select", "the question");
     expect(asked.login!.question).toMatchObject({
       options: [

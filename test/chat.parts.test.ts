@@ -54,7 +54,7 @@ async function open(dir: string): Promise<Fixture> {
   const cloudflared = async (): Promise<readonly string[]> => {
     throw new Error("no cloudflared in this test");
   };
-  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared });
+  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, lanAddress: () => "127.0.0.2" });
   await host.start();
   host.register(pages);
   await pages.resume();
@@ -75,14 +75,14 @@ interface Answer {
   json: Record<string, any>;
 }
 
-function http(f: Fixture, method: string, path: string, options: { body?: unknown; raw?: Buffer; headers?: Record<string, string>; cookie?: string; origin?: string | null; host?: string } = {}): Promise<Answer> {
+function http(f: Fixture, method: string, path: string, options: { body?: unknown; raw?: Buffer; headers?: Record<string, string>; cookie?: string; origin?: string | null; host?: string; at?: string } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { ...options.headers };
     if (options.body !== undefined) headers["content-type"] = "application/json";
     if (options.origin !== null) headers.origin = options.origin ?? PUBLIC;
     if (options.cookie) headers.cookie = options.cookie;
     if (options.host) headers.host = options.host;
-    const req = request({ host: "127.0.0.1", port: f.host.port, method, path, headers }, (res) => {
+    const req = request({ host: options.at ?? "127.0.0.1", port: f.host.port, method, path, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
@@ -282,12 +282,16 @@ describe("the chat link", () => {
     expect((await http(f, "GET", path)).status).toBe(200);
   });
 
-  it("keeps the LAN warning in chat after Start, including for the secret form", async () => {
-    const made = await f.pages.chat.create({ lan: true });
-    const path = `/c/${made.token}/`;
-    expect((await http(f, "GET", path)).body).toContain('<p class="notice">This connection is not encrypted.');
-    const cookie = cookieOf(await http(f, "POST", `${path}start`, { body: {} }));
-    const page = await http(f, "GET", path, { cookie });
+  // On Linux, where the page server's LAN address in these tests, 127.0.0.2, is one of this computer's.
+  it.runIf(process.platform === "linux")("keeps the LAN warning in chat after Start, including for the secret form", async () => {
+    const made = await f.host.chat(f.pages, { local: false, lan: true });
+    const path = new URL(made.url).pathname;
+    const lan = { at: "127.0.0.2", origin: `http://127.0.0.2:${f.host.port}` };
+    expect((await http(f, "GET", path, lan)).body).toContain('<p class="notice">This connection is not encrypted.');
+    // Only at the LAN address.
+    expect((await http(f, "GET", path)).status).toBe(404);
+    const cookie = cookieOf(await http(f, "POST", `${path}start`, { body: {}, ...lan }));
+    const page = await http(f, "GET", path, { cookie, ...lan });
     const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false });
   });

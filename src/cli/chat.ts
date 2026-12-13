@@ -162,6 +162,7 @@ export const chatInteractive = (id: string) =>
       let waitShown = "";
       let heldShown = "";
       let helpersShown = 0;
+      let brokenShown = "";
       const status = setInterval(() => {
         void statusOf(id).then((raw) => {
           const facts = statusFacts(raw);
@@ -181,6 +182,9 @@ export const chatInteractive = (id: string) =>
           heldShown = held;
           if ((facts.children ?? 0) !== helpersShown && facts.children) print(dim(w.helpers(terminal.name, facts.children)));
           helpersShown = facts.children ?? 0;
+          const broken = facts.definitionError ?? "";
+          if (broken && broken !== brokenShown) print(dim(w.brokenDefinition(terminal.name, broken)));
+          brokenShown = broken;
           if (facts.lastError && facts.lastError.at > errorShown) {
             errorShown = facts.lastError.at;
             print(w.couldNotWork(terminal.name, facts.lastError.error));
@@ -226,7 +230,8 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
       }
       const status = yield* Effect.promise(() => statusOf(id));
       if (status === undefined) return yield* Effect.fail(userError(`${terminal.name} is not running; the message waits in its terminal channel`));
-      if (status.lastError && status.lastError.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${status.lastError.error}`));
+      const failed = statusFacts(status).lastError;
+      if (failed && failed.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${failed.error}`));
       quietSince = status.busy ? 0 : quietSince || Date.now();
       if (answered && quietSince && Date.now() - quietSince > 2_000) return;
     }

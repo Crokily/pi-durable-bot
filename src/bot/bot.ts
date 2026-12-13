@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -236,8 +236,11 @@ export class Bot implements WakeTarget {
   readonly #submissionPlaces = new Map<string, Address>();
   /** Where in its place each wake submission is about: the message or thread, for the children it starts. */
   readonly #submissionAt = new Map<string, Address>();
-  /** How the last failed run ended, for pots status and pots chat. */
-  #lastError: { at: number; error: string } | undefined;
+  /**
+   * How the last failed run ended, for pots status and pots chat; over: when a later run ended well, so that failure is
+   * history, not the bot's state now.
+   */
+  #lastError: { at: number; error: string; over?: number } | undefined;
   /** A run ended without an answer in a way the bot goes on from by itself, once its model answers or a login changes. */
   #mayCarryOn = false;
   /** When the bot last went on by itself: not again within a few minutes, however often a model of its provider answers. */
@@ -324,6 +327,7 @@ export class Bot implements WakeTarget {
       if (!ran) return;
       void this.#agent.runError(ran).then((error) => {
         if (!error) {
+          if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
           this.#mayCarryOn = false;
           this.#carryOnAfter = false;
           return;
@@ -1556,6 +1560,7 @@ export class Bot implements WakeTarget {
         ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
+        ...definitionError(this.paths.definitionError),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
       };
   }
@@ -1564,6 +1569,16 @@ export class Bot implements WakeTarget {
   async setupChat(address: { local: boolean; lan: boolean }): Promise<{ token: string; handoff: string }> {
     const made = await this.#pages.chat.create({ handoff: true, ...address });
     return { token: made.token, handoff: made.handoff! };
+  }
+}
+
+/** The first line of bot.json.error, when the gateway could not apply bot.json and the bot runs its last good definition. */
+function definitionError(file: string): { definitionError?: string } {
+  try {
+    const line = readFileSync(file, "utf8").split("\n").find((each) => each.trim())?.trim();
+    return line ? { definitionError: line } : {};
+  } catch {
+    return {};
   }
 }
 

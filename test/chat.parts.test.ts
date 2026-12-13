@@ -300,6 +300,24 @@ describe("the chat's status facts", () => {
     // A run whose start the gateway did not see: working, with no time.
     expect(statusFacts({ busy: true, channels: [{ id: "terminal" }] }, "terminal")).toEqual({ running: true, busy: {}, channels: [] });
     // A run that waits for its model is a wait.
-    expect(statusFacts({ busy: true, busySince: 1_000, waiting: { cause: "the model does not answer" } })).toEqual({ running: true, waiting: { cause: "the model does not answer" }, channels: [] });
+    expect(statusFacts({ busy: true, busySince: 1_000, waiting: { cause: "the model does not answer" } })).toEqual({ running: true, waiting: { cause: "The model does not answer." }, channels: [] });
+  });
+
+  it("joins the bot's cause line and Pots' words as two sentences", () => {
+    expect(statusFacts({ waiting: { cause: "my model's usage limit is reached" } }).waiting?.cause).toBe("My model's usage limit is reached.");
+    expect(statusFacts({ waiting: { cause: "Already a sentence!" } }).waiting?.cause).toBe("Already a sentence!");
+    expect(statusFacts({ waiting: { cause: "我的模型达到了用量上限" } }).waiting?.cause).toBe("我的模型达到了用量上限。");
+  });
+
+  it("shows a failed run only while no later run ended well, and its error as a short safe line", () => {
+    const error = '400 {"error":{"message":"This model does not support tools"}}';
+    expect(statusFacts({ lastError: { at: 5, error } }).lastError).toEqual({ at: 5, error: "400 This model does not support tools" });
+    // A run that ended well since: the failure is history (pots status), not the bot's state.
+    expect(statusFacts({ lastError: { at: 5, error, over: 9 } }).lastError).toBeUndefined();
+    expect(statusFacts({ lastError: { at: 5, error: "401 bad key sk-abcdefghijklmnop" } }).lastError?.error).toBe("401 bad key …");
+  });
+
+  it("says that a running bot's bot.json has an error", () => {
+    expect(statusFacts({ definitionError: 'unknown model "fake/nope"' })).toEqual({ running: true, definitionError: 'unknown model "fake/nope"', channels: [] });
   });
 });

@@ -544,6 +544,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(note).toContain(`Pots posted for you in dm-alice (test:#dm-alice) at `);
     expect(note).toContain(`: "${LOGIN_LINE}"`);
     expect(notes()).toEqual([note]);
+    // The failure is history now: pots status still shows it, and that a run ended well since.
+    expect(gateway.pots("status")).toMatch(/last failed run .+ \(a run ended well since, .+\): .*the login expired/);
     down = true;
     gateway.say("dm-alice", "alice", "and now?");
     await waitFor(() => gateway.sent().length === 4, { what: "the second line" });

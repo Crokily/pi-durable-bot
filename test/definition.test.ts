@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
+import { request } from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, startFakeModel } from "./support/fake-model.ts";
+import { botPaths } from "../src/bot/definition.ts";
 import { LOOK } from "../src/bot/prompt.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
@@ -21,6 +23,18 @@ afterEach(async () => {
 });
 
 const status = async () => (await gateway.run(["status"])).stdout.trim().split("\n").slice(4);
+
+/** The bot's GET /status, which the chat page's status line and pots chat read. */
+const botStatus = () =>
+  new Promise<{ definitionError?: string }>((resolve, reject) => {
+    const req = request({ socketPath: botPaths(gateway.botDir).socket, method: "GET", path: "/status" }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve((JSON.parse(Buffer.concat(chunks).toString("utf8")) as { result: { definitionError?: string } }).result));
+    });
+    req.on("error", reject);
+    req.end();
+  });
 
 /** The system prompt of the agent's last model request. */
 const lastPrompt = () => agentRequests(model).at(-1)!.system;
@@ -52,10 +66,13 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, `${JSON.stringify({ ...definition, name: "Renamed", model: "nope" }, null, 2)}\n`);
     await waitFor(() => readFileSync(errorFile, "utf8").includes('"model" must be "provider/modelId"'), { what: "the new error" });
     expect(readFileSync(errorFile, "utf8")).toBe(`${file}: "model" must be "provider/modelId"\n`);
+    // The chat page and pots chat show it: the bot runs, on its last good definition.
+    expect((await botStatus()).definitionError).toBe(`${file}: "model" must be "provider/modelId"`);
 
     writeFileSync(file, renamed);
     await waitFor(() => !existsSync(errorFile), { what: "bot.json.error to go" });
     expect(gateway.output.filter((line) => line.message === "definition applied")).toHaveLength(1);
+    expect((await botStatus()).definitionError).toBeUndefined();
   });
 
   it.each([

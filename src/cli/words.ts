@@ -86,6 +86,7 @@ export interface Words {
   talking: (name: string) => string;
   working: (name: string) => string;
   couldNotWork: (name: string, error: string) => string;
+  brokenDefinition: (name: string, error: string) => string;
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
   answeredElsewhere: string;
@@ -195,6 +196,7 @@ const en: Words = {
   talking: (name) => `You are talking to ${name}. To leave, press Ctrl+C.`,
   working: (name) => `${name} is working…`,
   couldNotWork: (name, error) => `${name} could not work: ${error}`,
+  brokenDefinition: (name, error) => `${name}'s bot.json has an error, so it keeps its last good settings: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} asks for ${keys}. What you type does not show. It goes only to ${file}, and ${name} does not see it. Press Enter on an empty line to skip one.`,
   couldNotSave: (error) => `It was not saved: ${error}`,
   answeredElsewhere: "This request was answered on the chat page already. Nothing was saved here.",
@@ -299,6 +301,7 @@ const zh: Words = {
   talking: (name) => `你在和 ${name} 聊天。要走开，按 Ctrl+C。`,
   working: (name) => `${name} 正在干活…`,
   couldNotWork: (name, error) => `${name} 没法干活：${error}`,
+  brokenDefinition: (name, error) => `${name} 的 bot.json 有错，它先用上一次能用的设置：${error}`,
   asksForSecrets: (name, keys, file) => `${name} 要 ${keys}。你输入的内容不显示，只写进 ${file}，${name} 看不到。直接按回车，就跳过这一项。`,
   couldNotSave: (error) => `没存上：${error}`,
   answeredElsewhere: "这个请求已经在聊天页面上回答了。这里没有保存任何内容。",
@@ -405,6 +408,7 @@ const pt: Words = {
   talking: (name) => `Você está falando com ${name}. Para sair, aperte Ctrl+C.`,
   working: (name) => `${name} está trabalhando…`,
   couldNotWork: (name, error) => `${name} não conseguiu trabalhar: ${error}`,
+  brokenDefinition: (name, error) => `O bot.json de ${name} tem um erro, então ele segue com as últimas configurações válidas: ${error}`,
   asksForSecrets: (name, keys, file) => `${name} pede ${keys}. O que você digita não aparece. Vai só para ${file}, e ${name} não vê. Aperte Enter numa linha vazia para pular um.`,
   couldNotSave: (error) => `Não foi salvo: ${error}`,
   answeredElsewhere: "Este pedido já foi respondido na página de conversa. Nada foi salvo aqui.",

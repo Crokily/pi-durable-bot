@@ -149,7 +149,7 @@ function chat() {
     if (key === last) return;
     last = key;
     current = value;
-    const { running, busy, children, waiting, holds, lastError, notRunning, channels } = value;
+    const { running, busy, children, waiting, holds, lastError, definitionError, notRunning, channels } = value;
     const kind = !running
       ? "off"
       : waiting
@@ -183,6 +183,7 @@ function chat() {
         W.kept,
       );
     } else if (kind === "stopped") banner(plain(lastError.error, W.noAnswer));
+    if (running && definitionError) banner(fill(W.brokenDefinition, { name, error: plain(definitionError) }));
     for (const hold of holds || []) banner(W.held, "·", hold.model, "·", plain(hold.why));
     if (children && kind !== "helpers") info.append(h("small", {}, helpers));
     if (channels?.length) info.append(h("small", {}, W.channels + " · " + channels.join(", ")));

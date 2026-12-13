@@ -19,6 +19,7 @@ import type {
   Happening,
   PersonInfo,
   PlaceInfo,
+  PreviewInfo,
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
@@ -95,9 +96,11 @@ interface ApiMessage {
   mentions?: ApiUser[];
   mention_roles?: string[];
   attachments?: ApiAttachment[];
-  embeds?: { type?: string; title?: string; description?: string; fields?: { name: string; value: string }[] }[];
-  /** On a pin's system message: the message that was pinned. On a reply: the message it answers. */
-  message_reference?: { message_id?: string };
+  embeds?: { type?: string; title?: string; description?: string; url?: string; provider?: { name?: string }; fields?: { name: string; value: string }[] }[];
+  /** On a pin's system message: the message that was pinned. On a reply: the message it answers. type 1: a forward. */
+  message_reference?: { message_id?: string; type?: number };
+  /** In a server, on gateway events: the author as a member, with the nickname people there see. */
+  member?: { nick?: string | null };
   message_snapshots?: { message: { content?: string; attachments?: ApiAttachment[] } }[];
   /** On a reply: the message it answers, whole; null when it was deleted. */
   referenced_message?: ApiMessage | null;
@@ -133,6 +136,8 @@ const TEXT = new Set([0, 2, 5, 13]);
 const THREADS = new Set([10, 11, 12]);
 /** Channels that can have threads: text, announcement, forum and media channels. */
 const THREAD_PARENTS = new Set([0, 5, 15, 16]);
+/** message_reference.type of a forwarded message. */
+const FORWARD = 1;
 /** Forum and media channels: their posts are threads, and a post's first message is in the thread. */
 const FORUMS = new Set([15, 16]);
 /** The copy of a thread's first message that Discord shows in the thread; the message itself is in the channel. */
@@ -638,14 +643,18 @@ export class DiscordChannel implements ChannelAdapter {
         place: await this.#placeInfo(where.place, guildId),
         message: this.#messageAt(where, message.id),
         ...(thread ? { thread, ...(threadName ? { threadName } : {}), ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
-        // A reply answers a message in the same channel or thread.
+        // A reply answers a message in the same channel or thread, and shows a line with its author and start.
         ...(message.type === MessageType.Reply && message.message_reference?.message_id ? { replyTo: this.#messageAt(where, message.message_reference.message_id) } : {}),
-        ...(author ? { person: await this.#personInfo(author) } : {}),
+        ...(message.type === MessageType.Reply ? quoteOf(message) : {}),
+        // Discord shows "Forwarded", without the original author.
+        ...(message.message_reference?.type === FORWARD ? { forwardedFrom: "" } : {}),
+        ...(author ? { person: await this.#personInfo(author, message.member?.nick) } : {}),
         fromMe: author !== undefined && author.id === this.#botUserId,
         mentionsMe,
         text: await this.#text(message, guild),
         mentions: (message.mentions ?? []).map((user) => this.person(user.id)),
         ...files(message),
+        ...previews(message),
         ...(sendId ? { sendId } : {}),
         raw: message,
         ...this.#nested(message),
@@ -729,6 +738,7 @@ export class DiscordChannel implements ChannelAdapter {
         ...(where.thread ? { thread: this.#threadAt(where) } : {}),
         fromMe: message.author !== undefined && message.author.id === this.#botUserId,
         ...files(message),
+        ...previews(message),
         raw: message,
         ...this.#nested(message),
       },
@@ -905,18 +915,20 @@ export class DiscordChannel implements ChannelAdapter {
       }
       const server = channel.guild_id ? (await this.#guild(channel.guild_id).catch(() => undefined))?.name : undefined;
       const name = channel.name ? `${server ? `${server} ` : ""}#${channel.name}` : server;
-      return { address, kind: "channel", ...(name ? { name } : {}), description: channel.topic ?? "" };
+      // A forum or media channel shows a list of posts.
+      return { address, kind: FORUMS.has(channel.type) ? "forum" : "channel", ...(name ? { name } : {}), description: channel.topic ?? "" };
     } catch (error) {
       this.#env.log("place lookup failed", { channel: channelId, error: String(error) });
       return { address, kind: guildId ? "channel" : "dm" };
     }
   }
 
-  async #personInfo(user: ApiUser | string): Promise<PersonInfo> {
+  /** nick: the person's nickname in the server, which people there see instead of their name. */
+  async #personInfo(user: ApiUser | string, nick?: string | null): Promise<PersonInfo> {
     const id = typeof user === "string" ? user : user.id;
     if (id === this.#botUserId) return this.me!;
     if (typeof user !== "string" && user.username) {
-      const person = { address: this.person(id), name: displayName(user), bot: user.bot === true };
+      const person = { address: this.person(id), name: nick || user.member?.nick || displayName(user), bot: user.bot === true };
       this.#people.set(id, { person, at: Date.now() });
       return person;
     }
@@ -1388,6 +1400,29 @@ function files(message: ApiMessage): { files?: FileInfo[] } {
       ...(typeof file.size === "number" ? { size: file.size } : {}),
     })),
   };
+}
+
+/**
+ * The line Discord draws above a reply: the answered message's author (by their nickname there) and its text. Discord
+ * gives the answered message whole, or null when it was deleted; nothing when it did not look.
+ */
+function quoteOf(message: ApiMessage): { quote?: NonNullable<Happening["quote"]> } {
+  const answered = message.referenced_message;
+  if (answered === null) return { quote: { deleted: true } };
+  if (!answered) return {};
+  const text = [answered.content ?? "", ...(answered.message_snapshots ?? []).map((snapshot) => snapshot.message.content ?? "")].filter(Boolean).join("\n\n");
+  const author = answered.author ? answered.member?.nick || answered.author.member?.nick || displayName(answered.author) : undefined;
+  return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}) } };
+}
+
+/** The link previews Discord shows under a message: its embeds for links (a bot's rich embeds are in the text). */
+function previews(message: ApiMessage): { previews?: PreviewInfo[] } {
+  const list = (message.embeds ?? []).flatMap((embed) =>
+    embed.type !== "rich" && embed.url
+      ? [{ url: embed.url, ...(embed.provider?.name ? { site: embed.provider.name } : {}), ...(embed.title ? { title: embed.title } : {}), ...(embed.description ? { text: embed.description } : {}) }]
+      : [],
+  );
+  return list.length ? { previews: list } : {};
 }
 
 /** The smallest Discord ID made at this time, for "messages after". */

@@ -195,8 +195,7 @@ export function wakes(model: FakeModel): string[] {
  */
 export function coworker(request: FakeRequest): FakeReply {
   if (isJudge(request)) {
-    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { conversation?: { new?: boolean; text?: string }[] } };
-    const yes = (state.state?.conversation ?? []).some((message) => message.new === true && /pricing/i.test(message.text ?? ""));
+    const yes = newTexts(request).some((text) => /pricing/i.test(text));
     return { text: JSON.stringify({ related: yes ? 0.9 : 0.1, respond: yes ? 0.9 : 0.1 }) };
   }
   const last = request.messages.at(-1);
@@ -206,6 +205,16 @@ export function coworker(request: FakeRequest): FakeReply {
   const place = /\b[a-z0-9][a-z0-9-]*:#[\w-]+(?:[:@.][\w-]+)*/.exec(last.content)?.[0];
   if (!place) return { text: "nothing to do" };
   return { call: { name: "send", arguments: { to: place, text: `ack: ${wakeLine(last.content)}` } } };
+}
+
+/** The texts of the new messages a chat judge's request shows: in the place view, under its messages, and in the open thread. */
+export function newTexts(request: FakeRequest): string[] {
+  type Shown = { new?: boolean; text?: string; parts?: { text?: string }[]; thread_replies?: Shown[]; replies?: unknown };
+  const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { place_view?: Shown[]; thread_pane?: { replies?: Shown[] } } };
+  const all = (items: Shown[] = []): Shown[] => items.flatMap((item) => [item, ...all(item.thread_replies)]);
+  return [...all(state.state?.place_view), ...all(state.state?.thread_pane?.replies)]
+    .filter((message) => message.new === true)
+    .map((message) => message.text ?? message.parts?.map((part) => part.text ?? "").join(" ") ?? "");
 }
 
 function isJudge(request: FakeRequest): boolean {

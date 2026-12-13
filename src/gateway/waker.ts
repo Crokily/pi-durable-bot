@@ -6,7 +6,7 @@ import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments } from "./files.ts";
-import { judgeInput, judgeInputMentions, judgeInputNeeds, judgeInputThreadList, judgeInputThreads, type NewEvent, withFewerMessages } from "./judge-input.ts";
+import { answeredNeeded, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread, withFewerMessages } from "./judge-input.ts";
 import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
@@ -18,9 +18,12 @@ export interface WakerSettings {
   readonly debounceMaxMs: number;
   /** The judge wakes the bot when both answers are at least this probable. */
   readonly judgeThreshold: number;
-  /** How many earlier messages of the place the judge sees. */
+  /** How many of the place's own messages (with their threads) the judge sees, at most. */
   readonly judgeContextMessages: number;
 }
+
+/** At most this many images of the new messages are given to the judge. */
+const JUDGE_IMAGES = 4;
 
 /** When the judge fails in a way that may pass, it is asked again after these waits. */
 const JUDGE_RETRY_MS = [2_000, 8_000] as const;
@@ -205,47 +208,75 @@ export class Waker extends Context.Service<
         Effect.gen(function* () {
           const latest: NewEvent[] = [];
           for (const event of events) latest.push(yield* describe(event));
-          const first = latest[0]!;
           const limit = settings.judgeContextMessages;
-          // What a person sees around the events: the place's last messages; for a new message in a thread, the thread's
-          // earlier ones; the first message of each thread shown; each message a reply answers.
-          const shown = [...(yield* log.messagesBefore(place.address, first.at, limit, first.kind === "message" ? first.message?.seq : undefined))];
-          for (const { thread, at, seq } of judgeInputThreads(latest)) shown.push(...(yield* log.threadBefore(thread, at, limit, seq)));
-          shown.push(...latest.flatMap((event) => (event.message ? [event.message] : [])));
-          // Twice: a message a reply answers can be in a thread of its own.
-          for (let round = 0; round < 2; round++) shown.push(...(yield* log.messages(judgeInputNeeds(shown, latest))));
-          const unique = [...new Map(shown.map((m) => [m.address, m])).values()];
-          const reactions = yield* log.reactions(unique.filter((m) => m.deleted_at === null).map((m) => m.address));
-          const people = new Map((yield* log.people(judgeInputMentions(unique))).map((person) => [person.address, person]));
-          const threadNames = yield* log.threadNames(judgeInputThreadList(unique, latest));
+          const forum = place.kind === "forum";
+          // The view ends at the newest event: its message's place in the log breaks ties of time.
+          const newest = latest.reduce((a, b) => (b.at > a.at || (b.at === a.at && (b.message?.seq ?? 0) > (a.message?.seq ?? 0)) ? b : a));
+          const end = { at: newest.at, seq: newest.kind === "message" && newest.message ? newest.message.seq : Number.MAX_SAFE_INTEGER };
+          // What a person sees of the place: its own messages and threads, each thread's replies, and the open thread.
+          const top = yield* log.placeMessages(place.address, end, limit, forum);
+          const rootless = yield* log.rootlessThreads(place.address, end, limit, forum);
+          const open = openThread(latest);
+          const root = open && !top.some((m) => m.address === open) ? yield* log.message(open) : undefined;
+          const threads = [...new Set([...top.flatMap((m) => (m.thread === m.address ? [m.address] : [])), ...rootless.map((t) => t.thread), ...(open ? [open] : [])])];
+          const replies = yield* log.replies(threads, end);
+          const shown = [...top, ...replies, ...(root ? [root] : [])];
+          const answered = yield* log.messages(answeredNeeded(shown));
+          const firstAt = Math.min(...top.map((m) => m.at), ...rootless.map((t) => t.first), newest.at);
+          const notices = yield* log.notices(place.address, firstAt, newest.at, events.map((event) => event.id));
+          const unread = new Set(yield* log.unseen(place.address, Math.min(...latest.map((event) => event.at)), newest.at));
+          const all = [...shown, ...answered];
+          const reactions = yield* log.reactions(all.filter((m) => m.deleted_at === null).map((m) => m.address));
+          const people = new Map((yield* log.people(mentionedPeople(all))).map((person) => [person.address, person]));
+          const threadNames = yield* log.threadNames([...threads, ...shown.flatMap((m) => (m.thread ? [m.thread] : []))]);
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
+          // The images of the new messages, saved when they came.
+          const images: NewImage[] = [];
+          for (const [index, event] of events.entries()) {
+            const message = latest[index]!.message;
+            if (event.kind !== "message" || !message || images.length >= JUDGE_IMAGES) continue;
+            const files = yield* attachments.files(event);
+            files.forEach((file, at) => {
+              if (file.path && file.type?.startsWith("image/") && images.length < JUDGE_IMAGES) {
+                images.push({ message: message.address, file: at, path: file.path, ...(file.type ? { type: file.type } : {}), ...(file.name ? { name: file.name } : {}) });
+              }
+            });
+          }
           const now = yield* Clock.currentTimeMillis;
           let input = judgeInput({
             bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
             now,
             place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
-            messages: unique,
+            limit,
+            top,
+            rootless,
+            replies,
+            root,
+            answered,
+            notices,
             events: latest,
+            unread,
             reactions,
             people,
             threadNames,
+            images,
           });
-          const all = input.conversation.length;
+          const all0 = input.placeView.length;
           const waits: number[] = [...JUDGE_RETRY_MS];
           for (;;) {
             const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
             const judged = input;
             const result = yield* Effect.result(Effect.tryPromise({ try: () => judge.judge(judged, span && telemetry.view(span)), catch: (cause) => cause }));
             if (Result.isSuccess(result)) {
-              const leftOut = all - input.conversation.length;
+              const leftOut = all0 - input.placeView.length;
               yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond, ...(leftOut ? { left_out: leftOut } : {}) });
               return result.success;
             }
             const failure = result.failure;
-            // Too long for the judge's model: asked again at once with fewer messages, as many as it takes.
+            // Too long for the judge's model: asked again at once with less of the place, as many times as it takes.
             const fewer = failure instanceof JudgeRefused && failure.tooLong ? withFewerMessages(input) : undefined;
             if (fewer) {
-              config.print("judge input too long", { place: place.address, messages: input.conversation.length, now: fewer.conversation.length });
+              config.print("judge input too long", { place: place.address, items: input.placeView.length, now: fewer.placeView.length, images: fewer.images?.length ?? 0 });
               input = fewer;
               continue;
             }

@@ -298,6 +298,16 @@ export function withoutQuote(text: string): { text: string; quote?: string } {
   return { text: kept, quote: lines.slice(header, end).join("\n") };
 }
 
+/** A conversation's name as mail apps show it: the subject without the "Re:" and "Fwd:" in front. */
+export function conversationName(subject: string): string {
+  let name = subject.trim();
+  for (let before = ""; before !== name; ) {
+    before = name;
+    name = name.replace(/^(?:re|fwd?|aw|wg|sv|vs|antw|tr|rv|回复|答复|回覆|转发|轉寄|轉發)\s*(?:\[\d+\]|\(\d+\))?\s*[:：]\s*/i, "").trim();
+  }
+  return name;
+}
+
 /** The subject of a reply: the one it answers, with "Re: " in front unless it has one. */
 export function replySubject(subject: string): string {
   const trimmed = subject.trim();

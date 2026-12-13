@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { type JudgeAnswer, type JudgeInput, JudgeRefused } from "../src/core/judge.ts";
+import { type JudgeAnswer, type JudgeInput, type JudgeMessage, type JudgeThread, JudgeRefused } from "../src/core/judge.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
@@ -10,7 +10,7 @@ import { DELIVER_RETRY_MS, Waker } from "../src/gateway/waker.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import type { Happening } from "../src/core/channel.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
-import { localTime } from "../src/core/time.ts";
+import { localMinute } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
 
 // The waker on Effect's TestClock: the debounce and the judge's retries happen at exact times, without waiting.
@@ -577,7 +577,7 @@ describe("the judge", () => {
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
         // The judge sees what the bot is responsible for and the new message.
         assert.strictEqual(judge.asked[0]!.input.responsibilities, "pricing");
-        assert.strictEqual(judge.asked[0]!.input.conversation.find((message) => message.new)?.text, "the pricing page is wrong");
+        assert.strictEqual((judge.asked[0]!.input.placeView.find((item) => "new" in item) as JudgeMessage | undefined)?.text, "the pricing page is wrong");
       }),
     );
   });
@@ -624,8 +624,8 @@ describe("the judge", () => {
     let now = () => 0;
     const judge = {
       judge: async (input: JudgeInput): Promise<JudgeAnswer> => {
-        asked.push({ at: now(), texts: input.conversation.map((m) => m.text?.slice(0, 5)) });
-        if (input.conversation.length > 2) throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
+        asked.push({ at: now(), texts: input.placeView.map((m) => (m as JudgeMessage).text?.slice(0, 5)) });
+        if (input.placeView.length > 2) throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
         return { related: 0.9, respond: 0.9 };
       },
     };
@@ -637,7 +637,7 @@ describe("the judge", () => {
         for (const word of ["one", "two", "three"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
         yield* arrive("general", "four");
         yield* advance(3_000);
-        // The oldest go first, a quarter of the size or more each time; the new message stays.
+        // The oldest go first, an eighth of the size or more each time; the new message stays.
         assert.deepStrictEqual(
           asked.map((entry) => entry.texts),
           [
@@ -708,7 +708,7 @@ describe("what the judge sees", () => {
     ...fields,
   });
 
-  it.effect("the place's last messages, an old thread's first and earlier messages, a message a reply answers, reactions, and no deleted message", () => {
+  it.effect("the place as the app shows it: its last messages, the open thread with its first message and replies, the line above a reply, reactions, and no deleted message", () => {
     const asked: JudgeInput[] = [];
     return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
       Effect.gen(function* () {
@@ -729,23 +729,30 @@ describe("what the judge sees", () => {
 
         const input = asked[0]!;
         assert.deepStrictEqual(input.place, { name: "general", kind: "channel", description: "Releases" });
-        assert.strictEqual(input.now, localTime(53_000));
-        const texts = input.conversation.map((m) => `${m.id} ${m.new ? "new " : ""}${m.text}`);
-        // The thread's first message and its earlier reply, the answered message, the place's last messages without the deleted one.
-        assert.deepStrictEqual(texts, [
-          "m1 the release plan",
-          "m2 looks good",
-          "m3 an old question",
-          ...Array.from({ length: 19 }, (_, i) => `m${i + 4} chat ${i}`),
-          "m23 new is it still on?",
-          "m24 new yes",
-        ]);
-        assert.deepStrictEqual(input.conversation[0], { id: "m1", time: localTime(1_000), author: "alice", authorIs: "person", in: "channel", text: "the release plan", reactions: { ":+1:": ["carol"] } });
-        assert.deepStrictEqual(input.conversation[1], { id: "m2", time: localTime(2_000), author: "helper", authorIs: "bot", thread: "m1", text: "looks good" });
-        assert.deepStrictEqual(input.conversation.at(-1), { id: "m24", new: true, time: localTime(51_000), author: "bob", authorIs: "person", in: "channel", replyTo: "m3", text: "yes" });
+        assert.strictEqual(input.now, localMinute(53_000));
+        const texts = input.placeView.map((m) => `${(m as JudgeMessage).id} ${(m as JudgeMessage).new ? "new " : ""}${(m as JudgeMessage).text}`);
+        // The place's last 20 messages without the deleted one; the thread's first message scrolled out of view.
+        assert.deepStrictEqual(texts, [...Array.from({ length: 19 }, (_, i) => `m${i + 1} chat ${i}`), "m20 new yes"]);
+        assert.deepStrictEqual(input.placeView.at(-1), {
+          id: "m20",
+          new: true,
+          time: localMinute(51_000),
+          author: "bob",
+          authorIs: "person",
+          quote: { author: "carol", text: "an old question" },
+          text: "yes",
+        });
+        // The open thread: the newest event's, its first message and all its replies.
+        assert.deepStrictEqual(input.threadPane, {
+          firstMessage: { id: "m21", unread: true, time: localMinute(1_000), author: "alice", authorIs: "person", text: "the release plan", reactions: { ":+1:": ["carol"] } },
+          replies: [
+            { id: "m22", unread: true, time: localMinute(2_000), author: "helper", authorIs: "bot", text: "looks good" },
+            { id: "m23", new: true, time: localMinute(50_000), author: "carol", authorIs: "person", text: "is it still on?" },
+          ],
+        });
         assert.deepStrictEqual(input.events, [
-          { what: "message", message: "m23", author: "carol", time: localTime(50_000) },
-          { what: "message", message: "m24", author: "bob", time: localTime(51_000) },
+          { what: "message", message: "m23", where: "thread pane (thread of m21)", author: "carol", time: localMinute(50_000) },
+          { what: "message", message: "m20", where: "place view", author: "bob", time: localMinute(51_000) },
         ]);
         // The wake gives the thread's first message and the message a reply answers.
         const [inTheThread, reply] = recorder.wakes[0]!.wake.events;
@@ -758,7 +765,78 @@ describe("what the judge sees", () => {
     );
   });
 
-  it.effect("a thread with a name and no first message in the log: the wake names it, and the judge gives it an id of its own", () => {
+  it.effect("unread: what came after the bot last saw the place, by its last wake there or what it did there itself", () => {
+    const asked: JudgeInput[] = [];
+    let answer = { related: 0.9, respond: 0.9 };
+    return withCore({ judge: { judge: async (input) => (asked.push(input), answer) } }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        yield* waker.add(yield* logHappening(said("a", 1_000, "alice", "first")));
+        yield* advance(4_000);
+        // The bot was woken for "first": "second" comes after, and the judge says no.
+        answer = { related: 0.1, respond: 0.1 };
+        yield* waker.add(yield* logHappening(said("b", 10_000, "alice", "second")));
+        yield* advance(4_000);
+        answer = { related: 0.9, respond: 0.9 };
+        yield* waker.add(yield* logHappening(said("c", 20_000, "alice", "third")));
+        yield* advance(4_000);
+        const marks = (input: JudgeInput) => input.placeView.map((m) => [(m as JudgeMessage).text, (m as JudgeMessage).new ? "new" : (m as JudgeMessage).unread ? "unread" : ""]);
+        assert.deepStrictEqual(marks(asked[2]!), [
+          ["first", ""],
+          ["second", "unread"],
+          ["third", "new"],
+        ]);
+        // The bot's own message there: what came before it was seen.
+        yield* logHappening(said("d", 30_000, "bot", "on it"));
+        yield* waker.add(yield* logHappening(said("e", 40_000, "alice", "thanks")));
+        yield* advance(4_000);
+        assert.deepStrictEqual(marks(asked[3]!).slice(-2), [
+          ["on it", ""],
+          ["thanks", "new"],
+        ]);
+      }),
+    );
+  });
+
+  it.effect("the images of the new messages, saved when they came", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        rmSync(FILES_DIR, { recursive: true, force: true });
+        const channel = new MemoryChannel();
+        channel.fetchFile = async (file) => new TextEncoder().encode(`content of ${file.url}`);
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        yield* waker.add(
+          yield* logHappening(
+            said("shot", 1_000, "alice", "see", {
+              files: [
+                { name: "shot.png", type: "image/png", url: "https://files.example/shot.png" },
+                { name: "notes.txt", type: "text/plain", url: "https://files.example/notes.txt" },
+              ],
+            }),
+          ),
+        );
+        yield* advance(4_000);
+        yield* settleUntil(() => asked.length > 0);
+        const input = asked[0]!;
+        const files = (input.placeView[0] as JudgeMessage).files;
+        assert.deepStrictEqual(
+          files?.map((file) => [file.name, file.image]),
+          [
+            ["shot.png", 0],
+            ["notes.txt", undefined],
+          ],
+        );
+        assert.strictEqual(input.images?.length, 1);
+        assert.match(input.images![0]!.path, /shot\.png$/);
+      }),
+    );
+  });
+
+  it.effect("a thread with a name and no first message in the log: the wake names it, and the judge shows it as a thread of its own", () => {
     const asked: JudgeInput[] = [];
     return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
       Effect.gen(function* () {
@@ -769,7 +847,12 @@ describe("what the judge sees", () => {
         yield* advance(5_000);
         yield* waker.add(yield* logHappening(said("t1", 5_000, "alice", "deploy failed", topic)));
         yield* advance(3_000);
-        assert.deepStrictEqual(asked[0]!.conversation, [{ id: "m1", new: true, time: localTime(5_000), author: "alice", authorIs: "person", thread: "t1", threadName: "Deploys", text: "deploy failed" }]);
+        const thread: JudgeThread = { id: "t1", time: localMinute(5_000), threadName: "Deploys", firstMessage: "not in the log", replies: { count: 1, by: ["alice"], last: localMinute(5_000), open: true } };
+        assert.deepStrictEqual(asked[0]!.placeView, [thread]);
+        assert.deepStrictEqual(asked[0]!.threadPane, {
+          firstMessage: thread,
+          replies: [{ id: "m1", new: true, time: localMinute(5_000), author: "alice", authorIs: "person", text: "deploy failed" }],
+        });
         const [event] = recorder.wakes[0]!.wake.events;
         assert.strictEqual(event!.threadName, "Deploys");
         assert.strictEqual(event!.threadStart, undefined);
@@ -777,7 +860,7 @@ describe("what the judge sees", () => {
         // A notice in the topic, which is no message: the judge still sees which topic.
         yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
         yield* advance(20_000);
-        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", thread: "t1", threadName: "Deploys", author: "alice", time: localTime(20_000), text: "closed the topic" }]);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", where: "thread pane (thread of t1)", author: "alice", time: localMinute(20_000), text: "closed the topic" }]);
       }),
     );
   });

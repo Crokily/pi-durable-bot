@@ -326,7 +326,8 @@ describe("Discord channel", () => {
       threadRoot: "discord:#20/600",
     });
     // A forum post's first message is in the post and has its ID: its address is the thread's.
-    expect(post).toMatchObject({ place: { address: "discord:#21", name: "Lab #ideas" }, message: "discord:#21/800", thread: "discord:#21/800", threadName: "New idea" });
+    // The forum shows a list of posts.
+    expect(post).toMatchObject({ place: { address: "discord:#21", name: "Lab #ideas", kind: "forum" }, message: "discord:#21/800", thread: "discord:#21/800", threadName: "New idea" });
     // A thread that is renamed: its new name.
     const [renamed] = await gateway([["THREAD_UPDATE", { ...thread("600", "20", "Release plan, v2") }]]);
     expect(await translate(renamed!.raw)).toMatchObject([{ kind: "system", thread: "discord:#20/600", threadName: "Release plan, v2" }]);
@@ -357,6 +358,34 @@ describe("Discord channel", () => {
       raw: { ...(reply!.raw as object), referenced_message: { id: "700", channel_id: "22", guild_id: "10", type: 0, timestamp: answered.timestamp, author: ALICE } },
     });
     expect(toBot!.nested).toBeUndefined();
+    // The line Discord draws above a reply: who wrote the answered message and its text.
+    expect(reply!.quote).toEqual({ author: "Alice", text: "v2 is out" });
+    expect(toBot!.quote).toEqual({ author: "Pots", text: "shall I ship v3?" });
+  });
+
+  it("marks a forward, a reply to a deleted message, link previews, and names people by their nickname in the server", async () => {
+    const { gateway, translate } = await connect();
+    const events = await gateway([
+      ["MESSAGE_CREATE", message({ id: "710", content: "", message_reference: { type: 1, message_id: "9", channel_id: "99" }, message_snapshots: [{ message: { content: "the plan" } }] })],
+      ["MESSAGE_CREATE", message({ id: "711", type: 19, content: "?", message_reference: { message_id: "700", channel_id: "20" }, referenced_message: null })],
+      [
+        "MESSAGE_CREATE",
+        message({
+          id: "712",
+          content: "look https://example.com/a",
+          member: { ...member(), nick: "Ally" },
+          embeds: [{ type: "article", url: "https://example.com/a", provider: { name: "Example" }, title: "A", description: "About A" }, { type: "rich", title: "a card" }],
+        }),
+      ],
+    ]);
+    const [forward, toDeleted, linked] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    expect(forward).toMatchObject({ forwardedFrom: "", text: "the plan" });
+    expect(forward!.quote).toBeUndefined();
+    expect(toDeleted).toMatchObject({ replyTo: "discord:#20/700", quote: { deleted: true } });
+    expect(linked).toMatchObject({
+      person: { address: "discord:@200", name: "Ally" },
+      previews: [{ url: "https://example.com/a", site: "Example", title: "A", text: "About A" }],
+    });
   });
 
   it("makes a server's welcome message a join, once, and leaves out the bot's own", async () => {

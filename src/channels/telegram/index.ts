@@ -48,6 +48,9 @@ type TgMessage = TelegramMessage & {
   external_reply?: { origin?: MessageOrigin; chat?: TelegramChat; message_id?: number };
   /** The part of the message answered that a reply quotes. */
   quote?: { text?: string };
+  /** On a forwarded message: who sent the original. */
+  forward_origin?: MessageOrigin;
+  caption?: string;
   new_chat_title?: string;
   new_chat_photo?: unknown[];
   delete_chat_photo?: true;
@@ -181,7 +184,7 @@ class TelegramChannel implements ChannelAdapter {
 
   get me(): PersonInfo | undefined {
     const bot = this.#bot;
-    return bot ? { address: this.person(String(bot.id)), name: bot.username ?? bot.first_name, realName: bot.first_name, bot: true } : undefined;
+    return bot ? { address: this.person(String(bot.id)), name: bot.first_name, ...(bot.username ? { realName: `@${bot.username}` } : {}), bot: true } : undefined;
   }
 
   async start(sink: ChannelSink): Promise<void> {
@@ -400,6 +403,8 @@ class TelegramChannel implements ChannelAdapter {
       message: this.message(chat, m.message_id),
       ...(thread ? { thread, threadRoot: thread, ...(threadName !== undefined ? { threadName } : {}) } : {}),
       ...(answered !== undefined ? { replyTo: this.message(chat, answered) } : {}),
+      ...this.#quote(m),
+      ...(m.forward_origin ? { forwardedFrom: originName(m.forward_origin) } : {}),
       ...(author ? { person: author } : {}),
       fromMe: sendId !== undefined || m.from?.id === this.#bot!.id,
       mentionsMe: parsed.isMention === true,
@@ -443,6 +448,26 @@ class TelegramChannel implements ChannelAdapter {
     // A quote of a message Telegram no longer gives.
     if (quote && !inner && !external) authors.push(undefined);
     return nestedOf(authors, raw);
+  }
+
+  /**
+   * The header Telegram draws above a reply: the answered message's author and text, or only the part the reply quotes;
+   * for a reply to another chat, who sent that message there.
+   */
+  #quote(m: TgMessage): { quote?: NonNullable<Happening["quote"]> } {
+    const inner = this.#answered(m) !== undefined ? m.reply_to_message : undefined;
+    const author = inner
+      ? inner.sender_chat
+        ? (inner.sender_chat.title ?? inner.sender_chat.username)
+        : inner.from
+          ? (this.#person(inner.from).name ?? undefined)
+          : undefined
+      : m.external_reply?.origin
+        ? originName(m.external_reply.origin) || undefined
+        : undefined;
+    const text = m.quote?.text ?? (inner ? (inner.text ?? inner.caption) : undefined);
+    if (!inner && !m.external_reply && !m.quote) return {};
+    return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}) } };
   }
 
   /**
@@ -563,9 +588,11 @@ class TelegramChannel implements ChannelAdapter {
     if (user.id === this.#bot?.id) return this.me!;
     remember(this.#people, String(user.id), user);
     if (user.username) remember(this.#usernames, user.username.toLowerCase(), String(user.id));
+    // The app shows the name; the username, by which people mention them, is the other name.
     const full = fullName(user);
-    const name = user.username ?? full;
-    return { address: this.person(String(user.id)), ...(name ? { name } : {}), ...(full && full !== name ? { realName: full } : {}), bot: user.is_bot };
+    const name = full || user.username;
+    const username = user.username ? `@${user.username}` : undefined;
+    return { address: this.person(String(user.id)), ...(name ? { name } : {}), ...(username && full ? { realName: username } : {}), bot: user.is_bot };
   }
 
   #chatAsPerson(chat: TelegramChat): PersonInfo {
@@ -577,7 +604,9 @@ class TelegramChannel implements ChannelAdapter {
   #place(chat: TelegramChat): PlaceInfo {
     remember(this.#chats, String(chat.id), chat);
     const name = chat.title ?? (fullName(chat) || chat.username);
-    return { address: this.place(String(chat.id)), kind: chat.type === "private" ? "dm" : "channel", ...(name ? { name } : {}) };
+    // A group shows one history; a group with topics, a list of topics; a channel, its posts.
+    const kind = chat.type === "private" ? "dm" : chat.type === "channel" ? "channel" : (chat as TgChat).is_forum ? "forum" : "group";
+    return { address: this.place(String(chat.id)), kind, ...(name ? { name } : {}) };
   }
 
   // ---- Send ----
@@ -873,6 +902,11 @@ class TelegramError extends Error {
 
 function isMember(member: ChatMember): boolean {
   return ["creator", "administrator", "member"].includes(member.status) || (member.status === "restricted" && member.is_member === true);
+}
+
+/** Who sent a forwarded or answered message elsewhere, as Telegram names them; "" when it hides them. */
+function originName(origin: MessageOrigin): string {
+  return (origin.sender_user ? fullName(origin.sender_user) : "") || origin.sender_user_name || origin.sender_chat?.title || origin.chat?.title || "";
 }
 
 function fullName(who: { first_name?: string; last_name?: string }): string {

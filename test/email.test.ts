@@ -16,7 +16,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { replySubject, withoutQuote } from "../src/channels/email/mail.ts";
+import { conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
@@ -106,7 +106,7 @@ describe("email channel: receiving", () => {
     expect(h).toMatchObject({
       kind: "message",
       at: at.getTime(),
-      place: { kind: "dm" },
+      place: { kind: "dm", name: "Booth quote" },
       message: `${h.place!.address}/q1@example.com`,
       person: { address: "email:@colin@example.com", name: "Colin" },
       fromMe: false,
@@ -714,6 +714,10 @@ describe("email channel: bot.json", () => {
     expect(replySubject("Trip")).toBe("Re: Trip");
     expect(replySubject("RE: Trip")).toBe("RE: Trip");
     expect(replySubject("回复：行程")).toBe("回复：行程");
+    // A conversation is named as mail apps show it, without the replies' and forwards' prefixes.
+    expect(conversationName("Re: Fwd: RE[2]: Trip")).toBe("Trip");
+    expect(conversationName("回复：转发: 行程")).toBe("行程");
+    expect(conversationName("Report: Q3")).toBe("Report: Q3");
     expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
     // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");

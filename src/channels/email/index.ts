@@ -7,7 +7,7 @@ import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, F
 import { expandHome } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, messageIdOf, type Server } from "./imap.ts";
-import { fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainOf, readHead, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
+import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainOf, readHead, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 // Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
 // an agent, set up through its API), or an ordinary mailbox such as Gmail, iCloud, Fastmail or 163 with an app
@@ -499,11 +499,12 @@ class EmailChannel implements ChannelAdapter {
           : {}),
     }));
     const { text: _text, ...kept } = m;
+    const name = conversationName(m.subject);
     return [
       {
         kind: "message",
         at: m.at,
-        place: { address: this.place(raw.conversation), kind: others.size <= 1 ? "dm" : "group" },
+        place: { address: this.place(raw.conversation), kind: others.size <= 1 ? "dm" : "group", ...(name ? { name } : {}) },
         message: this.message(raw.conversation, m.id),
         ...(m.inReplyTo ? { replyTo: this.message(raw.conversation, m.inReplyTo) } : {}),
         person,

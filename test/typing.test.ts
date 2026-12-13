@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { platformFile } from "../src/channels/test/index.ts";
-import { type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
+import { type FakeModel, type FakeReply, type FakeRequest, isChild, newTexts, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 // The typing people see while the bot works, from outside: a real gateway on the test channel, which writes each show
@@ -22,8 +22,7 @@ const isJudge = (request: FakeRequest) => request.system.startsWith("You judge e
  */
 function script(request: FakeRequest): FakeReply {
   if (isJudge(request)) {
-    const state = JSON.parse(request.messages.at(-1)?.content ?? "{}") as { state?: { conversation?: { new?: boolean; text?: string }[] } };
-    const texts = (state.state?.conversation ?? []).filter((message) => message.new === true).map((message) => message.text ?? "");
+    const texts = newTexts(request);
     const score = texts.some((text) => /pricing/i.test(text)) ? 0.9 : texts.some((text) => /maybe/i.test(text)) ? 0.6 : 0.1;
     return { text: JSON.stringify({ related: score > 0.5 ? 0.9 : 0.1, respond: score }) };
   }

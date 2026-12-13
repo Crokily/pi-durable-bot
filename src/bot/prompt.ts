@@ -431,7 +431,7 @@ const KINDS: Record<string, string> = {
   system: "system message",
 };
 
-const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat" } as const;
+const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum" } as const;
 
 /** A labelled text under an event: later lines indented, so the text cannot look like the next line of the wake. */
 function block(label: string, text: string): string {

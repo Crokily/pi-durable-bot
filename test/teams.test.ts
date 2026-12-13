@@ -344,6 +344,12 @@ describe("Teams: what each activity becomes", () => {
     expect(reply).toMatchObject({ message: `teams:#${CHANNEL}/1731800000001/1731800000002`, thread: `teams:#${CHANNEL}/1731800000001`, threadRoot: `teams:#${CHANNEL}/1731800000001`, mentionsMe: false });
     expect(chat).toMatchObject({ place: { address: `teams:#${CHAT}`, kind: "group", name: "Release" }, message: `teams:#${CHAT}/1731800000003`, text: "in the chat" });
     expect(dm).toMatchObject({ place: { address: `teams:#${DM}`, kind: "dm", name: "Alice" }, text: "hi **there**" });
+    // A thread's root as Teams names it in channelData.replyChain, also where the conversation ID does not say (threads in chats).
+    await sockets.send(
+      activity({ id: "1731800000011", text: "in a chat thread", conversation: { id: CHAT, conversationType: "groupChat", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, replyChain: { id: "1731800000003" } } }),
+    );
+    const [inChatThread] = (await translated(channel, events)).slice(-1);
+    expect(inChatThread).toMatchObject({ message: `teams:#${CHAT}/1731800000003/1731800000011`, thread: `teams:#${CHAT}/1731800000003` });
   });
 
   it("a reply with a quote in a chat answers the quoted message, and the quote is not part of its text; a bot is a bot", async () => {
@@ -356,6 +362,8 @@ describe("Teams: what each activity becomes", () => {
     await sockets.send(activity({ id: "1731800000007", text: "done", from: { id: "28:other-app", name: "CI" }, conversation: chat }));
     const [reply, app] = await translated(channel, events);
     expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
+    // The quote as Teams shows it above the reply: who wrote the quoted message, and its preview.
+    expect(reply!.quote).toEqual({ author: "Bob", text: "ship it?" });
     expect(reply!.thread).toBeUndefined();
     // The quote cut to its ID, author and time, for a log that keeps no copy of its author's words; the plain text, which
     // mixes the quote and the reply, left out.
@@ -380,8 +388,11 @@ describe("Teams: what each activity becomes", () => {
       person: "teams:@29:bob",
       raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
     });
+    // The entity alone gives the quoted message and its quote.
+    expect(quotedInEntity).toMatchObject({ replyTo: `teams:#${CHAT}/1731800000005`, quote: { author: "Bob", text: "ship it?" } });
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
+    expect(app!.quote).toBeUndefined();
   });
 
   it("edits, deletes, reactions on the bot's messages, joins, leaves, the app added, and changes to a team", async () => {

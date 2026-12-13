@@ -96,7 +96,8 @@ interface Message {
 
 /** What the channel learned, kept in channels/<id>.json in the bot's folder. */
 interface State {
-  chats: Record<string, { name?: string; kind?: string; description?: string; checked?: number }>;
+  /** topics: the chat shows as topics (a topic group, or a group in topic form), as a forum of posts does. */
+  chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
   /** The DM chat with a person, by open ID. */
   dms: Record<string, string>;
@@ -470,7 +471,17 @@ export class FeishuChannel implements ChannelAdapter {
       const message = fromApi(raw.message);
       if (message.deleted) {
         // Recalled while the bot was down.
-        return [{ kind: "delete", at: message.updatedAt ?? message.at, place: await this.#placeInfo(message.chat), message: this.message(message.chat, message.id), fromMe: false, raw: raw.message }];
+        return [
+          {
+            kind: "delete",
+            at: message.updatedAt ?? message.at,
+            place: await this.#placeInfo(message.chat),
+            message: this.message(message.chat, message.id),
+            fromMe: false,
+            placeholder: recallLine(undefined),
+            raw: raw.message,
+          },
+        ];
       }
       if (message.type === "system") return [await this.#message("system", message, raw.message)];
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message)];
@@ -496,6 +507,7 @@ export class FeishuChannel implements ChannelAdapter {
             message: this.message(chat, e.message_id),
             fromMe: false,
             ...(e.recall_type ? { text: `recalled (${e.recall_type})` } : {}),
+            placeholder: recallLine(e.recall_type),
             raw: e,
           },
         ];
@@ -704,16 +716,18 @@ export class FeishuChannel implements ChannelAdapter {
       known.kind = chatType;
       this.#save();
     }
-    if (known.kind !== "p2p" && known.name === undefined && !(known.checked && Date.now() - known.checked < NAME_RETRY_MS)) {
+    if (known.kind !== "p2p" && (known.name === undefined || known.topics === undefined) && !(known.checked && Date.now() - known.checked < NAME_RETRY_MS)) {
       try {
         const data = (await this.#api("GET", `/im/v1/chats/${encodeURIComponent(chat)}`, {}, { signal: AbortSignal.timeout(5000) })) as {
           name?: string;
           description?: string;
           chat_mode?: string;
+          group_message_type?: string;
         };
         if (data.name !== undefined) known.name = data.name;
         if (data.description !== undefined) known.description = data.description;
         if (data.chat_mode) known.kind = data.chat_mode;
+        known.topics = data.chat_mode === "topic" || data.group_message_type === "thread";
       } catch (error) {
         this.#env.log("chat not found", { chat, error: String(error) });
       }
@@ -722,7 +736,7 @@ export class FeishuChannel implements ChannelAdapter {
     }
     const dm = known.kind === "p2p";
     const shown = dm ? this.#dmName(chat) : known.name;
-    return { address: this.place(chat), kind: dm ? "dm" : "channel", ...(shown ? { name: shown } : {}), ...(!dm && known.description !== undefined ? { description: known.description } : {}) };
+    return { address: this.place(chat), kind: dm ? "dm" : known.topics ? "forum" : "channel", ...(shown ? { name: shown } : {}), ...(!dm && known.description !== undefined ? { description: known.description } : {}) };
   }
 
   /** A DM's name: the person in it, when the channel knows who. */
@@ -739,7 +753,8 @@ export class FeishuChannel implements ChannelAdapter {
     const chat = (this.#state.chats[m.chat] ??= {});
     if (m.chatType && chat.kind !== m.chatType) chat.kind = m.chatType;
     if (m.chatType === "p2p" && m.sender?.startsWith("ou_") && m.sender !== this.#bot?.openId) this.#state.dms[m.sender] = m.chat;
-    for (const mention of m.mentions) if (mention.id && mention.name && !mention.bot) this.#knowName(mention.id, mention.name);
+    // Other bots too: their apps have no contact to look up, so a mention is where their name shows.
+    for (const mention of m.mentions) if (mention.id && mention.name && mention.id !== this.#bot?.openId) this.#knowName(mention.id, mention.name);
     this.#save();
   }
 
@@ -749,6 +764,7 @@ export class FeishuChannel implements ChannelAdapter {
       const after = e.after_change ?? {};
       if (typeof after.name === "string") chat.name = after.name;
       if (typeof after.description === "string") chat.description = after.description;
+      if (typeof after.group_message_type === "string") chat.topics = chat.kind === "topic" || after.group_message_type === "thread";
     } else if (typeof e.name === "string" && e.name) chat.name = e.name;
     if (type.includes(".bot.") || type.includes(".user.")) chat.kind ??= "group";
     for (const user of e.users ?? []) if (user.user_id?.open_id && user.name) this.#knowName(user.user_id.open_id, user.name);
@@ -845,6 +861,7 @@ export class FeishuChannel implements ChannelAdapter {
           if (chat.description !== undefined) known.description = chat.description;
           // The chat list has groups only.
           known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
+          if (chat.chat_mode === "topic") known.topics = true;
         }
         this.#flushState();
         if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more chats but gave no page token");
@@ -1349,6 +1366,14 @@ function fromApi(m: ApiMessage): Message {
  * The message that a logged raw is, for the backfill's start and thread IDs: the log keeps a happening's raw, which
  * is the receive event's body ({sender, message}) for a live message, and the REST message for the others.
  */
+/** The line Feishu shows where a recalled message was, after its sender's name. */
+function recallLine(type: unknown): string {
+  if (type === "group_owner") return "message recalled by the group owner";
+  if (type === "group_manager") return "message recalled by a group admin";
+  if (type === "enterprise_manager") return "message recalled by an enterprise admin";
+  return "recalled a message";
+}
+
 function messageOfRaw(value: unknown): { message_id: string; thread_id?: string; create_time?: string } | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as { message_id?: unknown; message?: { message_id?: unknown } };

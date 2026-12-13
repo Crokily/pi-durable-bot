@@ -648,15 +648,18 @@ export class TeamsChannel implements ChannelAdapter {
     const from = activity.from as Account | undefined;
     const thread = this.#threadAt(where);
     const isReply = thread !== undefined && where.root !== activity.id;
-    const { text, quoted } = activityText(activity);
+    const { text, quoted: inHtml } = activityText(activity);
+    const shown = activityQuote(activity);
+    const quoted = inHtml ?? shown?.id;
     return {
       kind,
       at,
       place: this.#placeInfo(where.conversation),
       message: this.#messageAt(where, activity.id),
       ...(isReply ? { thread, ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
-      // A reply with a quote: the message it answers, in the same chat or thread.
+      // A reply with a quote: the message it answers, in the same chat or thread, and the quote's author and preview.
       ...(quoted ? { replyTo: this.#messageAt(where, quoted) } : {}),
+      ...(shown?.quote ? { quote: shown.quote } : {}),
       ...this.#personOf(from),
       fromMe: from?.id !== undefined && from.id === this.#botId,
       mentionsMe: mentioned.some((entity: any) => entity.mentioned.id === (activity.recipient?.id ?? this.#botId)),
@@ -836,12 +839,14 @@ export class TeamsChannel implements ChannelAdapter {
     // A reply with a quote, as Graph gives it now: the quoted message as an attachment, and in the body only a tag for it.
     const reference = (message.attachments ?? []).find((file) => file.contentType === "messageReference" && file.id);
     const quoted = quote.quoted ?? reference?.id;
+    const shown = (html ? htmlQuote(message.body?.content ?? "") : undefined) ?? referenceQuote(reference?.content);
     const content = reference?.id ? quote.html.replace(new RegExp(`<attachment id="${reference.id}"></attachment>`, "g"), "") : quote.html;
     const files = (message.attachments ?? []).filter((file) => file.contentType === "reference" && file.contentUrl);
     const common = {
       place,
       message: address,
       ...(quoted ? { replyTo: this.#messageAt(where, quoted) } : {}),
+      ...(shown ? { quote: shown } : {}),
       ...(person ? { person } : {}),
       fromMe,
       mentionsMe: (message.mentions ?? []).some((mention) => mention.mentioned?.application?.id !== undefined && mention.mentioned.application.id === this.#clientId),
@@ -1361,12 +1366,17 @@ export class TeamsChannel implements ChannelAdapter {
 
 class TeamsError extends Error {}
 
-/** The conversation of an activity, without ";messageid=", and the root of its thread in a channel. */
+/**
+ * The conversation of an activity, without ";messageid=", and the root of its thread: channelData.replyChain.id, as
+ * Microsoft asks (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads), or
+ * else the ";messageid=" of the conversation ID that a channel's events have.
+ */
 function whereOf(activity: Activity): Where | undefined {
   const id = activity.conversation?.id;
   if (typeof id !== "string" || !id) return undefined;
   const [conversation] = id.split(";");
-  const root = /;messageid=([^;]+)/.exec(id)?.[1];
+  const chain = activity.channelData?.replyChain?.id;
+  const root = (typeof chain === "string" && chain ? chain : undefined) ?? /;messageid=([^;]+)/.exec(id)?.[1];
   return { conversation: conversation!, ...(root ? { root } : {}) };
 }
 
@@ -1427,6 +1437,66 @@ function activityText(activity: Activity): { text: string; quoted?: string } {
   if (activity.textFormat === "markdown" && !html) return { text };
   const { html: rest, quoted } = withoutQuote(text);
   return { text: htmlToMarkdown(rest), ...(quoted ? { quoted } : {}) };
+}
+
+/** The words of a bit of HTML, as plain text. */
+function plain(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .trim();
+}
+
+/** The quote a reply shows in Teams' HTML: the quoted message's author and preview. */
+function htmlQuote(html: string): NonNullable<Happening["quote"]> | undefined {
+  const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/i.exec(html);
+  if (!start) return undefined;
+  const end = html.indexOf("</blockquote>", start.index);
+  const inside = html.slice(start.index + start[0].length, end === -1 ? undefined : end);
+  const author = plain(/<strong\b[^>]*itemprop="mri"[^>]*>([\s\S]*?)<\/strong>/i.exec(inside)?.[1] ?? "");
+  const text = plain(/<p\b[^>]*itemprop="preview"[^>]*>([\s\S]*?)<\/p>/i.exec(inside)?.[1] ?? "");
+  return { ...(author ? { author } : {}), ...(text ? { text } : {}) };
+}
+
+/**
+ * The quote a reply shows in Teams, and the quoted message's ID: from the quotedReply entity, which gives who wrote it,
+ * its preview and whether it was deleted, or else from the HTML.
+ */
+function activityQuote(activity: Activity): { id?: string; quote?: NonNullable<Happening["quote"]> } | undefined {
+  const entity = (activity.entities ?? []).find((each: any) => each?.type === "quotedReply" && each.quotedReply)?.quotedReply as
+    | { messageId?: unknown; senderName?: unknown; preview?: unknown; isReplyDeleted?: unknown }
+    | undefined;
+  if (entity) {
+    return {
+      ...(entity.messageId !== undefined ? { id: String(entity.messageId) } : {}),
+      quote: {
+        ...(typeof entity.senderName === "string" && entity.senderName ? { author: entity.senderName } : {}),
+        ...(typeof entity.preview === "string" && entity.preview ? { text: entity.preview } : {}),
+        ...(entity.isReplyDeleted === true ? { deleted: true } : {}),
+      },
+    };
+  }
+  const html = (activity.attachments ?? []).find((attachment: any) => attachment?.contentType === "text/html" && typeof attachment.content === "string")?.content as string | undefined;
+  const quote = htmlQuote(html ?? (typeof activity.text === "string" ? activity.text : ""));
+  return quote ? { quote } : undefined;
+}
+
+/** The quote of a reply as Graph gives it now: a messageReference attachment, whose content has the preview and sender. */
+function referenceQuote(content: unknown): NonNullable<Happening["quote"]> | undefined {
+  if (typeof content !== "string") return undefined;
+  try {
+    const value = JSON.parse(content) as { messagePreview?: unknown; messageSender?: { user?: { displayName?: unknown }; application?: { displayName?: unknown } } };
+    const author = value.messageSender?.user?.displayName ?? value.messageSender?.application?.displayName;
+    const text = value.messagePreview;
+    return { ...(typeof author === "string" && author ? { author } : {}), ...(typeof text === "string" && text ? { text } : {}) };
+  } catch {
+    return undefined;
+  }
 }
 
 /**

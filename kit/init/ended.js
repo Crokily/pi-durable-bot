@@ -1,4 +1,8 @@
 import { mount } from "./creature.js";
+import { languageMenu } from "./language.js";
+import { app } from "./ui.js";
+
+app.before(languageMenu());
 
 // A page whose link ended: the creature, still, as on the other screens.
 const slot = document.querySelector(".welcome");

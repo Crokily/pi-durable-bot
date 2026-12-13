@@ -1,9 +1,11 @@
 import { follow, requests } from "./api.js";
 import { mount } from "./creature.js";
+import { languageMenu } from "./language.js";
 import { composer } from "./composer.js";
 import { thread } from "./thread.js";
-import { W, alertBox, app, button, ended, end, facts, fill, h, heading, icon, notice, plain, reason, reduced, say, show, time } from "./ui.js";
+import { W, alertBox, app, button, ended, end, facts, fill, h, heading, icon, plain, reason, reduced, say, show, time } from "./ui.js";
 
+const language = languageMenu();
 const api = requests();
 const { signal } = api;
 const title = document.title;
@@ -12,6 +14,7 @@ const name = facts.name;
 function close(done = false, elsewhere = false) {
   api.dispose();
   document.title = title;
+  app.before(language);
   app.classList.remove("chat");
   app.removeAttribute("style");
   if (elsewhere) end(W.elsewhere, W.otherBrowser);
@@ -28,6 +31,7 @@ function stopped(result) {
 }
 
 function start() {
+  app.before(language);
   const go = app.querySelector("#go");
   const issue = app.querySelector("[role=alert]");
   const actor = mount(app.querySelector(".welcome"), { pose: "logo", still: true });
@@ -67,14 +71,15 @@ function chat() {
     },
     "btn",
   );
-  const top = h("header", {}, h("div.identity", {}, avatar, h("div.grow", {}, heading(name), state), done), info, trouble, doneError);
+  const identity = h("div.identity", {}, avatar, h("div.grow", {}, heading(name), state), language, done);
+  const top = h("header", {}, identity, h("div.details", {}, info, trouble, doneError));
   // Quiet while the first history goes in; then new messages are announced.
   const log = h("div.log", { role: "log", "aria-label": title, "aria-relevant": "additions text", "aria-live": "off" });
   const sync = thread(api, log, stopped);
   const small = h("div.mini");
   const working = h("div.working", { hidden: true }, small, fill(W.workingLine, { name }));
   const blank = h("p.blank", {}, fill(W.emptyThread, { name }));
-  const area = h("div.history", { tabindex: 0 }, h("div.column", {}, notice(), blank, log, working));
+  const area = h("div.history", { tabindex: 0 }, h("div.column", {}, blank, log, working));
   const jump = button(W.newMessages, scroll, "btn");
   jump.hidden = true;
   const footer = h("footer", {}, jump, composer(api, stopped, scroll));

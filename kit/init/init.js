@@ -1,6 +1,7 @@
 import { requests, chatPath, loginPath } from "./api.js";
 import { mount, position } from "./creature.js";
 import { signIn } from "../login/sign-in.js";
+import { languageMenu } from "./language.js";
 import { localServer } from "./local.js";
 import {
   W,
@@ -25,6 +26,8 @@ import {
   spinner,
 } from "./ui.js";
 
+const language = languageMenu();
+app.before(language);
 let scope = requests();
 let login;
 let firstGrid = true;
@@ -39,6 +42,13 @@ function enter(prefix) {
   scope.dispose();
   scope = requests(prefix);
   return scope;
+}
+
+// The server knows the step and any sign-in in progress. Within the AI picker,
+// keep just the open panel in this history entry, never the contents of a field.
+function rememberPanel(panel) {
+  history.replaceState({ panel }, "");
+  scope.signal.addEventListener("abort", () => history.replaceState(null, ""));
 }
 
 function stopped(result) {
@@ -110,6 +120,8 @@ async function boot() {
   issue.replaceChildren();
   if (state.state === "made" && state.bot) return bridge(state.bot);
   if (state.state === "started" && state.mine) {
+    const panel = history.state?.panel;
+    if (panel) history.replaceState(null, "");
     login = state.login;
     reserved = state.reserved || null;
     if (reserved) return nameStep();
@@ -124,12 +136,12 @@ async function boot() {
         return connect({ id: provider, name, icon }, way, false, active);
       }
     }
-    return grid();
+    return grid(panel);
   }
   go.disabled = cancel.disabled = false;
 }
 
-async function grid() {
+async function grid(panel) {
   const origin = firstGrid && welcome.isConnected ? position(welcome) : null;
   const api = enter();
   const mascot = h("div.mini");
@@ -143,6 +155,18 @@ async function grid() {
   if (!ai.ok) {
     content.replaceWith(h("div", { role: "alert" }, reason(ai)), button(W.retry, grid));
     return;
+  }
+  function local() {
+    const api = enter();
+    rememberPanel("local");
+    step(W.serverTitle, grid, localServer(api, ai.local, stopped, power));
+  }
+  if (panel === "local" && ai.local.length) return local();
+  if (panel === "more" && ai.more.length) return list(ai.more, "oauth");
+  if (panel === "apiKey" && ai.apiKey.length) return list(ai.apiKey, "api_key");
+  if (panel?.provider) {
+    const item = ai.ready.find((item) => item.id === panel.provider);
+    if (item) return models(item, item.signedIn ? "oauth" : "api_key");
   }
   const tiles = h("div.tiles");
   function tile(item, choose, ready = false) {
@@ -168,11 +192,7 @@ async function grid() {
       .join(document.documentElement.lang.startsWith("zh") ? "、" : ", ");
   if (ai.more.length) tile({ name: W.more, detail: sample(ai.more), glyph: "more" }, () => list(ai.more, "oauth"));
   if (ai.apiKey.length) tile({ name: W.apiKey, detail: sample(ai.apiKey), glyph: "key" }, () => list(ai.apiKey, "api_key"));
-  if (ai.local.length)
-    tile({ name: W.local, detail: sample(ai.local), glyph: "local" }, () => {
-      const api = enter();
-      step(W.serverTitle, grid, localServer(api, ai.local, stopped, power));
-    });
+  if (ai.local.length) tile({ name: W.local, detail: sample(ai.local), glyph: "local" }, local);
   content.replaceWith(tiles);
   if (firstGrid && !reduced.matches) {
     const entrance = [...tiles.children].map((el, i) =>
@@ -187,6 +207,7 @@ async function grid() {
 function list(items, way) {
   enter();
   const key = way === "api_key";
+  rememberPanel(key ? "apiKey" : "more");
   step(
     key ? W.keyTitle : W.more,
     grid,
@@ -255,6 +276,7 @@ async function connect(item, way, fresh = false, resume) {
 
 async function models(item, way, outcome) {
   const api = enter();
+  rememberPanel({ provider: item.id });
   const box = h("div.stack", {}, h("p.busy", {}, spinner(), W.loading));
   const pet = step(W.whichModel, grid, h("p", {}, W.modelNote), box);
   const retry = () => connect(item, way);
@@ -323,7 +345,7 @@ function moment(api, duration, next) {
   const timer = setTimeout(go, reduced.matches ? 0 : duration);
   life.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   const skip = (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || language.contains(e.target)) return;
     e.preventDefault();
     go();
   };

@@ -1,6 +1,6 @@
 import type { Language } from "../core/language.ts";
 import type { LoginView } from "./login.ts";
-import { endedPage, escape, fill, type PageOptions, shell, warning } from "./setup-page.ts";
+import { endedPage, escape, fill, type PageOptions, shell } from "./setup-page.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 
 export function renderLoginPage(
@@ -22,7 +22,6 @@ export function renderLoginPage(
     <p>${w.scope}</p>
     <p>${escape(fill(w.privacy, { bot: botName }))}</p>
     <p class="note">${w.privateLink}</p>
-    ${warning(options)}
   </div>
   <p class="note" id="expires">${fill(w.minutes, { n: String(options.minutes) })}</p>
   <div role="alert"></div>

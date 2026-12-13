@@ -19,13 +19,18 @@
   overflow: auto;
 }
 .chat header {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  padding-left: max(var(--gap), env(safe-area-inset-left));
+  padding-right: max(var(--gap), env(safe-area-inset-right));
   padding-block: calc(14px + env(safe-area-inset-top)) 14px;
   box-shadow: 0 1px var(--hair);
   max-height: 36dvh;
 }
 .chat header > *,
 .composer {
-  margin: auto;
+  margin-inline: auto;
   width: min(100%, var(--column));
 }
 .identity,
@@ -53,8 +58,11 @@
   aspect-ratio: 1;
   flex: none;
 }
-.chat header.arriving {
-  overflow: visible;
+.identity {
+  flex: none;
+}
+.details {
+  overflow: auto;
 }
 .arriving .avatar {
   position: relative;
@@ -98,7 +106,7 @@
 .info > * {
   margin-top: 10px;
 }
-.chat header > [role="alert"] {
+.details > [role="alert"] {
   margin-top: 12px;
 }
 .banner {
@@ -282,9 +290,6 @@
   margin-block: 30px;
   color: var(--muted);
 }
-.column > .notice {
-  margin-bottom: 20px;
-}
 .chat footer {
   padding-block: 14px calc(12px + env(safe-area-inset-bottom));
   max-height: 40dvh;
@@ -369,6 +374,10 @@
   }
   .identity {
     gap: 10px;
+  }
+  .identity .language > .quiet {
+    padding-inline: 6px;
+    gap: 5px;
   }
   .avatar {
     width: 42px;

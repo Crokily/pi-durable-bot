@@ -9,6 +9,9 @@ import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { LAN_NOTE, lanAddress, lanTimes, PageHost, QUICK_TUNNEL_SETUP_NOTE } from "../src/pages/host.ts";
 import { qrCode } from "../src/cli/page-link.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
+import { renderChatPage } from "../src/pages/chat-page.ts";
+import { renderLoginPage } from "../src/pages/login-page.ts";
+import { renderSetupPage } from "../src/pages/setup-page.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
 
@@ -206,6 +209,11 @@ describe("the setup link", () => {
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).others).toEqual(["小星"]);
     expect(facts.words.go).toBe("Aceitar e continuar");
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).lang).toBe("zh");
+    // The language picked in this browser's menu comes before the browser's own; a value Pots does not speak is no pick.
+    const lang = async (cookie: string) => JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path, { lang: "pt-BR", cookie })).body)![1]!).lang;
+    expect(await lang("pots_lang=en")).toBe("en");
+    expect(await lang("other=1; pots_lang=zh")).toBe("zh");
+    expect(await lang("pots_lang=fr")).toBe("pt");
     // Before Start the state says nothing of the setup.
     expect((await http(f, "GET", `${path}state`)).json).toEqual({ state: "open", mine: false, v: expect.any(Number), now: expect.any(Number), expires: expect.any(Number), local: false });
     // A request from another site is refused.
@@ -290,10 +298,17 @@ describe("the setup link", () => {
     expect((await f.pages.login.view(login))?.state).toBe("revoked");
     expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "made" });
     expect((await http(f, "GET", path, { cookie })).status).toBe(410);
-    // A second setup link takes the next free ID.
-    const second = await started(f);
-    await http(f, "POST", `${second.path}try`, { body: { model: "fake-key/fake-key-small" }, cookie: second.cookie });
-    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie: second.cookie })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
+    // The bot knows the person waits on another device: the link was for one.
+    expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("is waiting on the setup page, which pots init gave them as a link for another device, such as their phone:");
+    // A second setup link takes the next free ID. Its bot greets in the language picked in the page's menu.
+    const second = await started(f, true);
+    const local = { cookie: `${second.cookie}; pots_lang=zh`, lang: "en-US", origin: `http://127.0.0.1:${f.host.port}` };
+    expect((await http(f, "POST", `${second.path}try`, { body: { model: "fake-key/fake-key-small" }, ...local })).json).toMatchObject({ ok: true });
+    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, ...local })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
+    const wake = readFileSync(join(f.botsDir, "ada-2", "first-wake.md"), "utf8");
+    expect(wake).toContain("They set you up in Simplified Chinese");
+    // And knows that the person waits on this computer's screen: the link was for this computer's browser.
+    expect(wake).toContain("is waiting on the setup page in this computer's browser, on its screen:");
   });
 
   it("works unopened for an hour, and after Start until an hour after the last action", async () => {
@@ -409,7 +424,9 @@ describe("the setup link", () => {
     const origin = `http://${LAN_IP}:${f.host.port}`;
     const page = await http(f, "GET", path, { at: LAN_IP, origin: null });
     expect(page.status).toBe(200);
-    expect(page.body).toContain('<p class="notice">This connection is not encrypted.');
+    // The note is for the script to show where a key or a code is typed, not a banner over the page.
+    expect(page.body).not.toContain('<p class="notice">');
+    expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!).note).toBe("This connection is not encrypted. Only use it on a network you trust.");
     // Not at this computer's own address, nor with another page's Origin.
     expect((await http(f, "GET", path, { origin: null })).status).toBe(404);
     expect((await http(f, "POST", `${path}start`, { body: {}, at: LAN_IP })).json).toMatchObject({ ok: false, code: "origin" });
@@ -417,7 +434,7 @@ describe("the setup link", () => {
     expect(start.json).toMatchObject({ ok: true, login: expect.any(String) });
     // The page signs in on the setup store's login link, at the same address only.
     expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: LAN_IP, origin: null })).status).toBe(200);
-    expect((await http(f, "GET", `/g/${start.json.login}/`, { at: LAN_IP, origin: null })).body).toContain('<p class="notice">This connection is not encrypted.');
+    expect((await http(f, "GET", `/g/${start.json.login}/`, { at: LAN_IP, origin: null })).body).toContain('"note":"This connection is not encrypted.');
     expect((await http(f, "GET", `/g/${start.json.login}/state`, { origin: null })).status).toBe(404);
     // Another link of the public address, and its login link, are not served there.
     const other = await started(f);
@@ -569,6 +586,27 @@ describe("the setup link", () => {
     await close(f);
     f = await open(f.dir, f.state);
     expect((await http(f, "GET", `${path}state`, { cookie })).json).toMatchObject({ state: "started", choice: { model: "fake-key/fake-key-small", ok: true } });
+  });
+});
+
+describe("the note on a page reached through a Cloudflare Quick Tunnel", () => {
+  const facts = (html: string) => JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(html)![1]!) as { note?: string };
+
+  it("is no banner, and says what Cloudflare sees and this page's way around it, for the script to show where a key or a code is typed", () => {
+    const setup = renderSetupPage({ person: "mia", local: false }, { lang: "en", quickTunnel: true, others: [] });
+    const chat = renderChatPage({ name: "Ada", lang: "en", quickTunnel: true });
+    const login = renderLoginPage({ state: "open", text: "", provider: null } as unknown as Parameters<typeof renderLoginPage>[0], "Ada", { lang: "en", quickTunnel: true, minutes: 15 });
+    for (const page of [setup, chat, login]) {
+      expect(page).not.toContain('<p class="notice">');
+      expect(facts(page).note).toMatch(/^This link goes through Cloudflare’s free tunnel, as many websites do\. Cloudflare relays what you type and can technically see it\. If that matters to you, /);
+    }
+    expect(facts(setup).note).toContain("run pots init again on the computer");
+    expect(facts(login).note).toContain("run pots login on the computer");
+    expect(facts(chat).note).toContain("run pots chat on the computer");
+    // Chinese sentences follow each other without a space.
+    expect(facts(renderChatPage({ name: "Ada", lang: "zh", quickTunnel: true })).note).toBe("这个链接经过 Cloudflare 的免费通道，很多网站都这样用。Cloudflare 转发你输入的内容，技术上能看到。如果你在意，可以在 Pots 所在的电脑上运行 pots chat，在那里填写。");
+    // No note on this computer's own address.
+    expect(facts(renderChatPage({ name: "Ada", lang: "en", local: true })).note).toBeUndefined();
   });
 });
 

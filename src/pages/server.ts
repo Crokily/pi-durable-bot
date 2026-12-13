@@ -12,9 +12,10 @@ import { contentType, openFile, pageFolder, pathSegments, type Resolved } from "
 import { LOGIN_COOKIE, LOGIN_MINUTES } from "./login.ts";
 import { renderLoginEnded, renderLoginPage } from "./login-page.ts";
 import { SETUP_COOKIE, type SetupLinks } from "./setup.ts";
-import { pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
+import { LANGUAGE_COOKIE, pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
 import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, renderSecretSaved, renderSecretUsed, SECRET_PAGE_HEADERS } from "./secret-page.ts";
 import type { ChannelRequest, ChannelResponse } from "../core/channel.ts";
+import type { Language } from "../core/language.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
 import { type Scope, scopeOf } from "./links.ts";
 
@@ -311,7 +312,9 @@ export class PageRequests {
     const method = request.method ?? "GET";
     // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    const lang = pickLang(request.headers["accept-language"]);
+    // The desktop page speaks English and Chinese: the one picked in the other pages' language menu, else the browser's.
+    const chosen = cookie(request, LANGUAGE_COOKIE);
+    const lang = chosen === "en" || chosen === "zh" ? chosen : pickLang(request.headers["accept-language"]);
     for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
     const bot = await this.#desktopOwner(token);
     const secret = cookie(request, DESKTOP_COOKIE);
@@ -369,7 +372,7 @@ export class PageRequests {
     const method = request.method ?? "GET";
     // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    const lang = pickLanguage(request.headers["accept-language"], "en");
+    const lang = pageLanguage(request, "en");
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
     const secret = cookie(request, LOGIN_COOKIE);
@@ -475,7 +478,7 @@ export class PageRequests {
     const setup = this.#host.setup();
     const secret = cookie(request, SETUP_COOKIE);
     const view = setup ? await setup.view(token, secret) : undefined;
-    const lang = pickLanguage(request.headers["accept-language"], view?.language ?? "en");
+    const lang = pageLanguage(request, view?.language ?? "en");
     // A link works only where its scope says: a local one not through the public address, a second guard behind Start.
     const scope = view ? scopeOf(view) : "public";
     const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
@@ -553,7 +556,7 @@ export class PageRequests {
     const stopped = bot ? undefined : this.#host.stoppedChats?.()?.find(token, secret);
     const view = bot ? await bot.chat.view(token, secret) : stopped?.view;
     const name = bot?.botName ?? stopped?.name ?? "";
-    const lang = pickLanguage(request.headers["accept-language"], "en");
+    const lang = pageLanguage(request, "en");
     const scope = view ? scopeOf(view) : "public";
     const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
     if (rest === "/") {
@@ -737,6 +740,11 @@ export class PageRequests {
 }
 
 /** The value of a cookie the request sent, or undefined. */
+/** The language of the setup, login and chat pages and of what their routes say: as the language menu picked it in this browser, or else as the browser asks. */
+function pageLanguage(request: IncomingMessage, fallback: Language): Language {
+  return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
+}
+
 function cookie(request: IncomingMessage, name: string): string | undefined {
   for (const part of (request.headers.cookie ?? "").split(";")) {
     const at = part.indexOf("=");

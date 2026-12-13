@@ -1,8 +1,10 @@
 import { follow, requests } from "../init/api.js";
+import { languageMenu } from "../init/language.js";
 import { mount } from "../init/creature.js";
 import { W, app, alertBox, button, ended, end, facts, fill, h, heading, icon, navigation, plain, providerList, reason, show, time } from "../init/ui.js";
 import { signIn } from "./sign-in.js";
 
+app.before(languageMenu());
 let api = requests();
 function reset() {
   api.dispose();
@@ -89,10 +91,14 @@ function choose(state) {
   const choices = Object.entries(state.choices || {})
     .map(([way, items]) => [way, items.filter((item) => !facts.provider || item.id === facts.provider)])
     .filter(([, items]) => items.length);
+  // The chosen tab isn't part of the sign-in yet. Keep it through a language change.
+  const selected = choices.findIndex(([way]) => way === history.state?.way);
+  scope.signal.addEventListener("abort", () => history.replaceState(null, ""));
   for (const [way, items] of choices) {
     const tab = button(
       way === "oauth" ? W.subscription : W.apiKey,
       () => {
+        history.replaceState({ way }, "");
         for (const other of tabs.children) other.setAttribute("aria-pressed", String(other === tab));
         list.replaceChildren(providerList(items, (item) => begin(item, way)));
       },
@@ -100,7 +106,7 @@ function choose(state) {
     );
     tabs.append(tab);
   }
-  if (tabs.firstChild) tabs.firstChild.click();
+  if (tabs.firstChild) (tabs.children[selected] || tabs.firstChild).click();
   else list.textContent = W.noModels;
   const until = fill(W.linkUntil, { time: time(state.expires - state.now + Date.now()) });
   const nav = navigation(scope, null, until, mascot);

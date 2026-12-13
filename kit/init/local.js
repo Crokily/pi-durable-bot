@@ -42,7 +42,7 @@ export function localServer(api, servers, stopped, power) {
     group,
     h("label", {}, W.address, url),
     h("label", {}, W.apiKey, key, optional),
-    notice(),
+    notice(key),
     error,
     find,
     result,

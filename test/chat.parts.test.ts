@@ -286,17 +286,19 @@ describe("the chat link", () => {
   });
 
   // On Linux, where the page server's LAN address in these tests, 127.0.0.2, is one of this computer's.
-  it.runIf(process.platform === "linux")("keeps the LAN warning in chat after Start, including for the secret form", async () => {
+  it.runIf(process.platform === "linux")("keeps the LAN note for the secret form, not as a banner over the page", async () => {
     const made = await f.host.chat(f.pages, { local: false, lan: true });
     const path = new URL(made.url).pathname;
     const lan = { at: "127.0.0.2", origin: `http://127.0.0.2:${f.host.port}` };
-    expect((await http(f, "GET", path, lan)).body).toContain('<p class="notice">This connection is not encrypted.');
+    const before = await http(f, "GET", path, lan);
+    expect(before.body).not.toContain('<p class="notice">');
+    expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(before.body)![1]!).note).toBe("This connection is not encrypted. Only use it on a network you trust.");
     // Only at the LAN address.
     expect((await http(f, "GET", path)).status).toBe(404);
     const cookie = cookieOf(await http(f, "POST", `${path}start`, { body: {}, ...lan }));
     const page = await http(f, "GET", path, { cookie, ...lan });
     const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
-    expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false });
+    expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false, note: expect.stringContaining("not encrypted") });
   });
 
   it("answers a question for news that waits with nothing once its link ends", async () => {

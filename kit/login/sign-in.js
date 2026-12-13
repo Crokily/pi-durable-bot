@@ -273,8 +273,8 @@ function questionForm(q, answer, error) {
       },
     },
     h("label", {}, q.message, input),
+    secret && notice(input),
     error,
-    secret && notice(),
     h("button.btn.primary", { type: "submit" }, W.continue, icon("arrow")),
     q.type === "manual_code" && h("details", {}, h("summary", {}, W.pasteHelp), h("p.note", {}, W.pasteHint)),
   );

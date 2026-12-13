@@ -36,8 +36,16 @@ export const button = (label, onclick, style = "btn primary") => h("button", { t
 export const field = (attrs = {}) => h("input.input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", ...attrs });
 export const alertBox = () => h("div.error", { role: "alert" });
 export const spinner = () => h("span.spinner", { "aria-hidden": "true" });
-export const notice = () => (facts.quickTunnel || facts.lan ? h("p.notice", {}, facts.quickTunnel ? W.tunnel : W.lan) : null);
 export { ended } from "./api.js";
+
+// One description per form, even with several requests for secrets in a thread.
+let noticeId = 0;
+export function notice(...inputs) {
+  if (!facts.note) return null;
+  const id = `connection-${++noticeId}`;
+  for (const input of inputs) input.setAttribute("aria-describedby", id);
+  return h("p.fine.connection", { id }, icon("info"), facts.note);
+}
 
 // A provider may put a complete JSON response in a one-line error.
 export function plain(value, fallback = W.failed) {
@@ -67,6 +75,8 @@ export function reason(result, fallback) {
 }
 
 const paths = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-5.5 5-5.5 15 0 20 5.5-5 5.5-15 0-20Z",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.1",
   arrow: "M4 12h16m-7-7 7 7-7 7",
   back: "M20 12H4m7-7-7 7 7 7",
   next: "m9 6 6 6-6 6",

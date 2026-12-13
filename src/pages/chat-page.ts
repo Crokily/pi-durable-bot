@@ -1,5 +1,5 @@
 import type { Language } from "../core/language.ts";
-import { endedPage, escape, fill, type PageOptions, shell, warning } from "./setup-page.ts";
+import { endedPage, escape, fill, type PageOptions, shell } from "./setup-page.ts";
 import { CHAT_LIMITS } from "./chat.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 
@@ -13,7 +13,6 @@ export function renderChatPage(options: PageOptions & { name: string; mine?: boo
     <div class="panel stack">
       <p>${escape(fill(w.chatNote, { name }))}</p>
       <p class="note">${w.privateLink}</p>
-      ${warning(options)}
     </div>
     <div role="alert"></div>
     <button class="btn primary" id="go">${w.start}</button>

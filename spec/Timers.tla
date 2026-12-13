@@ -7,8 +7,9 @@
 (*                                                                         *)
 (* Models:                                                                 *)
 (* - A stopped period while the gateway is down: the clock still advances  *)
-(*   and a child committed in pi-durable still runs, and on start          *)
-(*   settleRoutines + routinesDue run BEFORE pending wakes are delivered   *)
+(*   and a child in pi-durable may end or work again (the agent starts     *)
+(*   before the timers, bot.ts:714), and on start settleRoutines +         *)
+(*   routinesDue run BEFORE pending wakes are delivered                    *)
 (*   (timers.ts:428-449, bug #183).                                        *)
 (* - Claim vs. start as separate steps (timers.ts:272-330,                 *)
 (*   children.ts:697-731): committing the "running" row in SQLite happens  *)
@@ -240,12 +241,25 @@ FinishChild ==
     /\ UNCHANGED <<now, gateway, nextAt, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* A child in pi-durable finishes (can happen whether Pots gateway is up or down!).
+\* A child in pi-durable ends its work. Children run in the bot's process, but the agent
+\* starts before the timers (bot.ts:714), so a child can end while the timers are down.
 EndChild ==
     /\ Work = "child"
     /\ LiveChild
     /\ LET c == CHOOSE idx \in 1..Len(children) : children[idx].ended = 0
        IN  children' = [children EXCEPT ![c].ended = now]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
+
+\* A message comes to a routine's child that had ended its work, and it works again
+\* (children.ts:294 isWorking). The routine's next child may already work by then:
+\* children.start checks only for a child that works when it starts one (children.ts:699).
+ChildWorksAgain ==
+    /\ Work = "child"
+    /\ \E c \in 1..Len(children) :
+          /\ children[c].ended # 0
+          /\ children' = [children EXCEPT ![c].ended = 0]
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber,
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
@@ -405,6 +419,7 @@ Next ==
     \/ LaunchChildError
     \/ FinishChild
     \/ EndChild
+    \/ ChildWorksAgain
     \/ \E r \in WakeReqs : \E d \in now..Horizon : AddWake(r, d)
     \/ \E k \in 1..MaxTimers : CancelWake(k)
     \/ StartDeliver
@@ -451,11 +466,15 @@ LateRun ==
 \* Next scheduled time is strictly after the last claim.
 NextAfterClaim == (Len(runs) = 0) \/ nextAt > runs[Len(runs)].started
 
-\* At most one running row, at most one pending note wake, at most one live child in pi-durable.
+\* At most one running row and at most one pending note wake. Two of a routine's children can
+\* work at once (ChildWorksAgain), but a routine starts no child while one works: OneChildStart.
 OneAtATime ==
     /\ Cardinality({i \in 1..Len(runs) : runs[i].result = "running"}) <= 1
     /\ Cardinality({k \in 1..Len(timers) : timers[k].kind = "note" /\ timers[k].state = "pending"}) <= 1
-    /\ Cardinality({c \in 1..Len(children) : children[c].ended = 0}) <= 1
+
+\* A run whose row says "child" has its child in pi-durable.
+RunHasChild ==
+    \A i \in 1..Len(runs) : runs[i].result = "child" => \E c \in 1..Len(children) : children[c].run = i
 
 \* Bug #183: a missed time claimed on startup while an older --note wake was still pending
 \* is skipped instead of creating a second wake.
@@ -529,6 +548,9 @@ CancelledBeforeDueNeverTaken ==
     \A k \in 1..Len(timers) :
         timers[k].state = "cancelled" /\ timers[k].cancelledAt < timers[k].dueAt =>
             k \notin wakes /\ reqWoken[timers[k].req] = 0
+
+\* A routine starts no child while one of its children works.
+OneChildStart == [][Len(children') > Len(children) => ~LiveChild]_vars
 
 \* ======================== LIVENESS ========================
 

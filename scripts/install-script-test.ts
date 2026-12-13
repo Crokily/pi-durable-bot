@@ -3,12 +3,14 @@
 // and irm … | iex, with no Node.js on PATH, as on a clean computer. They install the packed package (POTS_PACKAGE), not
 // the one on npm.
 //
-// Linux and macOS, in a pseudo-terminal from Python's pty module, with the computer set to Chinese: the script puts
-// Node.js into ~/.pots/node and the pots command into ~/.pots/bin, which a new login shell finds; pots init reads the
-// keyboard from the terminal, not from the pipe, and asks in Chinese only for the AI (the fake model of the tests, set up
-// already) and the name; the service starts, the bot runs, and Ctrl+C leaves the chat. The script again updates Pots and
-// restarts the service, and makes no second bot. Then, with the runner's Node.js 24 on PATH and another POTS_HOME, it
-// uses that Node.js, installs no other, and runs no pots init with --no-init.
+// Linux and macOS, in a pseudo-terminal from Python's pty module, with the computer set to Chinese and a desktop: the
+// script puts Node.js into ~/.pots/node and the pots command into ~/.pots/bin, which a new login shell finds; pots init
+// runs in the terminal, starts the service, and opens the setup page in this computer's browser (a fake opener that
+// writes down what it was given). This test is the person on the page, in Chinese: it agrees, finds the AI that is set
+// up already (the fake model of the tests) first, tries it and makes the bot; pots init says so and ends, the bot runs
+// and answers. The script again updates Pots and restarts the service, and makes no second bot. Then, with the runner's
+// Node.js 24 on PATH and another POTS_HOME, it uses that Node.js, installs no other, and runs no pots init with
+// --no-init.
 //
 // Windows, where CI has no console: the script installs Node.js and the pots command, puts ~\.pots\bin on the user's
 // PATH, sets this user's PowerShell policy so that pots.ps1 runs, and says that pots init did not run. A new PowerShell
@@ -18,8 +20,8 @@
 // It writes ~/.pots, ~/.pi/agent/models.json, the shell's startup files, the user's PATH, PowerShell's policy and a
 // service, so it runs only where the CI variable is set.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -169,27 +171,85 @@ async function waitForBot(pots: string[], env: NodeJS.ProcessEnv, bot: string): 
   fail(`${bot} did not start within 2 minutes:\n${status}`);
 }
 
-if (!windows) {
-  // ---- A computer without Node.js, set to Chinese: install, pots init in the terminal, the bot ----
+/** One request to the setup page, as its browser sends it: from the page's own origin, with its cookie. */
+function page(url: URL, method: string, path: string, body?: unknown, cookie?: string): Promise<{ status: number; text: string; json: Record<string, unknown>; cookie?: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { host: url.hostname, port: url.port, method, path, headers: { origin: url.origin, connection: "close", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json: Record<string, unknown> = {};
+          try {
+            json = JSON.parse(text) as Record<string, unknown>;
+          } catch {
+            // a page, not JSON
+          }
+          const set = res.headers["set-cookie"];
+          resolve({ status: res.statusCode ?? 0, text, json, ...(set ? { cookie: set[0]!.split(";")[0]! } : {}) });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
 
-  const chinese = { ...clean, LC_ALL: "zh_CN.UTF-8", SHELL: "/bin/bash" };
-  const screen = await inTerminal(
-    ["/bin/sh", "-c", `curl -fsSL ${site}/install.sh | sh`],
-    [
-      ["继续吗？", "y"],
-      ["用哪家的 AI？", "\r"],
-      ["用哪个模型？", "\r"],
-      ["叫它什么？", "\r"],
-      ["你在和 Pots 聊天", "\x03"],
-    ],
-    chinese,
-  );
+/**
+ * The person at this computer's browser: the setup page pots init opened, through the redirect file it gave the opener.
+ * It agrees, takes the AI that is set up already, which comes first, and makes the bot.
+ */
+async function onThePage(opened: string): Promise<void> {
+  const setup = join(potsDir, "setup");
+  const deadline = Date.now() + 300_000;
+  let file: string | undefined;
+  while (!file && Date.now() < deadline) {
+    if (existsSync(opened)) file = readFileSync(opened, "utf8").trim().split("\n")[0];
+    if (!file) await pause(500);
+  }
+  if (!file) fail("pots init did not open the setup page in the browser");
+  const redirect = join(setup, file.split("/").pop()!);
+  const url = new URL(/url=([^"]+)"/.exec(readFileSync(redirect, "utf8"))![1]!.replace(/&amp;/g, "&"));
+  check(url.hostname === "127.0.0.1", `the setup page is not at this computer's address: ${url.origin}`);
+  console.log(`\n(the browser) ${url.origin}/i/…/`);
+  const html = await page(url, "GET", url.pathname);
+  check(html.status === 200 && html.text.includes('<html lang="zh-CN">'), "the setup page is not in Chinese");
+  const start = await page(url, "POST", `${url.pathname}start`, {});
+  check(start.json.ok === true && start.cookie, `Start did not work: ${start.text}`);
+  const ais = await page(url, "GET", `${url.pathname}ais`, undefined, start.cookie);
+  const ready = (ais.json.ready ?? []) as { id: string }[];
+  check(ready[0]?.id === "fake", `the setup page did not offer the AI that is set up already first: ${ais.text}`);
+  const tried = await page(url, "POST", `${url.pathname}try`, { model: "fake/coworker" }, start.cookie);
+  check(tried.json.ok === true, `the setup page could not try the model: ${tried.text}`);
+  const made = await page(url, "POST", `${url.pathname}create`, { name: "Pots", model: "fake/coworker" }, start.cookie);
+  check(made.json.ok === true, `the setup page did not make the bot: ${made.text}`);
+}
+
+if (!windows) {
+  // ---- A computer without Node.js, set to Chinese, with a desktop: install, pots init opens the page, the bot ----
+
+  // The browser opener of this computer: xdg-open on Linux, open on macOS. It writes down what it was given.
+  const openers = join(work, "openers");
+  const opened = join(work, "opened.txt");
+  mkdirSync(openers, { recursive: true });
+  for (const command of ["xdg-open", "open"]) {
+    writeFileSync(join(openers, command), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${opened}"\n`);
+    chmodSync(join(openers, command), 0o755);
+  }
+  const chinese = withPath({ ...clean, LC_ALL: "zh_CN.UTF-8", SHELL: "/bin/bash", DISPLAY: ":0", BROWSER: "" }, `${openers}${delimiter}${clean.PATH}`);
+  for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) delete chinese[key];
+  const [screen] = await Promise.all([
+    inTerminal(["/bin/sh", "-c", `curl -fsSL ${site}/install.sh | sh`], [["pots chat 在这里显示同一个聊天", ""]], chinese),
+    onThePage(opened),
+  ]);
   check(screen.includes("<<exit 0>>"), "the script in the terminal did not end well");
   check(/✔ Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\/node\)/.test(screen), "the script did not install Node.js into ~/.pots/node");
   check(/✔ Pots v\d+\.\d+\.\d+/.test(screen), "the script did not install Pots");
   check(screen.includes("Pots：一个住在你电脑上的 AI 同事。"), "pots init did not speak Chinese");
-  check(/✔ 用哪家的 AI？[^\n]*…\s+fake（已设置）/.test(screen), "pots init did not offer the AI that is set up already first");
-  check(screen.includes("Pots 启动了。设置还剩 2 步"), "pots init did not say what is left of the setup");
+  check(screen.includes("正在浏览器里打开设置页面。"), "pots init did not open the setup page in this computer's browser");
+  check(screen.includes("Pots 建好了，正在运行。"), "pots init did not say that the bot is made");
   check(screen.includes("要用 pots 命令，请打开一个新的终端窗口。"), "the script did not say that a new terminal finds pots");
   for (const file of [".profile", ".bashrc"]) check(readFileSync(join(homedir(), file), "utf8").includes('export PATH="$HOME/.pots/bin:$PATH"'), `~/${file} does not put ~/.pots/bin on PATH`);
   const login = spawnSync("bash", ["-lc", "command -v pots && pots --version"], { env: { ...clean, HOME: homedir() }, encoding: "utf8" });
@@ -198,6 +258,8 @@ if (!windows) {
   const pots = [join(potsDir, "bin", "pots")];
   await waitForBot(pots, clean, "pots");
   check(JSON.parse(readFileSync(join(potsDir, "bots", "pots", "bot.json"), "utf8")).judge === "off", "pots init set a judge");
+  const answer = await must(pots[0]!, ["chat", "--bot", "pots", "-m", "hello", "--timeout", "120"], clean);
+  check(/Pots: ack: /.test(answer), "the bot's answer did not come back in pots chat");
 
   // ---- Again: it updates and restarts the service, and makes no second bot ----
 

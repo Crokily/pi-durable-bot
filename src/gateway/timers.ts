@@ -104,6 +104,44 @@ const runEnv = (name: string, due: RoutineDue): Record<string, string> => ({
   POTS_DUE_TIMES: String(due.times),
 });
 
+interface WakeRow {
+  dueAt: number;
+  note: string;
+  setBy: Timer["set_by"];
+  now: number;
+  source?: string;
+  requestId?: string;
+  runId?: number;
+  child?: string;
+}
+
+async function insertWake(tx: SqlExecutor, wake: WakeRow): Promise<Timer> {
+  await tx.run(
+    "INSERT INTO bot_timers (due_at, note, state, set_by, source, request_id, run_id, child, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+    wake.dueAt,
+    wake.note,
+    wake.setBy,
+    wake.source ?? null,
+    wake.requestId ?? null,
+    wake.runId ?? null,
+    wake.child ?? null,
+    wake.now,
+  );
+  return (await tx.get<Timer>(`SELECT ${COLUMNS} FROM bot_timers WHERE id = last_insert_rowid()`))!;
+}
+
+/**
+ * A wake as pots wake sets it, written in the caller's transaction, so it commits with the change it is about, or not
+ * at all; once per request ID. Timers.changed then tells the timers to look at their table again.
+ */
+export async function addWakeIn(tx: SqlExecutor, wake: { dueAt: number; note: string; now: number; source?: string; requestId?: string }): Promise<AddedTimer> {
+  if (wake.requestId !== undefined) {
+    const first = await tx.get<Timer & { state: string }>(`SELECT ${COLUMNS}, state FROM bot_timers WHERE request_id = ?`, wake.requestId);
+    if (first) return { ...first, repeated: true };
+  }
+  return insertWake(tx, { ...wake, setBy: "agent" });
+}
+
 const noRunner: RunCommand = async () => ({ error: "this gateway cannot run commands" });
 
 /**
@@ -119,6 +157,8 @@ export class Timers extends Context.Service<
     /** Fire nothing more, and stop the routines' commands. */
     readonly stop: Effect.Effect<void>;
     add(dueAt: number, note: string, options?: WakeOptions): Effect.Effect<AddedTimer, LogError | BadTime | BadName>;
+    /** A wake was written with addWakeIn: look at the pending timers again. */
+    readonly changed: Effect.Effect<void>;
     /** False when there is no pending timer with this ID. */
     cancel(id: number): Effect.Effect<boolean, LogError>;
     readonly pending: Effect.Effect<Timer[], LogError>;
@@ -155,21 +195,6 @@ export class Timers extends Context.Service<
         let stopped = true;
 
         const pending = db(() => sql.all<Timer>(`SELECT ${COLUMNS} FROM bot_timers WHERE state = 'pending' ORDER BY due_at`));
-
-        const insertWake = async (tx: SqlExecutor, wake: { dueAt: number; note: string; setBy: Timer["set_by"]; now: number; source?: string; requestId?: string; runId?: number; child?: string }) => {
-          await tx.run(
-            "INSERT INTO bot_timers (due_at, note, state, set_by, source, request_id, run_id, child, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
-            wake.dueAt,
-            wake.note,
-            wake.setBy,
-            wake.source ?? null,
-            wake.requestId ?? null,
-            wake.runId ?? null,
-            wake.child ?? null,
-            wake.now,
-          );
-          return (await tx.get<Timer>(`SELECT ${COLUMNS} FROM bot_timers WHERE id = last_insert_rowid()`))!;
-        };
 
         /** A routine's wake with its routine, and the run it is about. */
         const withRoutine = (timer: Timer): Effect.Effect<DueTimer, LogError> =>
@@ -465,17 +490,12 @@ export class Timers extends Context.Service<
             return changed(
               Effect.flatMap(Clock.currentTimeMillis, (now) =>
                 db(() =>
-                  sql.transaction(async (tx): Promise<AddedTimer> => {
-                    if (options.requestId !== undefined) {
-                      const first = await tx.get<Timer & { state: string }>(`SELECT ${COLUMNS}, state FROM bot_timers WHERE request_id = ?`, options.requestId);
-                      if (first) return { ...first, repeated: true };
-                    }
-                    return insertWake(tx, { dueAt, note, setBy: "agent", now, ...options });
-                  }),
+                  sql.transaction((tx) => addWakeIn(tx, { dueAt, note, now, ...options })),
                 ),
               ),
             );
           },
+          changed: changed(Effect.void),
           cancel: (id) =>
             changed(
               Effect.gen(function* () {

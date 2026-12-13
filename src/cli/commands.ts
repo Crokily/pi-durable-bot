@@ -59,7 +59,7 @@ const status = Command.make("status", {}, () =>
             busy: boolean;
             children?: number;
             channels: { id: string }[];
-            lastError?: { at: number; error: string };
+            lastError?: { at: number; error: string; over?: number };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
           };
@@ -67,7 +67,9 @@ const status = Command.make("status", {}, () =>
             const kept = held.get(hold.model);
             held.set(hold.model, { ...hold, children: [...(kept?.children ?? []), ...hold.children.map((child) => `${id}/${child}`)] });
           }
-          const error = bot.lastError ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}: ${bot.lastError.error}` : "";
+          const error = bot.lastError
+            ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}${bot.lastError.over === undefined ? "" : ` (a run ended well since, ${new Date(bot.lastError.over).toLocaleString()})`}: ${bot.lastError.error}`
+            : "";
           const wait = bot.waiting;
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`

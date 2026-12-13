@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Availability } from "./agent/availability.ts";
 import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
@@ -8,9 +9,11 @@ import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/sco
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
-import { BIN_DIR, BOTS_DIR, gatewayPipe, PID_FILE, POTS_HOME, runningGateway } from "./core/home.ts";
+import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { TIME_SCALE } from "./core/time.ts";
+import { VERSION } from "./core/version.ts";
 import { PageHost } from "./pages/host.ts";
+import { openSetupStore } from "./pages/setup-store.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
 import type { PotsVnc } from "./windows/ultravnc.ts";
@@ -72,7 +75,7 @@ export async function runGateway(): Promise<void> {
   );
   const settings = await piSettings();
   // One page server for every bot, on its kept port; a port that is taken is reported, and the bots run without it.
-  const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log });
+  const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR });
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   /** The running bots and the bot.json text they run, which is none after an apply that failed. */
@@ -82,6 +85,7 @@ export async function runGateway(): Promise<void> {
   const failed = new Map<string, { text: string; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
+  let control: ControlServer | undefined;
 
   /** The last reason settings.json could not be read for its extensions, so it is printed once. */
   let settingsError: string | undefined;
@@ -182,11 +186,33 @@ export async function runGateway(): Promise<void> {
     return scanning;
   }
 
+  /**
+   * Start the bot of this folder now, for the setup page: a scan at once, not at the next one. A start that failed is
+   * tried again. Resolves when the bot runs; else throws why it does not, as its bot.error says.
+   */
+  async function startNow(id: string): Promise<void> {
+    failed.delete(id);
+    await rescan();
+    if (running.has(id)) return;
+    const paths = botPaths(join(BOTS_DIR, id));
+    const why = existsSync(paths.definitionError) ? readFileSync(paths.definitionError, "utf8").trim() : "";
+    throw new Error(why || (stopping ? "Pots is stopping" : "the bot did not start"));
+  }
+
   await rescan();
   // A screen that the last gateway unlocked and did not lock again, before a crash, is locked once nobody holds it: looked
   // at once the bots run, so that a person who held the screen through a desktop page holds it again.
   void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
   const timer = setInterval(() => void rescan(), SCAN_MS);
+  // The gateway's own pages: the setup links of pots init, before any bot exists.
+  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
+    log("setup pages failed", { error: String(error) });
+    return undefined;
+  });
+  if (setupStore) {
+    pages.register(setupStore.pages);
+    pages.serveSetup(setupStore.setup);
+  }
 
   async function shutdown(signal: string): Promise<void> {
     if (stopping) return;
@@ -204,6 +230,8 @@ export async function runGateway(): Promise<void> {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });
       await stopAllScopes(support);
     }
+    await control?.stop().catch(() => {});
+    await setupStore?.stop().catch(() => {});
     await pages.stop().catch((error: unknown) => log("page server stop failed", { error: String(error) }));
     await windows?.lock.stop();
     await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
@@ -214,17 +242,29 @@ export async function runGateway(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("unhandledRejection", (error) => log("unhandled rejection", { error: String(error) }));
-  // Windows has no SIGTERM: pots service asks over a named pipe instead, and waits for this process to end. The shutdown
-  // begins once the answer is written.
-  if (process.platform === "win32") {
-    const control = new ControlServer(gatewayPipe(process.pid), {
-      "POST /stop": async () => {
-        setImmediate(() => void shutdown("stop request"));
-        return "stopping";
-      },
-    });
-    await control.start().catch((error: unknown) => log("stop pipe failed", { error: String(error) }));
-  }
+  // The gateway's own control endpoint, as the bots have theirs: the pots command asks it for what only this process
+  // can do. Windows has no SIGTERM: pots service asks over the named pipe instead, and waits for this process to end.
+  // The shutdown begins once the answer is written.
+  control = new ControlServer(gatewayControl(process.pid), {
+    "POST /stop": async () => {
+      setImmediate(() => void shutdown("stop request"));
+      return "stopping";
+    },
+    "GET /version": async () => ({ version: VERSION }),
+    // pots init: how a link for another device would go, before it asks for one, so it can say so first.
+    "GET /setup/address": async () => pages.addresses(),
+    // pots init: a setup link, for this computer's browser (local), over the local network (lan), or for any device.
+    "POST /setup/link": async (body) => {
+      const language = body.language === "zh" || body.language === "pt" ? body.language : "en";
+      return pages.setupLink({ local: body.local === true, lan: body.lan === true, language, person: userInfo().username });
+    },
+    // pots init, while it waits: what happens to its link.
+    "POST /setup/state": async (body) => pages.setupState(String(body.link ?? "")),
+  });
+  await control.start().catch((error: unknown) => {
+    log("control endpoint failed", { error: String(error) });
+    control = undefined;
+  });
   // From here on the gateway stops cleanly when it is asked to.
   log("started", { home: POTS_HOME, bots: [...running.keys()] });
 }

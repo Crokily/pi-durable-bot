@@ -1,22 +1,19 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { Console, Effect, Option } from "effect";
 import { CliError } from "effect/cli";
-import { BOT_ID, botPaths } from "../bot/definition.ts";
-import { BOTS_DIR } from "../core/home.ts";
+import { botPaths } from "../bot/definition.ts";
+import { listBots } from "../bot/new-bot.ts";
+import { BOTS_DIR, gatewayControl, PID_FILE, runningGateway } from "../core/home.ts";
 
 // What every command needs: the bots on this machine, which one a command is for, and its control endpoint.
 
 /** A failure the user can act on, shown as one line. */
 export const userError = (message: string) => new CliError.UserError({ cause: message, userMessage: message });
 
-export function listBots(): string[] {
-  if (!existsSync(BOTS_DIR)) return [];
-  return readdirSync(BOTS_DIR)
-    .filter((name) => BOT_ID.test(name) && existsSync(join(BOTS_DIR, name, "bot.json")))
-    .sort();
-}
+/** The bots of this computer, by ID: one enumerator for the commands, the gateway and the setup page. */
+export { listBots };
 
 export const botDir = (id: string) => join(BOTS_DIR, id);
 
@@ -52,23 +49,84 @@ export const control = (bot: string, method: "GET" | "POST", path: string, body?
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
 
+/** How long a gateway that runs may take to open its control endpoint before one without it counts as older. */
+const GATEWAY_START_MS = 15_000;
+
+export type GatewayAnswer = { ok: true; result: unknown } | { ok: false; why: "not-running" | "starting" | "old" } | { ok: false; why: "refused"; error: string; code?: string };
+
+/**
+ * Call the running gateway's own control endpoint. not-running: no gateway runs; starting: it runs, and its endpoint
+ * does not answer (yet); old: it runs, and has no such route or, on Unix, no endpoint at all a while after it started
+ * (a gateway from before it, such as one that was not restarted after an update); refused: the route said why, and
+ * code what kind of failure it was, such as "address" when no address for another device could be had.
+ */
+export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown) =>
+  Effect.promise(async (): Promise<GatewayAnswer> => {
+    const pid = runningGateway();
+    if (pid === undefined) return { ok: false, why: "not-running" };
+    const address = gatewayControl(pid);
+    const answer = await rawCall(address, method, path, body).catch(() => undefined);
+    if (!answer) return { ok: false, why: process.platform !== "win32" && !existsSync(address) && gatewayAge() > GATEWAY_START_MS ? "old" : "starting" };
+    if (answer.status === 404) return { ok: false, why: "old" };
+    if (!answer.body.ok) return { ok: false, why: "refused", error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
+    return { ok: true, result: answer.body.result };
+  });
+
+/** How long ago the gateway that runs started: its process ID file is written as it starts. */
+function gatewayAge(): number {
+  try {
+    return Date.now() - statSync(PID_FILE).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Call a running bot's control endpoint, with what kind of failure it was: unreachable when the bot does not answer
+ * (it does not run), code from the bot when it said why.
+ */
+export const controlAnswer = (bot: string, method: "GET" | "POST", path: string, body?: unknown) =>
+  Effect.promise(async (): Promise<{ ok: true; result: unknown } | { ok: false; error: string; code?: string }> => {
+    const answer = await rawCall(botPaths(botDir(bot)).socket, method, path, body).catch((error: unknown) => error as Error);
+    if (answer instanceof Error) return { ok: false, code: "unreachable", error: `the bot is not running (${answer.message}); start it with pots service install or pots start` };
+    if (!answer.body.ok) return { ok: false, error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
+    return { ok: true, result: answer.body.result };
+  });
+
 /** Print a command's result: text as it is, anything else as JSON. */
 export const printResult = (result: unknown) => Console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
 
 async function callEndpoint(socketPath: string, method: string, path: string, body: unknown): Promise<unknown> {
+  const answer = await rawCall(socketPath, method, path, body).catch((error: unknown) => {
+    throw new Error(`the bot is not running (${error instanceof Error ? error.message : String(error)}); start it with pots service install or pots start`);
+  });
+  if (!answer.body.ok) throw new Error(answer.body.error ?? "failed");
+  return answer.body.result;
+}
+
+/** How long one control request may take; a link for another device may wait for a Quick Tunnel, about a minute. */
+const CONTROL_TIMEOUT_MS = 120_000;
+
+/** One request to a control endpoint: its HTTP status and its answer. Rejects when it cannot connect or takes too long. */
+function rawCall(socketPath: string, method: string, path: string, body: unknown): Promise<{ status: number; body: { ok: boolean; result?: unknown; error?: string; code?: string } }> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
-  const text = await new Promise<string>((resolve, reject) => {
-    const req = request({ socketPath, method, path, headers: payload ? { "content-type": "application/json" } : {} }, (res) => {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, method, path, timeout: CONTROL_TIMEOUT_MS, headers: payload ? { "content-type": "application/json" } : {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        try {
+          resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) as { ok: boolean; result?: unknown; error?: string; code?: string } });
+        } catch {
+          resolve({ status: res.statusCode ?? 0, body: { ok: false, error: `not an answer of Pots: ${text.slice(0, 200)}` } });
+        }
+      });
     });
-    req.on("error", (error) => reject(new Error(`the bot is not running (${error.message}); start it with pots service install or pots start`)));
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error(`no answer in ${CONTROL_TIMEOUT_MS / 1000} seconds`)));
     req.end(payload);
   });
-  const answer = JSON.parse(text) as { ok: boolean; result?: unknown; error?: string };
-  if (!answer.ok) throw new Error(answer.error ?? "failed");
-  return answer.result;
 }
 
 /**

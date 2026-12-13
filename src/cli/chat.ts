@@ -1,34 +1,20 @@
-import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { Writable } from "node:stream";
-import { Effect, Option } from "effect";
-import { Command, Flag } from "effect/cli";
-import { type SecretRequest, secretRequest, terminalDir, terminalPerson } from "../channels/terminal/index.ts";
-import { platformFile } from "../channels/test/index.ts";
-import { writeSecrets } from "../core/env-file.ts";
+import { Console, Effect, Option } from "effect";
+import { Command, Flag, Prompt } from "effect/cli";
+import { type RawStatus, type StatusFacts, statusFacts } from "../bot/status-facts.ts";
+import { type DmLine as Line, TerminalDm } from "../channels/terminal/dm.ts";
+import { terminalChannel } from "../channels/terminal/index.ts";
 import { SECRETS_DIR } from "../core/home.ts";
-import { botDir, control, resolveBot, userError } from "./control.ts";
+import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } from "./control.ts";
+import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
 // pots chat: talk to a bot in this terminal. What you type goes into its terminal channel; what it sends there shows up
 // here. The channel is a file, so messages wait while the bot is not running. When the bot asks for secrets, such as a
 // chat app's tokens, they are typed here without being shown and go straight to the secrets folder.
-
-interface Line {
-  id: string;
-  type: string;
-  at: number;
-  place: string;
-  person: string;
-  text?: string;
-  emoji?: string;
-  /** A bot message that asks for secrets. */
-  secret?: SecretRequest;
-  /** The id of the request for secrets that this message answers. */
-  answers?: string;
-}
 
 const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
 const bold = (text: string) => (process.stdout.isTTY ? `\x1b[1m${text}\x1b[0m` : text);
@@ -36,76 +22,22 @@ const bold = (text: string) => (process.stdout.isTTY ? `\x1b[1m${text}\x1b[0m` :
 /** The terminal channel of a bot, or a failure that says how to add one. */
 const terminalOf = (id: string) =>
   Effect.suspend(() => {
-    const definition = JSON.parse(readFileSync(join(botDir(id), "bot.json"), "utf8")) as { name: string; channels: { id: string; type: string }[] };
-    const channel = definition.channels.find((item) => item.type === "terminal");
+    const definition = JSON.parse(readFileSync(join(botDir(id), "bot.json"), "utf8")) as { name: string; channels: { id: string; type: string; dir?: unknown }[] };
+    // The folder the bot's terminal channel reads, as the chat page finds it.
+    const channel = terminalChannel(botDir(id), definition.channels);
     if (!channel) return Effect.fail(userError(`${id} has no terminal channel; add {"id": "terminal", "type": "terminal"} to "channels" in its bot.json`));
-    const person = terminalPerson();
-    return Effect.succeed({ name: definition.name, file: platformFile(terminalDir(botDir(id))), place: `dm-${person}`, person, address: `${channel.id}:@${person}` });
+    const dm = new TerminalDm(channel.dir);
+    return Effect.succeed({ name: definition.name, dm, address: `${channel.id}:@${dm.person}` });
   });
 
 type Terminal = Effect.Success<ReturnType<typeof terminalOf>>;
 
-function say(terminal: Terminal, text: string, answers?: string): void {
-  mkdirSync(dirname(terminal.file), { recursive: true });
-  const line: Line = { id: `m-${randomUUID()}`, type: "message", at: Date.now(), place: terminal.place, person: terminal.person, text, ...(answers ? { answers } : {}) };
-  appendFileSync(terminal.file, `${JSON.stringify(line)}\n`);
-}
-
-/** Read the lines of this DM that were added after `offset`; returns them and the new offset. */
-function readFrom(terminal: Terminal, offset: number): { lines: Line[]; offset: number } {
-  if (!existsSync(terminal.file) || statSync(terminal.file).size <= offset) return { lines: [], offset };
-  const text = readFileSync(terminal.file).subarray(offset).toString("utf8");
-  const end = text.lastIndexOf("\n");
-  if (end < 0) return { lines: [], offset };
-  const lines = text
-    .slice(0, end)
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as Line)
-    .filter((line) => line.place === terminal.place);
-  return { lines, offset: offset + Buffer.byteLength(text.slice(0, end + 1)) };
-}
-
-/**
- * How far pots chat has shown the bot's messages, in bytes of its file. pots chat -m prints first what the bot sent
- * after that, such as a new bot's hello, or what it sent after the last pots chat -m ended. Kept in the terminal folder;
- * when it is missing, or does not point to the end of a line of the file as it is now, the end of the person's last
- * message.
- */
-function shownUntil(terminal: Terminal): number {
-  if (!existsSync(terminal.file)) return 0;
-  const file = readFileSync(terminal.file);
-  try {
-    const offset = Number(readFileSync(join(dirname(terminal.file), "shown"), "utf8").trim());
-    if (Number.isInteger(offset) && offset > 0 && offset <= file.length && file[offset - 1] === 0x0a) return offset;
-  } catch {
-    // Not written yet.
-  }
-  let after = 0;
-  for (let start = 0, end = file.indexOf(0x0a); end >= 0; start = end + 1, end = file.indexOf(0x0a, start)) {
-    try {
-      const line = JSON.parse(file.subarray(start, end).toString("utf8")) as Line;
-      if (line.place === terminal.place && line.person === terminal.person) after = end + 1;
-    } catch {
-      // Not a line of the channel.
-    }
-  }
-  return after;
-}
-
-function markShown(terminal: Terminal, offset: number): void {
-  try {
-    mkdirSync(dirname(terminal.file), { recursive: true });
-    writeFileSync(join(dirname(terminal.file), "shown"), `${offset}\n`);
-  } catch {
-    // Only a convenience: without it, the next pots chat -m starts after the person's last message.
-  }
-}
-
 function render(terminal: Terminal, line: Line): string | undefined {
   const w = words();
-  const fromBot = line.person === "bot";
+  const fromBot = line.from === "bot";
   const who = fromBot ? bold(terminal.name) : dim(w.you);
+  // An answer to a request for secrets, from here or from the chat page: what it did, as a fact.
+  if (line.answers) return dim(w.secretsAnswered(line.saved?.join(", ") ?? "", line.skipped?.join(", ") ?? "") || w.answeredElsewhere);
   if (line.type === "message") return `${who}: ${fromBot ? line.text : dim(line.text ?? "")}`;
   if (!fromBot) return undefined;
   if (line.type === "edit") return `${who} ${dim(w.edited)}: ${line.text}`;
@@ -114,43 +46,35 @@ function render(terminal: Terminal, line: Line): string | undefined {
   return undefined;
 }
 
-/** The requests for secrets in these lines that no line answers yet. */
-function unanswered(lines: Line[]): Line[] {
-  const answered = new Set(lines.map((line) => line.answers));
-  return lines.filter((line) => line.person === "bot" && line.secret && !answered.has(line.id));
-}
-
 /** Write what the person typed for a request to its file in the secrets folder, and tell the bot which keys came. */
 function answerSecret(terminal: Terminal, request: Line, values: Record<string, string>): string {
-  const { file, keys } = secretRequest({ ...request.secret });
-  const path = join(SECRETS_DIR, file);
-  const given = keys.filter((key) => values[key]);
-  const skipped = keys.filter((key) => !values[key]);
-  if (given.length > 0) writeSecrets(path, Object.fromEntries(given.map((key) => [key, values[key]!])));
-  const text = [given.length > 0 ? `wrote ${given.join(", ")} to ${path}` : "", skipped.length > 0 ? `skipped ${skipped.join(", ")}` : ""].filter(Boolean).join("; ");
-  say(terminal, `(pots chat: ${text})`, request.id);
-  return text;
+  const answer = terminal.dm.answerSecret(request.id, values, "pots chat", SECRETS_DIR);
+  if (answer === "answered" || answer === "missing") return words().answeredElsewhere;
+  return [answer.saved.length > 0 ? `wrote ${answer.saved.join(", ")} to ${answer.path}` : "", answer.skipped.length > 0 ? `skipped ${answer.skipped.join(", ")}` : ""].filter(Boolean).join("; ");
 }
 
-interface Status {
-  busy: boolean;
-  lastError?: { at: number; error: string };
-}
+/** The ID of the line that answers a request for secrets, which this pots chat prints itself. */
+const answerId = (request: string) => `${request}-answer`;
 
 /** The bot's status, or undefined when it is not running. */
-const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status").pipe(Effect.map((status) => status as Status | undefined), Effect.orElseSucceed(() => undefined)));
+const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status").pipe(Effect.map((status) => status as RawStatus | undefined), Effect.orElseSucceed(() => undefined)));
+
+/** What the bot does now, as the chat page says it: work, a wait for its model, or nothing. */
+const doing = (facts: StatusFacts) => (facts.waiting ? "waiting" : facts.busy ? "working" : "idle");
 
 /** Talk until Ctrl+C or Ctrl+D. */
 export const chatInteractive = (id: string) =>
   Effect.gen(function* () {
     const w = words();
     const terminal = yield* terminalOf(id);
-    const start = readFrom(terminal, 0);
-    for (const line of start.lines.slice(-12)) {
-      const text = render(terminal, line);
+    // An answer to a request for secrets that a crash cut off.
+    terminal.dm.recover();
+    const start = terminal.dm.history(12);
+    for (const line of start.lines) {
+      const text = line.deleted ? dim(w.deleted(terminal.name)) : render(terminal, line);
       if (text) console.log(text);
     }
-    markShown(terminal, start.offset);
+    terminal.dm.markShown(start.cursor);
     const since = Date.now();
     if ((yield* Effect.promise(() => statusOf(id))) === undefined) console.log(dim(w.notRunning(terminal.name)));
     console.log(dim(w.talking(terminal.name)));
@@ -165,9 +89,9 @@ export const chatInteractive = (id: string) =>
       };
       // While the bot works, the prompt says so, under the newest message, until it is done. Output that is not a
       // terminal cannot redraw a prompt: there it is said once, when the bot begins.
-      let busy = false;
+      let now: "idle" | "working" | "waiting" = "idle";
       const redraw = process.stdout.isTTY === true;
-      const chatPrompt = () => (busy && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
+      const chatPrompt = () => (now === "working" && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
       const chatLine = (typed = "") => {
         const next = createInterface({ input: process.stdin, output: process.stdout, prompt: chatPrompt() });
         next.on("line", onChat).on("close", onClose);
@@ -185,10 +109,15 @@ export const chatInteractive = (id: string) =>
         replacing = false;
         rl = make();
       };
-      let offset = start.offset;
+      let cursor = start.cursor;
       let errorShown = since;
-      const pending = unanswered(start.lines);
+      // The lines this pots chat wrote itself, which it does not print again.
+      const ownLines = new Set<string>();
+      // Requests whose answer failed here: asked again only at the next pots chat.
+      const failed = new Set<string>();
       let asking: { request: Line; keys: string[]; values: Record<string, string>; typed: string } | undefined;
+      // The requests for secrets open now, as the DM says: not answered here or on the chat page, not deleted.
+      const pending = () => terminal.dm.openRequests().filter((request) => request.id !== asking?.request.id && !failed.has(request.id));
       const showPrompt = () => {
         if (asking) process.stdout.write(`${asking.keys[0]}: `);
         else rl.prompt(true);
@@ -199,14 +128,26 @@ export const chatInteractive = (id: string) =>
         showPrompt();
       };
       const askNext = () => {
-        const request = pending.shift();
+        const request = pending()[0];
         if (!request?.secret) return;
         asking = { request, keys: [...request.secret.keys], values: {}, typed: asking?.typed ?? rl.line };
         replace(secretLine);
         print(dim(w.asksForSecrets(terminal.name, request.secret.keys.join(", "), join(SECRETS_DIR, request.secret.file))));
       };
+      /** The request asked here was answered on the chat page, or deleted: what was typed for it goes, and the chat comes back. */
+      const retire = () => {
+        const done = asking!;
+        asking = undefined;
+        print(dim(w.answeredElsewhere));
+        if (pending().length > 0) {
+          asking = { ...done, keys: [], values: {} };
+          askNext();
+          return;
+        }
+        replace(() => chatLine(done.typed));
+      };
       function onChat(input: string) {
-        if (input.trim()) say(terminal, input);
+        if (input.trim()) ownLines.add(terminal.dm.say(input).id);
         rl.prompt();
       }
       function onSecret(input: string) {
@@ -216,40 +157,64 @@ export const chatInteractive = (id: string) =>
         if (input.trim()) asking.values[key] = input.trim();
         if (asking.keys.length > 0) return showPrompt();
         const done = asking;
+        ownLines.add(answerId(done.request.id));
         try {
           console.log(dim(answerSecret(terminal, done.request, done.values)));
         } catch (error) {
+          failed.add(done.request.id);
           console.log(w.couldNotSave(error instanceof Error ? error.message : String(error)));
         }
-        if (pending.length > 0) return askNext();
+        asking = { ...done, keys: [], values: {} };
+        if (pending().length > 0) return askNext();
         asking = undefined;
         replace(() => chatLine(done.typed));
       }
       let rl = chatLine();
       askNext();
       const watch = setInterval(() => {
-        const next = readFrom(terminal, offset);
-        if (next.offset !== offset) markShown(terminal, next.offset);
-        offset = next.offset;
+        if (!terminal.dm.changedSince(cursor)) return;
+        const next = terminal.dm.read(cursor);
+        if (next.cursor !== cursor) terminal.dm.markShown(next.cursor);
+        cursor = next.cursor;
+        // The bot's lines, and what the person sent from the chat page; not what was typed here.
         for (const line of next.lines) {
-          const text = line.person === "bot" ? render(terminal, line) : undefined;
+          const text = ownLines.has(line.id) ? undefined : render(terminal, line);
           if (text) print(text);
         }
-        pending.push(...unanswered(next.lines));
-        if (!asking) askNext();
+        if (asking && asking.keys.length > 0 && !terminal.dm.request(asking.request.id)) retire();
+        else if (asking && asking.keys.length > 0 && terminal.dm.answered(asking.request.id)) retire();
+        else if (!asking) askNext();
       }, 300);
+      // The same facts as the chat page's status line: a model that does not answer is a wait, said once with why.
+      let waitShown = "";
+      let heldShown = "";
+      let helpersShown = 0;
+      let brokenShown = "";
       const status = setInterval(() => {
-        void statusOf(id).then((status) => {
-          if ((status?.busy === true) !== busy) {
-            busy = status?.busy === true;
+        void statusOf(id).then((raw) => {
+          const facts = statusFacts(raw);
+          const next = doing(facts);
+          if (next !== now) {
+            now = next;
             if (redraw) {
               rl.setPrompt(chatPrompt());
               if (!asking) rl.prompt(true);
-            } else if (busy) print(dim(w.working(terminal.name)));
+            } else if (now === "working") print(dim(w.working(terminal.name)));
           }
-          if (status?.lastError && status.lastError.at > errorShown) {
-            errorShown = status.lastError.at;
-            print(w.couldNotWork(terminal.name, status.lastError.error));
+          const wait = facts.waiting?.cause ?? "";
+          if (wait && wait !== waitShown) print(dim(w.waitingModel(terminal.name, wait)));
+          waitShown = wait;
+          const held = (facts.holds ?? []).map((hold) => `${hold.model}: ${hold.why}`).join("\n");
+          if (held && held !== heldShown) for (const hold of facts.holds ?? []) print(dim(w.modelHeld(terminal.name, hold.model, hold.why)));
+          heldShown = held;
+          if ((facts.children ?? 0) !== helpersShown && facts.children) print(dim(w.helpers(terminal.name, facts.children)));
+          helpersShown = facts.children ?? 0;
+          const broken = facts.definitionError ?? "";
+          if (broken && broken !== brokenShown) print(dim(w.brokenDefinition(terminal.name, broken)));
+          brokenShown = broken;
+          if (facts.lastError && facts.lastError.at > errorShown) {
+            errorShown = facts.lastError.at;
+            print(w.couldNotWork(terminal.name, facts.lastError.error));
           }
         });
       }, 1_000);
@@ -268,31 +233,32 @@ export const chatInteractive = (id: string) =>
 const chatOnce = (id: string, text: string, timeoutMs: number) =>
   Effect.gen(function* () {
     const terminal = yield* terminalOf(id);
-    const earlier = readFrom(terminal, shownUntil(terminal));
-    for (const line of earlier.lines.filter((item) => item.person === "bot")) {
+    const earlier = terminal.dm.read(terminal.dm.shownUntil());
+    for (const line of earlier.lines.filter((item) => item.from === "bot")) {
       const shown = render(terminal, line);
       if (shown) console.log(shown);
     }
-    let offset = earlier.offset;
-    markShown(terminal, offset);
+    let cursor = earlier.cursor;
+    terminal.dm.markShown(cursor);
     const since = Date.now();
-    say(terminal, text);
+    terminal.dm.say(text);
     const deadline = Date.now() + timeoutMs;
     let answered = false;
     let quietSince = 0;
     while (Date.now() < deadline) {
       yield* Effect.sleep("500 millis");
-      const next = readFrom(terminal, offset);
-      if (next.offset !== offset) markShown(terminal, next.offset);
-      offset = next.offset;
-      for (const line of next.lines.filter((item) => item.person === "bot")) {
+      const next = terminal.dm.read(cursor);
+      if (next.cursor !== cursor) terminal.dm.markShown(next.cursor);
+      cursor = next.cursor;
+      for (const line of next.lines.filter((item) => item.from === "bot")) {
         const shown = render(terminal, line);
         if (shown) console.log(shown);
         if (line.type === "message") answered = true;
       }
       const status = yield* Effect.promise(() => statusOf(id));
       if (status === undefined) return yield* Effect.fail(userError(`${terminal.name} is not running; the message waits in its terminal channel`));
-      if (status.lastError && status.lastError.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${status.lastError.error}`));
+      const failed = statusFacts(status).lastError;
+      if (failed && failed.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${failed.error}`));
       quietSince = status.busy ? 0 : quietSince || Date.now();
       if (answered && quietSince && Date.now() - quietSince > 2_000) return;
     }
@@ -305,11 +271,45 @@ export const chatCommand = Command.make(
     bot: Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot.")),
     message: Flag.String("message").pipe(Flag.withAlias("m"), Flag.optional, Flag.withDescription("Print what the bot sent since pots chat last showed it, send this, print the answer and leave.")),
     timeout: Flag.Int("timeout").pipe(Flag.withDefault(600), Flag.withDescription("With --message: seconds to wait for the answer.")),
+    browser: Flag.Boolean("browser").pipe(Flag.withDefault(false), Flag.withDescription("Open the same chat on a page in this computer's browser.")),
+    link: Flag.Boolean("link").pipe(Flag.withDefault(false), Flag.withDescription("Give a link to the same chat on a page, with a QR code, for your phone or another computer.")),
   },
   (input) =>
     Effect.gen(function* () {
       const id = yield* resolveBot(input.bot);
       if (Option.isSome(input.message)) return yield* chatOnce(id, input.message.value, input.timeout * 1000);
+      if (input.browser || input.link) return yield* chatPage(id, input.browser);
       yield* chatInteractive(id);
     }),
-).pipe(Command.withDescription("Talk to a bot in this terminal."));
+).pipe(Command.withDescription("Talk to a bot in this terminal, or on a page."));
+
+/**
+ * The chat page: a link made by the bot, opened in this computer's browser, or printed with a QR code for another
+ * device; over the local network on the person's choice, when no link for another device can be made.
+ */
+const chatPage = (id: string, here: boolean) =>
+  Effect.gen(function* () {
+    const w = words();
+    if (here) {
+      const made = (yield* control(id, "POST", "/page/chat", { local: true })) as { url: string };
+      openLink(made.url);
+      return yield* Console.log(`${w.openingChat}\n${w.ifNotOpened(made.url)}`);
+    }
+    const addresses = yield* gatewayCall("GET", "/setup/address");
+    const facts = addresses.ok ? (addresses.result as { via?: string; address?: string }) : {};
+    if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
+    const answer = yield* controlAnswer(id, "POST", "/page/chat", { local: false });
+    let made: { url: string; via: string; note?: string };
+    if (answer.ok) made = answer.result as typeof made;
+    else {
+      // Over the local network only when no public address could be had, not when the bot does not run or said no.
+      if (answer.code !== "address") return yield* Effect.fail(userError(answer.error));
+      yield* Console.log(w.linkFailed(answer.error));
+      if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(userError(answer.error));
+      made = (yield* control(id, "POST", "/page/chat", { lan: true })) as typeof made;
+    }
+    if (made.via === "quick-tunnel" && made.note) yield* Console.log(made.note);
+    yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
+    yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
+    if (made.via === "lan" && made.note) yield* Console.log(made.note);
+  });

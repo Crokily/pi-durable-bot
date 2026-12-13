@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Where Pots keeps everything on this machine. The same layout on macOS, Linux and Windows.
@@ -99,3 +100,23 @@ export function processRunning(pid: number): boolean {
  * elsewhere; pots service asks it so before it ends the gateway's processes.
  */
 export const gatewayPipe = (pid: number) => `\\\\.\\pipe\\pots-gateway-${pid}`;
+
+/**
+ * A control endpoint for a folder: a Unix socket in it, or a named pipe on Windows. A Unix socket path must be short
+ * (104 bytes on macOS), so a deep folder gets its socket in the temporary directory instead, named from the folder.
+ */
+export function socketAddress(dir: string, file: string): string {
+  const name = `pots-${createHash("sha256").update(process.platform === "win32" ? dir.toLowerCase() : dir).digest("hex").slice(0, 16)}`;
+  if (process.platform === "win32") return `\\\\.\\pipe\\${name}`;
+  const socket = join(dir, file);
+  return Buffer.byteLength(socket) < 100 ? socket : join(tmpdir(), `${name}.sock`);
+}
+
+/** The gateway's own control endpoint elsewhere: HTTP on this Unix socket, readable only by its owner. */
+const GATEWAY_SOCKET = socketAddress(POTS_HOME, "gateway.sock");
+
+/**
+ * The control endpoint of the gateway with this process ID, as the pots command talks to it: the named pipe on
+ * Windows, the socket elsewhere. It answers POST /stop, GET /version and POST /setup/link.
+ */
+export const gatewayControl = (pid: number) => (process.platform === "win32" ? gatewayPipe(pid) : GATEWAY_SOCKET);

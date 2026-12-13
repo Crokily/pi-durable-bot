@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { MODEL_NOTES, notedModels } from "../src/bot/model-notes.ts";
 import { childSection, modelNotes, type PromptFacts, workSection } from "../src/bot/prompt.ts";
-import { firstWake } from "../src/cli/bots.ts";
+import { firstWake } from "../src/bot/new-bot.ts";
 
 /** A check that throws, or never answers. */
 type Fails = "throws" | "hangs";

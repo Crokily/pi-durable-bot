@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { recordWakes } from "./support/wakes.ts";
 
 // The columns a table of an earlier version gets, with two processes that open the same file at once, as the gateway
 // and a command can: here both open a bot's pages, whose tables lack the columns added since.
@@ -20,7 +21,7 @@ it("adds a missing column once when two processes open the same file at once", {
     const file = join(dir, "bot.sqlite");
     // The pages' tables as an earlier version left them: without folder and claim.
     const sql = await openDatabase(file);
-    await BotPages.open({ id: "bot", dir, sql, secretsDir: join(dir, "secrets"), name: () => "Coworker", wake: async () => {}, print: () => {} });
+    await BotPages.open({ id: "bot", dir, sql, secretsDir: join(dir, "secrets"), name: () => "Coworker", wakes: recordWakes([]), print: () => {} });
     await sql.close();
     const db = new DatabaseSync(file);
     db.exec("ALTER TABLE bot_page_links DROP COLUMN folder; ALTER TABLE bot_secret_links DROP COLUMN claim");

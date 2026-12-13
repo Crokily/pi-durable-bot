@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
-import { gatewayCommand } from "../src/core/home.ts";
+import { gatewayCommand, gatewayPipe } from "../src/core/home.ts";
 
 // The pots command line from outside: what each command prints and does, against a real gateway with one bot. Only
 // the output, the exit status, the test platform and the bot's log are checked.
@@ -44,6 +45,49 @@ const fails = async (...args: string[]) => {
 describe("pots", { timeout: 120_000 }, () => {
   it("says its version", async () => {
     expect((await pots("--version")).trim()).toBe(`pots v${version}`);
+  });
+
+  it("has a control endpoint of the gateway's own, only for its owner, that says its version", async () => {
+    const windows = process.platform === "win32";
+    const socket = windows ? gatewayPipe(Number(readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim())) : join(gateway.home, "gateway.sock");
+    if (!windows) expect(statSync(socket).mode & 0o777).toBe(0o600);
+    const ask = (method: string, path: string) =>
+      new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+        const req = request({ socketPath: socket, method, path }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    expect(await ask("GET", "/version")).toEqual({ status: 200, body: { ok: true, result: { version } } });
+    // A route this gateway does not have: what an older gateway answers a newer pots command.
+    expect((await ask("POST", "/no-such-route")).status).toBe(404);
+  });
+
+  it.skipIf(process.platform === "win32")("says to restart a gateway from before the setup page, which has no control socket, and pots init --link asks for no terminal", async () => {
+    // A gateway of an earlier version: it runs (pots start), started a minute ago, and has no gateway.sock.
+    const home = join(gateway.home, "older-home");
+    mkdirSync(home, { recursive: true });
+    const older = join(home, "pots.mjs");
+    writeFileSync(older, "setInterval(() => {}, 1000);\n");
+    const process_ = spawn(process.execPath, [older, "start"], { stdio: "ignore" });
+    try {
+      const pid = join(home, "gateway.pid");
+      writeFileSync(pid, `${process_.pid}\n`);
+      const minuteAgo = new Date(Date.now() - 60_000);
+      utimesSync(pid, minuteAgo, minuteAgo);
+      const started = Date.now();
+      const result = await gateway.run(["init", "--link"], { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
+      expect(result.stdout).toContain("The Pots service that runs is older than this pots command");
+      expect(result.stderr).toContain("run pots service restart, then pots init again");
+      expect(result.stderr).not.toContain("--yes");
+      expect(result.status).toBe(1);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      process_.kill();
+    }
   });
 
   it("ends when a command is done, after all its output, also when something left a connection open", async () => {

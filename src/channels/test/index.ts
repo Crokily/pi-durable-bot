@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { appendFile, readFile, stat } from "node:fs/promises";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
+import { appendFile, open, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type {
   Address,
@@ -127,12 +127,20 @@ class TestChannel implements ChannelAdapter {
     const text = (await readFile(this.#file)).subarray(this.#offset, size).toString("utf8");
     const end = text.lastIndexOf("\n");
     if (end < 0) return;
+    let at = this.#offset;
     for (const line of text.slice(0, end).split("\n")) {
-      if (!line.trim()) continue;
-      const record = JSON.parse(line) as PlatformRecord;
-      await sink.receive(record.id, record);
+      const lineAt = at;
+      at += Buffer.byteLength(line) + 1;
+      if (!line.trim()) {
+        this.#offset = at;
+        continue;
+      }
+      const record = parseRecord(line);
+      // A line a crash cut short, which the next record then ended: not a record. It is skipped, and said in the log.
+      if (!record) sink.log("a line of platform.jsonl is not a record; skipped", { file: this.#file, offset: lineAt, bytes: Buffer.byteLength(line) });
+      else await sink.receive(record.id, record);
+      this.#offset = at;
     }
-    this.#offset += Buffer.byteLength(text.slice(0, end + 1));
   }
 
   owns(address: Address): boolean {
@@ -198,12 +206,12 @@ class TestChannel implements ChannelAdapter {
     return (await readFile(this.#file, "utf8"))
       .split("\n")
       .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as PlatformRecord);
+      .flatMap((line) => parseRecord(line) ?? []);
   }
 
   async #append(record: Omit<PlatformRecord, "id" | "at" | "person"> & { id?: string }): Promise<PlatformRecord> {
     const full: PlatformRecord = { id: `${record.type === "message" ? "m" : "e"}-${randomUUID()}`, at: Date.now(), person: this.#me, ...record } as PlatformRecord;
-    await appendFile(this.#file, `${JSON.stringify(full)}\n`);
+    await appendRecord(this.#file, full);
     return full;
   }
 
@@ -255,6 +263,57 @@ class TestChannel implements ChannelAdapter {
     if (method === "delete") return this.#append({ type: "delete", place: address.place, message: address.message });
     throw new Error(`unknown method ${method}; methods: post, edit, delete, records`);
   }
+}
+
+/** A record of a line, or undefined for a line that is not one (cut short by a crash). */
+function parseRecord(line: string): PlatformRecord | undefined {
+  try {
+    const record = JSON.parse(line) as PlatformRecord;
+    return record && typeof record === "object" && typeof record.id === "string" ? record : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The line a record starts on: a new one when a crash left the file's last line without its end. */
+async function lineStart(file: string): Promise<string> {
+  const handle = await open(file, "r").catch(() => undefined);
+  if (!handle) return "";
+  try {
+    const { size } = await handle.stat();
+    if (size === 0) return "";
+    const last = Buffer.alloc(1);
+    await handle.read(last, 0, 1, size - 1);
+    return last[0] === 0x0a ? "" : "\n";
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Append a record to a platform file as one line, in one write. A last line a crash cut short is ended first, so the
+ * record is never joined to it: the short line is then a line that is not a record, which readers skip.
+ */
+export async function appendRecord(file: string, record: object): Promise<void> {
+  await appendFile(file, `${await lineStart(file)}${JSON.stringify(record)}\n`);
+}
+
+/** appendRecord, for callers that cannot wait. */
+export function appendRecordSync(file: string, record: object): void {
+  let start = "";
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const { size } = fstatSync(fd);
+      const last = Buffer.alloc(1);
+      if (size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) start = "\n";
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Not there yet.
+  }
+  appendFileSync(file, `${start}${JSON.stringify(record)}\n`);
 }
 
 /** For tests: the platform file of a test channel directory. */

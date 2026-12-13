@@ -215,7 +215,7 @@ describe("pots login --link", { timeout: 120_000 }, () => {
     const { cookie, state } = await signInWithKey(port, path, "sk-link");
     expect(state.outcomes[0]).toMatchObject({ ok: true, provider: "keyed", model: "keyed/answer" });
     await waitFor(() => stdout.includes("signed in to keyed"), { what: "the login's line" });
-    expect((await http(port, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
+    expect((await http(port, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 1 });
     expect(await exited).toBe(0);
     child = undefined;
     expect(stderr).toBe("");

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { firstWake } from "../src/cli/bots.ts";
-import { languageOf, systemLanguage } from "../src/cli/language.ts";
+import { firstWake } from "../src/bot/new-bot.ts";
+import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
+import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
 // The language pots init, pots login and pots chat speak, and that a new bot greets in: the computer's, when it is
 // English, Chinese or Portuguese, else English.
@@ -40,7 +41,18 @@ describe("what Pots says to people", () => {
       expect(Object.keys(words).sort(), language).toEqual(keys);
       for (const [key, value] of Object.entries(words)) {
         const text = typeof value === "function" ? (key === "otherBots" ? words.otherBots(["ada", "bob"]) : (value as (...args: string[]) => string)("A", "B")) : value;
-        expect(text.trim(), `${language}.${key}`).not.toBe("");
+        expect(String(text).trim(), `${language}.${key}`).not.toBe("");
+      }
+    }
+  });
+
+  it("has every line of the setup, login and chat pages in every language, with the same fields", () => {
+    const fields = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+    for (const [language, words] of Object.entries(SETUP_WORDS)) {
+      expect(Object.keys(words).sort(), language).toEqual(Object.keys(SETUP_WORDS.en).sort());
+      for (const key of Object.keys(words) as (keyof typeof words)[]) {
+        expect(words[key].trim(), `${language}.${key}`).not.toBe("");
+        expect(fields(words[key]), `${language}.${key}`).toEqual(fields(SETUP_WORDS.en[key]));
       }
     }
   });
@@ -60,6 +72,14 @@ describe("a new bot's first start", () => {
     expect(wake).toContain("This computer is set to Simplified Chinese: talk to mia in it until they write in another language.");
     expect(wake).toContain('When the setup is done, ask mia in the chat app: "我们简单聊聊吧：你希望我帮你做些什么？" Then do it');
     expect(firstWake({ id: "pots" }, person, [], { language: "pt" })).toContain("Vamos conversar um pouco: o que você quer que eu faça por você?");
+  });
+
+  it("knows, when the setup page made it, that the person waits on the page, in the language they chose there", () => {
+    const wake = firstWake({ id: "pots" }, { ...person, page: true }, [], { language: "pt" });
+    expect(wake).toMatch(/mia just created you with pots init on this computer and is waiting on the setup page in their browser, your terminal channel terminal:@\S+ \(pots chat shows the same chat in a terminal\)\./);
+    expect(wake).toContain("They set you up in Brazilian Portuguese: talk to mia in it until they write in another language.");
+    expect(wake).toContain("which step waits on them, and that pots chat --browser (or pots chat) brings them back.");
+    expect(wake).not.toContain("This computer is set to");
   });
 
   it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {

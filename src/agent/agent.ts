@@ -303,6 +303,10 @@ export class Agent {
   readonly #models: Models;
   #model: ModelRef;
   #runInputs: readonly string[] | undefined;
+  /** When this process saw the current run start; undefined for a run that already ran when it started, or while idle. */
+  #runSince: number | undefined;
+  /** Whether the live document was read once: a run seen at the first read started before this process. */
+  #runSeen = false;
   readonly #runListeners = new Set<(inputs: readonly string[] | undefined) => void>();
   /** The main conversation's wait for its model to be asked again, as its live document has it. */
   #retry: { at: number; error: string } | undefined;
@@ -901,6 +905,9 @@ export class Agent {
       // A run ended (pi-durable can end one and start the next in one commit): the main agent's screen lease ends with
       // it, and a memory pass looks at it.
       const ended = this.#runInputs !== undefined && inputs?.[0] !== this.#runInputs[0] ? this.#runInputs : undefined;
+      if (inputs === undefined) this.#runSince = undefined;
+      else if (this.#runSeen && (this.#runInputs === undefined || ended)) this.#runSince = Date.now();
+      this.#runSeen = true;
       this.#runInputs = inputs;
       if (!ended && !changed) return;
       // pi-durable calls an observer inside its commit, where it may not call pi-durable: the rest comes after it.
@@ -1260,6 +1267,11 @@ export class Agent {
   /** The submissions the current run works on, or undefined while idle. */
   get runInputs(): readonly string[] | undefined {
     return this.#runInputs;
+  }
+
+  /** When the current run started, in Unix ms, when this process saw it start. */
+  get runSince(): number | undefined {
+    return this.#runSince;
   }
 
   /** When the main conversation asks its failed model again, and its last error; undefined while it does not wait. */

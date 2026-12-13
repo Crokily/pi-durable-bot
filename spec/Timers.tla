@@ -20,7 +20,9 @@
 (*   failure before or after pi-durable accepts the wake (timers.ts:157,   *)
 (*   184-221, 408).                                                        *)
 (* - Standalone timed wakes (pots wake): future due_at, --id (request_id)  *)
-(*   dedupe, and cancellation (timers.ts:461-487).                         *)
+(*   dedupe, and cancellation (timers.ts:461-487); and the wakes of        *)
+(*   one-time links, written in the page's own transaction without the     *)
+(*   timers' lock (PageAddWake).                                           *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -281,6 +283,28 @@ AddWake(req, dueAt) ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
+\* A wake written by a one-time link (src/pages/links.ts, addWakeIn in timers.ts): the row goes
+\* into bot_timers in the page's own SQLite transaction, with the link's change, deduped by its
+\* request ID as AddWake is. It does not take the timers' lock, so it may come while a wake is
+\* being delivered, and also while the gateway starts (a link's store finishing work at start).
+\* The notice that follows the commit (Timers.changed) is not modeled: it only makes the timers
+\* look sooner; they read the table again at least every CHECK_MS and at each start, which
+\* StartDeliver's fairness stands for. So a crash between the commit and the notice leaves a
+\* pending row that is delivered as any other.
+PageAddWake(req, dueAt) ==
+    /\ gateway \in {"up", "starting"}
+    /\ req \in WakeReqs
+    /\ dueAt \in now..Horizon
+    /\ IF \E k \in 1..Len(timers) : timers[k].req = req
+          THEN UNCHANGED timers
+          ELSE /\ Len(timers) < MaxTimers
+               /\ timers' = Append(timers, [kind |-> "wake", run |-> 0, req |-> req,
+                                            dueAt |-> dueAt, created |-> now, state |-> "pending",
+                                            firedAt |-> 0, cancelledAt |-> 0])
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
+
 \* Cancel a pending standalone wake under lock (timers.ts:479-487).
 CancelWake(k) ==
     /\ gateway = "up"
@@ -421,6 +445,7 @@ Next ==
     \/ EndChild
     \/ ChildWorksAgain
     \/ \E r \in WakeReqs : \E d \in now..Horizon : AddWake(r, d)
+    \/ \E r \in WakeReqs : \E d \in now..Horizon : PageAddWake(r, d)
     \/ \E k \in 1..MaxTimers : CancelWake(k)
     \/ StartDeliver
     \/ DeliverSubmit

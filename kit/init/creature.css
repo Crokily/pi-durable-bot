@@ -1,0 +1,302 @@
+.actor {
+  width: 100%;
+  aspect-ratio: 1;
+  position: relative;
+  pointer-events: none;
+}
+.actor .pose {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 100%;
+  transition: transform 0.5s var(--spring);
+}
+.actor svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 16px 20px rgba(24, 40, 90, 0.22));
+  transition: filter 0.3s;
+}
+.p-eyes {
+  will-change: transform;
+}
+.p-eye ellipse {
+  fill: #142236;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 0.12s ease-out,
+    opacity 0.1s;
+}
+.p-arc {
+  fill: none;
+  stroke: #142236;
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.p-shine {
+  fill: #fff;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity 0.2s,
+    transform 0.3s var(--spring);
+  transform: scale(0.4);
+}
+.p-body {
+  animation: breathe 4.2s ease-in-out 2;
+}
+@keyframes breathe {
+  50% {
+    transform: translateY(2.5px);
+  }
+}
+.p-leg {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+}
+
+.actor.is-blink .p-eye ellipse {
+  transform: scaleY(0.08);
+}
+.actor[data-eyes="happy"] .p-eye ellipse {
+  opacity: 0;
+}
+.actor[data-eyes="happy"] .p-arc {
+  opacity: 1;
+}
+.actor[data-eyes="narrow"] .p-eye ellipse {
+  transform: scaleY(0.42);
+}
+.actor[data-eyes="shine"] .p-eye ellipse {
+  transform: scale(1.18);
+}
+.actor[data-eyes="shine"] .p-shine {
+  opacity: 1;
+  transform: scale(1);
+}
+.actor.is-walking .pose {
+  animation: step 0.33s ease-in-out infinite;
+}
+.actor.is-walking .p-leg-l {
+  animation: leg 0.33s ease-in-out infinite;
+}
+.actor.is-walking .p-leg-r {
+  animation: leg 0.33s ease-in-out infinite reverse;
+}
+@keyframes step {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-5deg);
+  }
+  50% {
+    transform: translateY(-9%) rotate(5deg);
+  }
+}
+@keyframes leg {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.78);
+  }
+}
+/* thinking: a small sway while a model is tried */
+.actor.is-thinking .pose {
+  animation: sway 1.4s ease-in-out 3;
+}
+@keyframes sway {
+  0%,
+  100% {
+    transform: rotate(-4deg);
+  }
+  50% {
+    transform: rotate(4deg);
+  }
+}
+
+/* powered up */
+.actor.is-powered .pose {
+  animation: hop 0.7s var(--spring);
+}
+@keyframes hop {
+  0% {
+    transform: scale(1.12, 0.86);
+  }
+  40% {
+    transform: translateY(-16%) scale(0.95, 1.06);
+  }
+  100% {
+    transform: none;
+  }
+}
+.sparks {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.sparks i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--w, 16px);
+  height: 3px;
+  margin: -1.5px 0 0;
+  border-radius: 3px;
+  background: var(--col, #ffd86b);
+  transform-origin: 0 50%;
+  transform: rotate(var(--a)) translateX(var(--r0)) scaleX(0);
+  animation: spark var(--t, 0.7s) var(--d, 0s) cubic-bezier(0.1, 0.7, 0.2, 1) forwards;
+  opacity: 0;
+}
+.sparks b {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
+  border-radius: 50%;
+  background: var(--col, #fff);
+  animation: twinkle var(--t, 0.9s) var(--d, 0s) ease-out forwards;
+  opacity: 0;
+}
+.sparks u {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--s);
+  height: var(--s);
+  margin: calc(var(--s) / -2);
+  border-radius: 50%;
+  border: 3px solid rgba(255, 216, 107, 0.9);
+  animation: ring 0.9s var(--d, 0s) ease-out forwards;
+  opacity: 0;
+}
+@keyframes spark {
+  0% {
+    opacity: 1;
+    transform: rotate(var(--a)) translateX(var(--r0)) scaleX(0.2);
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateX(var(--r1)) scaleX(1);
+  }
+}
+@keyframes twinkle {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--x), var(--y)) scale(1);
+  }
+}
+@keyframes ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+/* crouching for the name; up again and a spin at the end */
+.actor.is-crouch .pose {
+  transform: scale(1.05, 0.94);
+}
+.actor.is-crouch.is-typing .pose {
+  animation: nod 0.25s ease-out;
+}
+@keyframes nod {
+  40% {
+    transform: scale(1.07, 0.9) translateY(2%);
+  }
+}
+.actor.is-spin .pose {
+  animation: spin 0.68s var(--out) 0s both;
+  transform-origin: 50% 50%;
+}
+@keyframes spin {
+  0% {
+    transform: none;
+  }
+  25% {
+    transform: translateY(-14%) scale(1.04);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .sparks {
+    display: none;
+  }
+}
+
+/* ---------- the white character; its logo tile lights up behind it at the very end ---------- */
+
+.p-bg {
+  opacity: 0;
+  transform: scale(0.55);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity 0.35s ease-out,
+    transform 0.6s var(--spring);
+}
+.actor.is-logo .p-bg {
+  opacity: 1;
+  transform: none;
+}
+/* bare, it is bigger, as big as the tile was; a hairline and a soft shadow keep the white on a light ground */
+.actor svg {
+  transform-origin: 50% 57%;
+  transition:
+    filter 0.3s,
+    transform 0.55s var(--spring);
+}
+.actor:not(.is-logo) svg {
+  transform: scale(1.32);
+  filter: drop-shadow(0 0 0.6px rgba(20, 34, 54, 0.45)) drop-shadow(0 8px 12px rgba(24, 40, 90, 0.24));
+}
+.actor.is-powered:not(.is-logo) svg {
+  filter: drop-shadow(0 0 0.6px rgba(20, 34, 54, 0.45)) drop-shadow(0 0 22px rgba(127, 168, 255, 0.8));
+}
+
+.actor .pose {
+  position: relative;
+  z-index: 4;
+}
+.actor.is-still .p-body,
+.actor.is-logo .p-body {
+  animation: none;
+}
+.actor.is-logo svg {
+  filter: drop-shadow(0 3px 5px #20295824);
+}

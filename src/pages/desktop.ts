@@ -1,4 +1,3 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import type { RawData, WebSocket } from "ws";
 import { desktopHolder, type Screen, ScreenLeases } from "../agent/screen.ts";
@@ -8,6 +7,7 @@ import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
+import { ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
 import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncPassword, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
 // Desktop pages: one-time links with which a person sees and controls the bot's screen in their browser, through the
@@ -31,13 +31,10 @@ type InputKind = (typeof INPUT_KINDS)[number];
  * browser came back. The server pings each connection every pingMs, so proxies keep it, and ends one that stops
  * answering. For tests: change them.
  */
-export const desktopTimes = { restoreAfterMs: 20_000, pingMs: 25_000, wakeRetryMs: 10_000 };
+const desktopTimes = { restoreAfterMs: 20_000, pingMs: 25_000 };
 /** The name of the cookie that binds a link to the browser that pressed Start. */
 export const DESKTOP_COOKIE = "pots_desktop";
 
-const DAY_MS = 86_400_000;
-/** Desktop links are listed and kept this long after they were made. */
-const KEEP_MS = 7 * DAY_MS;
 const MAX_TEXT = 2_000;
 const MAX_NOTE = 1_000;
 /** How long Pots waits for the VNC server: to sign in and read the desktop, or to set its size back. */
@@ -69,29 +66,18 @@ CREATE TABLE IF NOT EXISTS bot_desktop_links (
 
 type Stored = "open" | "started" | "done" | "cannot" | "expired" | "revoked";
 
-interface DesktopRow {
-  id: number;
-  token: string;
+interface DesktopRow extends StartedRow {
   text: string;
   input: InputKind | null;
   /** The area to show first, [x, y, width, height] in the desktop's pixels, as JSON. */
   area: string | null;
   minutes: number;
-  made_for: string | null;
-  created_at: number;
-  /** Before Start, when the link stops working unopened; after it, when the session ends. */
-  expires_at: number;
   state: Stored;
-  started_at: number | null;
-  /** SHA-256 of the cookie of the browser that pressed Start. */
-  browser: string | null;
   /** The desktop's layout when the link was made, and again at Start: what Pots sets back at the end. */
   layout: string | null;
-  ended_at: number | null;
   /** What the person wrote when they handed the desktop back. */
   note: string | null;
   restored_at: number | null;
-  woken_at: number | null;
 }
 
 /** A desktop link as its page and pots page list see it. */
@@ -129,15 +115,14 @@ export interface DesktopOptions {
   readonly screen: () => Screen | undefined;
   /** The screen leases; by default the one store of this process. */
   readonly leases?: () => ScreenLeases;
-  /** Wake the bot now with this note, once per request ID. */
-  readonly wake: (note: string, requestId: string) => Promise<unknown>;
+  /** How the bot is woken when a link ends. */
+  readonly wakes: LinkWakes;
   readonly print: Print;
   readonly clock?: () => number;
 }
 
 /** A link that is open or started, in this process. */
 interface Live {
-  timer?: ReturnType<typeof setTimeout>;
   restoreTimer?: ReturnType<typeof setTimeout>;
   streams: Set<Stream>;
   lease?: { done(): void };
@@ -158,7 +143,6 @@ interface Stream {
 let starting: Promise<unknown> = Promise.resolve();
 
 const linkId = (row: { id: number }) => `D${row.id}`;
-const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 const madeFor = (person: string | null) => person ?? "anyone";
 
 /** bot.json's VNC password file: a bare file name is in the secrets folder. */
@@ -171,14 +155,17 @@ export class BotDesktop {
   readonly #options: DesktopOptions;
   readonly #sql: Sql;
   readonly #clock: () => number;
+  readonly #links: Links<DesktopRow>;
   readonly #live = new Map<number, Live>();
+  /** The links whose end is being finished now, so a retry does not finish one twice at once. */
+  readonly #settling = new Set<number>();
   #stopped = false;
-  #wakeRetry: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(options: DesktopOptions) {
     this.#options = options;
     this.#sql = options.sql;
     this.#clock = options.clock ?? Date.now;
+    this.#links = new Links<DesktopRow>({ sql: options.sql, table: "bot_desktop_links", prefix: "D", wakes: options.wakes, clock: this.#clock, expire: () => this.checkExpiry(), finish: () => this.#finishAll(), print: options.print });
   }
 
   static async open(options: DesktopOptions): Promise<BotDesktop> {
@@ -230,43 +217,24 @@ export class BotDesktop {
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
     // A link to a desktop that Pots cannot reach would only fail in the person's hands.
     const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
-    const token = randomBytes(18).toString("base64url");
-    const now = this.#clock();
-    const expiresAt = now + DESKTOP_UNOPENED_MS;
-    const id = await this.#sql.transaction(async (tx) => {
-      await tx.run(
-        "INSERT INTO bot_desktop_links (token, text, input, area, minutes, made_for, created_at, expires_at, state, layout) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
-        token,
-        text,
-        (input.input as InputKind | undefined) ?? null,
-        area ? JSON.stringify(area) : null,
-        minutes,
-        person,
-        now,
-        expiresAt,
-        JSON.stringify(layout),
-      );
-      return (await tx.get<{ id: number }>("SELECT last_insert_rowid() AS id"))!.id;
-    });
-    this.#arm(id, expiresAt);
-    this.#options.print("desktop link made", { link: `D${id}`, desktop: sizeText(layout), resizable: layout.screens !== undefined });
-    return { id: `D${id}`, token, expiresAt };
+    const made = await this.#links.make(
+      { text, input: (input.input as InputKind | undefined) ?? null, area: area ? JSON.stringify(area) : null, minutes, made_for: person, layout: JSON.stringify(layout) },
+      this.#clock() + DESKTOP_UNOPENED_MS,
+    );
+    this.#options.print("desktop link made", { link: made.link, desktop: sizeText(layout), resizable: layout.screens !== undefined });
+    return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
 
-  async #row(token: string): Promise<DesktopRow | undefined> {
-    return this.#sql.get<DesktopRow>("SELECT * FROM bot_desktop_links WHERE token = ?", token);
+  #row(token: string): Promise<DesktopRow | undefined> {
+    return this.#links.row(token);
   }
 
-  /** A row's state now: a live link past its time counts as expired, before its timer has run. */
   #state(row: DesktopRow): Stored {
-    return (row.state === "open" || row.state === "started") && row.expires_at <= this.#clock() ? "expired" : row.state;
+    return this.#links.state(row) as Stored;
   }
 
   #mine(row: DesktopRow, secret: string | undefined): boolean {
-    if (!row.browser || !secret) return false;
-    const given = Buffer.from(hash(secret), "hex");
-    const kept = Buffer.from(row.browser, "hex");
-    return given.length === kept.length && timingSafeEqual(given, kept);
+    return this.#links.mine(row, secret);
   }
 
   #view(row: DesktopRow, secret?: string): DesktopView {
@@ -302,14 +270,15 @@ export class BotDesktop {
    */
   async start(token: string, secret: string | undefined): Promise<StartResult> {
     const row = await this.#row(token);
-    if (!row) return { ok: false, status: 404, code: "missing", error: "This link does not work." };
+    if (!row) return MISSING;
     const state = this.#state(row);
     if (state === "started") {
-      if (!this.#mine(row, secret)) return { ok: false, status: 409, code: "elsewhere", error: "This link is open on another device." };
+      const again = await this.#links.bind(row, secret, () => row.expires_at);
+      if (!again.ok) return again;
       this.#hold(row.id);
-      return { ok: true, secret: secret!, view: this.#view(row, secret) };
+      return { ok: true, secret: again.secret, view: this.#view(row, secret) };
     }
-    if (state !== "open") return { ok: false, status: 410, code: state, error: "This link has ended." };
+    if (state !== "open") return ENDED(state);
     const turn = starting.then(() => this.#bind(row, secret));
     starting = turn.catch(() => {});
     return turn;
@@ -318,50 +287,26 @@ export class BotDesktop {
   /** The rest of a Start, alone among the Starts of this process. */
   async #bind(row: DesktopRow, secret: string | undefined): Promise<StartResult> {
     const busy = await this.#busy(row.id);
-    if (busy) return { ok: false, status: 409, code: "busy", error: `Someone is using this desktop through another link (${busy}).` };
+    if (busy) return refused(409, "busy", `Someone is using this desktop through another link (${busy}).`);
     let layout: DesktopLayout;
     try {
       layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.#options.print("desktop page could not reach the desktop", { link: linkId(row), error: reason });
-      await this.#options
-        .wake(
+      await this.#links
+        .wakeNow(
           `desktop page: someone pressed Start on link ${linkId(row)} (made for ${madeFor(row.made_for)}), but Pots could not reach your desktop: ${reason}. Their page says so; the link still works, and Start tries again.`,
           `desktop:${linkId(row)}:unreachable`,
         )
         .catch((wakeError: unknown) => this.#options.print("desktop page wake failed", { link: linkId(row), error: String(wakeError) }));
-      return { ok: false, status: 503, code: "unreachable", error: reason };
+      return refused(503, "unreachable", reason);
     }
-    const fresh = randomBytes(32).toString("base64url");
-    const now = this.#clock();
-    const bound = await this.#sql.transaction(async (tx) => {
-      const current = await tx.get<DesktopRow>("SELECT * FROM bot_desktop_links WHERE id = ?", row.id);
-      if (!current || this.#state(current) !== "open") return current;
-      // The same browser pressed Start twice at once: the first one bound it.
-      if (current.state === "started") return current;
-      await tx.run(
-        "UPDATE bot_desktop_links SET state = 'started', started_at = ?, browser = ?, layout = ?, expires_at = ? WHERE id = ?",
-        now,
-        hash(fresh),
-        JSON.stringify(layout),
-        now + current.minutes * 60_000,
-        row.id,
-      );
-      return await tx.get<DesktopRow>("SELECT * FROM bot_desktop_links WHERE id = ?", row.id);
-    });
-    if (!bound || bound.browser !== hash(fresh)) {
-      // Another browser was a moment faster, or the link ended meanwhile.
-      if (bound && this.#state(bound) === "started") {
-        if (this.#mine(bound, secret)) return { ok: true, secret: secret!, view: this.#view(bound, secret) };
-        return { ok: false, status: 409, code: "elsewhere", error: "This link is open on another device." };
-      }
-      return { ok: false, status: 410, code: bound ? this.#state(bound) : "missing", error: "This link has ended." };
-    }
-    this.#arm(row.id, bound.expires_at);
+    const bound = await this.#links.bind(row, secret, (current, now) => now + current.minutes * 60_000, { layout: JSON.stringify(layout) });
+    if (!bound.ok) return bound;
     this.#hold(row.id);
-    this.#options.print("desktop page started", { link: linkId(row), desktop: sizeText(layout) });
-    return { ok: true, secret: fresh, view: this.#view(bound, fresh) };
+    if (bound.secret !== secret) this.#options.print("desktop page started", { link: linkId(row), desktop: sizeText(layout) });
+    return { ok: true, secret: bound.secret, view: this.#view(bound.row, bound.secret) };
   }
 
   /** Another link that a person uses on this screen now, of this bot or another one; undefined when there is none. */
@@ -393,12 +338,7 @@ export class BotDesktop {
 
   /** pots page unlink: by link ID (D3) or token. The link ID, or undefined when it is not a desktop link of this bot. */
   async revoke(link: string): Promise<string | undefined> {
-    const number = /^D(\d+)$/.exec(link);
-    const row = number
-      ? await this.#sql.get<DesktopRow>("SELECT * FROM bot_desktop_links WHERE id = ?", Number(number[1]))
-      : /^[A-Za-z0-9_-]{16,128}$/.test(link)
-        ? await this.#row(link)
-        : undefined;
+    const row = await this.#links.find(link);
     if (!row || row.state === "revoked") return undefined;
     await this.#finish(row.id, "revoked", null);
     return linkId(row);
@@ -445,38 +385,25 @@ export class BotDesktop {
     return live;
   }
 
-  /** Run checkExpiry when the link's time comes. */
-  #arm(id: number, expiresAt: number): void {
-    if (this.#stopped) return;
-    const live = this.#liveOf(id);
-    clearTimeout(live.timer);
-    live.timer = setTimeout(() => void this.checkExpiry(), Math.max(0, expiresAt - this.#clock()) + 50).unref();
-  }
-
   /** End the live links whose time has come. The timers call it; tests that move the clock call it too. */
   async checkExpiry(): Promise<void> {
-    const due = await this.#sql.all<DesktopRow>("SELECT * FROM bot_desktop_links WHERE state IN ('open', 'started') AND expires_at <= ?", this.#clock());
-    for (const row of due) await this.#finish(row.id, "expired", null);
+    for (const row of await this.#links.due()) await this.#finish(row.id, "expired", null);
   }
 
   /**
-   * End a link: its new state goes into the table first, so a crash after it finishes the rest at the next start. Then
-   * its connections close, the desktop's size is set back to the one at Start, the screen lease goes, and the bot is
-   * woken, but not for a link it took back itself. The result of setting the size back, when the link was started.
+   * End a link: its new state goes into the table first, so a crash after it finishes the rest at the next start. A
+   * link nobody started wakes the bot in the same transaction; a started one only once the desktop's size is set back.
+   * Then its connections close, the size is set back to the one at Start, the screen lease goes, and the bot is woken,
+   * but not for a link it took back itself. The result of setting the size back, when the link was started.
    */
   async #finish(id: number, state: "done" | "cannot" | "expired" | "revoked", note: string | null): Promise<string | undefined> {
-    const now = this.#clock();
-    const ended = await this.#sql.transaction(async (tx) => {
-      const row = await tx.get<DesktopRow>("SELECT * FROM bot_desktop_links WHERE id = ?", id);
-      if (!row || (row.state !== "open" && row.state !== "started")) return undefined;
-      await tx.run("UPDATE bot_desktop_links SET state = ?, ended_at = ?, note = ? WHERE id = ?", state, now, note, id);
-      return { ...row, state, ended_at: now, note };
-    });
+    const ended = await this.#links.end(id, state, { note }, (row) =>
+      row.started_at === null && state !== "revoked" ? { note: this.#endNote(row, undefined), requestId: `desktop:${linkId(row)}` } : undefined,
+    );
     if (!ended) return undefined;
     const live = this.#live.get(id);
     this.#live.delete(id);
     if (live) {
-      clearTimeout(live.timer);
       clearTimeout(live.restoreTimer);
       for (const stream of live.streams) stream.close(4000, `link ${state}`);
     }
@@ -484,42 +411,41 @@ export class BotDesktop {
     return this.#settle(ended, live);
   }
 
-  /** The steps after a link ended: set the size back, give the screen back, wake the bot. Each step is recorded. */
+  /**
+   * The steps after a link ended: set the size back, give the screen back, then, in one transaction, record the size
+   * and wake the bot. A crash before that transaction sets the size back and wakes the bot at the next start.
+   */
   async #settle(row: DesktopRow, live: Live | undefined): Promise<string | undefined> {
-    let restored: string | undefined;
-    if (row.started_at !== null && row.restored_at === null) {
-      if (live) await live.queue.catch(() => {});
-      restored = await this.#restore(row);
-      await this.#sql.run("UPDATE bot_desktop_links SET restored_at = ? WHERE id = ?", this.#clock(), row.id);
+    this.#settling.add(row.id);
+    try {
+      return await this.#settleNow(row, live);
+    } finally {
+      this.#settling.delete(row.id);
     }
-    this.#letGo(row.id, live);
-    if (row.state !== "revoked" && row.woken_at === null) {
-      try {
-        await this.#options.wake(this.#endNote(row, restored), `desktop:${linkId(row)}`);
-        await this.#sql.run("UPDATE bot_desktop_links SET woken_at = ? WHERE id = ?", this.#clock(), row.id);
-      } catch (error) {
-        this.#options.print("desktop page wake failed", { link: linkId(row), error: String(error) });
-        this.#retryWakes();
-      }
-    }
-    return restored;
   }
 
-  /** Set the wakes that failed after a while, and again while one fails; the next start does too. */
-  #retryWakes(): void {
-    if (this.#wakeRetry || this.#stopped) return;
-    this.#wakeRetry = setTimeout(() => {
-      this.#wakeRetry = undefined;
-      void this.#sql
-        .all<DesktopRow>("SELECT * FROM bot_desktop_links WHERE state IN ('done', 'cannot', 'expired') AND woken_at IS NULL")
-        .then(async (rows) => {
-          for (const row of rows) await this.#settle(row, undefined);
-        })
-        .catch((error: unknown) => {
-          this.#options.print("desktop page wake failed", { error: String(error) });
-          this.#retryWakes();
-        });
-    }, desktopTimes.wakeRetryMs).unref();
+  async #settleNow(row: DesktopRow, live: Live | undefined): Promise<string | undefined> {
+    let restored: string | undefined;
+    const restore = row.started_at !== null && row.restored_at === null;
+    if (restore) {
+      if (live) await live.queue.catch(() => {});
+      restored = await this.#restore(row);
+    }
+    this.#letGo(row.id, live);
+    const wake = row.state !== "revoked" && row.woken_at === null;
+    if (!restore && !wake) return restored;
+    try {
+      await this.#sql.transaction(async (tx) => {
+        if (restore) await tx.run("UPDATE bot_desktop_links SET restored_at = ? WHERE id = ?", this.#clock(), row.id);
+        if (wake) await this.#links.wakeIn(tx, row, this.#endNote(row, restored), `desktop:${linkId(row)}`);
+      });
+    } catch (error) {
+      this.#options.print("desktop page wake failed; Pots tries again", { link: linkId(row), error: error instanceof Error ? error.message : String(error) });
+      this.#links.later();
+      return restored;
+    }
+    if (wake) this.#links.woke();
+    return restored;
   }
 
   #endNote(row: DesktopRow, restored: string | undefined): string {
@@ -673,8 +599,8 @@ export class BotDesktop {
       const reason = error instanceof Error ? error.message : String(error);
       this.#options.print("desktop page lost the desktop", { link, error: reason });
       // The person waits on a page that tries again by itself; the bot may be able to bring the server back.
-      await this.#options
-        .wake(
+      await this.#links
+        .wakeNow(
           `desktop page: the person on link ${link} (made for ${madeFor(row.made_for)}) lost your desktop: Pots could not reach it: ${reason}. Their page tries again by itself until the link ends.`,
           `desktop:${link}:lost`,
         )
@@ -764,21 +690,24 @@ export class BotDesktop {
    * size, the screen, the wake), and set the timers of the others.
    */
   async resume(): Promise<void> {
-    for (const row of await this.#sql.all<DesktopRow>("SELECT * FROM bot_desktop_links WHERE state IN ('open', 'started')")) this.#arm(row.id, row.expires_at);
+    await this.#links.resume();
+  }
+
+  /** The links whose time came end, and ends left unfinished finish: at a start, and again after a step failed. */
+  async #finishAll(): Promise<void> {
     await this.checkExpiry();
     const unfinished = await this.#sql.all<DesktopRow>(
       "SELECT * FROM bot_desktop_links WHERE state IN ('done', 'cannot', 'expired', 'revoked') AND ((started_at IS NOT NULL AND restored_at IS NULL) OR (state != 'revoked' AND woken_at IS NULL))",
     );
-    for (const row of unfinished) await this.#settle(row, undefined);
+    for (const row of unfinished) if (!this.#settling.has(row.id)) await this.#settle(row, undefined);
   }
 
   /** The gateway stops: close the connections, and set the desktop's size back. The links stay; after the start they go on. */
   async stop(): Promise<void> {
     this.#stopped = true;
-    clearTimeout(this.#wakeRetry);
+    this.#links.stop();
     const lives = [...this.#live.entries()];
     for (const [, live] of lives) {
-      clearTimeout(live.timer);
       clearTimeout(live.restoreTimer);
       for (const stream of live.streams) stream.close(1012, "Pots is restarting");
     }
@@ -795,10 +724,7 @@ export class BotDesktop {
 
   /** Forget desktop links 7 days after they were made, once they ended. */
   async cleanup(): Promise<void> {
-    await this.#sql.run(
-      "DELETE FROM bot_desktop_links WHERE created_at < ? AND state NOT IN ('open', 'started') AND (started_at IS NULL OR restored_at IS NOT NULL) AND (state = 'revoked' OR woken_at IS NOT NULL)",
-      this.#clock() - KEEP_MS,
-    );
+    await this.#links.forget("state NOT IN ('open', 'started') AND (started_at IS NULL OR restored_at IS NOT NULL) AND (state = 'revoked' OR woken_at IS NOT NULL)");
   }
 }
 

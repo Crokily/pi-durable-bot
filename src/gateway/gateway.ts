@@ -332,6 +332,11 @@ export class TimersHandle {
     return this.#run(Timers.use((timers) => timers.add(dueAt, note, options)));
   }
 
+  /** A wake was written with addWakeIn: the timers look at their table again. */
+  changed(): Promise<void> {
+    return this.#run(Timers.use((timers) => timers.changed));
+  }
+
   cancel(id: number): Promise<boolean> {
     return this.#run(Timers.use((timers) => timers.cancel(id)));
   }

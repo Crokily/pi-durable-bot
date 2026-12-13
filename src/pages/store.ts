@@ -8,8 +8,11 @@ import { CLAIM_LINE, removeClaim, writeSecrets } from "../core/env-file.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
+import type { StatusFacts } from "../bot/status-facts.ts";
+import { BotChats } from "./chat.ts";
 import { BotDesktop } from "./desktop.ts";
 import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem } from "./files.ts";
+import { type LinkWakes, Links, newToken } from "./links.ts";
 import { BotLogins, type LoginOptions } from "./login.ts";
 
 // A bot's pages and links, in its own bot.sqlite: each link is written before it is given out, so it works after a
@@ -60,16 +63,10 @@ const ADDED_COLUMNS = [
 const DAY_MS = 86_400_000;
 /** A page under pages/, not pages/keep/, that nobody opened or linked and nothing changed for this long is deleted with its links. */
 export const PAGE_DAYS = 30;
-/** A password page's wake that failed is tried again after this long. For tests: change ms. */
-export const secretWakeRetry = { ms: 10_000 };
 /** A password link that was not submitted stops working after this long. */
 export const SECRET_LINK_MS = 3_600_000;
-/** Password links are listed and kept this long after they were made. */
-const SECRET_KEEP_MS = 7 * DAY_MS;
 /** An open is written at most this often per page: a page loads many files, and a live page asks for its version often. */
 const OPEN_WRITE_MS = 60_000;
-/** Random bytes of a token: 144 bits, 24 base64url characters. */
-const TOKEN_BYTES = 18;
 
 const SECRET_FILE = /^\w[\w.-]{0,99}$/;
 const SECRET_KEY = /^[A-Za-z_]\w{0,99}$/;
@@ -143,6 +140,7 @@ export interface PageListing {
   secretLinks: { link: string; token: string; file: string; keys: string[]; for: string | null; created: number; expires: number; state: "open" | "used" | "expired" }[];
   desktopLinks: Awaited<ReturnType<BotDesktop["list"]>>;
   loginLinks: Awaited<ReturnType<BotLogins["list"]>>;
+  chatLinks: Awaited<ReturnType<BotChats["list"]>>;
 }
 
 export interface BotPagesOptions {
@@ -154,8 +152,8 @@ export interface BotPagesOptions {
   readonly secretsDir: string;
   /** The bot's name, for the password page. */
   readonly name: () => string;
-  /** Wake the bot now with this note, once per request ID. */
-  readonly wake: (note: string, requestId: string) => Promise<unknown>;
+  /** How the bot is woken when a link is used or ends: in the link's transaction. */
+  readonly wakes: LinkWakes;
   readonly print: Print;
   /** The wall clock; tests move it. */
   readonly clock?: () => number;
@@ -168,7 +166,9 @@ export interface BotPagesOptions {
     readonly ownVnc?: () => OwnVnc | undefined;
   };
   /** For login pages: pi's models of this process, and how a login is tried. Without it, no login link can be made. */
-  readonly login?: Omit<LoginOptions, "sql" | "wake" | "print" | "clock">;
+  readonly login?: Omit<LoginOptions, "sql" | "wakes" | "print" | "clock">;
+  /** For chat pages: the bot's status, as facts, and the folder of its terminal channel now (undefined: it has none). */
+  readonly chat?: { readonly status: () => Promise<StatusFacts>; readonly terminal?: () => string | undefined };
 }
 
 /** "made for X", for the notes and the page: who a link was made for, never who used it. */
@@ -176,7 +176,6 @@ const madeFor = (person: string | null) => person ?? "anyone";
 
 const linkId = (row: { id: number }) => `L${row.id}`;
 const secretId = (row: { id: number }) => `S${row.id}`;
-const newToken = () => randomBytes(TOKEN_BYTES).toString("base64url");
 
 /** The pages and links of one bot. */
 export class BotPages {
@@ -186,13 +185,16 @@ export class BotPages {
   readonly desktop: BotDesktop;
   /** The bot's login pages. */
   readonly login: BotLogins;
+  /** The bot's chat pages: its terminal DM in a browser. */
+  readonly chat: BotChats;
   readonly #sql: Sql;
   readonly #options: BotPagesOptions;
   readonly #clock: () => number;
+  /** The password links: no Start, and no timer, as a link past its time only reads as expired. */
+  readonly #secrets: Links<SecretRow>;
+  /** The password links whose submission runs in this process now, between its steps. */
+  readonly #submitting = new Set<number>();
   #cleaning: ReturnType<typeof setInterval> | undefined;
-  /** The next try of password-page wakes that failed, and whether the store stopped, so none is tried after. */
-  #wakeRetry: ReturnType<typeof setTimeout> | undefined;
-  #stopped = false;
   /** The cleanup that runs now, which a stop waits for, so it never runs on a closed database. */
   #cleanup: Promise<void> = Promise.resolve();
   /** One change at a time per page: making or opening a link waits while a cleanup deletes the page, and the reverse. */
@@ -200,14 +202,16 @@ export class BotPages {
   /** Test hooks: a crash between the steps of a password page's submission. */
   readonly crashTests = { beforeSecretWrite: () => {}, afterSecretWrite: () => {}, afterSecretUsed: () => {} };
 
-  private constructor(options: BotPagesOptions, desktop: BotDesktop, login: BotLogins) {
+  private constructor(options: BotPagesOptions, desktop: BotDesktop, login: BotLogins, chat: BotChats) {
     this.id = options.id;
     this.dir = options.dir;
     this.desktop = desktop;
     this.login = login;
+    this.chat = chat;
     this.#sql = options.sql;
     this.#options = options;
     this.#clock = options.clock ?? Date.now;
+    this.#secrets = new Links<SecretRow>({ sql: options.sql, table: "bot_secret_links", prefix: "S", wakes: options.wakes, clock: this.#clock, finish: () => this.#finishSecrets(), print: options.print });
   }
 
   static async open(options: BotPagesOptions): Promise<BotPages> {
@@ -222,7 +226,7 @@ export class BotPages {
       ...(options.desktop?.leases ? { leases: options.desktop.leases } : {}),
       ...(options.desktop?.ownVnc ? { ownVnc: options.desktop.ownVnc } : {}),
       secretsDir: options.secretsDir,
-      wake: options.wake,
+      wakes: options.wakes,
       print: options.print,
       ...(options.clock ? { clock: options.clock } : {}),
     });
@@ -230,11 +234,21 @@ export class BotPages {
       models: () => undefined,
       ...options.login,
       sql: options.sql,
-      wake: options.wake,
+      wakes: options.wakes,
       print: options.print,
       ...(options.clock ? { clock: options.clock } : {}),
     });
-    return new BotPages(options, desktop, login);
+    const chat = await BotChats.open({
+      sql: options.sql,
+      dir: options.dir,
+      secretsDir: options.secretsDir,
+      wakes: options.wakes,
+      print: options.print,
+      ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.chat ? { status: options.chat.status } : {}),
+      ...(options.chat?.terminal ? { terminal: options.chat.terminal } : {}),
+    });
+    return new BotPages(options, desktop, login, chat);
   }
 
   /** Run work alone for this page, in this process: the one gateway is the only process that serves and cleans. */
@@ -279,38 +293,36 @@ export class BotPages {
 
   /**
    * After a start: finish what a stop or a crash cut off between the steps of a password page's submission. A link
-   * claimed whose file was written is marked used; one whose file was not is open again, so the person can send it
-   * again. A link used whose wake was not set wakes the bot now, once.
+   * claimed whose file was written is marked used, with its wake; one whose file was not is open again, so the person
+   * can send it again. A link used whose wake an earlier version had not set wakes the bot now, once.
    */
   async resume(): Promise<void> {
     await this.desktop.resume();
     await this.login.resume();
+    await this.chat.resume();
+    await this.#secrets.resume();
+  }
+
+  /** What a failure, a stop or a crash left unfinished of password pages: at a start, and again after a step failed. */
+  async #finishSecrets(): Promise<void> {
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
+      // A submission of this process is between its steps: it finishes them itself.
+      if (this.#submitting.has(row.id)) continue;
       // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
-      if (await this.#written(row)) await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
+      if (await this.#written(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
       else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
+    }
+    for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND woken_at IS NULL")) {
+      try {
+        await this.#sql.transaction((tx) => this.#secrets.wakeIn(tx, row, secretNote(row), `secret:${secretId(row)}`));
+        this.#secrets.woke();
+      } catch (error) {
+        this.#wakeFailed(row, error);
+      }
     }
     // A used link whose claim line may still be in its file: a crash came before the line went, or an earlier version
     // left it there.
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND claim IS NOT NULL")) await this.#removeClaim(row);
-    await this.#wakePending();
-  }
-
-  /** Set the wake of each used password link that has none. */
-  async #wakePending(): Promise<void> {
-    for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND woken_at IS NULL")) await this.#wakeSecret(row);
-  }
-
-  /** Try the wakes that failed again after secretWakeRetry.ms, and again after that while one fails. */
-  #retryWakes(): void {
-    if (this.#wakeRetry || this.#stopped) return;
-    this.#wakeRetry = setTimeout(() => {
-      this.#wakeRetry = undefined;
-      this.#wakePending().catch((error: unknown) => {
-        this.#options.print("secret page wake failed", { error: error instanceof Error ? error.message : String(error) });
-        this.#retryWakes();
-      });
-    }, secretWakeRetry.ms).unref();
   }
 
   /** Delete old pages now, and then once a day, on the wall clock. */
@@ -328,9 +340,7 @@ export class BotPages {
   }
 
   stopCleanup(): Promise<void> {
-    this.#stopped = true;
     clearInterval(this.#cleaning);
-    clearTimeout(this.#wakeRetry);
     return this.#cleanup;
   }
 
@@ -362,23 +372,8 @@ export class BotPages {
     const text = input.text ?? "";
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
     const forPerson = personProblem(input.person);
-    const token = newToken();
-    const now = this.#clock();
-    const expiresAt = now + SECRET_LINK_MS;
-    const id = await this.#sql.transaction(async (tx) => {
-      await tx.run(
-        "INSERT INTO bot_secret_links (token, file, keys, text, made_for, created_at, expires_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'open')",
-        token,
-        input.file,
-        JSON.stringify(input.keys),
-        text,
-        forPerson,
-        now,
-        expiresAt,
-      );
-      return (await tx.get<{ id: number }>("SELECT last_insert_rowid() AS id"))!.id;
-    });
-    return { id: secretId({ id }), token, expiresAt };
+    const made = await this.#secrets.make({ file: input.file, keys: JSON.stringify(input.keys), text, made_for: forPerson }, this.#clock() + SECRET_LINK_MS);
+    return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
 
   /** Revoke a link by its ID (L3, S2, D1, G1) or its token. The link ID, or undefined when there is no such link. */
@@ -387,6 +382,8 @@ export class BotPages {
     if (desktop) return desktop;
     const login = await this.login.revoke(link);
     if (login) return login;
+    const chat = await this.chat.revoke(link);
+    if (chat) return chat;
     const now = this.#clock();
     return this.#sql.transaction(async (tx) => {
       const number = /^([LS])(\d+)$/.exec(link);
@@ -446,6 +443,7 @@ export class BotPages {
       })),
       desktopLinks: await this.desktop.list(),
       loginLinks: await this.login.list(),
+      chatLinks: await this.chat.list(),
     };
   }
 
@@ -479,7 +477,8 @@ export class BotPages {
   /** Someone sent answers on a page, all of them or a part with more to come: wake the bot, once per submission ID. */
   async answer(link: OpenedLink, submission: string, version: string, answers: Record<string, unknown>, partial = false): Promise<void> {
     const note = `page answer${partial ? " (partial: some answers now, more may follow)" : ""}: someone used link ${link.id} (made for ${madeFor(link.madeFor)}) on page ${link.page} (version ${version}): ${JSON.stringify(answers)}`;
-    await this.#options.wake(note, `page:${link.id}:${submission}`);
+    await this.#sql.transaction((tx) => this.#options.wakes.add(tx, note, `page:${link.id}:${submission}`));
+    this.#options.wakes.added();
     this.#options.print("page answer", { link: link.id, page: link.page, ...(partial ? { partial } : {}) });
   }
 
@@ -509,6 +508,16 @@ export class BotPages {
       return row;
     });
     if (typeof claimed === "string" || "problem" in claimed) return claimed;
+    this.#submitting.add(claimed.id);
+    try {
+      return await this.#write(claimed, form, claim);
+    } finally {
+      this.#submitting.delete(claimed.id);
+    }
+  }
+
+  /** The claimed link's values go into its file, then the link is used with the bot's wake. */
+  async #write(claimed: SecretRow, form: URLSearchParams, claim: string): Promise<SecretResult> {
     const keys = JSON.parse(claimed.keys) as string[];
     this.crashTests.beforeSecretWrite();
     try {
@@ -519,26 +528,32 @@ export class BotPages {
       throw new Error(`could not write ${claimed.file} in the secrets folder: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.crashTests.afterSecretWrite();
-    await this.#sql.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), claimed.id);
-    await this.#removeClaim({ ...claimed, claim });
-    this.crashTests.afterSecretUsed();
     try {
-      await this.#wakeSecret(claimed);
+      await this.#used(claimed);
     } catch (error) {
-      // The values are in the file and the link is used, so the person is done. The bot's wake is tried again.
-      this.#options.print("secret page wake failed", { link: secretId(claimed), error: error instanceof Error ? error.message : String(error) });
-      this.#retryWakes();
+      // The values are in the file with the claim's line, so the person is done: Pots marks the link used and wakes the
+      // bot in a while, or at the next start.
+      this.#wakeFailed(claimed, error);
+      return "saved";
     }
+    this.crashTests.afterSecretUsed();
+    await this.#removeClaim({ ...claimed, claim });
     return "saved";
   }
 
-  async #wakeSecret(row: SecretRow): Promise<void> {
-    const keys = JSON.parse(row.keys) as string[];
-    const id = secretId(row);
-    const note = `secret page: someone used link ${id} (made for ${madeFor(row.made_for)}) and wrote ${keys.join(", ")} to ${row.file} in the secrets folder`;
-    await this.#options.wake(note, `secret:${id}`);
-    await this.#sql.run("UPDATE bot_secret_links SET woken_at = ? WHERE id = ?", this.#clock(), row.id);
-    this.#options.print("secret page used", { link: id, file: row.file, keys });
+  #wakeFailed(row: SecretRow, error: unknown): void {
+    this.#options.print("secret page wake failed; Pots tries again", { link: secretId(row), error: error instanceof Error ? error.message : String(error) });
+    this.#secrets.later();
+  }
+
+  /** The link's file is written: the link is used, and the bot's wake set, in one transaction. */
+  async #used(row: SecretRow): Promise<void> {
+    await this.#sql.transaction(async (tx) => {
+      await tx.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
+      await this.#secrets.wakeIn(tx, row, secretNote(row), `secret:${secretId(row)}`);
+    });
+    this.#secrets.woke();
+    this.#options.print("secret page used", { link: secretId(row), file: row.file, keys: JSON.parse(row.keys) as string[] });
   }
 
   /**
@@ -617,11 +632,17 @@ export class BotPages {
       deleted.push(candidate.name);
       this.#options.print("page deleted", { page: candidate.name, days: PAGE_DAYS });
     }
-    await this.#sql.run("DELETE FROM bot_secret_links WHERE created_at < ? AND state IN ('open', 'used', 'revoked') AND (state != 'used' OR woken_at IS NOT NULL)", this.#clock() - SECRET_KEEP_MS);
+    await this.#secrets.forget("state IN ('open', 'used', 'revoked') AND (state != 'used' OR woken_at IS NOT NULL)");
     await this.desktop.cleanup();
     await this.login.cleanup();
+    await this.chat.cleanup();
     return deleted;
   }
+}
+
+function secretNote(row: SecretRow): string {
+  const keys = JSON.parse(row.keys) as string[];
+  return `secret page: someone used link ${secretId(row)} (made for ${madeFor(row.made_for)}) and wrote ${keys.join(", ")} to ${row.file} in the secrets folder`;
 }
 
 function secretState(row: SecretRow, now: number): "open" | "used" | "expired" {

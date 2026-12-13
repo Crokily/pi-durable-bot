@@ -5,13 +5,15 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { CLOUDFLARED_VERSION, downloadCloudflared, ensureCloudflared, untar } from "../src/pages/cloudflared.ts";
 import { fileTestHooks, inside, openFile, pageFolder, pathSegments } from "../src/pages/files.ts";
 import { PageHost, QUICK_TUNNEL_NOTE } from "../src/pages/host.ts";
 import { readSettings } from "../src/pages/settings.ts";
-import { BotPages, PAGE_DAYS, SECRET_LINK_MS, secretWakeRetry } from "../src/pages/store.ts";
+import { BotPages, PAGE_DAYS, SECRET_LINK_MS } from "../src/pages/store.ts";
+import { retryTimes } from "../src/pages/links.ts";
+import { recordWakes } from "./support/wakes.ts";
 import { QuickTunnel } from "../src/pages/tunnel.ts";
 import { waitFor } from "./support/gateway.ts";
 
@@ -138,7 +140,6 @@ async function fixture(): Promise<Fixture> {
   // From the wall clock: a written file's time is compared with it.
   const state = { now: Date.now(), failWakes: 0 };
   const woke: Fixture["woke"] = [];
-  const seen = new Set<string>();
   const pages = await BotPages.open({
     id: "bot",
     dir,
@@ -146,15 +147,7 @@ async function fixture(): Promise<Fixture> {
     secretsDir: secrets,
     name: () => "Coworker",
     // As the timers do: one wake per request ID.
-    wake: async (note, requestId) => {
-      if (state.failWakes > 0) {
-        state.failWakes--;
-        throw new Error("database is locked");
-      }
-      if (seen.has(requestId)) return;
-      seen.add(requestId);
-      woke.push({ note, requestId });
-    },
+    wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
   });
@@ -290,21 +283,32 @@ describe("password links", () => {
     expect(await f.sql.all("SELECT state, claim FROM bot_secret_links")).toEqual([{ state: "used", claim: null }]);
   });
 
-  it("say the values are saved when the bot's wake fails, and set the wake later, without a restart", async () => {
-    secretWakeRetry.ms = 5;
+  it("mark a saved password link used, with its wake, in a while when the wake could not be written, without a restart", async () => {
+    retryTimes.ms = [20];
     try {
-      const link = await f.pages.createSecretLink({ file: "a.env", keys: ["A"] });
-      // The first try and the first retry fail.
-      f.failWakes = 2;
+      const link = await f.pages.createSecretLink({ file: "r.env", keys: ["A"] });
+      f.failWakes = 1;
       expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
-      expect(f.woke).toEqual([]);
-      expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toContain("A=kept");
-      await waitFor(() => f.woke.length === 1);
-      expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]);
-      expect(await f.sql.get("SELECT state, woken_at IS NOT NULL AS woken FROM bot_secret_links")).toEqual({ state: "used", woken: 1 });
+      await vi.waitFor(() => expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]), { timeout: 2_000, interval: 10 });
+      expect(await f.sql.get("SELECT state FROM bot_secret_links")).toEqual({ state: "used" });
     } finally {
-      secretWakeRetry.ms = 10_000;
+      retryTimes.ms = [1_000, 5_000, 30_000, 60_000];
     }
+  });
+
+  it("say the values are saved when the bot's wake cannot be written, and mark the link used with its wake at the next start", async () => {
+    const link = await f.pages.createSecretLink({ file: "a.env", keys: ["A"] });
+    f.failWakes = 1;
+    expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
+    expect(f.woke).toEqual([]);
+    expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toContain("A=kept");
+    // The mark and the wake are one transaction: neither is there.
+    expect(await f.sql.get("SELECT state, woken_at FROM bot_secret_links")).toEqual({ state: "writing", woken_at: null });
+    expect(await f.pages.submitSecret(link.token, form({ A: "again" }))).toBe("used");
+    await f.pages.resume();
+    expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]);
+    expect(await f.sql.get("SELECT state, woken_at IS NOT NULL AS woken, claim FROM bot_secret_links")).toEqual({ state: "used", woken: 1, claim: null });
+    expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toBe("A=kept\n");
   });
 });
 
@@ -530,15 +534,28 @@ describe("the Quick Tunnel", () => {
     expect(await quick.ensure()).toBe("https://changed-2-fake.trycloudflare.com");
   });
 
-  it("says what cloudflared said when it gets no connection, and when there is no cloudflared", async () => {
+  it("says why in a person's words when it gets no connection, cloudflared's own output only in the log, and when there is no cloudflared", async () => {
     writeFileSync(join(dir, "silent-1"), "");
-    await expect(make({ startTimeoutMs: 400 }).ensure()).rejects.toThrow(
-      /^the Cloudflare Quick Tunnel had no address after 0 seconds; cloudflared said:\n(?:.*\n)*.*https:\/\/run-1-fake\.trycloudflare\.com/,
-    );
+    const error = await make({ startTimeoutMs: 400 })
+      .ensure()
+      .then(() => undefined, (error: Error) => error.message);
+    expect(error).toBe("the Cloudflare Quick Tunnel had no address after 0 seconds: cloudflared gave no address");
+    expect(messages).toContain("quick tunnel had no address in time");
     await tunnel!.stop();
     const missing = make({ program: async () => Promise.reject(new Error("could not download cloudflared")) });
     await expect(missing.ensure()).rejects.toThrow("could not download cloudflared");
     expect(missing.status()).toEqual({ state: "off", error: "could not download cloudflared" });
+  });
+
+  it("gives up on a link's wait soon when cloudflared ends at once each time, and says why", async () => {
+    const quits = join(dir, "quits.cjs");
+    writeFileSync(quits, 'process.stderr.write("ERR failed to request quick Tunnel: 429 Too Many Requests\\n"); process.exit(1);');
+    const started = Date.now();
+    const error = await make({ program: async () => [process.execPath, quits], startTimeoutMs: 30_000 })
+      .ensure()
+      .then(() => undefined, (error: Error) => error.message);
+    expect(error).toBe("Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it.skipIf(process.platform === "win32")("stops a cloudflared that a crashed gateway left running", async () => {

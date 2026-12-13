@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -23,6 +23,7 @@ import { openResources } from "../agent/resources.ts";
 import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, validateChannel } from "../channels/load.ts";
+import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
@@ -39,13 +40,14 @@ import { LINE_ID, LINE_IDS } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
-import type { DueTimer } from "../gateway/timers.ts";
+import { addWakeIn, type DueTimer } from "../gateway/timers.ts";
 import type { PageHost } from "../pages/host.ts";
 import { BotPages, secretCrashTests } from "../pages/store.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
 import { decodeVncPasswordFile } from "../pages/rfb.ts";
 import { ControlServer } from "./control.ts";
 import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
+import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
 import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
 import { notedModels } from "./model-notes.ts";
@@ -235,8 +237,11 @@ export class Bot implements WakeTarget {
   readonly #submissionPlaces = new Map<string, Address>();
   /** Where in its place each wake submission is about: the message or thread, for the children it starts. */
   readonly #submissionAt = new Map<string, Address>();
-  /** How the last failed run ended, for pots status and pots chat. */
-  #lastError: { at: number; error: string } | undefined;
+  /**
+   * How the last failed run ended, for pots status and pots chat; over: when a later run ended well, so that failure is
+   * history, not the bot's state now.
+   */
+  #lastError: { at: number; error: string; over?: number } | undefined;
   /** A run ended without an answer in a way the bot goes on from by itself, once its model answers or a login changes. */
   #mayCarryOn = false;
   /** When the bot last went on by itself: not again within a few minutes, however often a model of its provider answers. */
@@ -323,6 +328,7 @@ export class Bot implements WakeTarget {
       if (!ran) return;
       void this.#agent.runError(ran).then((error) => {
         if (!error) {
+          if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
           this.#mayCarryOn = false;
           this.#carryOnAfter = false;
           return;
@@ -438,17 +444,31 @@ export class Bot implements WakeTarget {
       if (!(await timers.routines()).routines.some((routine) => routine.name === LOOK.name)) await timers.addRoutine(LOOK);
       await sql.run("INSERT INTO bot_state (key, value) VALUES ('look_added', ?)", VERSION);
     }
-    // A page's answers and a password page's submission wake the bot now, as pots wake does, once per request ID.
+    // A page's answers and a one-time link that is used or ends wake the bot now, as pots wake does, once per request
+    // ID: written in the link's own transaction, then the timers look again.
+    const statusOf: { read?: () => Promise<RawStatus> } = {};
     const pages = await BotPages.open({
       id,
       dir: paths.dir,
       sql,
       secretsDir: SECRETS_DIR,
       name: () => current().name,
-      wake: (note, requestId) => timers.add(Date.now(), note, { source: "pages", requestId }),
+      wakes: {
+        add: async (tx, note, requestId) => {
+          const now = Date.now();
+          await addWakeIn(tx, { dueAt: now, note, now, source: "pages", requestId });
+        },
+        added: () => void timers.changed().catch((error: unknown) => print("timers did not look again", { error: String(error) })),
+      },
       print,
       desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
       login: { models: () => env.models, ...piLoginHelpers },
+      // The chat page's status line: the bot's own status, once the bot is made below.
+      // The page is the bot's terminal DM, so its terminal channel is not one of the chat apps the page lists.
+      chat: {
+        status: async () => statusFacts(await statusOf.read?.(), current().channels.find((channel) => channel.type === "terminal")?.id),
+        terminal: () => terminalChannel(paths.dir, current().channels)?.dir,
+      },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
     if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
@@ -713,9 +733,11 @@ export class Bot implements WakeTarget {
       }
       await timers.start();
       if (existsSync(paths.firstWake)) {
-        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"));
+        // Once, also when a crash came between the wake and the file's removal.
+        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"), { requestId: "first-wake" });
         unlinkSync(paths.firstWake);
       }
+      statusOf.read = () => bot!.#status();
       await pages.resume();
       await bot.#control.start();
       env.pages.register(pages);
@@ -748,6 +770,7 @@ export class Bot implements WakeTarget {
       await this.#pages.stopCleanup();
       await this.#pages.desktop.stop();
       this.#pages.login.stop();
+      this.#pages.chat.stop();
       await this.#control.stop();
       await this.#gateway.pauseWakes();
       await this.#agent.close();
@@ -1523,20 +1546,46 @@ export class Bot implements WakeTarget {
           ...(optional(body.for) ? { person: optional(body.for)! } : {}),
         }),
       "GET /page/server": async () => this.#env.pages.status(),
-      "GET /status": async () => ({
+      "POST /page/chat": async (body: Record<string, unknown>) => this.#env.pages.chat(this.#pages, { local: body.local === true, lan: body.lan === true, ...(optional(body.for) ? { person: optional(body.for)! } : {}) }),
+      "GET /status": () => this.#status(),
+    };
+  }
+
+  /** The bot's status, for pots status, pots chat and the chat page. */
+  async #status() {
+    return {
         id: this.id,
         version: VERSION,
         name: this.#definition.name,
         model: this.#definition.model,
         judge: this.#definition.judge,
         busy: this.#agent.runInputs !== undefined,
+        ...(this.#agent.runSince !== undefined ? { busySince: this.#agent.runSince } : {}),
         ...(this.#agent.runInputs ? await this.#waiting() : {}),
         ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
+        ...definitionError(this.paths.definitionError),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
-      }),
-    };
+      };
+  }
+
+  /** A chat link for the setup page that made this bot, with its one-time hand-off code. */
+  async setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string }> {
+    const made = await this.#pages.chat.create({ handoff: true, ...address });
+    // A fresh hand-off: the one given before ends.
+    if (replaces) await this.#pages.chat.revoke(replaces);
+    return { token: made.token, handoff: made.handoff! };
+  }
+}
+
+/** The first line of bot.json.error, when the gateway could not apply bot.json and the bot runs its last good definition. */
+function definitionError(file: string): { definitionError?: string } {
+  try {
+    const line = readFileSync(file, "utf8").split("\n").find((each) => each.trim())?.trim();
+    return line ? { definitionError: line } : {};
+  } catch {
+    return {};
   }
 }
 

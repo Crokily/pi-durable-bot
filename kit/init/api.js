@@ -54,7 +54,7 @@ export function requests(prefix = "") {
     start: (handoff) => call("start", { handoff }),
     decline: () => call("cancel", {}),
     ais: () => call("ais"),
-    fresh: () => call("login", {}),
+    fresh: (provider) => call("login", { provider }),
     models: (provider) => call("models?provider=" + encodeURIComponent(provider)),
     tryModel: (model) => call("try", { model }),
     local: (settings) => call("local", settings),

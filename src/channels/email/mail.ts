@@ -62,6 +62,8 @@ export interface Mail {
   readonly text: string;
   /** The text was longer and is cut at TEXT_LIMIT characters; this was its length. */
   readonly cut?: number;
+  /** Its text could not be read: it is too large, so only its header was, or it could not be parsed. */
+  readonly unread?: true;
   readonly files: readonly MailFile[];
   /** Why it is automatic email, such as an auto-reply, a list's or a delivery report: the header that says so. */
   readonly automatic?: string;
@@ -101,7 +103,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
   try {
     const head = await readHead(header, at);
     const megabytes = Math.round(size / 1024 / 1024);
-    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [] };
+    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [], unread: true };
   } catch (error) {
     return unreadable(header, at, error);
   }
@@ -110,7 +112,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
 /** An email no one can read still came: it is kept, with why, and not read again and again. */
 function unreadable(source: Buffer, at: number, error: unknown): Mail {
   const why = error instanceof Error ? error.message : String(error);
-  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] };
+  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [], unread: true };
 }
 
 async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; temporary: boolean }> {

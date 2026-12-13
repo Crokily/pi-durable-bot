@@ -58,11 +58,17 @@ interface Stored {
   raw: unknown;
 }
 
-function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; sending?: string[] } = {}): ChannelSink {
+/** keep: the log keeps what was stored, as the gateway's does for email it does not log as unlisted. */
+function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[] } = {}): ChannelSink {
   return {
     receive: options.receive ?? (async (id, raw) => void stored.push({ id, raw })),
     newestMessage: async () => undefined,
-    logged: async (message) => (options.logged?.has(message) ? [options.logged.get(message)] : []),
+    logged: async (message) => {
+      if (options.logged?.has(message)) return [options.logged.get(message)];
+      if (!options.keep) return [];
+      const happenings = (await Promise.all(stored.map(({ raw }) => channel!.translate(JSON.parse(JSON.stringify(raw)))))).flat();
+      return happenings.flatMap((each) => (each.kind === "message" && each.message === message ? [each.raw] : []));
+    },
     sending: async (place) => void options.sending?.push(place),
     threads: async () => [],
     places: async () => [],
@@ -222,7 +228,7 @@ describe("email channel: receiving", () => {
 
   it("puts an email and the replies to it in one place, also a reply that comes before what it answers, and leaves out the quote of an email it has", async () => {
     const stored: Stored[] = [];
-    await make().start(sink(stored));
+    await make().start(sink(stored, { keep: true }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Trip", text: "Book a hotel", messageId: "<root@x>" }, signed));
     server.deliver(
       await email(
@@ -253,6 +259,52 @@ describe("email channel: receiving", () => {
     // The quote of an email the channel did not have stays.
     expect(early!.text).toContain("> Lunch?");
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
+  });
+
+  it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
+    const stored: Stored[] = [];
+    // The log keeps nothing of what is stored: who, where and when only.
+    await make().start(sink(stored));
+    server.deliver(await email({ from: "Ann <ann@acme.com>", to: [BOT, "colin@example.com"], subject: "Invoice", text: "Please send the invoice to our new address.", messageId: "<ann@x>" }));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    server.deliver(
+      await email(
+        {
+          from: COLIN,
+          to: BOT,
+          cc: "ann@acme.com",
+          subject: "Re: Invoice",
+          text: "Juno, please handle this.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Ann <ann@acme.com> wrote:\n> Please send the invoice to our new address.\n",
+          inReplyTo: "<ann@x>",
+          references: ["<ann@x>"],
+          messageId: "<colin@x>",
+        },
+        signed,
+      ),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const [ann, reply] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(reply!.place!.address).toBe(ann!.place!.address);
+    expect(reply!.text).toContain("> Please send the invoice to our new address.");
+    expect(reply!.text).not.toContain("left out");
+  });
+
+  it("keeps the quote of an email the log keeps only cut", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored, { keep: true }));
+    const long = `${"word ".repeat(20_000)}THE END`;
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Notes", text: long, messageId: "<long@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    server.deliver(
+      await email(
+        { from: COLIN, to: BOT, subject: "Re: Notes", text: "See the end.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Colin <colin@example.com> wrote:\n> THE END\n", inReplyTo: "<long@x>", references: ["<long@x>"], messageId: "<end@x>" },
+        signed,
+      ),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const [notes, reply] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(notes!.text).toContain("(Cut here: the email's text has");
+    expect(reply!.text).toContain("> THE END");
   });
 
   it("marks automatic email, reads the plain text part, and gives the HTML part and the attachments as files, read again from INBOX", async () => {

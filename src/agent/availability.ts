@@ -74,6 +74,8 @@ export interface Failing {
   stopped: boolean;
   /** Then, its error. */
   stopError?: string;
+  /** An answer a restart cut off after it began came after the newest of them: a new run's one try after a stop is used. */
+  cutSince?: true;
 }
 
 /** "(Pots: no request before 2026-12-02T04:00:00.000Z)": in an error, the wait time its response named. */
@@ -167,6 +169,8 @@ export async function readTries(
   let cursor: unknown;
   let read = 0;
   let cutSince: number | undefined;
+  // A cut-off answer that may have cost money is newer than every failure.
+  let cutFirst = false;
   search: do {
     const page = await pages(cursor);
     for (const entry of page.items) {
@@ -179,6 +183,7 @@ export async function readTries(
         if (mayHaveCost(message) && pricedBy(message)) {
           costly++;
           cutSince = message.timestamp;
+          if (!newest) cutFirst = true;
         }
         continue;
       }
@@ -214,6 +219,7 @@ export async function readTries(
     ended: ended.reverse(),
     stopped: !isRetryableAssistantError(newest),
     ...(isRetryableAssistantError(newest) ? {} : { stopError: newest.errorMessage ?? "" }),
+    ...(cutFirst ? { cutSince: true as const } : {}),
   };
   return { failing };
 }
@@ -535,11 +541,14 @@ export class Availability {
    * the try, as a new message's does.
    */
   refusesChild(provider: string, model: string): string | undefined {
-    const hold = this.#holds.get(provider) ?? this.#holds.get(`${provider}/${model}`);
-    if (!hold || hold.passive) return undefined;
     const now = this.#now();
-    if (hold.unchecked && (hold.until === undefined || hold.until <= now) && now - hold.checked >= CHECK_GAP_MS) return undefined;
-    return this.#info(hold).stop;
+    // The account's hold and the model's own, where both are: either one refuses.
+    for (const hold of [this.#holds.get(provider), this.#holds.get(`${provider}/${model}`)]) {
+      if (!hold || hold.passive) continue;
+      if (hold.unchecked && (hold.until === undefined || hold.until <= now) && now - hold.checked >= CHECK_GAP_MS) continue;
+      return this.#info(hold).stop;
+    }
+    return undefined;
   }
 
   /** The models Pots holds now. */
@@ -623,6 +632,8 @@ export class Availability {
     // A new login ends a wait and a hold at once, also before the next look at pi's logins: a person who just signed in tries it.
     if (this.#holdOf(model) || this.#holding(model, now)) this.checkLogins();
     const hold = this.#holdOf(model);
+    // The request goes out as the check of a held model: its failure stops its run, also a new child's.
+    const check = hold !== undefined && !hold.passive;
     if (hold && !hold.passive) {
       // Held: Pots' stop at once, without a request. With no time named, one request goes out at most once a minute, so
       // a new message tries at once; its failure stops its run in turn.
@@ -633,8 +644,8 @@ export class Availability {
       hold.checked = now;
     }
     // A run that had 3 requests that may have cost money, but a new run after a stop, sends no more: such as one a
-    // restart cut off as its answer began.
-    if (announced && !announced.stopped && announced.costly >= COSTLY_TRIES) {
+    // restart cut off as its answer began. A new run whose one try a restart cut off has used it.
+    if (announced && (!announced.stopped || announced.cutSince) && announced.costly >= COSTLY_TRIES) {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }
@@ -664,7 +675,7 @@ export class Availability {
           await options?.onResponse?.(response, responder);
         },
       }) as AssistantMessageEventStream;
-    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose));
+    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose, check));
   }
 
   /** A classifier's judgment, such as Jev's: held as a chat model's request is by a near wait time, and its wait times learned. */
@@ -717,7 +728,7 @@ export class Availability {
    * conversation knew of its earlier failures, null for none; undefined for a request of no conversation, whose earlier
    * failures are counted here.
    */
-  #settle(models: Models, model: Model<Api>, message: AssistantMessage, named: Named | undefined, failing: Failing | null | undefined, loose: string): AssistantMessage {
+  #settle(models: Models, model: Model<Api>, message: AssistantMessage, named: Named | undefined, failing: Failing | null | undefined, loose: string, check = false): AssistantMessage {
     if (message.stopReason !== "error") {
       if (message.stopReason !== "aborted") {
         this.#loose.delete(loose);
@@ -746,6 +757,8 @@ export class Availability {
     else if (named === undefined && noUsageLeft(error)) stop = { cause: "limit" };
     else if (count.costly >= COSTLY_TRIES) stop = { cause: "slow", ...(named === undefined ? {} : { until: named.until }) };
     else if (count.sent >= MAX_TRIES) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };
+    // The check of a held model failed: its run stops too, as a new run's one try after a stop does.
+    else if (check) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };
     if (stop === undefined) return named === undefined ? message : { ...message, errorMessage: `${error} ${waitMark(named.until)}` };
     const kept = failing === undefined ? this.#loose.get(loose) : undefined;
     if (kept) kept.stopped = true;
@@ -798,7 +811,11 @@ export class Availability {
       kept.cause = stop.cause;
       kept.error = stop.error;
       kept.since = Math.min(kept.since, stop.since);
-      if (until !== undefined) kept.until = until;
+      // A time named now: a ping then, and checks again after it, also once Pots had stopped checking.
+      if (until !== undefined) {
+        kept.until = until;
+        kept.unchecked = false;
+      }
     } else {
       this.#holds.set(key, {
         key,

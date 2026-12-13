@@ -101,10 +101,12 @@ Costly(j) == Count(Failures(j), {"costly", "cut"})
 Told(j) == FailCount(j) >= Notice \/ "stop" \in Range(Failures(j))
 \* The newest failure ended a run: a try now is a new run's, which makes one.
 Stopped(j) == LET f == SelectSeq(j, LAMBDA x : x # "cut") IN Len(f) > 0 /\ f[Len(f)] = "stop"
-\* CostlyTries requests that may have cost money, and no stop since: the next try gets Pots' stop without a request.
-Spent(j) == ~Stopped(j) /\ Costly(j) >= CostlyTries
-\* A stop holds the model; one that is held already stays as it is.
-Holds == hold' = IF hold = "none" THEN "checking" ELSE hold
+\* CostlyTries requests that may have cost money, and no stop right before: the next try gets Pots' stop without a
+\* request. A new run's one try after a stop that a crash cut off has used it.
+Spent(j) == Costly(j) >= CostlyTries /\ ~(Len(j) > 0 /\ j[Len(j)] = "stop")
+\* A stop holds the model; one that is held already stays as it is, but for a time the failure named, which brings a
+\* ping then, and checks after it ("spent" also stands for such a time).
+Holds(spent) == hold' \in IF hold = "none" THEN {"checking"} ELSE IF spent THEN {hold, "checking"} ELSE {hold}
 
 \* A try goes out and fails. Pots' stop takes the failure's place, and holds the model, when the failure says the usage
 \* limit is reached, or is the StopTries-th failed try, or the CostlyTries-th that may have cost money, or is the one try
@@ -113,10 +115,11 @@ Fail(kind) ==
     /\ pc = "request"
     /\ tries < MaxTries
     /\ ~Spent(journal)
-    /\ LET stop == kind = "spent" \/ Stopped(journal) \/ Tried(journal) + 1 >= StopTries \/ (kind = "costly" /\ Costly(journal) + 1 >= CostlyTries)
+    \* While the model is held, the try is its check: its failure stops the run, also a new child's.
+    /\ LET stop == kind = "spent" \/ hold # "none" \/ Stopped(journal) \/ Tried(journal) + 1 >= StopTries \/ (kind = "costly" /\ Costly(journal) + 1 >= CostlyTries)
        IN /\ journal' = Append(journal, IF stop THEN "stop" ELSE kind)
           /\ pc' = IF stop THEN "ended" ELSE "sleep"
-          /\ IF stop THEN Holds ELSE UNCHANGED hold
+          /\ IF stop THEN Holds(kind = "spent") ELSE UNCHANGED hold
     /\ note' = FALSE
     /\ UNCHANGED <<platform, outbox, posting, tries, crashes>>
 
@@ -126,7 +129,7 @@ CostlyStop ==
     /\ Spent(journal)
     /\ journal' = Append(journal, "stop")
     /\ pc' = "ended"
-    /\ Holds
+    /\ Holds(FALSE)
     /\ note' = FALSE
     /\ UNCHANGED <<platform, outbox, posting, tries, crashes>>
 
@@ -246,7 +249,7 @@ Crash ==
     /\ hold' = "none"
     /\ pc' = IF pc = "noted" THEN "request" ELSE pc
     /\ \/ journal' = journal
-       \/ pc \in {"request", "noted"} /\ journal' = Append(journal, "cut")
+       \/ (pc = "noted" \/ (pc = "request" /\ ~Spent(journal))) /\ journal' = Append(journal, "cut")
     /\ UNCHANGED <<platform, outbox, tries>>
 
 Next ==
@@ -300,6 +303,10 @@ WaitsWithinLimits == pc = "sleep" => Tried(journal) < StopTries /\ Costly(journa
 
 \* After a stop, until the model answers, no run waits to try again: a new run makes one try.
 OneTryAfterStop == pc = "sleep" => "stop" \notin Range(Failures(journal))
+
+\* No asking without end, also when crashes cut answers off: past CostlyTries, each request that may have cost money
+\* is a new run's one try after a stop.
+CostlyWithinStops == Costly(journal) <= CostlyTries + Count(Failures(journal), {"stop"})
 
 \* The model's answer reaches the place in the end.
 Answered == <>(pc = "done" /\ "answer" \in Range(platform))

@@ -478,7 +478,12 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp({ moreModels: true, timeScale: 0.01 });
     helperSpent = true;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
-    await waitFor(() => reports().length === 1, { what: "the failure's report" });
+    // The main agent passed the failure on and its run ended.
+    const idle = () => {
+      const said = gateway.output.map((line) => line.message);
+      return said.lastIndexOf("agent idle") > said.lastIndexOf("agent working");
+    };
+    await waitFor(() => reports().length === 1 && idle(), { what: "the failure's report, and the end of the run", timeout: 30_000 });
     // A restart ends the hold: Pots checks fake/helper again, but no longer holds the requests to it.
     await gateway.stop();
     await gateway.start();
@@ -486,7 +491,7 @@ describe("children", { timeout: 90_000 }, () => {
     mainFails = 2;
     const notes = () => gateway.query<{ text: string }>("SELECT json_extract(record, '$.model[0].content') AS text FROM pi_entries WHERE json_extract(record, '$.kind') = 'bot.model-back' ORDER BY id").map((row) => row.text);
     gateway.say("general", "alice", `@${ME} hello`);
-    await waitFor(() => notes().length === 1, { what: "the kept note" });
+    await waitFor(() => notes().length === 1, { what: "the kept note", timeout: 30_000 });
     const read = agentRequests(model).filter((request) => request.messages.at(-1)?.content.startsWith("[wake] your model answers again"));
     expect(read).toHaveLength(2);
     for (const request of read) expect(request.messages.at(-1)!.content).toMatch(/\nYour children that stopped for their model meanwhile, and wait for a message:\n- c1 "research"/);
@@ -504,13 +509,13 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(() => /no checks since .+: a new message, a new child or pots login makes a try/.test(gateway.pots("status")), { what: "the end of the checks", timeout: 30_000 });
     const pinged = model.requests.filter((request) => isPing(request) && request.model === "helper").length;
 
-    // A new child on fake/helper starts, and tries, at most once a minute; it fails: the model stays held, and no ping goes out.
+    // A new child on fake/helper starts, and makes one try; it fails: the model stays held, and no ping goes out.
     const helperRequests = () => model.requests.filter((request) => isChild(request) && request.model === "helper").length;
     const before = helperRequests();
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
     await waitFor(() => reports().length === 2, { what: "the second child's failure", timeout: 30_000 });
     expect(reports()[1]!.text).toMatch(/^report: \[wake\] your child c2 failed: model_error: Pots stopped asking fake\/helper: /);
-    expect(helperRequests()).toBeGreaterThan(before);
+    expect(helperRequests()).toBe(before + 1);
     expect(model.requests.filter((request) => isPing(request) && request.model === "helper").length).toBe(pinged);
     expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .*no checks since/);
 

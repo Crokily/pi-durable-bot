@@ -99,3 +99,12 @@ export function processRunning(pid: number): boolean {
  * elsewhere; pots service asks it so before it ends the gateway's processes.
  */
 export const gatewayPipe = (pid: number) => `\\\\.\\pipe\\pots-gateway-${pid}`;
+
+/** The gateway's own control endpoint elsewhere: HTTP on this Unix socket, readable only by its owner. */
+const GATEWAY_SOCKET = join(POTS_HOME, "gateway.sock");
+
+/**
+ * The control endpoint of the gateway with this process ID, as the pots command talks to it: the named pipe on
+ * Windows, the socket elsewhere. It answers POST /stop, GET /version and POST /setup/link.
+ */
+export const gatewayControl = (pid: number) => (process.platform === "win32" ? gatewayPipe(pid) : GATEWAY_SOCKET);

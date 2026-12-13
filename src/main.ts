@@ -8,8 +8,9 @@ import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/sco
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
-import { BIN_DIR, BOTS_DIR, gatewayPipe, PID_FILE, POTS_HOME, runningGateway } from "./core/home.ts";
+import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway } from "./core/home.ts";
 import { TIME_SCALE } from "./core/time.ts";
+import { VERSION } from "./core/version.ts";
 import { PageHost } from "./pages/host.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
@@ -82,6 +83,7 @@ export async function runGateway(): Promise<void> {
   const failed = new Map<string, { text: string; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
+  let control: ControlServer | undefined;
 
   /** The last reason settings.json could not be read for its extensions, so it is printed once. */
   let settingsError: string | undefined;
@@ -201,6 +203,7 @@ export async function runGateway(): Promise<void> {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });
       await stopAllScopes(support);
     }
+    await control?.stop().catch(() => {});
     await pages.stop().catch((error: unknown) => log("page server stop failed", { error: String(error) }));
     await windows?.lock.stop();
     await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
@@ -211,17 +214,20 @@ export async function runGateway(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("unhandledRejection", (error) => log("unhandled rejection", { error: String(error) }));
-  // Windows has no SIGTERM: pots service asks over a named pipe instead, and waits for this process to end. The shutdown
-  // begins once the answer is written.
-  if (process.platform === "win32") {
-    const control = new ControlServer(gatewayPipe(process.pid), {
-      "POST /stop": async () => {
-        setImmediate(() => void shutdown("stop request"));
-        return "stopping";
-      },
-    });
-    await control.start().catch((error: unknown) => log("stop pipe failed", { error: String(error) }));
-  }
+  // The gateway's own control endpoint, as the bots have theirs: the pots command asks it for what only this process
+  // can do. Windows has no SIGTERM: pots service asks over the named pipe instead, and waits for this process to end.
+  // The shutdown begins once the answer is written.
+  control = new ControlServer(gatewayControl(process.pid), {
+    "POST /stop": async () => {
+      setImmediate(() => void shutdown("stop request"));
+      return "stopping";
+    },
+    "GET /version": async () => ({ version: VERSION }),
+  });
+  await control.start().catch((error: unknown) => {
+    log("control endpoint failed", { error: String(error) });
+    control = undefined;
+  });
   // From here on the gateway stops cleanly when it is asked to.
   log("started", { home: POTS_HOME, bots: [...running.keys()] });
 }

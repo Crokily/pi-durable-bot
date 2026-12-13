@@ -30,9 +30,14 @@ export interface NewImage extends JudgeImageFile {
 /** How much of a quoted message's text the line above a reply shows. */
 const QUOTE_CHARS = 80;
 
-/** The open thread: the thread of the newest event that is in one. */
+/** The open thread: the thread of the newest event that is in one, in the log's order (time, then event ID). */
 export function openThread(events: readonly NewEvent[]): Address | undefined {
-  return [...events].sort((a, b) => b.at - a.at).find((event) => event.thread !== null)?.thread ?? undefined;
+  return [...events].sort((a, b) => b.at - a.at || (b.id ?? 0) - (a.id ?? 0)).find((event) => event.thread !== null)?.thread ?? undefined;
+}
+
+/** A message the place's main view shows itself: in no thread, the first of one, or a reply also sent to the place. */
+export function inPlaceView(m: LoggedMessage): boolean {
+  return m.thread === null || m.thread === m.address || m.also_in_place === 1;
 }
 
 /** The messages replies answer, by address, that the input shows a quote line for and that are not among `have`. */
@@ -48,10 +53,11 @@ export function mentionedPeople(messages: readonly LoggedMessage[]): Address[] {
 
 /**
  * The judge's input. top: the place's own messages (LogService.placeMessages), rootless: its threads whose first message
- * the log does not have, together at most `limit` items; replies: the replies of every thread shown; root: the open
- * thread's first message when it is not among top; answered: the messages replies answer that are not shown; unread: the
- * messages that came after the bot last saw the place; images: images of the new messages the judge may look at.
- * me: the bot's own person in the place's channel account.
+ * the log does not have; replies: the replies of every thread shown; root: the open thread's first message when it is
+ * not among top; answered: the messages replies answer that are not shown; unread: the messages that came after the bot
+ * last saw the place; images: images of the new messages the judge may look at, each shown where its file is.
+ * The place view always has the messages the new events are, or are about, and the threads they are in (top and
+ * rootless must have them), and the last `limit` items. me: the bot's own person in the place's channel account.
  */
 export function judgeInput(args: {
   readonly bot: { readonly name: string; readonly responsibilities: string; readonly me?: Address | undefined };
@@ -87,16 +93,28 @@ export function judgeInput(args: {
   }
   const live = (thread: Address) => (repliesOf.get(thread) ?? []).filter((m) => m.deleted_at === null);
   const lastActivity = (m: LoggedMessage) => Math.max(m.at, ...(m.thread === m.address ? live(m.address).map((r) => r.at) : []));
+  // A deleted message stays where the app keeps a mark of it: a line in its place, or replies left.
+  const visible = (m: LoggedMessage) => m.deleted_at === null || m.deleted_text !== null || (m.thread === m.address && live(m.address).length > 0);
 
-  // The place view's items, at most `limit`: the place's messages and the threads that have no first message in the log,
-  // in the order the app lists them.
+  // The place view's items: the place's messages and the threads that have no first message in the log, in the order
+  // the app lists them. Those of the new events, and the threads they are in, always; and the last `limit`.
   type Top = { readonly kind: "message"; readonly m: LoggedMessage; readonly at: number } | { readonly kind: "thread"; readonly t: RootlessThread; readonly at: number };
-  const tops: Top[] = [
-    ...args.top.map((m): Top => ({ kind: "message", m, at: forum ? lastActivity(m) : m.at })),
-    ...args.rootless.map((t): Top => ({ kind: "thread", t, at: forum ? t.last : t.first })),
-  ]
-    .sort((a, b) => a.at - b.at || (a.kind === "message" && b.kind === "message" ? a.m.seq - b.m.seq : 0))
-    .slice(-Math.max(1, args.limit));
+  const topMessages = new Map<Address, LoggedMessage>();
+  for (const m of args.top) if (visible(m) && !topMessages.has(m.address)) topMessages.set(m.address, m);
+  const rootlessThreads = new Map(args.rootless.filter((t) => !topMessages.has(t.thread)).map((t) => [t.thread, t]));
+  const keyOf = (top: Top) => (top.kind === "message" ? top.m.address : top.t.thread);
+  const needed = new Set<Address>();
+  for (const event of events) {
+    const m = event.message;
+    if (m && inPlaceView(m)) needed.add(m.address);
+    const thread = m ? (m.thread !== m.address ? m.thread : null) : event.thread;
+    if (thread && thread !== open) needed.add(thread);
+  }
+  const sorted = [
+    ...[...topMessages.values()].map((m): Top => ({ kind: "message", m, at: forum ? lastActivity(m) : m.at })),
+    ...[...rootlessThreads.values()].map((t): Top => ({ kind: "thread", t, at: forum ? t.last : t.first })),
+  ].sort((a, b) => a.at - b.at || (a.kind === "message" && b.kind === "message" ? a.m.seq - b.m.seq : 0));
+  const tops = sorted.filter((top, index) => index >= sorted.length - args.limit || needed.has(keyOf(top)));
 
   // Ids in reading order: each item, then the replies expanded under it; then the open thread.
   const ids = new Map<Address, string>();
@@ -135,7 +153,14 @@ export function judgeInput(args: {
     if (!of) reactions.set(reaction.message, (of = {}));
     (of[reaction.emoji] ??= []).push(nameOf(reaction.person, reaction.from_me === 1, reaction.person_name));
   }
-  const images = args.images ?? [];
+  // The images the judge is given: those whose file the view shows, in the order it shows them.
+  const images: NewImage[] = [];
+  const imageOf = (message: Address, file: number) => {
+    const image = (args.images ?? []).find((each) => each.message === message && each.file === file);
+    if (!image) return undefined;
+    if (!images.includes(image)) images.push(image);
+    return images.indexOf(image);
+  };
 
   const summary = (thread: Address, isOpen: boolean) => {
     const replies = live(thread);
@@ -162,7 +187,8 @@ export function judgeInput(args: {
     const marks = { ...(isNew.has(m.address) ? { new: true as const } : args.unread.has(m.address) ? { unread: true as const } : {}) };
     const starts = !inThread && m.thread === m.address;
     const replies = starts ? summary(m.address, m.address === open) : undefined;
-    const expanded = replies && !replies.open ? threadLines(m.address) : undefined;
+    // A thread's lines show also when no reply is left but the lines in their place.
+    const expanded = starts && m.address !== open ? threadLines(m.address) : undefined;
     const thread = {
       ...(replies ? { replies } : {}),
       ...(expanded?.length ? { threadReplies: expanded } : {}),
@@ -177,8 +203,8 @@ export function judgeInput(args: {
     const quote = m.reply_to || m.quote ? quoteLine(m) : undefined;
     const mentions = addressList(m.mentions).map((address) => nameOf(address, false));
     const files = fileList(m.files).map((file, index): JudgeFile => {
-      const image = images.findIndex((each) => each.message === m.address && each.file === index);
-      return { ...file, ...(image >= 0 ? { image } : {}) };
+      const image = imageOf(m.address, index);
+      return { ...file, ...(image !== undefined ? { image } : {}) };
     });
     const previews = previewList(m.previews);
     const reacted = reactions.get(m.address);
@@ -204,16 +230,19 @@ export function judgeInput(args: {
     };
   }
 
-  /** The line above a reply: as the reply carries it, else from the answered message the log has. */
+  /**
+   * The line above a reply. The answered message is gone when the platform or the log says so; else the part the reply
+   * quotes, or the message as the log has it now, edits included; a message the log does not have, as the reply carries it.
+   */
   function quoteLine(m: LoggedMessage): NonNullable<JudgeMessage["quote"]> {
     const answer = m.reply_to ? answered.get(m.reply_to) : undefined;
     const shown = m.reply_to ? ids.get(m.reply_to) : undefined;
+    const id = shown ? { id: shown } : {};
     const carried = parseQuote(m.quote);
-    if (answer && answer.deleted_at === null && !carried?.text) {
-      return { ...(shown ? { id: shown } : {}), author: nameOf(answer.person, answer.from_me === 1, answer.person_name), text: start(answer.text) };
-    }
-    if (carried) return { ...(shown ? { id: shown } : {}), ...carried, ...(carried.text !== undefined ? { text: carried.text } : {}) };
-    if (answer) return { ...(shown ? { id: shown } : {}), deleted: true };
+    if (carried?.deleted || (answer && answer.deleted_at !== null)) return { ...id, deleted: true };
+    const { part, ...line } = carried ?? {};
+    if (answer && !(part && line.text !== undefined)) return { ...id, author: nameOf(answer.person, answer.from_me === 1, answer.person_name), text: start(answer.text) };
+    if (carried) return { ...id, ...(answer ? { author: nameOf(answer.person, answer.from_me === 1, answer.person_name) } : {}), ...line };
     return { notInLog: true };
   }
 
@@ -270,57 +299,8 @@ export function judgeInput(args: {
     placeView,
     ...(threadPane ? { threadPane } : {}),
     events: judged,
-    ...(images.length ? { images: images.map(({ path, type, name }) => ({ path, ...(type ? { type } : {}), ...(name ? { name } : {}) })) } : {}),
-  };
-}
-
-/**
- * The input with its oldest place-view items left out, for a judge whose model said the input is longer than it takes, as
- * a person does not scroll that far up: each with the replies expanded under it, and the lines before the first item
- * left. At least an eighth of the place view's size goes. The open thread and its first message stay, and so do the new
- * messages and the threads they are in. When nothing more can go, the images go. Undefined when nothing can go.
- */
-export function withFewerMessages(input: JudgeInput): JudgeInput | undefined {
-  const size = (item: JudgeItem) => JSON.stringify(item).length;
-  const total = input.placeView.reduce((sum, item) => sum + size(item), 0);
-  const isLine = (item: JudgeItem) => "notice" in item && !("id" in item);
-  const keeps = (item: JudgeItem) => {
-    const shown = item as JudgeMessage | JudgeThread;
-    return "new" in shown || shown.replies?.open === true || (shown.threadReplies ?? []).some((reply) => "new" in reply);
-  };
-  const kept = [...input.placeView];
-  let removed = 0;
-  while (removed < total / 8) {
-    const oldest = kept.findIndex((item) => !isLine(item) && !keeps(item));
-    if (oldest < 0) break;
-    removed += size(kept.splice(oldest, 1)[0]!);
-    // The lines above the first item left are of a part not shown.
-    while (kept.length && isLine(kept[0]!)) removed += size(kept.shift()!);
-  }
-  if (removed > 0) return { ...input, placeView: kept };
-  if (input.images?.length) {
-    const { images: _, ...rest } = input;
-    return withoutImageRefs(rest);
-  }
-  return undefined;
-}
-
-/** The input with no file pointing to an image. */
-function withoutImageRefs(input: JudgeInput): JudgeInput {
-  const strip = (item: JudgeItem): JudgeItem => {
-    if (!("id" in item)) return item;
-    if ("firstMessage" in item) return item.threadReplies ? { ...item, threadReplies: item.threadReplies.map(strip) } : item;
-    const m = item as JudgeMessage;
-    return {
-      ...m,
-      ...(m.files ? { files: m.files.map(({ image: _, ...file }) => file) } : {}),
-      ...(m.threadReplies ? { threadReplies: m.threadReplies.map(strip) } : {}),
-    };
-  };
-  return {
-    ...input,
-    placeView: input.placeView.map(strip),
-    ...(input.threadPane ? { threadPane: { firstMessage: strip(input.threadPane.firstMessage) as JudgeMessage | JudgeThread, replies: input.threadPane.replies.map(strip) } } : {}),
+    // The same objects as given: a judge prepares an image once for all the inputs of one decision.
+    ...(images.length ? { images } : {}),
   };
 }
 
@@ -373,14 +353,15 @@ function start(text: string): string {
   return flat.length > QUOTE_CHARS ? `${flat.slice(0, QUOTE_CHARS)}…` : flat;
 }
 
-function parseQuote(json: string | null): { author?: string; text?: string; deleted?: true } | undefined {
+function parseQuote(json: string | null): { author?: string; text?: string; deleted?: true; part?: true } | undefined {
   if (!json) return undefined;
   try {
-    const value = JSON.parse(json) as { author?: unknown; text?: unknown; deleted?: unknown };
+    const value = JSON.parse(json) as { author?: unknown; text?: unknown; deleted?: unknown; part?: unknown };
     return {
       ...(typeof value.author === "string" ? { author: value.author } : {}),
       ...(typeof value.text === "string" ? { text: start(value.text) } : {}),
       ...(value.deleted === true ? { deleted: true as const } : {}),
+      ...(value.part === true ? { part: true as const } : {}),
     };
   } catch {
     return undefined;

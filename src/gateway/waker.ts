@@ -5,9 +5,9 @@ import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, Wak
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
-import { Attachments } from "./files.ts";
-import { answeredNeeded, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread, withFewerMessages } from "./judge-input.ts";
-import { type LoggedMessage, MessageLog, type UndecidedEvent } from "./log.ts";
+import { Attachments, filesOf, sameFile } from "./files.ts";
+import { answeredNeeded, inPlaceView, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread } from "./judge-input.ts";
+import { type LoggedMessage, MessageLog, type RootlessThread, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
 
@@ -78,7 +78,9 @@ interface Batch {
  * 3. otherwise the judge decides; with no judge, every event wakes the bot.
  * A wake gives each event with its text, the first message of its thread, the message it answers and its files. Their
  * downloads start when the events come; once the wake would go out, it waits for them at most FILE_WAIT_MS (see
- * files.ts). The groups of a place are decided one after the other, so their wakes come in order.
+ * files.ts). Before the judge, when its model takes images, it waits so for the images the judge may see, all at once,
+ * and the wake gives what they came to. The groups of a place are decided one after the other, so their wakes come in
+ * order.
  */
 export class Waker extends Context.Service<
   Waker,
@@ -214,70 +216,108 @@ export class Waker extends Context.Service<
           const newest = latest.reduce((a, b) => (b.at > a.at || (b.at === a.at && (b.message?.seq ?? 0) > (a.message?.seq ?? 0)) ? b : a));
           const end = { at: newest.at, seq: newest.kind === "message" && newest.message ? newest.message.seq : Number.MAX_SAFE_INTEGER };
           // What a person sees of the place: its own messages and threads, each thread's replies, and the open thread.
-          const top = yield* log.placeMessages(place.address, end, limit, forum);
-          const rootless = yield* log.rootlessThreads(place.address, end, limit, forum);
+          const recent = yield* log.placeMessages(place.address, end, limit, forum);
+          const recentRootless = yield* log.rootlessThreads(place.address, end, limit, forum);
           const open = openThread(latest);
-          const root = open && !top.some((m) => m.address === open) ? yield* log.message(open) : undefined;
-          const threads = [...new Set([...top.flatMap((m) => (m.thread === m.address ? [m.address] : [])), ...rootless.map((t) => t.thread), ...(open ? [open] : [])])];
+          // Always the messages the events are, or are about, and the first messages of the threads they are in, also
+          // when they are older than the last `limit`.
+          const targets = latest.flatMap((event) => (event.message ? [event.message] : []));
+          const eventThreads = [...new Set(latest.flatMap((event) => (event.thread ? [event.thread] : [])))];
+          const have = new Set(recent.map((m) => m.address));
+          const older = yield* log.messages([...new Set([...targets.filter(inPlaceView).map((m) => m.address), ...eventThreads])].filter((address) => !have.has(address)));
+          const top = [...recent, ...older.filter((m) => m.place === place.address && inPlaceView(m))];
+          const root = open ? top.find((m) => m.address === open) : undefined;
+          const threads = [...new Set([...top.flatMap((m) => (m.thread === m.address ? [m.address] : [])), ...recentRootless.map((t) => t.thread), ...eventThreads])];
           const replies = yield* log.replies(threads, end);
-          const shown = [...top, ...replies, ...(root ? [root] : [])];
+          // The threads of the events whose first message the log does not have.
+          const rootless: RootlessThread[] = [...recentRootless];
+          for (const thread of eventThreads) {
+            if (top.some((m) => m.address === thread) || rootless.some((t) => t.thread === thread)) continue;
+            const of = replies.filter((m) => m.thread === thread);
+            const times = of.length ? of.map((m) => m.at) : latest.filter((event) => event.thread === thread).map((event) => event.at);
+            const live = of.filter((m) => m.deleted_at === null).map((m) => m.at);
+            rootless.push({ thread, first: Math.min(...times), last: live.length ? Math.max(...live) : Math.min(...times) });
+          }
+          const shown = [...top, ...replies];
           const answered = yield* log.messages(answeredNeeded(shown));
           const firstAt = Math.min(...top.map((m) => m.at), ...rootless.map((t) => t.first), newest.at);
           const notices = yield* log.notices(place.address, firstAt, newest.at, events.map((event) => event.id));
-          const unread = new Set(yield* log.unseen(place.address, Math.min(...latest.map((event) => event.at)), newest.at));
+          const order = events.map((event) => ({ at: event.at, id: event.id })).sort((a, b) => a.at - b.at || a.id - b.id);
+          const unread = new Set(yield* log.unseen(place.address, order[0]!, order.at(-1)!));
           const all = [...shown, ...answered];
           const reactions = yield* log.reactions(all.filter((m) => m.deleted_at === null).map((m) => m.address));
           const people = new Map((yield* log.people(mentionedPeople(all))).map((person) => [person.address, person]));
           const threadNames = yield* log.threadNames([...threads, ...shown.flatMap((m) => (m.thread ? [m.thread] : []))]);
           const responsibilities = yield* Effect.promise(() => bot.responsibilities());
-          // The images of the new messages, saved when they came.
-          const images: NewImage[] = [];
-          for (const [index, event] of events.entries()) {
-            const message = latest[index]!.message;
-            if (event.kind !== "message" || !message || images.length >= JUDGE_IMAGES) continue;
-            const files = yield* attachments.files(event);
-            files.forEach((file, at) => {
-              if (file.path && file.type?.startsWith("image/") && images.length < JUDGE_IMAGES) {
-                images.push({ message: message.address, file: at, path: file.path, ...(file.type ? { type: file.type } : {}), ...(file.name ? { name: file.name } : {}) });
-              }
-            });
-          }
+          const images = yield* judgeImages(judge, events, latest);
           const now = yield* Clock.currentTimeMillis;
-          let input = judgeInput({
-            bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
-            now,
-            place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
-            limit,
-            top,
-            rootless,
-            replies,
-            root,
-            answered,
-            notices,
-            events: latest,
-            unread,
-            reactions,
-            people,
-            threadNames,
-            images,
-          });
-          const all0 = input.placeView.length;
+          const build = (history: number, withImages: boolean) =>
+            judgeInput({
+              bot: { name: bot.name, responsibilities, me: channels.running(events[0]!.channel)?.me?.address },
+              now,
+              place: { name: place.name ?? place.address, kind: place.kind, description: events[0]!.place_description },
+              limit: history,
+              top,
+              rootless,
+              replies,
+              root,
+              answered,
+              notices,
+              events: latest,
+              unread,
+              reactions,
+              people,
+              threadNames,
+              images: withImages ? images : [],
+            });
+
+          // As much of the place's history as fits the judge's model, with the images; then without them. When not even
+          // the new events and their threads fit, the judge cannot decide.
+          // More history than the place has items shows nothing more.
+          let history = Math.min(limit, top.length + rootless.length);
+          let withImages = images.length > 0;
+          let input = build(history, withImages);
+          if (judge.fits) {
+            const fits = (candidate: ReturnType<typeof build>) => Effect.promise(() => judge.fits!(candidate).catch(() => true));
+            if (!(yield* fits(input))) {
+              let found = false;
+              for (const images of withImages ? [true, false] : [false]) {
+                if (!(yield* fits(build(0, images)))) continue;
+                // The largest history that fits: low fits, high does not.
+                let low = 0;
+                let high = history + 1;
+                if (!images && (yield* fits(build(history, false)))) low = history;
+                while (high - low > 1) {
+                  const middle = Math.floor((low + high) / 2);
+                  if (yield* fits(build(middle, images))) low = middle;
+                  else high = middle;
+                }
+                history = low;
+                withImages = images;
+                found = true;
+                break;
+              }
+              if (!found) return yield* Effect.fail(new JudgeError({ message: "the new events alone are longer than the judge's model takes", cause: undefined }));
+              config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
+              input = build(history, withImages);
+            }
+          }
           const waits: number[] = [...JUDGE_RETRY_MS];
           for (;;) {
             const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
             const judged = input;
             const result = yield* Effect.result(Effect.tryPromise({ try: () => judge.judge(judged, span && telemetry.view(span)), catch: (cause) => cause }));
             if (Result.isSuccess(result)) {
-              const leftOut = all0 - input.placeView.length;
-              yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond, ...(leftOut ? { left_out: leftOut } : {}) });
+              yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond, history, images: withImages ? images.length : 0 });
               return result.success;
             }
             const failure = result.failure;
-            // Too long for the judge's model: asked again at once with less of the place, as many times as it takes.
-            const fewer = failure instanceof JudgeRefused && failure.tooLong ? withFewerMessages(input) : undefined;
-            if (fewer) {
-              config.print("judge input too long", { place: place.address, items: input.placeView.length, now: fewer.placeView.length, images: fewer.images?.length ?? 0 });
-              input = fewer;
+            // Too long for the judge's model after all: asked again at once with half the history, then without images.
+            if (failure instanceof JudgeRefused && failure.tooLong && (history > 0 || withImages)) {
+              if (history > 0) history = Math.floor(history / 2);
+              else withImages = false;
+              config.print("judge input too long", { place: place.address, history, images: withImages ? images.length : 0 });
+              input = build(history, withImages);
               continue;
             }
             const wait = failure instanceof JudgeRefused ? undefined : waits.shift();
@@ -289,6 +329,38 @@ export class Waker extends Context.Service<
           Effect.catchDefect((defect) => Effect.fail(new JudgeError({ message: String(defect), cause: defect }))),
           Effect.withSpan("wake.judge"),
         );
+
+      /**
+       * The images the judge may look at, when its model takes images: of the messages the events are, or are about, as
+       * they are now (not deleted), at most JUDGE_IMAGES. Each is found among the files an event of the message brought,
+       * by which file it is, not by its place in the list, and waited for with the others at once. The wake gives what
+       * they came to.
+       */
+      const judgeImages = (judge: Judge, events: readonly UndecidedEvent[], latest: readonly NewEvent[]) =>
+        Effect.gen(function* () {
+          if (!judge.takesImages || !(yield* Effect.promise(() => judge.takesImages!().catch(() => false)))) return [];
+          const wanted: { event: UndecidedEvent; index: number; message: Address; file: number; type?: string; name?: string }[] = [];
+          const seen = new Set<Address>();
+          for (const { message } of latest) {
+            if (!message || message.deleted_at !== null || seen.has(message.address)) continue;
+            seen.add(message.address);
+            filesOf({ files: message.files, message: message.address, kind: "message" }).forEach((file, at) => {
+              if (wanted.length >= JUDGE_IMAGES || !isImage(file)) return;
+              for (const event of events) {
+                if (event.message !== message.address) continue;
+                const index = filesOf(event).findIndex((each) => sameFile(each, file));
+                if (index < 0) continue;
+                wanted.push({ event, index, message: message.address, file: at, ...(file.type ? { type: file.type } : {}), ...(file.name ? { name: file.name } : {}) });
+                return;
+              }
+            });
+          }
+          const saved = yield* Effect.forEach(wanted, ({ event, index }) => attachments.files(event, [index]), { concurrency: "unbounded" });
+          return wanted.flatMap(({ event: _, index: __, ...image }, at): NewImage[] => {
+            const path = saved[at]![0]?.path;
+            return path ? [{ ...image, path }] : [];
+          });
+        });
 
       /**
        * The events as the wake gives them, with their saved files: their text, the first message of their thread, the
@@ -314,6 +386,7 @@ export class Waker extends Context.Service<
         Effect.gen(function* () {
           const logged = event.message ? yield* log.message(event.message) : undefined;
           return {
+            id: event.id,
             kind: event.kind,
             at: event.at,
             person: event.person,
@@ -430,6 +503,14 @@ export class Waker extends Context.Service<
 }
 
 const MESSAGE_KINDS = new Set(["message", "edit", "update"]);
+
+/** Image files by their name, when the platform gives no type. */
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif)$/i;
+
+/** A file that is an image, by its type, or by its name when it has no type. */
+function isImage(file: { readonly type?: string; readonly name?: string }): boolean {
+  return file.type ? file.type.startsWith("image/") : IMAGE_NAME.test(file.name ?? "");
+}
 
 /** A message as the wake shows it beside an event: who wrote it and its text, as it is now. */
 function shownMessage(m: LoggedMessage): MessageShown {

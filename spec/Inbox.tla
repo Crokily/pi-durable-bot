@@ -11,11 +11,12 @@
 (* change between two runs).                                               *)
 (*                                                                         *)
 (* Before it records a wake, the waker reads the events' text and waits    *)
-(* for their files (src/gateway/files.ts). That is in memory and ends at   *)
-(* most 10 seconds after the waker has its reason, so here it is part of   *)
-(* the time between Flush and RecordWake. The code decides the groups of a *)
-(* place one after the other; the model lets them overlap, which includes  *)
-(* that order.                                                             *)
+(* for their files (src/gateway/files.ts); before it asks the judge, for   *)
+(* the images the judge may see, all at once. Each wait is in memory and   *)
+(* ends at most 10 seconds after it starts, and what a file came to is     *)
+(* kept for the wake, so here it is part of the time between Flush and     *)
+(* RecordWake. The code decides the groups of a place one after the      *)
+(* other; the model lets them overlap, which includes that order.          *)
 (*                                                                         *)
 (* Some events the log decides as it writes them, with no wake (LogOnly): *)
 (* the bot's own, deletes, a click that opened a form, and the unlisted    *)
@@ -137,9 +138,9 @@ Apply ==
     /\ queue' = Tail(queue)
     /\ UNCHANGED <<acked, repeats, receiving, received, pending, wakes, woken, deciding, crashes>>
 
-\* The waker's timer fires: the whole batch is decided, with a reason. Reading its text and waiting for its files come
-\* before RecordWake and change nothing the model tracks (saved files are not in it); a crash in that time leaves the
-\* events undecided.
+\* The waker's timer fires: the whole batch is decided, with a reason. Reading its text, waiting for the images the judge
+\* may see, asking the judge and waiting for its files come before RecordWake and change nothing the model tracks (saved
+\* files are not in it); a crash in that time leaves the events undecided.
 Flush ==
     /\ batch # {}
     /\ \E r \in Reasons : deciding' = deciding \cup {[events |-> batch, reason |-> r, id |-> <<>>, step |-> "record"]}

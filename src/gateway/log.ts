@@ -237,6 +237,12 @@ export interface RootlessThread {
   last: number;
 }
 
+/** An event's place in the log's order: its time, then its ID. */
+export interface EventAt {
+  at: number;
+  id: number;
+}
+
 /** Where a view of a place ends: at the newest event, its message's seq breaking ties of time. */
 export interface ViewEnd {
   at: number;
@@ -315,10 +321,11 @@ export class MessageLog extends Context.Service<
     /** The joins, leaves and notices of a place from `from` up to `to`, in order, the events in `except` left out. */
     notices(place: Address, from: number, to: number, except: readonly number[]): Effect.Effect<LoggedNotice[], LogError>;
     /**
-     * The messages of a place that came after the bot last saw it, before `before`, up to `to`: after the last event there
-     * that woke it or reached its run, or that it made itself (a message, a reaction, an edit).
+     * The messages of a place that came after the bot last saw it, before the event `before`, up to the event `to`, in the
+     * log's order (time, then event ID): after the last event there that woke it or reached its run, or that it made
+     * itself (a message, a reaction, an edit).
      */
-    unseen(place: Address, before: number, to: number): Effect.Effect<Address[], LogError>;
+    unseen(place: Address, before: EventAt, to: EventAt): Effect.Effect<Address[], LogError>;
     /** The names of these threads, for those that have one. */
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     // Outbox
@@ -345,6 +352,13 @@ export class MessageLog extends Context.Service<
               if (!columns.has(column)) await tx.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
             }
           }),
+        );
+        // A message that replies came to before it, logged without a thread, starts their thread (also in a log from before).
+        yield* db(() =>
+          sql.run(
+            `UPDATE gw_messages SET thread = address WHERE thread IS NULL
+             AND EXISTS (SELECT 1 FROM gw_messages r WHERE r.thread = gw_messages.address AND r.address != gw_messages.address)`,
+          ),
         );
         return MessageLog.of(makeLog(sql));
       }),
@@ -515,7 +529,7 @@ function makeLog(sql: Sql): MessageLog["Service"] {
            WHERE m.place = ? AND (m.thread IS NULL OR m.thread = m.address OR m.also_in_place = 1) AND ${BEFORE_END("m")}
              AND (m.deleted_at IS NULL OR m.deleted_text IS NOT NULL
                OR EXISTS (SELECT 1 FROM gw_messages r WHERE r.thread = m.address AND r.address != m.address AND r.deleted_at IS NULL AND ${BEFORE_END("r")}))
-           ORDER BY ${byActivity ? `max(m.at, coalesce((SELECT max(r.at) FROM gw_messages r WHERE r.thread = m.address AND ${BEFORE_END("r")}), 0)) DESC,` : ""} m.at DESC, m.rowid DESC
+           ORDER BY ${byActivity ? `max(m.at, coalesce((SELECT max(r.at) FROM gw_messages r WHERE r.thread = m.address AND r.deleted_at IS NULL AND ${BEFORE_END("r")}), 0)) DESC,` : ""} m.at DESC, m.rowid DESC
            LIMIT ?`,
           place,
           ...endArgs(end),
@@ -529,8 +543,8 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     rootlessThreads: (place, end, limit, byActivity) =>
       db(async () => {
         const rows = await sql.all<RootlessThread>(
-          `SELECT m.thread AS thread, min(m.at) AS first, max(m.at) AS last FROM gw_messages m
-           WHERE m.place = ? AND m.thread IS NOT NULL AND m.deleted_at IS NULL AND ${BEFORE_END("m")}
+          `SELECT m.thread AS thread, min(m.at) AS first, coalesce(max(CASE WHEN m.deleted_at IS NULL THEN m.at END), min(m.at)) AS last FROM gw_messages m
+           WHERE m.place = ? AND m.thread IS NOT NULL AND (m.deleted_at IS NULL OR m.deleted_text IS NOT NULL) AND ${BEFORE_END("m")}
              AND NOT EXISTS (SELECT 1 FROM gw_messages r WHERE r.address = m.thread)
            GROUP BY m.thread ORDER BY ${byActivity ? "last" : "first"} DESC LIMIT ?`,
           place,
@@ -559,7 +573,7 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           `SELECT e.id, e.kind, e.at, e.thread, e.person, p.name AS person_name, e.from_me, e.text
            FROM gw_events e LEFT JOIN gw_people p ON p.address = e.person
            WHERE e.place = ? AND e.kind IN ('join', 'leave', 'system') AND e.at >= ? AND e.at <= ?
-             AND e.id NOT IN (SELECT value FROM json_each(?)) AND (e.text IS NOT NULL OR e.kind != 'system')
+             AND e.id NOT IN (SELECT value FROM json_each(?)) AND (e.text IS NOT NULL OR e.kind != 'system') AND e.wake IS NOT 'unlisted'
            ORDER BY e.at, e.id`,
           place,
           from,
@@ -570,17 +584,26 @@ function makeLog(sql: Sql): MessageLog["Service"] {
 
     unseen: (place, before, to) =>
       db(async () => {
-        const seen = await sql.get<{ at: number | null }>(
-          `SELECT max(at) AS at FROM gw_events WHERE place = ? AND at < ?
-           AND (from_me = 1 OR wake IN ('mention', 'dm', 'relevant', 'heard', 'steer', 'interaction'))`,
+        const seen = await sql.get<{ at: number; id: number }>(
+          `SELECT at, id FROM gw_events WHERE place = ? AND (at < ? OR (at = ? AND id < ?))
+           AND ((from_me = 1 AND kind IN ('message', 'edit', 'reaction_added', 'reaction_removed')) OR wake IN ('mention', 'dm', 'relevant', 'heard', 'steer', 'interaction'))
+           ORDER BY at DESC, id DESC LIMIT 1`,
           place,
-          before,
+          before.at,
+          before.at,
+          before.id,
         );
+        const from = seen ?? { at: -1, id: -1 };
         const rows = await sql.all<{ message: string }>(
-          `SELECT DISTINCT message FROM gw_events WHERE place = ? AND kind = 'message' AND from_me = 0 AND message IS NOT NULL AND at > ? AND at <= ?`,
+          `SELECT DISTINCT message FROM gw_events WHERE place = ? AND kind = 'message' AND from_me = 0 AND message IS NOT NULL
+           AND (at > ? OR (at = ? AND id > ?)) AND (at < ? OR (at = ? AND id <= ?))`,
           place,
-          seen?.at ?? -1,
-          to,
+          from.at,
+          from.at,
+          from.id,
+          to.at,
+          to.at,
+          to.id,
         );
         return rows.map((row) => row.message);
       }),
@@ -660,7 +683,8 @@ async function applyOne(
   // A copy of an unlisted person's message in the platform's data, such as the one a reply answers.
   const hidesNested = wakeFrom !== undefined && h.nested !== undefined && ![h.nested.person, place, thread].some(listed);
 
-  if (h.place) await putPlace(tx, channel, h.place, now);
+  // The name a message gives its place is the message's words: kept, as its text, only here.
+  if (h.place) await putPlace(tx, channel, h.placeName ? { ...h.place, name: h.placeName } : h.place, now);
   if (h.person) await putPerson(tx, channel, h.person, now);
   if (h.thread && h.threadName) {
     await tx.run(
@@ -699,6 +723,7 @@ async function applyOne(
     // as it was decided.
     if (await tx.get("SELECT 1 AS x FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message)) return { id: undefined, dropsRaw: true };
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null, quote: quoteOf(h, hidesNested) });
+    await startsRepliedThread(tx, h.message);
     // A reply makes its root a thread root.
     if (thread && h.threadRoot && h.threadRoot !== h.message) {
       await tx.run("UPDATE gw_messages SET thread = ? WHERE address = ? AND thread IS NULL", thread, h.threadRoot);
@@ -724,6 +749,7 @@ async function applyOne(
       } else {
         // An edit of a message the log does not have: the message as it is now.
         await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: h.at, sendId: null, quote: quoteOf(h, hidesNested) });
+        await startsRepliedThread(tx, h.message);
       }
     } else if (h.kind === "delete" && known) {
       await tx.run("UPDATE gw_messages SET deleted_at = ?, deleted_text = ? WHERE address = ?", h.at, h.placeholder ?? null, h.message);
@@ -794,6 +820,15 @@ async function insertEvent(
   );
   return event!.id;
 }
+
+/** A message logged after replies to it, without a thread of its own: it starts their thread. */
+const startsRepliedThread = (tx: SqlExecutor, address: Address) =>
+  tx.run(
+    "UPDATE gw_messages SET thread = address WHERE address = ? AND thread IS NULL AND EXISTS (SELECT 1 FROM gw_messages r WHERE r.thread = ? AND r.address != ?)",
+    address,
+    address,
+    address,
+  );
 
 /** A message the log does not have yet. */
 function insertMessage(

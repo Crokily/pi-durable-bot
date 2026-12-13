@@ -504,7 +504,8 @@ class EmailChannel implements ChannelAdapter {
       {
         kind: "message",
         at: m.at,
-        place: { address: this.place(raw.conversation), kind: others.size <= 1 ? "dm" : "group", ...(name ? { name } : {}) },
+        place: { address: this.place(raw.conversation), kind: others.size <= 1 ? "dm" : "group" },
+        ...(name ? { placeName: name } : {}),
         message: this.message(raw.conversation, m.id),
         ...(m.inReplyTo ? { replyTo: this.message(raw.conversation, m.inReplyTo) } : {}),
         person,

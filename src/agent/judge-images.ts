@@ -11,6 +11,17 @@ const MAX_SIDE = 1568;
 const MIN_SIDE = 280;
 /** A file larger than this is not read. */
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
+/** An image with more pixels than this, by the size its header says, is not decoded. */
+export const MAX_PIXELS = 40_000_000;
+/** A PNG larger than this once encoded (base64) is given as JPEG instead. */
+const MAX_PNG_BYTES = 6 * 1024 * 1024;
+
+/** An image as the judge's model takes it, and its size in pixels. */
+export interface PreparedImage {
+  readonly image: ImageContent;
+  readonly width: number;
+  readonly height: number;
+}
 
 let compiled: Promise<WebAssembly.Module> | undefined;
 
@@ -22,13 +33,13 @@ async function images() {
 }
 
 /** Each file as an image the judge's model takes, or undefined for one that cannot be given. Never rejects. */
-export async function judgeImages(files: readonly JudgeImageFile[]): Promise<(ImageContent | undefined)[]> {
+export async function judgeImages(files: readonly JudgeImageFile[]): Promise<(PreparedImage | undefined)[]> {
   if (files.length === 0) return [];
   let job: (Job & { close(): void }) | undefined;
   try {
     const { lib, module } = await images();
     job = await lib.openImageJob(module);
-    const out: (ImageContent | undefined)[] = [];
+    const out: (PreparedImage | undefined)[] = [];
     for (const file of files) out.push(await prepare(job, file).catch(() => undefined));
     return out;
   } catch {
@@ -40,28 +51,87 @@ export async function judgeImages(files: readonly JudgeImageFile[]): Promise<(Im
 
 type Job = Parameters<typeof prepareBytes>[0];
 
-async function prepare(job: Job, file: JudgeImageFile): Promise<ImageContent | undefined> {
+async function prepare(job: Job, file: JudgeImageFile): Promise<PreparedImage | undefined> {
   const bytes = new Uint8Array(await readFile(file.path));
   if (bytes.byteLength > MAX_FILE_BYTES) return undefined;
+  const size = imageSize(bytes);
+  if (size && size.width * size.height > MAX_PIXELS) return undefined;
   const direct = prepareBytes(job, bytes);
-  if (direct !== undefined) return direct;
-  // A format pi's image library does not read, such as TIFF: through pi's PNG conversion first.
+  if (direct !== "not read") return direct;
+  // A format pi's image library does not read, such as TIFF: through pi's PNG conversion first, only when its header
+  // says it is not too large to decode.
+  if (!size) return undefined;
   const { convertToPng } = await import("@earendil-works/pi-coding-agent");
   const png = await convertToPng(Buffer.from(bytes).toString("base64"), "application/octet-stream");
-  return png ? prepareBytes(job, new Uint8Array(Buffer.from(png.data, "base64"))) : undefined;
+  if (!png) return undefined;
+  const converted = prepareBytes(job, new Uint8Array(Buffer.from(png.data, "base64")));
+  return converted === "not read" ? undefined : converted;
 }
 
-/** The bytes fitted, upright, and encoded: PNG stays PNG, the rest becomes JPEG. */
+/**
+ * The bytes fitted, upright, and encoded: PNG stays PNG unless it is too large so, the rest becomes JPEG. "not read":
+ * pi's image library does not read the bytes; undefined: it read them, and the image cannot be given (too small).
+ */
 function prepareBytes(
   job: { fit(bytes: Uint8Array, w: number, h: number, orientation: number): { width: number; height: number } | undefined; png(): Uint8Array | undefined; jpeg(quality: number): Uint8Array | undefined },
   bytes: Uint8Array,
-): ImageContent | undefined {
+): PreparedImage | undefined | "not read" {
   const fitted = job.fit(bytes, MAX_SIDE, MAX_SIDE, exifOrientation(bytes));
-  if (!fitted || fitted.width < MIN_SIDE || fitted.height < MIN_SIDE) return undefined;
+  if (!fitted) return "not read";
+  if (fitted.width < MIN_SIDE || fitted.height < MIN_SIDE) return undefined;
   const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-  const encoded = isPng ? job.png() : job.jpeg(85);
-  if (!encoded) return undefined;
-  return { type: "image", mimeType: isPng ? "image/png" : "image/jpeg", data: Buffer.from(encoded).toString("base64") };
+  const png = isPng ? job.png() : undefined;
+  const data = png ? Buffer.from(png).toString("base64") : undefined;
+  if (data !== undefined && data.length <= MAX_PNG_BYTES) return { image: { type: "image", mimeType: "image/png", data }, width: fitted.width, height: fitted.height };
+  const jpeg = job.jpeg(85);
+  if (!jpeg) return undefined;
+  return { image: { type: "image", mimeType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") }, width: fitted.width, height: fitted.height };
+}
+
+/** An image's size in pixels as its header says (PNG, JPEG, GIF, WebP, BMP, TIFF), without decoding it; undefined when not known. */
+export function imageSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const has = (n: number) => bytes.length >= n;
+  const ascii = (at: number, text: string) => has(at + text.length) && [...text].every((ch, i) => bytes[at + i] === ch.charCodeAt(0));
+  if (ascii(1, "PNG") && has(24)) return { width: view.getUint32(16), height: view.getUint32(20) };
+  if (ascii(0, "GIF8") && has(10)) return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  if (ascii(0, "BM") && has(26)) return { width: Math.abs(view.getInt32(18, true)), height: Math.abs(view.getInt32(22, true)) };
+  if (ascii(0, "RIFF") && ascii(8, "WEBP") && has(30)) {
+    if (ascii(12, "VP8X")) return { width: 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)), height: 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) };
+    if (ascii(12, "VP8 ")) return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+    if (ascii(12, "VP8L")) {
+      const bits = view.getUint32(21, true);
+      return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) };
+    }
+    return undefined;
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let at = 2;
+    while (at + 9 <= bytes.length && bytes[at] === 0xff) {
+      const marker = bytes[at + 1]!;
+      // Start of frame (not DHT, JPG, DAC).
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+      at += 2 + view.getUint16(at + 2);
+    }
+    return undefined;
+  }
+  if ((ascii(0, "II") || ascii(0, "MM")) && has(8)) {
+    const little = bytes[0] === 0x49;
+    const ifd = view.getUint32(4, little);
+    if (ifd + 2 > bytes.length) return undefined;
+    let width: number | undefined;
+    let height: number | undefined;
+    for (let i = 0; i < view.getUint16(ifd, little); i++) {
+      const entry = ifd + 2 + i * 12;
+      if (entry + 12 > bytes.length) break;
+      const tag = view.getUint16(entry, little);
+      const value = view.getUint16(entry + 2, little) === 3 ? view.getUint16(entry + 8, little) : view.getUint32(entry + 8, little);
+      if (tag === 256) width = value;
+      if (tag === 257) height = value;
+    }
+    return width && height ? { width, height } : undefined;
+  }
+  return undefined;
 }
 
 /** A JPEG's EXIF orientation (1 to 8), or 1. */

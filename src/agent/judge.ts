@@ -3,14 +3,13 @@ import {
   type ClassifierAnswer,
   type ClassifierQuestion,
   getSupportedThinkingLevels,
-  type ImageContent,
   isContextOverflow,
   type JsonObject,
   type Models,
   type ProviderResponse,
 } from "@earendil-works/pi-ai";
-import { type Judge, type JudgeAnswer, type JudgeInput, type JudgeItem, type JudgeMessage, JudgeRefused } from "../core/judge.ts";
-import { judgeImages } from "./judge-images.ts";
+import { type Judge, type JudgeAnswer, type JudgeImageFile, type JudgeInput, type JudgeItem, type JudgeMessage, JudgeRefused } from "../core/judge.ts";
+import { judgeImages, type PreparedImage } from "./judge-images.ts";
 import { requireModel } from "./models.ts";
 
 /** bot.json "judge": the bot's own model, no judge, or a classifier model "provider/modelId". */
@@ -26,14 +25,22 @@ export type JudgeSetting = "main" | "off" | (string & {});
 export function createJudge(setting: JudgeSetting, models: Models, mainModel: () => string): Judge | undefined {
   if (setting === "off") return undefined;
   if (setting === "main") return chatJudge(models, mainModel);
+  const model = () => requireModel(models, setting, (provider, id) => models.getModelOfType("classifier", provider, id));
   return {
+    takesImages: async () => (await model()).input.includes("image"),
+    async fits(input) {
+      const classifier = await model();
+      const { request, images } = await withImages(input, classifier.input.includes("image"));
+      const text = JSON.stringify(request);
+      return fitsModel(text, images, classifier.contextWindow) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
+    },
     async judge(input, trace) {
-      const classifier = await requireModel(models, setting, (provider, id) => models.getModelOfType("classifier", provider, id));
+      const classifier = await model();
       const { request, images } = await withImages(input, classifier.input.includes("image"));
       const responses: ProviderResponse[] = [];
       const result = await models.classify(
         classifier,
-        { ...request, ...(images.length ? { images } : {}) },
+        { ...request, ...(images.length ? { images: images.map((each) => each.image) } : {}) },
         { onResponse: (response) => void responses.push(response), ...(trace ? { telemetry: trace } : {}) },
       );
       if (result.stopReason !== "stop") {
@@ -50,9 +57,17 @@ const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. 
 For each question, give the probability from 0 to 1 that the answer is yes. Answer with only this JSON: {"related": <probability>, "respond": <probability>}`;
 
 function chatJudge(models: Models, mainModel: () => string): Judge {
+  const chatModel = () => requireModel(models, mainModel(), (provider, id) => models.getModel(provider, id));
   return {
+    takesImages: async () => (await chatModel()).input.includes("image"),
+    async fits(input) {
+      const model = await chatModel();
+      const { request, images } = await withImages(input, model.input.includes("image"));
+      const text = JSON.stringify(request, null, 1);
+      return fitsModel(CHAT_JUDGE_PROMPT + text, images, model.contextWindow) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
+    },
     async judge(input, trace) {
-      const model = await requireModel(models, mainModel(), (provider, id) => models.getModel(provider, id));
+      const model = await chatModel();
       // A short judgment: the lowest thinking level the model has.
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
@@ -61,7 +76,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
       const responses: ProviderResponse[] = [];
       const reply = await models.completeSimple(
         model,
-        { systemPrompt: CHAT_JUDGE_PROMPT, messages: [{ role: "user", content: images.length ? [{ type: "text", text }, ...images] : text, timestamp: Date.now() }] },
+        { systemPrompt: CHAT_JUDGE_PROMPT, messages: [{ role: "user", content: images.length ? [{ type: "text", text }, ...images.map((each) => each.image)] : text, timestamp: Date.now() }] },
         // The short prompt cache entry by name: a judgment runs once, and PI_CACHE_RETENTION=long would give it the long one.
         {
           cacheRetention: "short",
@@ -79,20 +94,59 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
   };
 }
 
+/** The images of a request together, base64-encoded, at most: TypeSafe takes requests up to 32 MiB. */
+const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
+/** A whole request at most, in bytes. */
+const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
+/** Tokens of the model's context window left for the answer and its thinking. */
+const ANSWER_TOKENS = 4_096;
+
+/**
+ * The images of a decision, prepared once: the waker gives the same image objects in each input it builds for one
+ * decision, and they are let go with it.
+ */
+const preparedImages = new WeakMap<JudgeImageFile, Promise<PreparedImage | undefined>>();
+
+function prepared(files: readonly JudgeImageFile[]): Promise<(PreparedImage | undefined)[]> {
+  const missing = files.filter((file) => !preparedImages.has(file));
+  if (missing.length) {
+    const all = judgeImages(missing);
+    missing.forEach((file, index) => preparedImages.set(file, all.then((list) => list[index])));
+  }
+  return Promise.all(files.map((file) => preparedImages.get(file)!));
+}
+
 /**
  * The request, and the images the model is given: those of the input that could be prepared, when the model takes
- * images. A file whose image is given says which one it is, by its number in order.
+ * images, in order while they fit MAX_IMAGE_BYTES together. A file whose image is given says which one it is, by its
+ * number in order.
  */
-async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ request: ReturnType<typeof judgeRequest>; images: ImageContent[] }> {
-  const prepared = takesImages && input.images?.length ? await judgeImages(input.images) : [];
+async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
+  const all = takesImages && input.images?.length ? await prepared(input.images) : [];
   const numbers = new Map<number, number>();
-  const images: ImageContent[] = [];
-  prepared.forEach((image, index) => {
-    if (!image) return;
+  const images: PreparedImage[] = [];
+  let bytes = 0;
+  all.forEach((image, index) => {
+    if (!image || bytes + image.image.data.length > MAX_IMAGE_BYTES) return;
+    bytes += image.image.data.length;
     images.push(image);
     numbers.set(index, images.length);
   });
   return { request: judgeRequest(input, numbers), images };
+}
+
+const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, each) => sum + each.image.data.length, 0);
+
+/**
+ * Whether a request fits a context window of this many tokens, estimated: a token for each character that is not ASCII
+ * (as Chinese text takes), one for each 3.5 others, and an image's pixels / 750. Every request fits a window that is not
+ * known (0).
+ */
+export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number): boolean {
+  if (!(contextWindow > 0)) return true;
+  const ascii = text.replace(/[^\x00-\x7f]/g, "").length;
+  const tokens = ascii / 3.5 + (text.length - ascii) + images.reduce((sum, each) => sum + Math.ceil((each.width * each.height) / 750), 0);
+  return tokens <= Math.max(0, contextWindow - ANSWER_TOKENS) * 0.9;
 }
 
 /**

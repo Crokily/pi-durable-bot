@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import type { ClassifierContext, ClassifierOptions, ClassifierResult, Context, Models } from "@earendil-works/pi-ai";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { exifOrientation, judgeImages } from "../src/agent/judge-images.ts";
-import { createJudge } from "../src/agent/judge.ts";
+import { exifOrientation, imageSize, judgeImages, MAX_PIXELS } from "../src/agent/judge-images.ts";
+import { createJudge, fitsModel } from "../src/agent/judge.ts";
 import { type JudgeInput, JudgeRefused } from "../src/core/judge.ts";
 
 const INPUT: JudgeInput = { name: "Probe", responsibilities: "Pots", now: "2026-12-02 10:14", place: { name: "dev", kind: "channel" }, placeView: [], events: [] };
@@ -136,14 +136,62 @@ describe("the images the judge is given", () => {
       await file("scan.tiff", tiff(320, 300)),
       await file("broken.jpg", Buffer.from("not an image")),
     ]);
-    expect(big?.mimeType).toBe("image/png");
-    expect(size(big!.data)).toEqual([1568, 500]);
-    expect(size(ok!.data)).toEqual([400, 300]);
+    expect(big?.image.mimeType).toBe("image/png");
+    expect(size(big!.image.data)).toEqual([1568, 500]);
+    expect([big!.width, big!.height]).toEqual([1568, 500]);
+    expect(size(ok!.image.data)).toEqual([400, 300]);
     expect(small).toBeUndefined();
     expect(thin).toBeUndefined();
-    expect(converted?.mimeType).toBe("image/png");
-    expect(size(converted!.data)).toEqual([320, 300]);
+    expect(converted?.image.mimeType).toBe("image/png");
+    expect(size(converted!.image.data)).toEqual([320, 300]);
     expect(broken).toBeUndefined();
+  });
+
+  it("decodes nothing whose header says it has more than MAX_PIXELS pixels, and converts no format it cannot measure", async () => {
+    // Only the headers: a decoder would fail on them, so it is the size that refuses them.
+    const huge = png(1, 1);
+    huge.writeUInt32BE(20_000, 16);
+    huge.writeUInt32BE(20_000, 20);
+    expect(imageSize(huge)).toEqual({ width: 20_000, height: 20_000 });
+    expect(20_000 * 20_000).toBeGreaterThan(MAX_PIXELS);
+    const scan = tiff(320, 300);
+    scan.writeUInt16LE(20_000, 8 + 2 + 8);
+    scan.writeUInt16LE(20_000, 8 + 2 + 12 + 8);
+    expect(imageSize(scan)).toEqual({ width: 20_000, height: 20_000 });
+    const path = (name: string) => join(dir, name);
+    await writeFile(path("huge.png"), huge);
+    await writeFile(path("huge.tiff"), scan);
+    expect(await judgeImages([{ path: path("huge.png") }, { path: path("huge.tiff") }])).toEqual([undefined, undefined]);
+  });
+
+  it("gives a JPEG upright by its EXIF orientation", async () => {
+    const lib = await import("@earendil-works/pi-images");
+    const { readFile } = await import("node:fs/promises");
+    const job = await lib.openImageJob(await lib.compileImages(await readFile(new URL(import.meta.resolve("@earendil-works/pi-images/pi-images.wasm")))));
+    job.fit(png(400, 300), 400, 300, 1);
+    const plain = Buffer.from(job.jpeg(90)!);
+    job.close();
+    // APP1 "Exif\0\0", little-endian TIFF, one IFD entry: orientation 6 (turned a quarter to the right).
+    const app1 = Buffer.from([
+      0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00,
+      0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    const path = join(dir, "turned.jpg");
+    await writeFile(path, Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)]));
+    const [turned] = await judgeImages([{ path }]);
+    expect(turned?.image.mimeType).toBe("image/jpeg");
+    expect([turned!.width, turned!.height]).toEqual([300, 400]);
+    expect(imageSize(Buffer.from(turned!.image.data, "base64"))).toEqual({ width: 300, height: 400 });
+  });
+
+  it("estimates whether a request fits the model's context window: Chinese text a token a character, images by their pixels", () => {
+    const image = { image: { type: "image" as const, mimeType: "image/png", data: "" }, width: 1568, height: 1568 };
+    expect(fitsModel("a".repeat(3_000), [], 0)).toBe(true);
+    expect(fitsModel("a".repeat(3_000), [], 8_192)).toBe(true);
+    expect(fitsModel("字".repeat(3_000), [], 8_192)).toBe(true);
+    expect(fitsModel("字".repeat(4_000), [], 8_192)).toBe(false);
+    expect(fitsModel("a", [image], 8_192)).toBe(true);
+    expect(fitsModel("a", [image, image], 8_192)).toBe(false);
   });
 
   it("reads a JPEG's EXIF orientation, so the image is given upright", () => {

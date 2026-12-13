@@ -154,4 +154,11 @@ export interface Judge {
    * JudgeRefused when asking again cannot change the answer.
    */
   judge(input: JudgeInput, trace?: TelemetrySpan): Promise<JudgeAnswer>;
+  /** Whether the judge's model takes images. Without this, the judge is given none. */
+  takesImages?(): Promise<boolean>;
+  /**
+   * Whether the input, with its images as the model is given them, fits what the judge's model takes: estimated before it
+   * is sent. Without this, every input is sent, and the judge says when one is too long (JudgeRefused).
+   */
+  fits?(input: JudgeInput): Promise<boolean>;
 }

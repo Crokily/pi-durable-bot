@@ -42,11 +42,12 @@ export class Attachments extends Context.Service<
     /** Start saving the files of the event's message, in the background. */
     start(event: UndecidedEvent): Effect.Effect<void>;
     /**
-     * The files of the event's message, once saving them ended, or after FILE_WAIT_MS: a download that has not ended by
-     * then is stopped, and the file is not saved.
+     * The files of the event's message (only: those at these indexes, in this order), once saving them ended, or after
+     * FILE_WAIT_MS: a download that has not ended by then is stopped, and the file is not saved. What a file came to is
+     * kept until the event is dropped, so asking again gives it at once and downloads nothing again.
      */
-    files(event: UndecidedEvent): Effect.Effect<readonly WakeFile[]>;
-    /** Stop the downloads of an event that no wake gives. */
+    files(event: UndecidedEvent, only?: readonly number[]): Effect.Effect<readonly WakeFile[]>;
+    /** Stop the downloads of an event, and forget what its files came to: its decision is made. */
     drop(event: UndecidedEvent): Effect.Effect<void>;
     /** Stop the downloads in progress. A wake that waits for one stops waiting too, and its events stay undecided. */
     readonly stop: Effect.Effect<void>;
@@ -58,8 +59,8 @@ export class Attachments extends Context.Service<
       const channels = yield* Channels;
       const config = yield* GatewayConfig;
       const running = yield* FiberSet.make<WakeFile>();
-      /** Per event, one download per file. */
-      const saving = new Map<number, readonly Fiber.Fiber<WakeFile>[]>();
+      /** Per event, one download per file, and what each came to once a wake asked. */
+      const saving = new Map<number, Saving>();
 
       // On the wall clock, as the trace cleanup: it is about the disk, and a test's TestClock must not move it. In the
       // background, so a large folder does not hold up the start.
@@ -93,37 +94,47 @@ export class Attachments extends Context.Service<
               ),
             ),
           );
+          const entry: Saving = { fibers, done: [] };
           // Without its channel, the result is not kept: the next ask tries again.
-          if (adapter) saving.set(event.id, fibers);
-          return fibers;
+          if (adapter) saving.set(event.id, entry);
+          return entry;
         });
 
       /** A file whose download had not ended in time: the download stops. */
       const late = (fiber: Fiber.Fiber<WakeFile>, file: FileInfo) => Effect.as(Fiber.interrupt(fiber), notSaved(file, "it was not downloaded in time"));
 
-      const files = (event: UndecidedEvent) =>
+      const files = (event: UndecidedEvent, only?: readonly number[]) =>
         Effect.gen(function* () {
           const list = filesOf(event);
-          const fibers = yield* start(event);
+          const entry = yield* start(event);
+          const indexes = (only ?? list.map((_, index) => index)).filter((index) => index >= 0 && index < list.length);
           // All at once, so no file waits longer than FILE_WAIT_MS from here.
           const files = yield* Effect.forEach(
-            fibers,
-            (fiber, index) => Fiber.join(fiber).pipe(Effect.timeoutOrElse({ duration: FILE_WAIT_MS, orElse: () => late(fiber, list[index]!) })),
+            indexes,
+            (index) => {
+              const done = entry.done[index];
+              if (done) return Effect.succeed(done);
+              const fiber = entry.fibers[index]!;
+              return Fiber.join(fiber).pipe(
+                Effect.timeoutOrElse({ duration: FILE_WAIT_MS, orElse: () => late(fiber, list[index]!) }),
+                Effect.tap((file) => Effect.sync(() => void (entry.done[index] = file))),
+              );
+            },
             { concurrency: "unbounded" },
           );
           const failed = files.filter((file) => file.error);
           if (failed.length) config.print("file not saved", { channel: event.channel, event: event.id, failed: failed.length, error: failed[0]!.error });
           return files;
-        }).pipe(Effect.ensuring(Effect.sync(() => saving.delete(event.id))));
+        });
 
       return Attachments.of({
         start: (event) => (filesOf(event).length && channels.running(event.channel) ? Effect.asVoid(start(event)) : Effect.void),
-        files: (event) => (filesOf(event).length ? files(event) : Effect.succeed([])),
+        files: (event, only) => (filesOf(event).length ? files(event, only) : Effect.succeed([])),
         drop: (event) =>
           Effect.suspend(() => {
-            const fibers = saving.get(event.id);
+            const entry = saving.get(event.id);
             saving.delete(event.id);
-            return fibers ? Fiber.interruptAll(fibers) : Effect.void;
+            return entry ? Fiber.interruptAll(entry.fibers) : Effect.void;
           }),
         stop: Effect.gen(function* () {
           saving.clear();
@@ -134,8 +145,19 @@ export class Attachments extends Context.Service<
   );
 }
 
+/** An event's downloads, one per file, and what each came to once a wake asked for it. */
+interface Saving {
+  readonly fibers: readonly Fiber.Fiber<WakeFile>[];
+  readonly done: WakeFile[];
+}
+
+/** Whether two descriptions are of one file: the same URL, or, without URLs, the same name, type and size. */
+export function sameFile(a: FileInfo, b: FileInfo): boolean {
+  return a.url !== undefined || b.url !== undefined ? a.url === b.url : a.name === b.name && a.type === b.type && a.size === b.size;
+}
+
 /** The files of the event's message that the wake gives, as the adapter described them. */
-function filesOf(event: UndecidedEvent): readonly FileInfo[] {
+export function filesOf(event: Pick<UndecidedEvent, "files" | "message" | "kind">): readonly FileInfo[] {
   if (!event.files || !event.message || !KINDS.has(event.kind)) return [];
   try {
     const files = JSON.parse(event.files) as unknown;

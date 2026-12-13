@@ -106,7 +106,8 @@ describe("email channel: receiving", () => {
     expect(h).toMatchObject({
       kind: "message",
       at: at.getTime(),
-      place: { kind: "dm", name: "Booth quote" },
+      place: { kind: "dm" },
+      placeName: "Booth quote",
       message: `${h.place!.address}/q1@example.com`,
       person: { address: "email:@colin@example.com", name: "Colin" },
       fromMe: false,
@@ -759,7 +760,8 @@ describe("email channel: wakeFrom in the log", () => {
     };
     const owner = await decide(new Set(["email:@colin@example.com"]));
     expect(owner.decided).toEqual(["to the waker", "unlisted", "unlisted", "unlisted"]);
-    for (const table of ["gw_inbox", "gw_events", "gw_messages"]) {
+    // Nor the subject, which names the conversation only for listed mail.
+    for (const table of ["gw_inbox", "gw_events", "gw_messages", "gw_places", "gw_threads"]) {
       for (const { name } of await owner.sql.all<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)) {
         expect(await owner.sql.all(`SELECT 1 FROM ${table} WHERE CAST("${name}" AS TEXT) LIKE '%SECRET%'`)).toEqual([]);
       }

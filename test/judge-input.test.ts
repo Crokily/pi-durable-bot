@@ -9,7 +9,7 @@ import { openDatabase } from "../src/agent/agent.ts";
 import { judgeRequest } from "../src/agent/judge.ts";
 import type { JudgeInput, JudgeMessage } from "../src/core/judge.ts";
 import { localMinute } from "../src/core/time.ts";
-import { answeredNeeded, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread, quoteParts, withFewerMessages } from "../src/gateway/judge-input.ts";
+import { answeredNeeded, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread, quoteParts } from "../src/gateway/judge-input.ts";
 import { type LoggedMessage, type LoggedNotice, type LoggedPerson, type LoggedReaction, MessageLog, type RootlessThread } from "../src/gateway/log.ts";
 
 // The judge's view of a place, as a person sees it in the chat app: the place's main view with each thread's replies
@@ -287,12 +287,18 @@ describe("the judge's input", () => {
     // Not in the log: as the reply carries it (a partial quote is its own text).
     const carried = logged("p:#dev/12", "colin", 12, "yes", { replyTo: "p:#dev/0", quote: { author: "Ann", text: "only this part" } });
     assert.deepStrictEqual(quoted(input([], [event(carried)])), { author: "Ann", text: "only this part" });
-    // A partial quote is kept even when the answered message is in the log.
-    const partial = logged("p:#dev/13", "colin", 13, "yes", { replyTo: "p:#dev/10", quote: { author: "Bloom", text: "end" } });
+    // A part the author chose to quote is kept even when the answered message is in the log.
+    const partial = logged("p:#dev/13", "colin", 13, "yes", { replyTo: "p:#dev/10", quote: { author: "Bloom", text: "end", part: true } });
     assert.deepStrictEqual(quoted(input([question], [event(partial)])), { id: "m1", author: "Bloom", text: "end" });
+    // A preview of the whole message follows the message as the log has it now, edits included.
+    const preview = logged("p:#dev/17", "colin", 17, "yes", { replyTo: "p:#dev/10", quote: { author: "Bloom", text: "the text before an edit" } });
+    assert.deepStrictEqual(quoted(input([question], [event(preview)])), { id: "m1", author: "Bloom", text: `${"a long question ".repeat(5)}…` });
     const gone = logged("p:#dev/14", "carol", 14, "deleted", { deleted: true });
-    const toGone = logged("p:#dev/15", "colin", 15, "?", { replyTo: "p:#dev/14" });
+    const toGone = logged("p:#dev/15", "colin", 15, "?", { replyTo: "p:#dev/14", quote: { author: "Carol", text: "a cached copy" } });
     assert.deepStrictEqual(quoted(input([], [event(toGone)], { answered: [gone] })), { deleted: true });
+    // The platform said it was deleted: so it is, whatever copy the log still has.
+    const saidGone = logged("p:#dev/18", "colin", 18, "?", { replyTo: "p:#dev/10", quote: { deleted: true } });
+    assert.deepStrictEqual(quoted(input([], [event(saidGone)], { answered: [question] })), { deleted: true });
     const unknown = logged("p:#dev/16", "colin", 16, "?", { replyTo: "p:#dev/0" });
     assert.deepStrictEqual(quoted(input([], [event(unknown)])), { notInLog: true });
     assert.deepStrictEqual((judgeRequest(input([], [event(unknown)])).state.place_view as { quote: unknown }[])[0]!.quote, { not_in_the_log: true });
@@ -432,10 +438,7 @@ describe("the judge's input", () => {
       { message: "p:#dev/50", file: 2, path: "/f/b.tiff", type: "image/tiff", name: "b.tiff" },
     ];
     const judged = input([], [event(shot)], { images });
-    assert.deepStrictEqual(judged.images, [
-      { path: "/f/a.png", type: "image/png", name: "a.png" },
-      { path: "/f/b.tiff", type: "image/tiff", name: "b.tiff" },
-    ]);
+    assert.deepStrictEqual(judged.images, images);
     assert.deepStrictEqual((judged.placeView[0] as JudgeMessage).files, [
       { name: "a.png", type: "image/png", image: 0 },
       { name: "notes.txt", type: "text/plain" },
@@ -450,26 +453,47 @@ describe("the judge's input", () => {
     ]);
   });
 
-  it("leaves out the oldest items with their threads for a judge whose model takes less, then the images, and keeps the open thread and the new messages", () => {
-    const ids = (judged: JudgeInput | undefined) => judged?.placeView.map((item) => ("id" in item ? item.id : item.notice));
-    const shot = logged("p:#dev/60", "colin", 8, "see", { files: [{ name: "a.png", type: "image/png" }] });
-    const full = input([draft, add, lunch, ask, yes, mine, shot], [event(reply), event(shot)], {
-      notices: [notice("join", 3.5, "carol", null)],
-      images: [{ message: "p:#dev/60", file: 0, path: "/f/a.png" }],
-    });
-    assert.deepStrictEqual(ids(full), ["m1", "m4", "Carol joined", "m5", "m6"]);
-    // m1 goes with its thread, then m4 and the line after it; the open thread's first message and the new message stay.
-    const first = withFewerMessages(full);
-    assert.deepStrictEqual(ids(first), ["m4", "Carol joined", "m5", "m6"]);
-    const second = withFewerMessages(first!);
-    assert.deepStrictEqual(ids(second), ["m5", "m6"]);
-    assert.deepStrictEqual(second!.threadPane, full.threadPane);
-    assert.deepStrictEqual(second!.events, full.events);
-    // Then the images, and the files no longer point to them.
-    const third = withFewerMessages(second!);
-    assert.strictEqual(third!.images, undefined);
-    assert.deepStrictEqual((third!.placeView[1] as JudgeMessage).files, [{ name: "a.png", type: "image/png" }]);
-    assert.strictEqual(withFewerMessages(third!), undefined);
+  it("always shows the messages the events are, or are about, and their threads, whatever the limit; and the last `limit`", () => {
+    const texts = (judged: JudgeInput) => judged.placeView.map((item) => ("text" in item ? item.text : "notice" in item ? item.notice : item.id));
+    // No history at all: the new message still.
+    assert.deepStrictEqual(texts(input([draft, add, lunch], [event(lunch)], { limit: 0 })), ["lunch?"]);
+    // An edit of an old message, and a reply in a thread that is not the open one: both stay, with that thread's replies.
+    const edit = event(lunch, "edit", { at: 8 * 60_000 });
+    const judged = input([draft, add, lunch, ask, yes, mine], [event(mine), edit, event(reply)], { limit: 0 });
+    assert.deepStrictEqual(texts(judged), ["@Bloom the draft", "lunch?"]);
+    assert.deepStrictEqual(((judged.placeView[0] as JudgeMessage).threadReplies as JudgeMessage[]).map((r) => [r.text, r.new]), [
+      ["add a line", undefined],
+      ["new draft too", true],
+    ]);
+    assert.strictEqual((judged.threadPane!.firstMessage as JudgeMessage).text, "is it too strong?");
+    assert.deepStrictEqual(judged.events.map((e) => e.message), ["m3", "m4", "m7"]);
+    // 21 new messages and a limit of 20: every one.
+    const many = Array.from({ length: 21 }, (_, i) => logged(`p:#dev/many${i}`, "colin", 10 + i, i === 0 ? "Probe, please look at the build" : `chat ${i}`));
+    const all = input(many, many.map((m) => event(m)), { limit: 20 });
+    assert.strictEqual(all.placeView.length, 21);
+    assert.strictEqual((all.placeView[0] as JudgeMessage).text, "Probe, please look at the build");
+    // And the last one.
+    assert.deepStrictEqual(texts(input([draft, add, lunch, ask, yes], [edit], { limit: 1 })), ["lunch?", "is it too strong?"]);
+  });
+
+  it("gives only the images of files the view shows: none of a message deleted since", () => {
+    const shot = logged("p:#dev/61", "colin", 8, "see", { files: [{ name: "a.png", type: "image/png" }], deleted: true });
+    const kept = logged("p:#dev/62", "colin", 9, "and", { files: [{ name: "b.png", type: "image/png" }] });
+    const images: NewImage[] = [
+      { message: "p:#dev/61", file: 0, path: "/f/a.png" },
+      { message: "p:#dev/62", file: 0, path: "/f/b.png" },
+    ];
+    const judged = input([shot, kept], [event(shot), event(kept)], { images });
+    assert.deepStrictEqual(judged.images, [images[1]]);
+    assert.deepStrictEqual((judged.placeView.at(-1) as JudgeMessage).files, [{ name: "b.png", type: "image/png", image: 0 }]);
+  });
+
+  it("shows a thread's recall lines also when no reply is left", () => {
+    const root = logged("p:#dev/80", "colin", 80, "topic", { thread: "p:#dev/80" });
+    const gone = logged("p:#dev/81", "carol", 81, "oops", { thread: "p:#dev/80", deleted: "Carol recalled a message" });
+    const now = logged("p:#dev/82", "colin", 82, "next");
+    const judged = input([root, gone, now], [event(now)]);
+    assert.deepStrictEqual((judged.placeView[0] as JudgeMessage).threadReplies, [{ id: "m2", deleted: true, time: t(81), author: "Carol", notice: "Carol recalled a message" }]);
   });
 
   it("orders messages at the same time as the log logged them, and shows each once", () => {
@@ -490,6 +514,10 @@ describe("the judge's input", () => {
     assert.strictEqual(openThread([event(reply), event(lunch, "message", { at: 99 * 60_000 })]), "p:#dev/4");
     assert.strictEqual(openThread([event(add), event(reply)]), "p:#dev/4");
     assert.strictEqual(openThread([event(lunch)]), undefined);
+    // Two in the same second: the later event by the log's order.
+    const same = { at: 50 * 60_000 };
+    assert.strictEqual(openThread([event(add, "message", { ...same, id: 2 }), event(reply, "message", { ...same, id: 1 })]), "p:#dev/1");
+    assert.strictEqual(openThread([event(add, "message", { ...same, id: 1 }), event(reply, "message", { ...same, id: 2 })]), "p:#dev/4");
   });
 });
 
@@ -559,6 +587,46 @@ describe("the log, for the judge", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("ranks a forum's posts by their live replies, keeps replies that came before their first message with it, a thread of recall lines only, and no unlisted notice", () =>
+    Effect.gen(function* () {
+      const log = yield* memoryLog();
+      const all = { at: 9000, seq: Number.MAX_SAFE_INTEGER };
+      const texts = (rows: LoggedMessage[]) => rows.map((m) => m.text);
+      const say = (id: string, at: number, text: string, more: object = {}) => ({ kind: "message", at, place, message: `mem:#dev/${id}`, fromMe: false, ...by("carol"), text, ...more });
+      const inThread = (root: string) => ({ thread: `mem:#dev/${root}`, threadRoot: `mem:#dev/${root}` });
+      yield* log.apply("mem", "f1", [say("a", 1000, "old post", { thread: "mem:#dev/a" })]);
+      yield* log.apply("mem", "f2", [say("b", 2000, "newer post", { thread: "mem:#dev/b" })]);
+      // A reply to the old post that is deleted later does not make it the most active.
+      yield* log.apply("mem", "f3", [say("a1", 3000, "deleted reply", inThread("a"))]);
+      yield* log.apply("mem", "f4", [{ kind: "delete", at: 3100, place, message: "mem:#dev/a1", fromMe: false }]);
+      assert.deepStrictEqual(texts(yield* log.placeMessages("mem:#dev", all, 1, true)), ["newer post"]);
+      // A reply that came before its first message: the first message, logged without a thread, starts it.
+      yield* log.apply("mem", "f5", [say("c1", 4000, "early reply", { thread: "mem:#dev/c" })]);
+      yield* log.apply("mem", "f6", [say("c", 3900, "late root")]);
+      assert.strictEqual((yield* log.message("mem:#dev/c"))!.thread, "mem:#dev/c");
+      assert.deepStrictEqual(yield* log.rootlessThreads("mem:#dev", all, 10, false), []);
+      // A thread whose first message the log does not have, and whose replies were all recalled: their lines stay.
+      yield* log.apply("mem", "f7", [say("d1", 5000, "recalled", { thread: "mem:#dev/d" })]);
+      yield* log.apply("mem", "f8", [{ kind: "delete", at: 5100, place, message: "mem:#dev/d1", fromMe: false, placeholder: "carol recalled a message" }]);
+      assert.deepStrictEqual(yield* log.rootlessThreads("mem:#dev", all, 10, false), [{ thread: "mem:#dev/d", first: 5000, last: 5000 }]);
+      // Someone not on the list joins: logged, and no notice for the judge.
+      yield* log.apply("mem", "f9", [{ kind: "join", at: 6000, place, fromMe: false, ...by("eve"), text: "joined" }], new Set(["mem:@carol"]));
+      assert.deepStrictEqual(yield* log.notices("mem:#dev", 0, 9000, []), []);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("names a place by a message only when it keeps the message's text", () =>
+    Effect.gen(function* () {
+      const log = yield* memoryLog();
+      const mail = { address: "mem:#mail", kind: "group" as const };
+      const list = new Set(["mem:@colin"]);
+      yield* log.apply("mem", "g1", [{ kind: "message", at: 1000, place: mail, placeName: "Trip", message: "mem:#mail/1", fromMe: false, ...by("colin"), text: "Trip" }], list);
+      yield* log.apply("mem", "g2", [{ kind: "message", at: 2000, place: mail, placeName: "SECRET", message: "mem:#mail/2", fromMe: false, ...by("eve"), text: "SECRET" }], list);
+      const undecided = yield* log.undecided;
+      assert.deepStrictEqual(undecided.map((e) => e.place_name), ["Trip"]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("gives the threads whose first message the log does not have, the lines between messages, and what came after the bot last saw the place", () =>
     Effect.gen(function* () {
       const log = yield* memoryLog();
@@ -581,9 +649,19 @@ describe("the log, for the judge", () => {
       yield* log.setWake([3], "judge_no");
       yield* log.apply("mem", "e6", [{ kind: "message", at: 3000, place, message: "mem:#dev/3", fromMe: false, ...by("carol"), text: "hi" }]);
       yield* log.apply("mem", "e7", [{ kind: "message", at: 4000, place, message: "mem:#dev/4", fromMe: false, ...by("carol"), text: "now" }]);
-      assert.deepStrictEqual(yield* log.unseen("mem:#dev", 4000, 4000), ["mem:#dev/2", "mem:#dev/3", "mem:#dev/4"]);
+      const upTo = (at: number) => [{ at, id: 0 }, { at, id: Number.MAX_SAFE_INTEGER }] as const;
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", ...upTo(4000)), ["mem:#dev/2", "mem:#dev/3", "mem:#dev/4"]);
+      // A link preview on the bot's own message is not the bot looking.
+      yield* log.apply("mem", "e8u", [{ kind: "update", at: 3500, place, message: "mem:#dev/3", fromMe: true, previews: [{ url: "https://x" }] }]);
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", ...upTo(4000)), ["mem:#dev/2", "mem:#dev/3", "mem:#dev/4"]);
       yield* log.apply("mem", "e8", [{ kind: "reaction_added", at: 2500, place, message: "mem:#dev/2", fromMe: true, ...by("bot"), text: ":+1:" }]);
-      assert.deepStrictEqual(yield* log.unseen("mem:#dev", 4000, 4000), ["mem:#dev/3", "mem:#dev/4"]);
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", ...upTo(4000)), ["mem:#dev/3", "mem:#dev/4"]);
+      // In the same millisecond, the log's order decides: a message after the bot's own reaction is unread, one before it is not.
+      const [before] = yield* log.apply("mem", "e9", [{ kind: "message", at: 5000, place, message: "mem:#dev/5", fromMe: false, ...by("carol"), text: "a" }]);
+      yield* log.apply("mem", "e10", [{ kind: "reaction_added", at: 5000, place, message: "mem:#dev/5", fromMe: true, ...by("bot"), text: ":eyes:" }]);
+      const [after] = yield* log.apply("mem", "e11", [{ kind: "message", at: 5000, place, message: "mem:#dev/6", fromMe: false, ...by("carol"), text: "b" }]);
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", { at: 5000, id: after!.id }, { at: 5000, id: after!.id }), ["mem:#dev/6"]);
+      assert.ok(before!.id < after!.id);
     }).pipe(Effect.scoped),
   );
 

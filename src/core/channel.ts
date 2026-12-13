@@ -66,6 +66,11 @@ export const Happening = Schema.Struct({
   /** Unix ms. */
   at: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 8.64e15 })),
   place: Schema.optional(PlaceInfo),
+  /**
+   * The place's name as this message gives it, where the platform names a conversation by its messages (an email's
+   * subject). It is the message's words, so the log keeps it only when it keeps the message's text.
+   */
+  placeName: Schema.optional(Schema.String),
   /** The thread the message is in. */
   thread: Schema.optional(Schema.String),
   /** The thread's name, for a thread that has one of its own (a Discord thread, a Telegram topic). */
@@ -78,10 +83,18 @@ export const Happening = Schema.Struct({
   replyTo: Schema.optional(Schema.String),
   /**
    * The line the app draws above a reply, as the reply itself carries it: the answered message's author and text, or
-   * only the part it quotes. For a reply whose answered message the log may not have; deleted: the platform says the
-   * answered message is gone.
+   * only the part it quotes (part). For a reply whose answered message the log may not have; deleted: the platform says
+   * the answered message is gone.
    */
-  quote: Schema.optional(Schema.Struct({ author: Schema.optional(Schema.String), text: Schema.optional(Schema.String), deleted: Schema.optional(Schema.Boolean) })),
+  quote: Schema.optional(
+    Schema.Struct({
+      author: Schema.optional(Schema.String),
+      text: Schema.optional(Schema.String),
+      deleted: Schema.optional(Schema.Boolean),
+      /** The text is the part the reply quotes, which the author chose: it stays as it is when the message is edited. */
+      part: Schema.optional(Schema.Boolean),
+    }),
+  ),
   /** A message in a thread that the place shows too (Slack's "Also send to channel"). */
   alsoInPlace: Schema.optional(Schema.Boolean),
   /** A forwarded message: where it comes from as the app shows it, or "" when the app shows only that it was forwarded. */

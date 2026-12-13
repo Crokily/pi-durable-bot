@@ -163,8 +163,11 @@ export const chatInteractive = (id: string) =>
       const onClose = () => {
         if (!replacing) resume(Effect.void);
       };
+      // While the bot works, the prompt says so, under the newest message, until it is done.
+      let busy = false;
+      const chatPrompt = () => (busy ? `${dim(w.working(terminal.name))} > ` : "> ");
       const chatLine = (typed = "") => {
-        const next = createInterface({ input: process.stdin, output: process.stdout, prompt: "> " });
+        const next = createInterface({ input: process.stdin, output: process.stdout, prompt: chatPrompt() });
         next.on("line", onChat).on("close", onClose);
         next.prompt();
         if (typed) next.write(typed);
@@ -181,7 +184,6 @@ export const chatInteractive = (id: string) =>
         rl = make();
       };
       let offset = start.offset;
-      let busy: boolean | undefined;
       let errorShown = since;
       const pending = unanswered(start.lines);
       let asking: { request: Line; keys: string[]; values: Record<string, string>; typed: string } | undefined;
@@ -236,8 +238,11 @@ export const chatInteractive = (id: string) =>
       }, 300);
       const status = setInterval(() => {
         void statusOf(id).then((status) => {
-          if (status?.busy && !busy) print(dim(w.working(terminal.name)));
-          busy = status?.busy;
+          if ((status?.busy === true) !== busy) {
+            busy = status?.busy === true;
+            rl.setPrompt(chatPrompt());
+            if (!asking) rl.prompt(true);
+          }
           if (status?.lastError && status.lastError.at > errorShown) {
             errorShown = status.lastError.at;
             print(w.couldNotWork(terminal.name, status.lastError.error));

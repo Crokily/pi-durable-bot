@@ -15,15 +15,16 @@ What it is:
 
 ## Connect
 
-Written for a bot that connects itself; a person can follow it too. The bot gets messages by polling WeChat, so the computer needs no public address.
+Written for a bot that connects itself; a person can follow it too, with `--bot <bot ID>` added to each login.mjs command. The bot gets messages by polling WeChat, so the computer needs no public address.
 
-1. Run [login.mjs](login.mjs), next to this file:
+1. Run [login.mjs](login.mjs), next to this file, in your shell:
    ```sh
    node <this skill's folder>/login.mjs --env ~/.pots/secrets/wechat-<your bot ID>.env
    ```
-   It prints a link to a page that shows a QR code. The person scans that code with WeChat on their phone (扫一扫) and confirms there. When they read you only on that phone, take a screenshot of the page (the pages skill's `shot.mjs`) and send them the picture: WeChat's scanner reads a QR code from a picture in the phone's album too. A binding has 8 minutes from the first QR code; the script shows a new code when one expires, 3 at most. Your bot ID is the name of your folder; never use an env file that is not yours.
-2. When the phone shows digits to type, the script stops with exit code 2 and says so. Ask the person for the digits, then run it again with `--pin <digits>` and the same `--env`.
-3. Once they confirm, the script writes `WECHAT_TOKEN`, `WECHAT_BOT_ID`, `WECHAT_USER_ID` and `WECHAT_BASE_URL` to the env file, readable only by this user, and prints the bot ID and the user ID of the person who scanned. WeChat gives no names: remember who that user ID is.
+   It prints a link for the person and returns at once. The link is to your page `pages/wechat-login`, which shows the QR code that is valid now and where the binding stands (waiting for the scan, scanned, digits needed, bound, failed), and changes by itself: when a code expires after about 2 minutes, the page shows the next one (3 at most, 8 minutes in all). The person opens it and scans the code with WeChat on their phone (扫一扫), then confirms there. When they read you only on that phone, take a screenshot of the page (the pages skill's `shot.mjs`) and send them the picture: WeChat's scanner reads a QR code from a picture in the phone's album too, but a picture shows only the code of that moment. Your bot ID is the name of your folder; never use an env file that is not yours.
+   The binding goes on in the background. You are woken when the phone shows digits to type and when the binding ends, bound or not; run login.mjs again with the same `--env`, or with `--status`, to see where it stands at any time.
+2. When the phone shows digits to type, ask the person for them, then run it with `--pin <digits>` and the same `--env`: it says what WeChat answered.
+3. Once they confirm, the binding writes `WECHAT_TOKEN`, `WECHAT_BOT_ID`, `WECHAT_USER_ID` and `WECHAT_BASE_URL` to the env file, readable only by this user, and you learn the bot ID and the user ID of the person who scanned. WeChat gives no names: remember who that user ID is.
 4. Add the channel to `channels` in your `bot.json`:
    ```json
    { "id": "wechat", "type": "wechat", "secrets": "~/.pots/secrets/wechat-<your bot ID>.env" }

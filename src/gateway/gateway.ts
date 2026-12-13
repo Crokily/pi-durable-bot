@@ -1,6 +1,6 @@
 import { Clock, Context, Effect, FiberHandle, FiberSet, Layer, ManagedRuntime, Option, Schedule } from "effect";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import type { Address, ChannelAdapter, ChannelSink } from "../core/channel.ts";
+import type { Address, AutomaticLine, ChannelAdapter, ChannelSink } from "../core/channel.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Delivered, WakeTarget } from "../core/wake.ts";
 import { Channels, platform } from "./channels.ts";
@@ -238,12 +238,13 @@ export class Gateway {
 
   /**
    * wakes: the agent's submission IDs this send answers. trace: the agent's tool call, when the send comes from one.
-   * The send's span is in the tool call's trace, or else in the first wake's, and links to the wakes.
+   * The send's span is in the tool call's trace, or else in the first wake's, and links to the wakes. line: Pots' own
+   * automatic line, and the message it answers.
    */
-  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan): Promise<SendResult> {
+  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan, line?: AutomaticLine): Promise<SendResult> {
     const parent = this.telemetry.spanOf(trace);
     // The outbox's effect starts at once, so the send takes its place in its place's line in the order of these calls.
-    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent));
+    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent, line));
   }
 
   react(message: Address, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void> {

@@ -67,15 +67,16 @@ Put in `signature` who you are and for whom: the channel writes it under each em
 
 ## Sending
 
-- **To a conversation** (`email:#<id>`): an answer to all of its newest email: to its sender (or Reply-To), and to everyone else it was to and copied to, with "Re:" and the threading headers. A send to a message (`email:#<id>/<Message-ID>`) answers that email the same way.
-- **To a person** (`email:@<address>`): a new email and a new conversation. The first line of the text is the subject, the rest the body.
+- **To a person** (`email:@<address>`): `send` starts a new email and a new conversation. The first line of the text is the subject, the rest the body.
+- **An answer** names its own recipients: `call` with the channel's ID, the method `send`, `inReplyTo` and your own `to`/`cc`, such as `{"inReplyTo": "email:#…/…", "to": "colin@example.com", "cc": "bob@acme.com", "text": "…"}`. Read the email you answer to choose them. The result lists whom it went to.
+- `send` to a conversation or one of its messages is refused, also from `pots send`; scripts use `pots call email send`.
 - Your text is Markdown. The email has it as plain text and as HTML.
 - Email has no edits, reactions or typing sign.
 
-`call` with the channel's ID and the method `send` takes nodemailer's message fields, for an email you shape yourself, and logs it as yours:
+`call` `send` takes nodemailer's message fields, and logs the email as yours:
 - `to`, `cc`, `bcc`: addresses (`"Bob <bob@acme.com>"`, or person addresses of the channel); `subject`; `text` (Markdown) or `html`; `replyTo`; `headers`.
 - `attachments`: `[{ "path": "/full/path/report.pdf" }]`, or `{ "filename": "…", "content": "…" }`.
-- `inReplyTo`: a message address (or Message-ID). It makes the email an answer to that one, in its conversation; without `to`, to all of it. With `to`, it is a private answer: `{"inReplyTo": "email:#…/…", "to": "colin@example.com", "text": "…"}`.
+- `inReplyTo`: a message address (or Message-ID). It only threads the email into that conversation ("Re:" subject and threading headers); it names no one. For an email the log has no header of, give `subject` too.
 - `"signature": false` leaves out your signature.
 
 ## Reading

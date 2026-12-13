@@ -30,6 +30,12 @@
 (*   an answer in call order, and resumes unfinished tasks in that order.  *)
 (* - The platform keeps its messages in the order their posts reach it.    *)
 (*                                                                         *)
+(* Pots' own automatic line carries the message it answers (answering),   *)
+(* which the bot works out again at each call, so a call again after a    *)
+(* crash may carry another. The outbox keeps the first call's with the     *)
+(* record, and every post of the send carries that one. A send the channel *)
+(* refuses (checkText) fails before it is recorded, and records nothing.   *)
+(*                                                                         *)
 (* A send whose call failed goes out of its line, and the next one there   *)
 (* goes on. When the process dies before pi-durable records the failure,   *)
 (* pi-durable runs the call again, and the outbox tries it again, as it    *)
@@ -46,6 +52,9 @@ CONSTANTS
 \* The calls of one answer: to place p, to place q, and to place p again.
 OneAnswer == <<"p", "q", "p">>
 
+\* The messages an automatic line may answer; "none": none yet (in memory), or no record.
+Answers == {"m1", "m2"}
+
 SendIds == 1..Len(Calls)
 Places == {Calls[s] : s \in SendIds}
 Place(s) == Calls[s]
@@ -57,9 +66,13 @@ VARIABLES
     pc,        \* in memory: where the running send call is
     line,      \* in memory: per place, the sends in its line, in the order they came
     crashes,
-    retried    \* history: the sends whose call failed and then ran again after a crash
+    retried,   \* history: the sends whose call failed and then ran again after a crash
+    asked,     \* in memory: per send ID, the message the running call says it answers
+    kept,      \* durable: gw_outbox.answering per send ID, written with the record
+    given,     \* in memory: what the running send gives adapter.send
+    mismatched \* history: a post answered another message than its send's record keeps
 
-vars == <<outbox, posted, done, pc, line, crashes, retried>>
+vars == <<outbox, posted, done, pc, line, crashes, retried, asked, kept, given, mismatched>>
 
 Init ==
     /\ outbox = [s \in SendIds |-> "none"]
@@ -69,6 +82,10 @@ Init ==
     /\ line = [p \in Places |-> <<>>]
     /\ crashes = 0
     /\ retried = {}
+    /\ asked = [s \in SendIds |-> "none"]
+    /\ kept = [s \in SendIds |-> "none"]
+    /\ given = [s \in SendIds |-> "none"]
+    /\ mismatched = FALSE
 
 \* How often the platform has this send ID.
 Copies(s) == Len(SelectSeq(posted, LAMBDA t : t = s))
@@ -76,49 +93,65 @@ Copies(s) == Len(SelectSeq(posted, LAMBDA t : t = s))
 \* The send leaves its line, as the outbox's effect ends: the next one there may go on.
 Leave(s) == line' = [line EXCEPT ![Place(s)] = Tail(@)]
 
-\* The agent's send call reaches the outbox, after every earlier call, and takes the last place in its place's line.
+\* The agent's send call reaches the outbox, after every earlier call, and takes the last place in its place's line. It
+\* says which message it answers, which may not be what a call of it before a crash said.
 Call(s) ==
     /\ pc[s] = "new"
     /\ \A t \in SendIds : t < s => pc[t] # "new"
     /\ line' = [line EXCEPT ![Place(s)] = Append(@, s)]
     /\ pc' = [pc EXCEPT ![s] = "wait"]
-    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
+    /\ \E m \in Answers : asked' = [asked EXCEPT ![s] = m]
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, kept, given, mismatched>>
 
 \* Its turn: every send before it in the line has ended.
 Turn(s) ==
     /\ pc[s] = "wait"
     /\ Head(line[Place(s)]) = s
     /\ pc' = [pc EXCEPT ![s] = "read"]
-    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried>>
+    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried, asked, kept, given, mismatched>>
 
-\* log.outbox(sendId): sent -> return it; sending -> a crash left it unclear; nothing -> record "sending" first.
+\* log.outbox(sendId): sent -> return it; sending -> a crash left it unclear; nothing -> record "sending" first. The send
+\* gives the adapter what the record keeps, when there is one, else what this call says.
 Read(s) ==
     /\ pc[s] = "read"
     /\ pc' = [pc EXCEPT ![s] = CASE outbox[s] = "sent" -> "finish"
                                  [] outbox[s] = "sending" -> "check"
                                  [] OTHER -> "begin"]
     /\ IF outbox[s] = "sent" THEN Leave(s) ELSE UNCHANGED line
-    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
+    /\ given' = [given EXCEPT ![s] = IF outbox[s] = "none" THEN asked[s] ELSE kept[s]]
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, mismatched>>
 
-\* log.outboxStart: the intent to send is on disk before the platform hears of it.
+\* log.outboxStart: the intent to send is on disk before the platform hears of it, with what the send carries (text,
+\* destination, the message Pots' own line answers), so a send again is the same.
 Begin(s) ==
     /\ pc[s] = "begin"
     /\ outbox' = [outbox EXCEPT ![s] = "sending"]
+    /\ kept' = [kept EXCEPT ![s] = asked[s]]
     /\ pc' = [pc EXCEPT ![s] = "send"]
-    /\ UNCHANGED <<posted, done, line, crashes, retried>>
+    /\ UNCHANGED <<posted, done, line, crashes, retried, asked, given, mismatched>>
+
+\* adapter.checkText refuses the send before it is recorded (an email with no one to answer): the call fails, nothing is
+\* recorded or posted, and the send leaves its line.
+Rejected(s) ==
+    /\ Failures
+    /\ pc[s] = "begin"
+    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ Leave(s)
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
 
 \* adapter.findSent: check, then send.
 Check(s) ==
     /\ pc[s] = "check"
     /\ pc' = [pc EXCEPT ![s] = IF Copies(s) > 0 THEN "record" ELSE "send"]
-    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried>>
+    /\ UNCHANGED <<outbox, posted, done, line, crashes, retried, asked, kept, given, mismatched>>
 
 \* adapter.send: the platform takes the message.
 PlatformSend(s) ==
     /\ pc[s] = "send"
     /\ posted' = Append(posted, s)
+    /\ mismatched' = (mismatched \/ given[s] # kept[s])
     /\ pc' = [pc EXCEPT ![s] = "record"]
-    /\ UNCHANGED <<outbox, done, line, crashes, retried>>
+    /\ UNCHANGED <<outbox, done, line, crashes, retried, asked, kept, given>>
 
 \* The platform refuses the post, or findSent fails: nothing is posted, the call fails, gw_outbox stays "sending".
 Refused(s) ==
@@ -126,16 +159,17 @@ Refused(s) ==
     /\ pc[s] \in {"check", "send"}
     /\ pc' = [pc EXCEPT ![s] = "failed"]
     /\ Leave(s)
-    /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
 
 \* The platform takes the message, but its answer is lost: the call fails all the same.
 Lost(s) ==
     /\ Failures
     /\ pc[s] = "send"
     /\ posted' = Append(posted, s)
+    /\ mismatched' = (mismatched \/ given[s] # kept[s])
     /\ pc' = [pc EXCEPT ![s] = "failed"]
     /\ Leave(s)
-    /\ UNCHANGED <<outbox, done, crashes, retried>>
+    /\ UNCHANGED <<outbox, done, crashes, retried, asked, kept, given>>
 
 \* log.outboxDone, and the send leaves its line.
 Record(s) ==
@@ -143,14 +177,16 @@ Record(s) ==
     /\ outbox' = [outbox EXCEPT ![s] = "sent"]
     /\ pc' = [pc EXCEPT ![s] = "finish"]
     /\ Leave(s)
-    /\ UNCHANGED <<posted, done, crashes, retried>>
+    /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
 
 \* pi-durable journals the tool's result.
 Finish(s) ==
     /\ pc[s] \in {"finish", "failed"}
     /\ done' = [done EXCEPT ![s] = IF pc[s] = "finish" THEN "sent" ELSE "failed"]
     /\ pc' = [pc EXCEPT ![s] = "idle"]
-    /\ UNCHANGED <<outbox, posted, line, crashes, retried>>
+    /\ asked' = [asked EXCEPT ![s] = "none"]
+    /\ given' = [given EXCEPT ![s] = "none"]
+    /\ UNCHANGED <<outbox, posted, line, crashes, retried, kept, mismatched>>
 
 \* The process dies between any two steps: the lines are gone. On restart pi-durable runs every unfinished send call again.
 CrashAndRestart ==
@@ -159,9 +195,11 @@ CrashAndRestart ==
     /\ pc' = [s \in SendIds |-> IF done[s] # "no" THEN "idle" ELSE "new"]
     /\ line' = [p \in Places |-> <<>>]
     /\ retried' = retried \cup {s \in SendIds : pc[s] = "failed"}
-    /\ UNCHANGED <<outbox, posted, done>>
+    /\ asked' = [s \in SendIds |-> "none"]
+    /\ given' = [s \in SendIds |-> "none"]
+    /\ UNCHANGED <<outbox, posted, done, kept, mismatched>>
 
-Step(s) == Call(s) \/ Turn(s) \/ Read(s) \/ Begin(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
+Step(s) == Call(s) \/ Turn(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
 
 Next == (\E s \in SendIds : Step(s)) \/ CrashAndRestart
 
@@ -175,9 +213,19 @@ TypeOK ==
     /\ line \in [Places -> Seq(SendIds)]
     /\ crashes \in 0..MaxCrashes
     /\ retried \subseteq SendIds
+    /\ asked \in [SendIds -> Answers \cup {"none"}]
+    /\ kept \in [SendIds -> Answers \cup {"none"}]
+    /\ given \in [SendIds -> Answers \cup {"none"}]
+    /\ mismatched \in BOOLEAN
 
 \* Never the same message twice.
 NoDuplicateSend == \A s \in SendIds : Copies(s) <= 1
+
+\* Nothing is posted that is not recorded first: a send refused before its record posts nothing.
+RecordedFirst == \A s \in SendIds : Copies(s) > 0 => outbox[s] # "none"
+
+\* Every post of a send answers what its record keeps, also when a call again after a crash said another message.
+SameAnswer == ~mismatched
 
 \* A send that finished well went out and is recorded.
 DoneMeansSent == \A s \in SendIds : done[s] = "sent" => outbox[s] = "sent" /\ Copies(s) = 1

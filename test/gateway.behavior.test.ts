@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
@@ -810,11 +811,30 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     let down = true;
     model = await startFakeModel((request) => (down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request)));
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
+    // A stuck line an older Pots left unfinished there, before a line kept the message it answers: the new stuck line
+    // answers another message, so it goes as itself, with what it answers.
+    const old = `stuck:1:${CHANNEL}:#dm-alice`;
+    const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
+    db.exec("CREATE TABLE gw_outbox (send_id TEXT PRIMARY KEY, to_address TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, message TEXT, created_at INTEGER NOT NULL, sent_at INTEGER)");
+    db.prepare("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at) VALUES (?, ?, ?, 'sending', 1)").run(old, `${CHANNEL}:#dm-alice`, STUCK_LINE);
+    db.close();
     await gateway.start();
 
-    gateway.say("dm-alice", "alice", "are you there?");
+    const asked = gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length >= 1, { what: "the stuck line", timeout: 30_000 });
+    // A send of the agent's or the command line cannot take the ID of Pots' own line; one that has such an ID from
+    // before, to a place, gets no line.
+    const refused = await gateway.run(["send", `${CHANNEL}:#general`, "hello", "--id", "ended:task-42"]);
+    expect(refused).toMatchObject({ status: 1, stderr: expect.stringMatching(/Pots' own lines/) });
+    const write = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    write.prepare("INSERT INTO gw_outbox (send_id, to_address, text, state, message, created_at, sent_at) VALUES ('ended:task-43', ?, 'hello', 'sent', ?, ?, ?)").run(`${CHANNEL}:#general`, `${CHANNEL}:#general/x`, Date.now(), Date.now());
+    write.close();
     await waitFor(() => gateway.sent().length === 3, { what: "the lines", timeout: 30_000 });
     expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), UNCHECKED_LINE]);
+    // Each line is Pots' own automatic answer to the message Alice waits on, kept with the send; a chat channel posts it in the place.
+    expect(gateway.query<{ answering: string }>("SELECT answering FROM gw_outbox WHERE send_id NOT IN (?, 'ended:task-43') ORDER BY created_at", old).map((row) => row.answering)).toEqual(Array(3).fill(`test:#dm-alice/${asked}`));
+    expect(gateway.query("SELECT state, answering FROM gw_outbox WHERE send_id = ?", old)).toEqual([{ state: "sending", answering: null }]);
+    expect(gateway.sent().map((line) => line.place)).toEqual(["dm-alice", "dm-alice", "dm-alice"]);
     // From the first failed request, as the journal has its start.
     const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
     expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(2_160);

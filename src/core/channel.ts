@@ -204,6 +204,15 @@ export interface SentMessage {
   readonly raw: unknown;
 }
 
+/**
+ * Pots' own automatic line, sent for the bot while its model cannot answer (stuck, ended, unchecked): it answers the
+ * message people waited on. A channel posts it in the place as any send; one where an answer names its own recipients
+ * (email) makes an automatic reply to that message.
+ */
+export interface AutomaticLine {
+  readonly answering: Address;
+}
+
 /** One channel account. Only translation: receive, backfill, send, react, direct platform calls, find a sent message. */
 export interface ChannelAdapter {
   /** The channel account ID, for example "slack". Addresses of this account start with it. */
@@ -222,12 +231,13 @@ export interface ChannelAdapter {
   /** Turn a stored raw event into happenings. receivedAt: when the gateway received and stored it, in Unix ms. */
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   /** Send text to a place, thread, message (reply in its thread) or person (DM), with the send ID attached. */
-  send(to: Address, text: string, sendId: string): Promise<SentMessage>;
+  send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage>;
   /**
-   * Why the platform would not take this text, such as a length over its limit, or undefined when it would. The outbox
-   * asks before it records a new send, so a text that cannot go out fails at once and the bot can change it.
+   * Why the platform would not take this text, such as a length over its limit, or this send, or undefined when it
+   * would. The outbox asks before it records a new send, so a send that cannot go out fails at once and the bot can
+   * change it.
    */
-  checkText?(to: Address, text: string): string | undefined;
+  checkText?(to: Address, text: string, line?: AutomaticLine): string | undefined | Promise<string | undefined>;
   /** Look for a message with this send ID, sent to `to` after `since`. */
   findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined>;
   react(message: Address, emoji: string, remove: boolean): Promise<void>;

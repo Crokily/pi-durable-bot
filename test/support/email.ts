@@ -54,9 +54,12 @@ interface Received {
 /**
  * The bot's mail server: IMAP (ImapKit, with IDLE, SPECIAL-USE and UIDPLUS) and SMTP. keepSent: the SMTP server puts a
  * copy of what it is given into Sent, as Gmail's does. reply: the 250 answer to a message, such as one that names a
- * Message-ID of the server's own. refuse: recipients the SMTP server refuses.
+ * Message-ID of the server's own. refuse: recipients the SMTP server refuses. hold: a message the server takes only once
+ * the promise it gives ends (it keeps the message then).
  */
-export async function mailServer(options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined; refuse?: string[] } = {}) {
+export async function mailServer(
+  options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined; refuse?: string[]; hold?: (raw: Buffer) => Promise<void> | undefined } = {},
+) {
   const imap = imapkit({
     plugins: ["IDLE", "SPECIAL-USE", "UIDPLUS", "ENABLE", "ID", "NAMESPACE", "LITERALPLUS"],
     users: { [BOT]: { password: PASSWORD } },
@@ -76,8 +79,9 @@ export async function mailServer(options: { keepSent?: boolean; reply?: (raw: Bu
     onData: (stream, session, callback) => {
       const chunks: Buffer[] = [];
       stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-      stream.on("end", () => {
+      stream.on("end", async () => {
         const raw = Buffer.concat(chunks);
+        await options.hold?.(raw);
         received.push({ from: session.envelope.mailFrom ? session.envelope.mailFrom.address : "", to: session.envelope.rcptTo.map((each) => each.address), raw });
         if (options.keepSent) control.addMessage("Sent", { raw, flags: ["\\Seen"] });
         const reply = options.reply?.(raw);

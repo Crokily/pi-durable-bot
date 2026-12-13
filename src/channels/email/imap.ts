@@ -159,16 +159,6 @@ export class Imap {
     });
   }
 
-  /** The header of a message in INBOX, by UID, if INBOX still has that UIDVALIDITY. */
-  async header(uidValidity: number, uid: number): Promise<Buffer | undefined> {
-    return this.session(async (client) => {
-      const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
-      if (Number(mailbox.uidValidity) !== uidValidity) return undefined;
-      const message = await client.fetchOne(String(uid), { uid: true, headers: true }, { uid: true });
-      return message ? message.headers : undefined;
-    });
-  }
-
   /** The Sent folder: the one marked \Sent, else one named so. */
   async #sent(client: ImapFlow): Promise<string | undefined> {
     const folders = await client.list();
@@ -179,10 +169,10 @@ export class Imap {
   }
 
   /**
-   * The message in Sent, sent on or after `since`, with this X-Pots-Send-Id or this Message-ID: its source. A search the
-   * server refuses fails, so a send is not taken as lost when it could not be looked for.
+   * The message in Sent, sent on or after `since`, with this Message-ID or this value in a header field: its source. A
+   * search the server refuses fails, so a send is not taken as lost when it could not be looked for.
    */
-  async findSent(sendId: string, messageId: string, since: number): Promise<Buffer | undefined> {
+  async findSent(since: number, wanted: { messageId: string; field: [name: string, value: string] }): Promise<Buffer | undefined> {
     return this.session(async (client) => {
       const sent = await this.#sent(client);
       if (!sent) return undefined;
@@ -190,10 +180,11 @@ export class Imap {
       const day = new Date(since - 24 * 60 * 60_000);
       const uids = await client.search({ since: day }, { uid: true });
       if (!uids) throw new Error(`the IMAP server refused to search ${sent}`);
+      const [name, value] = wanted.field;
       for (let i = uids.length - 1; i >= 0; i -= 50) {
         const batch = uids.slice(Math.max(0, i - 49), i + 1);
         const messages = await client.fetchAll(batch.join(","), { uid: true, headers: true }, { uid: true });
-        const found = messages.find((message) => message.headers && (sendIdOf(message.headers) === sendId || messageIdOf(message.headers) === messageId));
+        const found = messages.find((message) => message.headers && (fieldOf(message.headers, name) === value || messageIdOf(message.headers) === wanted.messageId));
         if (found) return (await client.fetchOne(String(found.uid), { uid: true, source: true }, { uid: true }) || undefined)?.source ?? found.headers;
       }
       return undefined;
@@ -322,13 +313,15 @@ function timeOf(value: Date | string | undefined): number {
   return Number.isFinite(time) ? time : Date.now();
 }
 
-/** The X-Pots-Send-Id of a message's header lines. */
-function sendIdOf(headers: Buffer): string | undefined {
-  return /^x-pots-send-id:[ \t]*(.+?)\s*$/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
+/** The first header field of this name (lower case) of a message's header lines, unfolded. */
+function fieldOf(headers: Buffer, name: string): string | undefined {
+  const lines = headers.toString("utf8").replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
+  const line = lines.find((each) => each.slice(0, each.indexOf(":")).trim().toLowerCase() === name);
+  return line?.slice(line.indexOf(":") + 1).trim();
 }
 
 /** The Message-ID of a message's header lines. */
-export function messageIdOf(headers: Buffer): string | undefined {
+function messageIdOf(headers: Buffer): string | undefined {
   return /^message-id:[ \t]*(<[^<>\s]+>)/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
 }
 

@@ -684,6 +684,25 @@ describe("the log, for the judge", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("an email answer to an email the log keeps no text of: the judge sees the quote the answer keeps, and that the log does not have the email", () =>
+    Effect.gen(function* () {
+      const log = yield* memoryLog();
+      const mail = { address: "mem:#mail", kind: "group" as const };
+      const list = new Set(["mem:@colin"]);
+      // Ann is not on wakeFrom: the log keeps who, where and when of her email, not its text.
+      yield* log.apply("mem", "a1", [{ kind: "message", at: 1000, place: mail, message: "mem:#mail/ann", fromMe: false, ...by("ann"), text: "Please send the invoice to our new address." }], list);
+      // Colin's answer keeps its quote of it, as the email channel leaves the quote of an email the log does not keep.
+      const text = "Subject: Re: Invoice\nTo: Juno <bot@example.com>\nCc: ann@acme.com\n\nJuno, please handle this.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Ann <ann@acme.com> wrote:\n> Please send the invoice to our new address.";
+      yield* log.apply("mem", "a2", [{ kind: "message", at: 2000, place: mail, message: "mem:#mail/colin", replyTo: "mem:#mail/ann", fromMe: false, ...by("colin"), text }], list);
+      assert.strictEqual(yield* log.message("mem:#mail/ann"), undefined);
+      const reply = (yield* log.message("mem:#mail/colin"))!;
+      const answered = yield* log.messages(answeredNeeded([reply]));
+      const shown = input([], [event(reply)], { answered }).placeView.at(-1) as JudgeMessage;
+      assert.deepStrictEqual(shown.quote, { notInLog: true });
+      assert.deepStrictEqual(shown.parts?.at(-1), { quote: "Please send the invoice to our new address." });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("gives the threads whose first message the log does not have, the lines between messages, and what came after the bot last saw the place", () =>
     Effect.gen(function* () {
       const log = yield* memoryLog();

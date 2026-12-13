@@ -80,7 +80,7 @@ export const alertBox = () => h("div.error", { role: "alert" });
 export const spinner = () => h("span.spinner", { "aria-hidden": "true" });
 export const notice = () => (facts.quickTunnel || facts.lan ? h("p.notice", {}, facts.quickTunnel ? W.tunnel : W.lan) : null);
 export const ended = (result) =>
-  result.http === 410 || ["missing", "ended", "expired", "revoked", "restarted", "done"].includes(result.code ?? result.state);
+  result.http === 410 || ["missing", "ended", "expired", "cancelled", "revoked", "restarted", "done"].includes(result.code ?? result.state);
 
 // A provider may put a complete JSON response in a one-line error.
 export function plain(value, fallback = W.failed) {

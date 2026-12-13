@@ -1,4 +1,5 @@
-import { setupWords, type PageLanguage } from "./setup-words.ts";
+import { desktopHeaders } from "./desktop-page.ts";
+import { SETUP_WORDS, type PageLanguage } from "./setup-words.ts";
 
 export const escape = (text: string) =>
   text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
@@ -11,12 +12,35 @@ export interface PageOptions {
   local?: boolean;
 }
 
+/** Respect the browser's language order and fall back to the computer's language. */
+export function pickLanguage(acceptLanguage: string | undefined, fallback: PageLanguage): PageLanguage {
+  let result = fallback;
+  let best = 0;
+  for (const part of (acceptLanguage ?? "").toLowerCase().split(",")) {
+    const [range, ...params] = part.trim().split(";");
+    const language = range.trim().split("-")[0];
+    const q = Number(params.find((p) => p.trim().startsWith("q="))?.split("=")[1] ?? 1);
+    if ((language === "en" || language === "zh" || language === "pt") && q > best && q <= 1) {
+      best = q;
+      result = language;
+    }
+  }
+  return result;
+}
+
+/** These pages use only same-origin HTTP, without the desktop viewer's WebSocket exceptions. */
+export function setupHeaders(_hosts: readonly (string | undefined)[]): Record<string, string> {
+  const headers = desktopHeaders([]);
+  headers["content-security-policy"] += "; font-src 'self'";
+  return headers;
+}
+
 const kit = "../../__pots/kit/";
 
 /** Only the facts needed before Start go in the shell. In particular, no link token or hand-off code. */
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat", facts = {}): string {
   const { lang, quickTunnel, lan, local } = options;
-  const words = setupWords[lang];
+  const words = SETUP_WORDS[lang];
   const json = JSON.stringify({ lang, words, quickTunnel, lan, local, ...facts }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en"}">
@@ -57,16 +81,16 @@ export function endedPage(lang: PageLanguage, title: string, note: string, done 
 }
 
 export function warning(options: PageOptions) {
-  const words = setupWords[options.lang];
+  const words = SETUP_WORDS[options.lang];
   const note = options.quickTunnel ? words.tunnel : options.lan ? words.lan : "";
   return note ? `<p class="notice">${note}</p>` : "";
 }
 
-export function renderSetupPage(options: PageOptions & { account?: string; bots?: readonly string[] }): string {
-  const w = setupWords[options.lang];
-  const account = options.account ? ` <bdi>${escape(options.account)}</bdi>` : "";
+export function renderSetupPage(view: { person: string; local: boolean }, options: PageOptions & { others: readonly string[] }): string {
+  const w = SETUP_WORDS[options.lang];
+  const account = view.person ? escape(fill(w.accountName, { user: view.person })) : w.account;
   return shell(
-    options,
+    { ...options, local: view.local },
     w.setup,
     `<section class="scene consent center">
   <div class="welcome" aria-hidden="true"></div>
@@ -76,11 +100,11 @@ export function renderSetupPage(options: PageOptions & { account?: string; bots?
     <ul class="facts">
       <li data-icon="terminal">${w.commands}</li>
       <li data-icon="pointer">${w.screen}</li>
-      <li data-icon="person"><span>${w.account}${account}</span></li>
+      <li data-icon="person"><span>${account}</span></li>
       <li data-icon="bolt"><strong>${w.permission}</strong></li>
     </ul>
     <p class="notice" data-icon="bulb">${w.advice}</p>
-    ${options.bots?.length ? `<p class="note">${w.others} · ${escape(options.bots.join(", "))}</p>` : ""}
+    ${options.others?.length ? `<p class="note">${w.others} · ${escape(options.others.join(", "))}</p>` : ""}
     ${warning(options)}
   </div>
   <div role="alert"></div>
@@ -88,11 +112,22 @@ export function renderSetupPage(options: PageOptions & { account?: string; bots?
   <p class="fine" data-icon="lock">${w.privateLink}</p>
 </section>`,
     "init/init",
+    { user: view.person, others: options.others },
   );
 }
 
-export function renderSetupEnded(state: string, lang: PageLanguage): string {
-  const w = setupWords[lang];
+export function renderSetupEnded(state: string, lang: PageLanguage, options: { chat?: string } = {}): string {
+  const w = SETUP_WORDS[lang];
+  if (state === "made") {
+    const chat = options.chat;
+    if (!chat || !/^\.\.\/\.\.\/c\/[a-zA-Z0-9_-]+\/$/.test(chat)) return endedPage(lang, w.ended, w.newChat);
+    return shell(
+      { lang },
+      w.continueChat,
+      `<section class="scene center"><h1>${w.continueChat}</h1>
+<a class="btn primary" href="${escape(chat)}">${w.continue}</a></section>`,
+    );
+  }
   if (state === "cancelled") return endedPage(lang, w.cancelled, w.nothing);
   if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
   return endedPage(lang, state === "missing" ? w.missing : w.ended, w.newSetup);

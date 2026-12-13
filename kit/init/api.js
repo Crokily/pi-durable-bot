@@ -34,6 +34,19 @@ export function requests(prefix = "") {
       const data = await response.json();
       if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error();
       const ok = response.ok && data.ok !== false;
+      // Do not advance a screen or a poll cursor on an incomplete reply.
+      if (ok) {
+        if (body !== undefined && data.ok !== true) throw new Error();
+        if (
+          key === "state" &&
+          typeof data.state !== "string" &&
+          !(data.cursor != null && data.status && Array.isArray(data.lines) && Array.isArray(data.open))
+        )
+          throw new Error();
+        if (path === "ais" && !["ready", "subscriptions", "more", "apiKey", "local"].every((name) => Array.isArray(data[name]))) throw new Error();
+        if (path.startsWith("models?") && !Array.isArray(data.models)) throw new Error();
+        if (path === "create" && !data.bot?.name) throw new Error();
+      }
       result = { ...data, ok, http: response.status };
       if (!ok) {
         result.code ??= response.status === 404 ? "missing" : response.status === 410 ? "ended" : "failed";
@@ -54,7 +67,8 @@ export function requests(prefix = "") {
     start: (handoff) => call("start", { handoff }),
     decline: () => call("cancel", {}),
     ais: () => call("ais"),
-    fresh: (provider) => call("login", { provider }),
+    fresh: () => call("login", {}),
+    addAgy: () => call("agy", {}),
     models: (provider) => call("models?provider=" + encodeURIComponent(provider)),
     tryModel: (model) => call("try", { model }),
     local: (settings) => call("local", settings),

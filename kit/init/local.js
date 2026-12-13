@@ -30,7 +30,7 @@ export function localServer(api, servers, stopped, power) {
             },
           }),
           logo(item),
-          item.name,
+          item.id === "local" ? W.otherServer : item.name,
           icon("check"),
         ),
       ),
@@ -75,6 +75,13 @@ export function localServer(api, servers, stopped, power) {
       input.focus();
     }
     const baseUrl = url.value.trim();
+    for (const [input, n] of [
+      [url, 2048],
+      [key, 8192],
+      [model, 256],
+    ]) {
+      if (input && input.value.trim().length > n) return fail(input, fill(W.tooLong, { n }));
+    }
     if (!URL.canParse(baseUrl) || !["http:", "https:"].includes(new URL(baseUrl).protocol)) return fail(url, W.invalid);
     if (!server.keyOptional && !key.value.trim()) return fail(key, W.empty);
     if (model && !model.value.trim()) return fail(model, W.empty);
@@ -95,10 +102,11 @@ export function localServer(api, servers, stopped, power) {
     if (!data.ok && (model || data.code !== "no-list")) {
       if (data.code === "unauthorized") {
         reset();
-        return fail(key, W.unauthorized);
+        error.textContent = W.unauthorized;
+        return key.focus();
       }
       issue.textContent = reason(data);
-      issue.scrollIntoView({ block: "nearest" });
+      action.scrollIntoView({ block: "nearest" });
       return;
     }
     find.hidden = true;

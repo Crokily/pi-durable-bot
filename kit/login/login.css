@@ -67,10 +67,10 @@
 .login .busy {
   color: var(--muted);
   font-size: 0.94rem;
-  flex-wrap: wrap;
+  align-items: flex-start;
 }
 .busy span:not(.spinner) {
-  flex-basis: 100%;
+  flex: 1;
 }
 .device {
   display: flex;
@@ -104,4 +104,17 @@
   .device .quiet {
     padding-inline: 6px;
   }
+}
+.login .busy .spinner {
+  margin-top: 2px;
+}
+.login .busy:not(:has(.spinner)) {
+  display: block;
+}
+.prompt .item .tag {
+  display: table;
+  margin-top: 6px;
+}
+.center > .nav {
+  align-self: stretch;
 }

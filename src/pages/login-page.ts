@@ -1,13 +1,13 @@
 import type { LoginView } from "./login.ts";
 import { endedPage, escape, fill, shell, warning } from "./setup-page.ts";
-import { setupWords, type PageLanguage } from "./setup-words.ts";
+import { SETUP_WORDS, type PageLanguage } from "./setup-words.ts";
 
 export function renderLoginPage(
   view: LoginView,
   botName: string,
   options: { lang: PageLanguage; quickTunnel: boolean; minutes: number; providerName?: string },
 ): string {
-  const w = setupWords[options.lang];
+  const w = SETUP_WORDS[options.lang];
   const title = fill(w.loginTitle, { bot: botName });
   const asks = fill(view.provider ? w.asksProvider : w.asks, { bot: botName, provider: options.providerName ?? view.provider ?? "" });
   return shell(
@@ -33,7 +33,7 @@ export function renderLoginPage(
 }
 
 export function renderLoginEnded(state: "done" | "expired" | "revoked" | "restarted" | "missing", botName: string, lang: PageLanguage): string {
-  const w = setupWords[lang];
+  const w = SETUP_WORDS[lang];
   const title = { done: w.loginDone, expired: w.ended, revoked: w.revoked, restarted: w.restarted, missing: w.missing }[state];
   const bot = botName || "Pots";
   return endedPage(lang, fill(title, { bot }), state === "done" ? w.close : fill(w.newLogin, { bot }), state === "done");

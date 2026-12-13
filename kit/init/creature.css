@@ -49,7 +49,7 @@
   transform: scale(0.4);
 }
 .p-body {
-  animation: breathe 4.2s ease-in-out infinite;
+  animation: breathe 4.2s ease-in-out 2;
 }
 @keyframes breathe {
   50% {
@@ -70,9 +70,6 @@
 .actor[data-eyes="happy"] .p-arc {
   opacity: 1;
 }
-.actor[data-eyes="wide"] .p-eye ellipse {
-  transform: scale(1.22);
-}
 .actor[data-eyes="narrow"] .p-eye ellipse {
   transform: scaleY(0.42);
 }
@@ -83,13 +80,6 @@
   opacity: 1;
   transform: scale(1);
 }
-.actor.is-wink .p-eye-r ellipse {
-  opacity: 0;
-}
-.actor.is-wink .p-eye-r .p-arc {
-  opacity: 1;
-}
-
 .actor.is-walking .pose {
   animation: step 0.33s ease-in-out infinite;
 }
@@ -117,13 +107,9 @@
     transform: scaleY(0.78);
   }
 }
-.actor.is-left .pose {
-  transform: rotate(-6deg);
-}
-
 /* thinking: a small sway while a model is tried */
 .actor.is-thinking .pose {
-  animation: sway 1.4s ease-in-out infinite;
+  animation: sway 1.4s ease-in-out 3;
 }
 @keyframes sway {
   0%,
@@ -136,31 +122,8 @@
 }
 
 /* powered up */
-.actor.is-charging .pose {
-  animation: buzz 0.07s linear infinite;
-}
-.actor.is-charging svg {
-  filter: brightness(1.08) saturate(1.3) drop-shadow(0 0 22px rgba(255, 216, 107, 0.95));
-}
-.actor.is-powered svg {
-  filter: drop-shadow(0 0 26px rgba(127, 168, 255, 0.75)) drop-shadow(0 16px 20px rgba(24, 40, 90, 0.22));
-}
 .actor.is-powered .pose {
   animation: hop 0.7s var(--spring);
-}
-@keyframes buzz {
-  0% {
-    transform: translate(1.5%, 0) rotate(1deg);
-  }
-  25% {
-    transform: translate(-1.5%, 1%) rotate(-1deg);
-  }
-  50% {
-    transform: translate(1%, -1%) rotate(0.5deg);
-  }
-  75% {
-    transform: translate(-1%, 0) rotate(-0.5deg);
-  }
 }
 @keyframes hop {
   0% {
@@ -288,9 +251,8 @@
   *,
   *::before,
   *::after {
-    animation-duration: 0ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
   }
   .sparks {
     display: none;
@@ -323,9 +285,6 @@
   transform: scale(1.32);
   filter: drop-shadow(0 0 0.6px rgba(20, 34, 54, 0.45)) drop-shadow(0 8px 12px rgba(24, 40, 90, 0.24));
 }
-.actor.is-charging:not(.is-logo) svg {
-  filter: drop-shadow(0 0 0.6px rgba(20, 34, 54, 0.45)) drop-shadow(0 0 18px rgba(255, 216, 107, 0.95));
-}
 .actor.is-powered:not(.is-logo) svg {
   filter: drop-shadow(0 0 0.6px rgba(20, 34, 54, 0.45)) drop-shadow(0 0 22px rgba(127, 168, 255, 0.8));
 }
@@ -334,16 +293,10 @@
   position: relative;
   z-index: 4;
 }
-.actor .p-body {
-  animation-iteration-count: 2;
-}
 .actor.is-still .p-body,
 .actor.is-logo .p-body {
   animation: none;
 }
 .actor.is-logo svg {
   filter: drop-shadow(0 3px 5px #20295824);
-}
-.actor.is-thinking .pose {
-  animation-iteration-count: 3;
 }

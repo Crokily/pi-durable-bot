@@ -34,10 +34,6 @@
 .permissions p + p {
   margin-top: 14px;
 }
-.permissions bdi {
-  display: inline-block;
-  font-weight: 600;
-}
 .consent .actions {
   margin-top: 6px;
 }
@@ -206,6 +202,7 @@
   opacity: 1;
 }
 .local .btn {
+  scroll-margin-block: 20px;
   align-self: start;
 }
 .chips {
@@ -311,4 +308,12 @@
   .name .nav {
     margin: 0;
   }
+}
+.model + .error .actions {
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 5px -8px -6px;
+}
+.model + .error .quiet {
+  padding-inline: 8px;
 }

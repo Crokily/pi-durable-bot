@@ -51,6 +51,7 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
     if (leaving) return;
     leaving = true;
     api.cancel("state");
+    panel.querySelectorAll("input").forEach((input) => (input.value = ""));
     if (starting) await starting;
     if (api.signal.aborted) return;
     if (active) {
@@ -103,6 +104,12 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
   if (!check(state)) return;
   expiry(state);
   if (state.login) {
+    // A retry after a lost /login response can find our sign-in already in progress.
+    if (state.login.provider === item.id && state.login.way === way) {
+      active = true;
+      if (receive(state) !== false) follow(api, state.version, receive, offline);
+      return;
+    }
     panel.replaceChildren(error, button(W.retry, retry));
     error.textContent = W.busy;
     return;
@@ -158,6 +165,7 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
     if (login.question?.id !== question?.id) {
       api.cancel(question?.id);
       question = login.question;
+      progress.before(error);
       prompt.replaceChildren();
       error.replaceChildren();
       if (question) {
@@ -188,8 +196,7 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
     const latest = login.events.find((e) => e.type === "progress");
     const status = latest ? plain(latest.message, W.loading) : !question ? (hasLink ? W.automatic : W.loading) : "";
     progress.replaceChildren();
-    if (status) progress.append(spinner(), status);
-    if (hasLink && latest && !question) progress.append(h("span", {}, W.automatic));
+    if (status) progress.append(spinner(), h("span", {}, status, hasLink && latest && !question && h("small", {}, W.automatic)));
     critter.flag("thinking", !question);
   }
 

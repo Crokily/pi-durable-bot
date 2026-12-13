@@ -43,6 +43,7 @@ function stopped(result) {
   if (!elsewhere && !ended(result)) return false;
   scope.dispose();
   if (elsewhere) end(W.elsewhere, W.otherBrowser);
+  else if (result.state === "cancelled") end(W.cancelled, W.nothing);
   else end(result.code === "missing" ? W.missing : W.ended, W.newSetup);
   return true;
 }
@@ -101,6 +102,13 @@ async function boot() {
   if (state.state === "started" && state.mine) {
     login = state.login;
     if (state.choice?.ok) return nameStep();
+    if (login) {
+      const active = await enter(loginPath(login)).state();
+      if (active?.mine && active.login) {
+        const { provider, name, way } = active.login;
+        return connect({ id: provider, name }, way, false, active);
+      }
+    }
     return grid();
   }
   go.disabled = cancel.disabled = false;
@@ -135,7 +143,10 @@ async function grid() {
     );
   }
   for (const item of ai.ready) tile(item, () => models(item, item.signedIn ? "oauth" : "api_key"), true);
-  for (const item of ai.subscriptions) tile(item, () => connect(item, "oauth"));
+  for (const item of ai.subscriptions) {
+    const detail = ["agy", "+pi-agy"].includes(item.id) ? W.googleDetail : item.id === "anthropic" ? "Anthropic" : null;
+    tile({ ...item, detail: item.detail || detail }, () => connect(item, "oauth"));
+  }
   const sample = (items) =>
     items
       .slice(0, 3)
@@ -150,9 +161,11 @@ async function grid() {
     });
   content.replaceWith(tiles);
   if (firstGrid && !reduced.matches) {
-    for (const [i, el] of [...tiles.children].entries()) {
-      el.animate([{ transform: "translateY(10px)" }, { transform: "none" }], { duration: 280, delay: i * 32, easing: "ease-out" });
-    }
+    const entrance = [...tiles.children].map((el, i) =>
+      el.animate([{ transform: "translateY(10px)" }, { transform: "none" }], { duration: 280, delay: i * 32, easing: "ease-out" }),
+    );
+    const finish = () => entrance.forEach((animation) => animation.finish());
+    for (const event of ["keydown", "pointerdown"]) window.addEventListener(event, finish, { signal: api.signal, once: true });
   }
   firstGrid = false;
 }
@@ -168,16 +181,21 @@ function list(items, way) {
   );
 }
 
-async function connect(item, way, fresh = false) {
+async function connect(item, way, fresh = false, resume) {
   const retry = () => connect(item, way, true);
   if (!login || fresh || item.id === "+pi-agy") {
     const api = enter();
     step(fill(W.signIn, { provider: item.name }), grid, h("p.busy", {}, spinner(), W.loading));
-    const result = await api.fresh(item.id === "+pi-agy" ? item.id : undefined);
-    if (stopped(result)) return;
-    if (!result.ok || !result.login) return retryStep(item.name, result, retry);
-    login = result.login;
+    if (!login || fresh) {
+      const result = await api.fresh();
+      if (stopped(result)) return;
+      if (!result.ok || !result.login) return retryStep(item.name, result, retry);
+      login = result.login;
+    }
     if (item.id === "+pi-agy") {
+      const result = await api.addAgy();
+      if (stopped(result)) return;
+      if (!result.ok) return retryStep(item.name, result, retry);
       const ai = await api.ais();
       if (stopped(ai)) return;
       if (!ai.ok) return retryStep(item.name, ai, retry);
@@ -185,6 +203,7 @@ async function connect(item, way, fresh = false) {
     }
   }
   signIn(enter(loginPath(login)), item, way, {
+    resume,
     step: W.step1,
     back: grid,
     retry,
@@ -271,7 +290,7 @@ async function models(item, way, outcome) {
       say("");
       pick.classList.remove("testing");
       for (const b of box.querySelectorAll("button")) b.disabled = false;
-      error.replaceChildren(reason(result, W.noAnswer), button(W.retry, test, "quiet"), again());
+      error.replaceChildren(reason(result, W.noAnswer), h("div.actions", {}, button(W.retry, test, "quiet"), again()));
       error.scrollIntoView({ block: "nearest" });
       pick.focus({ preventScroll: true });
     }
@@ -333,6 +352,13 @@ function nameStep() {
     go.replaceChildren(spinner(), fill(W.waking, { name }));
     pet.eyes("narrow");
     const result = await api.create(name);
+    if (result?.code === "no-model") return grid();
+    if (result?.code === "offline" || result?.http === 410) {
+      // Creation may have succeeded just before the connection dropped.
+      const state = await api.state();
+      if (!state) return;
+      if (state.mine && state.bot?.chat) return bridge(state.bot, state.bot.chat, state.bot.handoff);
+    }
     if (stopped(result)) return;
     if (result.ok) return bridge(result.bot, result.chat, result.handoff);
     input.readOnly = result.code !== "invalid" && result.code !== "busy";
@@ -348,7 +374,10 @@ function nameStep() {
 
 async function bridge(bot, chat, handoff) {
   const path = chatPath(chat);
-  if (!path) return end(W.ended, W.newChat);
+  if (!path) {
+    scope.dispose();
+    return end(W.ended, W.newChat);
+  }
   const api = enter(path);
   const slot = h("div.bridge");
   const error = alertBox();
@@ -365,7 +394,10 @@ async function bridge(bot, chat, handoff) {
     pet.flag("logo", true);
   }
   if (reduced.matches) shine();
-  else setTimeout(shine, 350);
+  else {
+    const timer = setTimeout(shine, 350);
+    api.signal.addEventListener("abort", () => clearTimeout(timer));
+  }
   moment(api, 910, () => {
     pet.skip();
     shine();

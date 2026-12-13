@@ -15,7 +15,10 @@ function expire() {
 }
 function failed(result, box) {
   if (ended(result)) return expire();
-  if (result.code === "elsewhere") return end(W.elsewhere, W.otherBrowser);
+  if (result.code === "elsewhere") {
+    api.dispose();
+    return end(W.elsewhere, W.otherBrowser);
+  }
   box.textContent = reason(result);
 }
 
@@ -61,7 +64,7 @@ async function refresh() {
   const state = await reset().state();
   if (!state) return;
   if (ended(state)) return expire();
-  if (!state.ok) return end(W.loginTitle.replace("{bot}", facts.bot), reason(state), button(W.retry, refresh));
+  if (!state.ok) return end(fill(W.loginTitle, facts), reason(state), button(W.retry, refresh));
   if (state.login) return begin({ id: state.login.provider, name: state.login.name }, state.login.way, state);
   choose(state);
 }
@@ -124,6 +127,7 @@ function outcome(result) {
     h(
       "section.scene.center",
       {},
+      !result.ok && navigation(scope, refresh, fill(W.loginTitle, facts)),
       slot,
       heading(fill(title, { provider: result.name })),
       details.map((text) => h("p", {}, text)),
@@ -136,7 +140,6 @@ function outcome(result) {
           ? !facts.provider && button(W.another, refresh, "quiet")
           : button([W.retry, icon("arrow")], () => begin({ id: result.provider, name: result.name }, result.way)),
       ),
-      !result.ok && button(W.back, refresh, "quiet"),
     ),
   );
 }

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addLocalModel, literalKey, localProblem, serverModels } from "../src/agent/ai-choices.ts";
+import { addLocalModel, aiChoices, literalKey, localProblem, serverModels } from "../src/agent/ai-choices.ts";
+import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
 // The AIs Pots offers and how a local server is added to pi (src/agent/ai-choices.ts), which pots init, pots login and
 // the setup page share: a second address gets a provider ID of its own, the key is kept as typed, models.json is
@@ -61,7 +62,7 @@ describe("a local server", () => {
     expect(written.providers.ollama).toMatchObject({ baseUrl: "http://first:11434/v1", headers: { "x-kept": "1" }, models: [{ id: "a" }] });
     expect(written.providers["ollama-2"]).toMatchObject({ baseUrl: "http://second:11434/v1", apiKey: literalKey("!rm -rf $HOME"), models: [{ id: "b" }] });
     expect(written.providers["ollama-2"]!.apiKey).toBe("$!rm -rf $$HOME");
-    expect((statSync(file).mode & 0o777).toString(8)).toBe("600");
+    if (process.platform !== "win32") expect((statSync(file).mode & 0o777).toString(8)).toBe("600");
     // The same address again adds the model to its provider; replace points the first one at the new address.
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://second:11434/v1/", apiKey: "", modelId: "c", contextWindow: 32768 })).provider).toBe("ollama-2");
     const replaced = await addLocalModel(models, { provider: "ollama", baseUrl: "http://third:11434/v1", apiKey: "", modelId: "d", contextWindow: 32768, replace: true });
@@ -70,6 +71,41 @@ describe("a local server", () => {
     expect(after.providers.ollama).toMatchObject({ baseUrl: "http://third:11434/v1", headers: { "x-kept": "1" } });
     expect(after.providers.ollama!.models.map((model) => model.id)).toEqual(["a", "d"]);
     expect(after.providers["ollama-2"]!.models.map((model) => model.id)).toEqual(["b", "c"]);
+  });
+
+  it("never changes a provider other bots use: no key typed keeps its key, a model keeps its settings, another key gets its own ID", async () => {
+    const file = join(agent, "models.json");
+    const custom = { id: "a", contextWindow: 131072, maxTokens: 4096, reasoning: true };
+    writeFileSync(file, JSON.stringify({ providers: { ollama: { baseUrl: "http://first:11434/v1", api: "openai-completions", apiKey: "secret-1", models: [custom] } } }));
+    const models = await runtime();
+    const read = () => (JSON.parse(readFileSync(file, "utf8")) as { providers: Record<string, { apiKey: string; models: Record<string, unknown>[] }> }).providers;
+    // The same address, no key typed, the same model without a context window: nothing of it changes.
+    expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "", modelId: "a" })).provider).toBe("ollama");
+    expect(read().ollama).toMatchObject({ apiKey: "secret-1", models: [custom] });
+    // A new model there gets the default context window.
+    await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "", modelId: "b" });
+    expect(read().ollama!.models).toEqual([custom, { id: "b", contextWindow: 32768 }]);
+    // The same address with another key: a provider of its own, and the first keeps its key.
+    expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "secret-2", modelId: "a" })).provider).toBe("ollama-2");
+    expect(read().ollama!.apiKey).toBe("secret-1");
+    expect(read()["ollama-2"]).toMatchObject({ apiKey: "secret-2", models: [{ id: "a", contextWindow: 32768 }] });
+    // The same key as the provider has is the same server.
+    expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "secret-1", modelId: "c" })).provider).toBe("ollama");
+  });
+
+  it("names a ready local server by its server and model, never by pi's provider ID", async () => {
+    const models = await runtime();
+    await addLocalModel(models, { provider: "local", baseUrl: "http://cedar.lan:8000/v1", apiKey: "", modelId: "cedar-8b" });
+    await addLocalModel(models, { provider: "ollama", baseUrl: "http://localhost:11434/v1", apiKey: "", modelId: "qwen3:8b" });
+    await addLocalModel(models, { provider: "ollama", baseUrl: "http://box:11434/v1", apiKey: "", modelId: "llama3" });
+    const { ready } = await aiChoices(models, SETUP_WORDS.en);
+    expect(ready.filter((item) => ["local", "ollama", "ollama-2"].includes(item.id))).toEqual(
+      expect.arrayContaining([
+        { id: "local", name: "cedar.lan:8000", detail: "cedar-8b", icon: "vllm-color", signedIn: false },
+        { id: "ollama", name: "Ollama", detail: "qwen3:8b", icon: "ollama", signedIn: false },
+        { id: "ollama-2", name: "Ollama · box:11434", detail: "llama3", icon: "ollama", signedIn: false },
+      ]),
+    );
   });
 
   it("refuses values that are too long or not on one line, with the reason, and writes nothing", async () => {

@@ -115,6 +115,16 @@ CREATE TABLE IF NOT EXISTS gw_state (
 );
 `;
 
+/**
+ * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
+ * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
+ * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
+ * and one from before that rule rarely ends with its place.
+ */
+export const LINE_IDS =
+  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
+export const LINE_ID = /^(stuck|paused|ended|unchecked):/;
+
 /** Columns added to tables after their first version: a log from before gets them when it opens. */
 const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
   ["gw_messages", "reply_to", "TEXT"],
@@ -329,7 +339,7 @@ export class MessageLog extends Context.Service<
     /**
      * The messages of a place that came after the bot last saw it, before the event `before`, up to the event `to`, in the
      * log's order (time, then event ID): after the last event there that woke it or reached its run, or that it made
-     * itself (a message, a reaction, an edit).
+     * itself (a message, a reaction, an edit). Pots' own lines while the model cannot answer are not the bot seeing it.
      */
     unseen(place: Address, before: EventAt, to: EventAt): Effect.Effect<Address[], LogError>;
     /** The names of these threads, for those that have one. */
@@ -604,7 +614,9 @@ function makeLog(sql: Sql): MessageLog["Service"] {
       db(async () => {
         const seen = await sql.get<{ at: number; id: number }>(
           `SELECT at, id FROM gw_events WHERE place = ? AND (at < ? OR (at = ? AND id < ?))
-           AND ((from_me = 1 AND kind IN ('message', 'edit', 'reaction_added', 'reaction_removed')) OR wake IN ('mention', 'dm', 'relevant', 'heard', 'steer', 'interaction'))
+           AND ((from_me = 1 AND kind IN ('message', 'edit', 'reaction_added', 'reaction_removed')
+                 AND (kind != 'message' OR message IS NULL OR message NOT IN (SELECT message FROM gw_outbox WHERE ${LINE_IDS} AND message IS NOT NULL)))
+                OR wake IN ('mention', 'dm', 'relevant', 'heard', 'steer', 'interaction'))
            ORDER BY at DESC, id DESC LIMIT 1`,
           place,
           before.at,
@@ -613,8 +625,9 @@ function makeLog(sql: Sql): MessageLog["Service"] {
         );
         const from = seen ?? { at: -1, id: -1 };
         const rows = await sql.all<{ message: string }>(
-          `SELECT DISTINCT message FROM gw_events WHERE place = ? AND kind = 'message' AND from_me = 0 AND message IS NOT NULL
-           AND (at > ? OR (at = ? AND id > ?)) AND (at < ? OR (at = ? AND id <= ?))`,
+          `SELECT message FROM gw_events WHERE place = ? AND kind = 'message' AND from_me = 0 AND message IS NOT NULL
+           AND (at > ? OR (at = ? AND id > ?)) AND (at < ? OR (at = ? AND id <= ?))
+           GROUP BY message ORDER BY MIN(at), MIN(id)`,
           place,
           from.at,
           from.at,

@@ -738,6 +738,16 @@ describe("the log, for the judge", () => {
       const [after] = yield* log.apply("mem", "e11", [{ kind: "message", at: 5000, place, message: "mem:#dev/6", fromMe: false, ...by("carol"), text: "b" }]);
       assert.deepStrictEqual(yield* log.unseen("mem:#dev", { at: 5000, id: after!.id }, { at: 5000, id: after!.id }), ["mem:#dev/6"]);
       assert.ok(before!.id < after!.id);
+      // Pots' own line while the model cannot answer is not the bot seeing the place; the agent's own send is.
+      yield* log.apply("mem", "e12", [{ kind: "message", at: 6000, place, message: "mem:#dev/7", fromMe: false, ...by("carol"), text: "still there?" }]);
+      yield* log.outboxStart("stuck:1:mem:#dev", "mem:#dev", "The model does not answer; trying again.");
+      yield* log.apply("mem", "sent:stuck:1:mem:#dev", [{ kind: "message", at: 6500, place, message: "mem:#dev/8", fromMe: true, ...by("bot"), text: "The model does not answer; trying again." }]);
+      yield* log.outboxDone("stuck:1:mem:#dev", "mem:#dev/8");
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", ...upTo(7000)), ["mem:#dev/6", "mem:#dev/7"]);
+      yield* log.outboxStart("s1", "mem:#dev", "here");
+      yield* log.apply("mem", "sent:s1", [{ kind: "message", at: 6800, place, message: "mem:#dev/9", fromMe: true, ...by("bot"), text: "here" }]);
+      yield* log.outboxDone("s1", "mem:#dev/9");
+      assert.deepStrictEqual(yield* log.unseen("mem:#dev", ...upTo(7000)), []);
     }).pipe(Effect.scoped),
   );
 

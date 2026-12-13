@@ -21,7 +21,10 @@ export interface Server {
 export interface Fetched {
   readonly uid: number;
   readonly at: number;
+  /** The whole message, or, when it is larger than the limit, only its header. */
   readonly source: Buffer;
+  /** Only the header was read: the message has this many bytes, more than MAX_SOURCE. */
+  readonly large?: number;
 }
 
 /** INBOX as one watch sees it. */
@@ -32,12 +35,14 @@ export interface Inbox {
   uidsFrom(uid: number): Promise<number[]>;
   /** The UIDs of messages the mailbox got on or after this day. */
   uidsSince(at: number): Promise<number[]>;
-  /** The messages with these UIDs, in order, a few at a time; one over the size limit comes with its header only. */
+  /** The messages with these UIDs, in order, a few at a time; one over the size limit comes with its header only, and its size. */
   fetch(uids: readonly number[]): AsyncIterable<Fetched>;
 }
 
 /** Messages larger than this are read only as far as their header. */
 const MAX_SOURCE = 40 * 1024 * 1024;
+/** Of a message larger than MAX_SOURCE, at most this much of its start is read, for its header. */
+const MAX_HEADER = 512 * 1024;
 /** How often INBOX is read again when no IDLE news came, so a connection that died quietly is found. */
 const POLL_MS = 4 * 60_000;
 
@@ -268,19 +273,22 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
         if (uids.includes(message.uid) && typeof message.size === "number") sizes.set(message.uid, message.size);
       }
       // A few at a time, up to 40 MB of source together, so a batch of large messages is not all in memory at once. Of
-      // a message over the limit only the header is read.
+      // a message over the limit only the start is read, up to its header's end.
+      const large = (uid: number) => sizes.get(uid)! > MAX_SOURCE;
       const present = [...sizes.keys()].sort((a, b) => a - b);
-      for (const group of groups(present, (uid) => (sizes.get(uid)! > MAX_SOURCE ? 0 : sizes.get(uid)!), MAX_SOURCE)) {
-        const small = group.filter((uid) => sizes.get(uid)! <= MAX_SOURCE);
-        const large = group.filter((uid) => sizes.get(uid)! > MAX_SOURCE);
+      for (const group of groups(present, (uid) => (large(uid) ? MAX_HEADER : sizes.get(uid)!), MAX_SOURCE)) {
+        const small = group.filter((uid) => !large(uid));
+        const big = group.filter(large);
         // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
         const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
-        const heads = large.length ? await client.fetchAll(large.join(","), { uid: true, headers: true, internalDate: true }, { uid: true }) : [];
+        const starts = big.length ? await client.fetchAll(big.join(","), { uid: true, source: { maxLength: MAX_HEADER }, internalDate: true }, { uid: true }) : [];
         const found = new Map<number, Fetched>();
         for (const message of whole) if (message.source && small.includes(message.uid)) found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: message.source });
-        for (const message of heads) {
-          if (message.headers && large.includes(message.uid)) {
-            found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: Buffer.concat([message.headers, Buffer.from("\r\n(This email was larger than 40 MB; only its header was read.)\r\n")]) });
+        for (const message of starts) {
+          if (message.source && big.includes(message.uid)) {
+            const end = message.source.indexOf("\r\n\r\n");
+            const header = end < 0 ? message.source : message.source.subarray(0, end + 2);
+            found.set(message.uid, { uid: message.uid, at: timeOf(message.internalDate), source: header, large: sizes.get(message.uid)! });
           }
         }
         const missing = group.filter((uid) => !found.has(uid));

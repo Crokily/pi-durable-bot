@@ -6,6 +6,13 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { simpleParser } from "mailparser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Counts how often a message is parsed, to see that the files of one email parse it once.
+const parses = vi.hoisted(() => ({ count: 0 }));
+vi.mock("mailparser", async (original) => {
+  const real = await original<typeof import("mailparser")>();
+  return { ...real, simpleParser: (...args: Parameters<typeof real.simpleParser>) => (parses.count++, real.simpleParser(...args)) };
+});
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
@@ -71,6 +78,16 @@ function make(extra: Record<string, unknown> = {}, target = server): ChannelAdap
   channel = createChannel(target.config(secrets, extra) as ChannelConfig, { botDir: dir, botName: "Juno", log: () => {} }, dns);
   return channel;
 }
+
+/** The BODY.PEEK items of the UID FETCH commands the IMAP server got: their UIDs, and their part of the source. */
+const peeks = () =>
+  server.imap.control.journal({ type: "imap" }).flatMap((each) => {
+    const entry = each as { command?: string; args?: unknown[] };
+    if (entry.command !== "UID FETCH") return [];
+    const items = (entry.args?.[1] ?? []) as { value?: string; partial?: number[] }[];
+    const peek = items.find((item) => item.value === "BODY.PEEK");
+    return peek ? [{ uids: (entry.args![0] as { value: string }).value, ...(peek.partial ? { partial: peek.partial } : {}) }] : [];
+  });
 
 const one = async (raw: unknown): Promise<Happening> => (await channel!.translate(raw))[0]!;
 const state = () => JSON.parse(readFileSync(join(dir, "channels", "email.json"), "utf8"));
@@ -281,7 +298,25 @@ describe("email channel: receiving", () => {
     expect(Buffer.from(bytes as Uint8Array).toString()).toBe("name,price\nbooth,1200\n");
   });
 
-  it("says that an email has only an HTML part and gives the part, also in another charset", async () => {
+  it("reads and parses an email once for all of its files, asked for at once as the gateway asks", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const attachments = [
+      { filename: "a.csv", content: "a\n", contentType: "text/csv" },
+      { filename: "b.csv", content: "b\n", contentType: "text/csv" },
+    ];
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Files", text: "two files", html: "<p>two files</p>", attachments, messageId: "<files@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    const files = (await one(stored[0]!.raw)).files!;
+    expect(files.map((file) => file.name)).toEqual(["email.html", "a.csv", "b.csv"]);
+    const reads = () => peeks().length;
+    const [read, parsed] = [reads(), parses.count];
+    const got = await Promise.all(files.map((file) => channel!.fetchFile!(file, new AbortController().signal)));
+    expect(got.map((file) => (file as Uint8Array).length)).toEqual(files.map((file) => file.size));
+    expect([reads() - read, parses.count - parsed]).toEqual([1, 1]);
+  });
+
+  it("says that an email has only an HTML part and gives the part in UTF-8, also one whose meta tag or bytes are in another charset", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
     const html = '<html><head><meta charset="gb2312"></head><body><p>会议改到<b>周三</b>。</p></body></html>';
@@ -291,6 +326,16 @@ describe("email channel: receiving", () => {
     expect(news.text).toBe(`Subject: News\nTo: ${BOT}\n\n(This email has no plain text part; its HTML part is the file email.html.)`);
     expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/#html$/) }]);
     expect(Buffer.from((await channel!.fetchFile!(news.files![0]!, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${html}`);
+    // An HTML part whose bytes are GB2312, as its charset says: decoded, it is the same text in UTF-8.
+    const gb = Buffer.concat([
+      Buffer.from(`From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: GB\r\nMessage-ID: <gb@x>\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=gb2312\r\nContent-Transfer-Encoding: 8bit\r\n\r\n`),
+      // "<p>会议改到<b>周三</b>。</p>" in GB2312.
+      Buffer.from("PHA+u+HS6bjEtb08Yj7W3Mj9PC9iPqGjPC9wPg==", "base64"),
+    ]);
+    server.deliver(gb);
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const file = (await one(stored[1]!.raw)).files![0]!;
+    expect(Buffer.from((await channel!.fetchFile!(file, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe("\ufeff<p>会议改到<b>周三</b>。</p>");
   });
 
   it("does not lay out or parse the HTML of an email, and keeps an email it cannot read with why, then reads the next", { timeout: 60_000 }, async () => {
@@ -314,6 +359,30 @@ describe("email channel: receiving", () => {
     expect(huge!.text).toBe("Subject: \n\n(Pots could not read this email: Max header size for a MIME node exceeded.)");
     expect(after!.text).toBe(`Subject: after\nTo: ${BOT}\n\nstill read`);
     await vi.waitFor(() => expect(state().uid).toBe(4));
+  });
+
+  it("reads only the header of an email over 40 MB, with a note and no files, and groups such emails by what is read of them", { timeout: 60_000 }, async () => {
+    const stored: Stored[] = [];
+    // Two emails over 40 MB, each with an HTML part, before a small one: read together, the large ones only as far as
+    // their header.
+    const html = `<p>${"x".repeat(41 * 1024 * 1024)}</p>`;
+    const mails = [
+      await email({ from: COLIN, to: BOT, subject: "Big one", html, messageId: "<big1@x>" }, signed),
+      await email({ from: COLIN, to: BOT, subject: "Big two", html, messageId: "<big2@x>" }, signed),
+      await email({ from: COLIN, to: BOT, subject: "small", text: "still read", messageId: "<small@x>" }, signed),
+    ];
+    await make().start(sink(stored));
+    for (const mail of mails) server.deliver(mail);
+    await vi.waitFor(() => expect(stored.map((each) => each.id)).toEqual(["message:<big1@x>", "message:<big2@x>", "message:<small@x>"]), { timeout: 30_000 });
+    const [big, , small] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(big!.person).toMatchObject({ address: "email:unverified:colin@example.com", name: "Colin" });
+    expect(big!.text).toBe(`Subject: Big one\nTo: ${BOT}\n\n(This email has ${Math.round(mails[0]!.length / 1024 / 1024)} MB, more than Pots reads; only its header was read.)`);
+    expect(big!.files).toBeUndefined();
+    expect(small!.text).toBe(`Subject: small\nTo: ${BOT}\n\nstill read`);
+    expect(peeks()).toEqual([
+      { uids: "3" },
+      { uids: "1,2", partial: [0, 512 * 1024] },
+    ]);
   });
 
   it("reads the email of the last day again when INBOX is renumbered, and stores none twice", { timeout: 20_000 }, async () => {
@@ -553,6 +622,12 @@ describe("email channel: bot.json", () => {
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
     // A quote with no line saying who wrote it stays.
     expect(withoutQuote("Look at this:\n\n> a quote").text).toBe("Look at this:\n\n> a quote");
+    // The line before a one-line attribution is the sender's, however long; an attribution that wrapped goes whole.
+    const price = "Do not make a reservation until I confirm the price.";
+    expect(withoutQuote(`${price}\nOn Tue, Dec 1, 2026 at 10:00 AM Bob <bob@x.com> wrote:\n> Book it?`).text).toBe(price);
+    expect(withoutQuote(`Yes\n\nOn Tue, Dec 1, 2026 at 10:00 AM Colin Zheng <\ncolin@example.com> wrote:\n> Lunch?`).text).toBe("Yes");
+    expect(withoutQuote(`Yes\n\nOn Tue, Dec 1, 2026 at 10:00 AM Colin Zheng <colin@example.com>\nwrote:\n> Lunch?`).text).toBe("Yes");
+    expect(withoutQuote(`好\n\n在 2026年12月1日 10:00，Colin <colin@example.com>\n写道：\n> 午饭？`).text).toBe("好");
   });
 });
 

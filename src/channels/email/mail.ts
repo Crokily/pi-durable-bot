@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { dkimVerify } from "mailauth";
-import { type AddressObject, type HeaderValue, simpleParser } from "mailparser";
+import { type AddressObject, type HeaderValue, type ParsedMail, simpleParser } from "mailparser";
 import { Marked } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 
@@ -83,10 +83,28 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
   try {
     return await read(source, at, resolver, own);
   } catch (error) {
-    // An email no one can read still came: it is kept, with why, and not read again and again.
-    const why = error instanceof Error ? error.message : String(error);
-    return { mail: { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] }, temporary: false };
+    return { mail: unreadable(source, at, error), temporary: false };
   }
+}
+
+/**
+ * An email too large to read, from its header alone: who sent it, to whom, its subject, and its size. No signature
+ * can be checked without its body, and it has no files.
+ */
+export async function readLarge(header: Buffer, at: number, size: number): Promise<Mail> {
+  try {
+    const head = await readHead(header, at);
+    const megabytes = Math.round(size / 1024 / 1024);
+    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [] };
+  } catch (error) {
+    return unreadable(header, at, error);
+  }
+}
+
+/** An email no one can read still came: it is kept, with why, and not read again and again. */
+function unreadable(source: Buffer, at: number, error: unknown): Mail {
+  const why = error instanceof Error ? error.message : String(error);
+  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] };
 }
 
 async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; temporary: boolean }> {
@@ -172,9 +190,13 @@ function htmlFile(html: string): Buffer {
   return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(html, "utf8")]);
 }
 
-/** A file of a message's source, by its index as readMail gave it: an attachment, or "html", the HTML part. */
-export async function fileOf(source: Buffer, index: number | "html"): Promise<Buffer> {
-  const parsed = await simpleParser(source, PARSE);
+/** A message's source parsed, as readMail parses it, for its files. */
+export function parse(source: Buffer): Promise<ParsedMail> {
+  return simpleParser(source, PARSE);
+}
+
+/** A file of a parsed message, by its index as readMail gave it: an attachment, or "html", the HTML part. */
+export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
   if (index === "html") {
     if (typeof parsed.html !== "string") throw new Error("the email has no HTML part");
     return htmlFile(parsed.html);
@@ -199,6 +221,7 @@ export async function readHead(headers: Buffer, at: number): Promise<Mail> {
     references: list(parsed.references),
     text: "",
     files: [],
+    ...automatic(parsed.headers, parsed.from),
   };
 }
 
@@ -265,8 +288,11 @@ export function withoutQuote(text: string): { text: string; quote?: string } {
   const said = (line: string | undefined) => line !== undefined && /[:：]\s*$/.test(line.trim());
   if (said(lines[header - 1])) header--;
   else return { text };
-  // An attribution line that wrapped: "On Tue, … Colin Zheng <" / "colin@example.com> wrote:".
-  if (header > 0 && lines[header - 1]!.trim() && !said(lines[header - 1]) && lines[header - 1]!.length > 40) header--;
+  // An attribution line that wrapped: "On Tue, … Colin Zheng <" / "colin@example.com> wrote:", or "… <colin@example.com>"
+  // / "wrote:". A line before an attribution that stands alone is the sender's own.
+  const line = lines[header]!.trim();
+  const before = lines[header - 1]?.trim() ?? "";
+  if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };
   return { text: kept, quote: lines.slice(header, end).join("\n") };

@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
-import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models, Provider } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Credential, CredentialStore, Models } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { literalKey } from "../agent/ai-choices.ts";
-import { offersLogin, piFeatureOff } from "../agent/models.ts";
+import { ADD_AGY, aiChoices, literalKey } from "../agent/ai-choices.ts";
+import { piFeatureOff } from "../agent/models.ts";
+import type { Language } from "../core/language.ts";
+import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
+import { SETUP_WORDS } from "./setup-words.ts";
 import { ENDED, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type StartedRow } from "./links.ts";
 
 // Login pages: one-time links with which a person signs in to a model provider, with a subscription or an API key, from
@@ -97,6 +100,9 @@ interface LoginRow {
 export interface Choice {
   readonly id: string;
   readonly name: string;
+  readonly detail?: string;
+  /** A file name in kit/init/icons, without .svg, when Pots has one. */
+  readonly icon?: string;
   /** pi has a login or key of this provider stored now, which a new one replaces. */
   readonly replaces: boolean;
   /**
@@ -136,6 +142,7 @@ export type Outcome =
       readonly ok: true;
       readonly provider: string;
       readonly name: string;
+      readonly icon?: string;
       readonly way: AuthType;
       readonly replaced: boolean;
       readonly model?: string;
@@ -148,10 +155,13 @@ export type Outcome =
       readonly ok: false;
       readonly provider: string;
       readonly name: string;
+      readonly icon?: string;
       readonly way: AuthType;
       readonly cancelled: boolean;
       /** A sign-in to the same provider that began later, on another link, took its place while it waited for the person. */
       readonly superseded?: boolean;
+      /** The provider refused the API key: pi has back what it had before. */
+      readonly refused?: boolean;
       readonly error: string;
     };
 
@@ -167,7 +177,7 @@ export interface LoginState {
   readonly version: number;
   readonly provider: string | null;
   readonly choices?: { readonly oauth: readonly Choice[]; readonly api_key: readonly Choice[] };
-  readonly login?: { readonly provider: string; readonly name: string; readonly way: AuthType; readonly replaces: boolean; readonly events: readonly Shown[]; readonly question?: Question };
+  readonly login?: { readonly provider: string; readonly name: string; readonly icon?: string; readonly way: AuthType; readonly replaces: boolean; readonly events: readonly Shown[]; readonly question?: Question };
   readonly outcomes?: readonly Outcome[];
 }
 
@@ -180,6 +190,8 @@ export interface LoginView {
   readonly startedAt: number | null;
   readonly mine: boolean;
   readonly madeFor: string | null;
+  /** How many sign-ins through this link pi kept. */
+  readonly signedIn: number;
 }
 
 export type LoginStart = { ok: true; secret: string; view: LoginView } | { ok: false; status: number; code: string; error: string };
@@ -215,6 +227,7 @@ interface Live {
 interface Running {
   readonly provider: string;
   readonly name: string;
+  readonly icon?: string;
   readonly way: AuthType;
   /** The link's page is on this computer: pi's choices are shown as pi gives them. */
   readonly local: boolean;
@@ -229,6 +242,8 @@ interface Running {
   finishing?: boolean;
   events: Shown[];
   question?: Question & { resolve(value: string): void; reject(error: Error): void };
+  /** What the person typed for pi's secret and code questions (an API key, a pasted code): never shown back in a reason. */
+  typed: string[];
 }
 
 const linkId = (row: { id: number }) => `G${row.id}`;
@@ -367,24 +382,29 @@ export class BotLogins {
     return models;
   }
 
-  /** The providers the page offers: pi's subscriptions that Pots offers, and pi's providers that take an API key (also TypeSafe). */
-  async #choices(): Promise<{ oauth: Choice[]; api_key: Choice[] }> {
+  /**
+   * The providers the page offers, named and in the order of the setup page and pots init (one list, aiChoices): pi's
+   * subscriptions that Pots offers, and pi's providers that take an API key (also TypeSafe). pi-agy is added only on the
+   * setup page.
+   */
+  async #choices(language: Language = "en"): Promise<{ oauth: Choice[]; api_key: Choice[] }> {
     const models = this.#models();
     const stored = await storedCredentials(models);
-    const providers = models.getProviders();
-    const choice = (provider: Provider, name: string): Choice => {
-      const now = stored.get(provider.id);
-      return now === undefined ? { id: provider.id, name, replaces: false } : { id: provider.id, name, replaces: true, stored: now };
+    const offered = await aiChoices(models, SETUP_WORDS[language], false);
+    const choice = (item: { id: string; name: string; detail?: string; icon?: string }): Choice => {
+      const now = stored.get(item.id);
+      return { ...item, replaces: now !== undefined, ...(now === undefined ? {} : { stored: now }) };
     };
     return {
-      oauth: providers.filter(offersLogin).map((provider) => choice(provider, oauthName(provider))),
-      api_key: providers.filter((provider) => provider.auth.apiKey?.login).map((provider) => choice(provider, provider.name)),
+      oauth: [...offered.subscriptions.filter((item) => item.id !== ADD_AGY), ...offered.more].map(choice),
+      api_key: offered.apiKey.map(choice),
     };
   }
 
-  /** A provider's name, for the page of a link made for it. */
-  providerName(id: string): string | undefined {
-    return this.#options.models()?.getProvider(id)?.name;
+  /** A provider's name, for the page of a link made for it, as the list names it. */
+  async providerName(id: string, language: Language = "en"): Promise<string | undefined> {
+    const choices = await this.#choices(language).catch(() => undefined);
+    return [...(choices?.oauth ?? []), ...(choices?.api_key ?? [])].find((item) => item.id === id)?.name ?? this.#options.models()?.getProvider(id)?.name;
   }
 
   // ---- Links ----
@@ -425,8 +445,10 @@ export class BotLogins {
     return this.#links.mine(row, secret);
   }
 
-  #view(row: LinkRow, secret?: string): LoginView {
+  async #view(row: LinkRow, secret?: string): Promise<LoginView> {
+    const logins = (await this.#sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins WHERE link_id = ?", row.id))!.n;
     return {
+      signedIn: logins,
       id: linkId(row),
       state: this.#state(row),
       text: row.text,
@@ -450,10 +472,11 @@ export class BotLogins {
    * The link's state for its page. after: the version the page has; the answer waits, up to loginTimes.waitMs, until
    * something changes, so the page follows pi while it waits for a device code.
    */
-  async state(token: string, secret: string | undefined, after?: number): Promise<LoginState | undefined> {
+  async state(token: string, secret: string | undefined, after?: number, language: Language = "en"): Promise<LoginState | undefined> {
     let row = await this.#row(token);
     if (!row) return undefined;
-    const live = this.#live.get(row.id);
+    // A started link has its waiters also after a restart, so its page waits for news instead of asking again at once.
+    const live = this.#state(row) === "started" && !this.#stopped ? this.#liveOf(row.id) : this.#live.get(row.id);
     if (after !== undefined && live && live.version <= after && this.#state(row) === "started" && this.#mine(row, secret) && !this.#stopped) {
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -475,12 +498,13 @@ export class BotLogins {
     return {
       ...base,
       version: current?.version ?? 0,
-      choices: await this.#choices(),
+      choices: await this.#choices(language),
       ...(login
         ? {
             login: {
               provider: login.provider,
               name: login.name,
+              ...(login.icon ? { icon: login.icon } : {}),
               way: login.way,
               replaces: login.replaces,
               events: login.events,
@@ -505,7 +529,7 @@ export class BotLogins {
       this.#liveOf(row.id);
       this.#options.print("login page started", { link: linkId(row) });
     }
-    return { ok: true, secret: bound.secret, view: this.#view(bound.row, bound.secret) };
+    return { ok: true, secret: bound.secret, view: await this.#view(bound.row, bound.secret) };
   }
 
   /** A started link of this browser, or why the page cannot act on it. */
@@ -518,7 +542,7 @@ export class BotLogins {
   }
 
   /** The person chose a provider and a way: pi's login runs, and its questions and events go to the page. */
-  async begin(token: string, secret: string | undefined, provider: string, way: AuthType, replace?: string): Promise<Acted> {
+  async begin(token: string, secret: string | undefined, provider: string, way: AuthType, replace?: string, language: Language = "en"): Promise<Acted> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
     const { row, live } = own;
@@ -528,7 +552,7 @@ export class BotLogins {
     live.beginning = true;
     let choices: { oauth: Choice[]; api_key: Choice[] };
     try {
-      choices = await this.#choices();
+      choices = await this.#choices(language);
     } finally {
       live.beginning = false;
     }
@@ -537,7 +561,7 @@ export class BotLogins {
     const choice = choices[way].find((item) => item.id === provider);
     if (!choice) return { ok: false, status: 400, error: `pi has no ${way === "oauth" ? "subscription login" : "API key"} for ${JSON.stringify(provider)}` };
     const confirmed = typeof replace === "string" && replace.length <= 100 ? { confirmed: replace } : {};
-    const login: Running = { provider, name: choice.name, way, local: row.local === 1, replaces: choice.replaces, ...confirmed, abort: new AbortController(), events: [] };
+    const login: Running = { provider, name: choice.name, ...(choice.icon ? { icon: choice.icon } : {}), way, local: row.local === 1, replaces: choice.replaces, ...confirmed, abort: new AbortController(), events: [], typed: [] };
     live.login = login;
     await this.#sql.run("UPDATE bot_login_links SET running = ? WHERE id = ?", provider, row.id);
     this.#bump(live);
@@ -579,11 +603,12 @@ export class BotLogins {
   }
 
   /** The person pressed Done: the link ends. */
-  async done(token: string, secret: string | undefined): Promise<Acted> {
+  async done(token: string, secret: string | undefined): Promise<Acted & { signedIn?: number }> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
     await this.#finish(own.row.id, "done");
-    return { ok: true };
+    const logins = (await this.#sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins WHERE link_id = ?", own.row.id))!.n;
+    return { ok: true, signedIn: logins };
   }
 
   /** pots page unlink: by link ID (G3) or token. The link ID, or undefined when it is not a login link of this bot. */
@@ -646,7 +671,11 @@ export class BotLogins {
         reject(abortError(signal));
       };
       for (const signal of signals) signal.addEventListener("abort", withdraw(signal), { once: true });
-      login.question = { ...shown, resolve: (value: string) => resolve(literal ? literalKey(value) : value), reject } as NonNullable<Running["question"]>;
+      const answer = (value: string) => {
+        if (shown.type === "secret" || shown.type === "manual_code") login.typed.push(value);
+        resolve(literal ? literalKey(value) : value);
+      };
+      login.question = { ...shown, resolve: answer, reject } as NonNullable<Running["question"]>;
       this.#bump(live);
     });
   }
@@ -703,6 +732,7 @@ export class BotLogins {
     let committed = false;
     let failure: Extract<Outcome, { ok: false }> | undefined;
     let end: (() => void) | undefined;
+    let before: Credential | undefined;
     const contenders = signInsOf(models, login.provider);
     for (const older of contenders) if (!older.finishing) supersede(older);
     contenders.push(login);
@@ -713,6 +743,8 @@ export class BotLogins {
       });
       login.events = login.events.filter((item) => item.type !== "progress");
       await this.#checkReplaces(live, login);
+      // What an API key replaces, to put back when the provider refuses the new key.
+      if (login.way === "api_key") before = await credentialStore(models)?.read(login.provider).catch(() => undefined);
       const deviceId = this.#options.deviceId ? await this.#options.deviceId() : undefined;
       try {
         await models.login(login.provider, login.way, this.#interaction(live, login), deviceId ? { getDeviceId: () => deviceId } : {});
@@ -726,8 +758,8 @@ export class BotLogins {
     } catch (error) {
       const superseded = login.stopped === "superseded";
       const reason =
-        login.stopped === "cancelled" ? "Cancelled." : superseded ? `A sign-in to ${login.name} that began later, on another link, took its place.` : error instanceof Error ? error.message : String(error);
-      failure = { ok: false, provider: login.provider, name: login.name, way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), error: clip(reason) };
+        login.stopped === "cancelled" ? "Cancelled." : superseded ? `A sign-in to ${login.name} that began later, on another link, took its place.` : safeReason(error, login.typed, "the sign-in failed");
+      failure = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), error: clip(reason) };
     } finally {
       end?.();
       contenders.splice(contenders.indexOf(login), 1);
@@ -745,7 +777,7 @@ export class BotLogins {
     }
     // pi has the login now. It is written down at once, before pi is asked for anything more, with a note without the
     // models, so that the end of the link or a restart while they are listed and tried never says that nobody signed in.
-    const base: Extract<Outcome, { ok: true }> = { ok: true, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces, models: 0 };
+    const base: Extract<Outcome, { ok: true }> = { ok: true, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces, models: 0 };
     const first = noteText(row, base, undefined);
     const n = await this.#sql.transaction(async (tx) => {
       const last = await tx.get<{ n: number | null }>("SELECT MAX(n) AS n FROM bot_logins WHERE link_id = ?", row.id);
@@ -758,8 +790,17 @@ export class BotLogins {
     if (this.#stopped) return;
     login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: "Signed in. Trying a model…" }];
     this.#bump(live);
-    // A model that cannot be listed or tried does not undo the login.
-    const outcome = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: clip(error instanceof Error ? error.message : String(error)) }));
+    // A model that cannot be listed or tried does not undo the login; a provider that refuses an API key does.
+    const tried = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: error instanceof Error ? error.message : String(error) }));
+    if (login.way === "api_key" && refusesKey(tried.modelProblem ?? tried.judgeProblem)) {
+      await this.#refused(row, live, login, n, before);
+      return;
+    }
+    const safe = (problem: string | undefined) => (problem === undefined ? undefined : safeReason(problem, login.typed, "no answer"));
+    const modelProblem = safe(tried.modelProblem);
+    const judgeProblem = safe(tried.judgeProblem);
+    const { modelProblem: _m, judgeProblem: _j, ...rest } = tried;
+    const outcome: Extract<Outcome, { ok: true }> = { ...rest, ...(modelProblem ? { modelProblem } : {}), ...(judgeProblem ? { judgeProblem } : {}) };
     const note = await this.#loginNote(row, outcome);
     // The note with the models, and the bot's wake, in one transaction. A stop before it leaves the first note, which
     // the next start sends.
@@ -778,7 +819,7 @@ export class BotLogins {
     const models = this.#models();
     // pi updates the provider's stored model list only; a provider that learns its models from the new login gives them now.
     await models.refresh({ providers: [login.provider] }).catch(() => undefined);
-    const base = { ok: true as const, provider: login.provider, name: login.name, way: login.way, replaced: login.replaces };
+    const base = { ok: true as const, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces };
     const chat = await models.getAvailable(login.provider);
     if (chat.length > 0) {
       const preferred = await this.#options.defaultModel?.(login.provider).catch(async (error: unknown) => {
@@ -788,15 +829,43 @@ export class BotLogins {
       const tried = chat.find((model) => model.id === preferred) ?? chat[0]!;
       const name = `${tried.provider}/${tried.id}`;
       const problem = this.#options.tryModel ? await this.#options.tryModel(models, name) : undefined;
-      return { ...base, model: name, models: chat.length, ...(problem ? { modelProblem: clip(problem) } : {}) };
+      return { ...base, model: name, models: chat.length, ...(problem ? { modelProblem: problem } : {}) };
     }
     const judges = await models.getAvailableOfType("classifier", login.provider);
     if (judges.length > 0) {
       const name = `${judges[0]!.provider}/${judges[0]!.id}`;
       const problem = this.#options.tryJudge ? await this.#options.tryJudge(models, name) : undefined;
-      return { ...base, judge: name, models: 0, ...(problem ? { judgeProblem: clip(problem) } : {}) };
+      return { ...base, judge: name, models: 0, ...(problem ? { judgeProblem: problem } : {}) };
     }
     return { ...base, models: 0 };
+  }
+
+  /**
+   * The provider refused the API key this login stored: pi gets back what it had before (or nothing), the login is not
+   * written down, and the bot is not woken: nothing changed for it. The page says that the key was refused.
+   */
+  async #refused(row: LinkRow, live: Live, login: Running, n: number, before: Credential | undefined): Promise<void> {
+    const models = this.#models();
+    const store = credentialStore(models);
+    try {
+      if (before && store) {
+        await store.modify(login.provider, async () => before);
+        await models.refresh({ providers: [login.provider] });
+      } else await models.logout(login.provider);
+    } catch (error) {
+      this.#options.print("login page could not take back a refused key", { link: linkId(row), provider: login.provider, error: error instanceof Error ? error.message : String(error) });
+    }
+    saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
+    await this.#sql.transaction(async (tx) => {
+      await tx.run("DELETE FROM bot_logins WHERE link_id = ? AND n = ?", row.id, n);
+      await tx.run("UPDATE bot_login_links SET failed = failed + 1 WHERE id = ?", row.id);
+    });
+    this.#options.print("login page: the provider refused the key", { link: linkId(row), provider: login.provider });
+    if (this.#stopped) return;
+    if (live.login === login) live.login = undefined;
+    const failure: Outcome = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: false, refused: true, error: "The provider refused this key." };
+    if (login.stopped !== "ended") live.outcomes = [...live.outcomes, failure].slice(-10);
+    this.#bump(live);
   }
 
   /** The note of a login's wake: the provider, what it replaced, and the models and judges the bot can use with it now. */
@@ -892,6 +961,8 @@ export class BotLogins {
     for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started' AND running IS NOT NULL")) {
       await this.#finish(row.id, "restarted").catch((error: unknown) => this.#wakeFailed(linkId(row), error));
     }
+    // The started links' pages wait for news again.
+    for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started'")) if (this.#state(row) === "started") this.#liveOf(row.id);
     await this.#links.resume();
     await this.#wakePending();
   }
@@ -924,6 +995,18 @@ export class BotLogins {
  */
 const saved = new Map<string, number>();
 
+/** A try's problem that says the provider refused the credential: HTTP 401 or 403. */
+const refusesKey = (problem: string | undefined) => problem !== undefined && /\b(?:401|403)\b/.test(problem);
+
+/**
+ * pi's credential store behind a ModelRuntime, to put back the credential an API key replaced; undefined for a plain
+ * Models. pi keeps it as a field of the runtime, with the CredentialStore interface pi-ai documents.
+ */
+function credentialStore(models: Models): Pick<CredentialStore, "read" | "modify"> | undefined {
+  const store = (models as { credentials?: Partial<CredentialStore> }).credentials;
+  return typeof store?.read === "function" && typeof store.modify === "function" ? (store as Pick<CredentialStore, "read" | "modify">) : undefined;
+}
+
 /**
  * The providers pi has a login or key of now, each with a word for what is stored (Choice.stored). pi's ModelRuntime
  * lists them without a secret; a plain Models does not.
@@ -949,11 +1032,6 @@ function noteText(row: LinkRow, outcome: Extract<Outcome, { ok: true }>, listed:
     listed && chat.length === 0 && judges.length === 0 ? "pi lists no model or judge for this login." : "",
   ];
   return parts.filter(Boolean).join(" ");
-}
-
-/** A subscription's name as pots login shows it. */
-function oauthName(provider: Provider): string {
-  return provider.auth.oauth?.loginLabel ?? provider.auth.oauth?.name ?? provider.name;
 }
 
 function abortError(signal: AbortSignal): Error {

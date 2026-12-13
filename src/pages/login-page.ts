@@ -33,9 +33,9 @@ export function renderLoginPage(
   );
 }
 
-export function renderLoginEnded(state: "done" | "expired" | "revoked" | "restarted" | "missing", botName: string, lang: Language): string {
+export function renderLoginEnded(state: "done" | "expired" | "revoked" | "restarted" | "missing", botName: string, lang: Language, signedIn = true): string {
   const w = SETUP_WORDS[lang];
-  const title = { done: w.loginDone, expired: w.ended, revoked: w.revoked, restarted: w.restarted, missing: w.missing }[state];
+  const title = { done: signedIn ? w.loginDone : w.loginClosed, expired: w.ended, revoked: w.revoked, restarted: w.restarted, missing: w.missing }[state];
   const bot = botName || "Pots";
   return endedPage(lang, fill(title, { bot }), state === "done" ? w.close : fill(w.newLogin, { bot }), state === "done");
 }

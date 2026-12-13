@@ -23,50 +23,6 @@ export function svg(tag, attrs, ...children) {
   for (const child of children) el.append(child);
   return el;
 }
-/** Each provider's icon in kit/init/icons (Lobe Icons, MIT), by pi's provider ID. */
-const ICONS = {
-  anthropic: "claude-color",
-  "github-copilot": "githubcopilot",
-  "kimi-coding": "kimi-color",
-  meta: "meta-color",
-  openai: "openai",
-  "openai-codex": "openai",
-  openrouter: "openrouter-color",
-  xai: "grok",
-  "+pi-agy": "antigravity-color",
-  agy: "antigravity-color",
-  "amazon-bedrock": "bedrock-color",
-  "ant-ling": "ling-color",
-  azure: "azure-color",
-  baseten: "baseten",
-  cerebras: "cerebras-color",
-  "cloudflare-ai-gateway": "cloudflare-color",
-  "cloudflare-workers-ai": "cloudflare-color",
-  deepseek: "deepseek-color",
-  fireworks: "fireworks-color",
-  google: "gemini-color",
-  "google-vertex": "googlecloud-color",
-  groq: "groq",
-  huggingface: "huggingface-color",
-  minimax: "minimax-color",
-  "minimax-cn": "minimax-color",
-  mistral: "mistral-color",
-  moonshotai: "moonshot",
-  "moonshotai-cn": "moonshot",
-  nvidia: "nvidia-color",
-  opencode: "opencode",
-  "opencode-go": "opencode",
-  together: "together-color",
-  typesafe: "typesafeai",
-  "vercel-ai-gateway": "vercel",
-  zai: "zai",
-  "zai-coding-cn": "zai",
-  ollama: "ollama",
-  lmstudio: "lmstudio",
-  local: "vllm-color",
-};
-const iconOf = (id) => ICONS[id] || (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
-
 export const facts = JSON.parse(document.getElementById("pots-facts").textContent);
 export const W = facts.words;
 export const app = document.getElementById("app");
@@ -149,8 +105,9 @@ export function icon(name) {
   );
 }
 
+/** A provider's logo: the icon the server names for it (kit/init/icons), else its first letter. */
 export function logo(item) {
-  const file = item.icon || iconOf(item.id);
+  const file = item.icon;
   const mark = h("span.logo", { "aria-hidden": "true" }, item.glyph ? icon(item.glyph) : item.name.slice(0, 1).toUpperCase());
   if (typeof file === "string" && /^[\w-]+(\.svg)?$/.test(file)) {
     const img = h("img", {

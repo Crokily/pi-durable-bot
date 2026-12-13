@@ -246,7 +246,7 @@ async function connect(item, way, fresh = false, resume) {
       step(
         fill(W.loginFailed, { provider: item.name }),
         grid,
-        h("div", { role: "alert" }, outcome.superseded ? W.superseded : plain(outcome.error)),
+        h("div", { role: "alert" }, outcome.refused ? W.keyRefused : outcome.superseded ? W.superseded : plain(outcome.error)),
         button(W.retry, retry),
       );
     },

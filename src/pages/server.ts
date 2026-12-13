@@ -373,15 +373,15 @@ export class PageRequests {
       const view = bot ? await bot.login.view(token, secret) : undefined;
       if (!bot || !view) return html(response, 404, renderLoginEnded("missing", "", lang));
       if (view.state === "open" || view.state === "started") {
-        const providerName = view.provider ? bot.login.providerName(view.provider) : undefined;
+        const providerName = view.provider ? await bot.login.providerName(view.provider, lang) : undefined;
         return html(response, 200, renderLoginPage(view, bot.botName, { lang, lan, quickTunnel: !lan && this.#host.quickTunnel(), minutes: LOGIN_MINUTES, ...(providerName ? { providerName } : {}) }));
       }
-      return html(response, 410, renderLoginEnded(view.state, bot.botName, lang));
+      return html(response, 410, renderLoginEnded(view.state, bot.botName, lang, view.signedIn > 0));
     }
     if (rest === "/state") {
       if (method !== "GET") return text(response, 405, "Use GET.");
       const after = /[?&]after=(\d{1,15})(?:&|$)/.exec(query)?.[1];
-      const state = bot ? await bot.login.state(token, secret, after === undefined ? undefined : Number(after)) : undefined;
+      const state = bot ? await bot.login.state(token, secret, after === undefined ? undefined : Number(after), lang) : undefined;
       if (!state) return json(response, 404, { state: "missing" });
       if (response.destroyed) return;
       return json(response, 200, state);
@@ -410,7 +410,7 @@ export class PageRequests {
     }
     const result =
       rest === "/login"
-        ? await bot.login.begin(token, secret, String(value.provider ?? ""), value.way as "oauth" | "api_key", typeof value.replace === "string" ? value.replace : undefined)
+        ? await bot.login.begin(token, secret, String(value.provider ?? ""), value.way as "oauth" | "api_key", typeof value.replace === "string" ? value.replace : undefined, lang)
         : rest === "/answer"
           ? await bot.login.answer(token, secret, String(value.question ?? ""), typeof value.value === "string" ? value.value : "")
           : rest === "/cancel"

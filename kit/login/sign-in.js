@@ -60,6 +60,8 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
       if (!result.ok && !ended(result)) {
         leaving = false;
         error.replaceChildren(reason(result), button(W.retry, leave, "quiet"));
+        // The sign-in still runs: follow it again.
+        follow(api, undefined, receive, offline);
         return;
       }
     }

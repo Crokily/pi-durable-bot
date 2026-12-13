@@ -21,7 +21,8 @@ function close(done = false, elsewhere = false) {
 function stopped(result) {
   if (!result || signal.aborted) return true;
   if (result.code === "elsewhere") close(false, true);
-  else if (ended(result)) close();
+  // A poll may hear of Done before Done's own answer comes.
+  else if (ended(result)) close(result.code === "done");
   else return false;
   return true;
 }
@@ -216,6 +217,11 @@ function chat() {
     // The host can briefly lose track of the bot while the gateway restarts.
     if (result.code === "missing" && current && failures < 4) result = { code: "offline" };
     if (stopped(result)) return false;
+    // The bot stops now; the link lives, and the next answer comes from the stopped bot's own links.
+    if (result.code === "not-running") {
+      trouble.replaceChildren();
+      return status({ running: false });
+    }
     last = null;
     since = null;
     working.hidden = true;

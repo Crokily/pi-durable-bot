@@ -390,6 +390,73 @@ describe("the chat link", () => {
   });
 });
 
+describe("a chat link whose bot or gateway stops", () => {
+  /** A bot in a bots folder, as the gateway runs it, with a started link and a poll that waits for news. */
+  async function waiting(): Promise<{ g: Fixture; dir: string; path: string; cookie: string; poll: Promise<Answer> }> {
+    const bots = temp();
+    const dir = join(bots, "ada");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "bot.json"), JSON.stringify({ name: "Ada", channels: [{ id: "terminal", type: "terminal" }] }));
+    const g = await open(dir, { botsDir: bots });
+    const { path, cookie } = await started(g);
+    botLine(g, { text: "hello" });
+    const first = (await http(g, "GET", `${path}state`, { cookie })).json;
+    const poll = http(g, "GET", `${path}state?after=${first.cursor}`, { cookie });
+    // The poll is in the bot's wait before anything stops.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return { g, dir, path, cookie, poll };
+  }
+
+  it("answers a waiting poll with 'not running' when the bot stops, never with an end, and goes on from the stopped bot", async () => {
+    const { g, path, cookie, poll } = await waiting();
+    try {
+      // As Bot.stop: the bot leaves the page host, then its chat links stop.
+      g.host.unregister("ada");
+      g.pages.chat.stop();
+      const answer = await poll;
+      expect([answer.status, answer.json.code]).toEqual([503, "not-running"]);
+      // The next poll reads the stopped bot's own links: the same conversation, and that the bot does not run.
+      const next = (await http(g, "GET", `${path}state`, { cookie })).json;
+      expect(next).toMatchObject({ ok: true, status: { running: false } });
+      expect(next.lines.map((line: { text: string }) => line.text)).toEqual(["hello"]);
+    } finally {
+      await close(g);
+    }
+  });
+
+  it("answers a waiting poll with 'not running' or a closed connection when the gateway stops, never with an end", async () => {
+    const { g, poll } = await waiting();
+    // As the gateway's shutdown: the bots stop, then the page server.
+    g.host.unregister("ada");
+    g.pages.chat.stop();
+    const stopping = g.host.stop();
+    const answer = await poll.catch((error: unknown) => ({ status: 0, headers: {}, body: "", json: { code: (error as NodeJS.ErrnoException).code } }) as Answer);
+    await stopping;
+    await g.sql.close();
+    expect(answer.status === 503 ? answer.json.code : answer.status === 0 ? "closed" : `${answer.status} ${answer.json.code}`).toMatch(/^(not-running|closed)$/);
+  });
+
+  it("tells a waiting poll that the link was closed with Done, so the page says Chat link closed", async () => {
+    const { g, path, cookie, poll } = await waiting();
+    try {
+      expect((await http(g, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
+      const answer = await poll;
+      expect([answer.status, answer.json.code]).toEqual([410, "done"]);
+    } finally {
+      await close(g);
+    }
+  });
+
+  it("lets the page end only at a real end, and go on after any other answer", async () => {
+    const { ended } = (await import("../kit/init/api.js" as string)) as { ended: (result: Record<string, unknown>) => boolean };
+    for (const code of ["done", "expired", "revoked", "ended", "missing"]) expect(ended({ ok: false, http: 410, code })).toBe(true);
+    // A link that lives: a 410 that names it started, a bot that does not run, a gateway out of reach.
+    expect(ended({ ok: false, http: 410, code: "started" })).toBe(false);
+    expect(ended({ ok: false, http: 503, code: "not-running" })).toBe(false);
+    expect(ended({ ok: false, code: "offline" })).toBe(false);
+  });
+});
+
 describe("the chat's status facts", () => {
   it("say since when the bot works, and list the chat apps it has besides this chat", () => {
     const raw = { busy: true, busySince: 1_000, channels: [{ id: "terminal" }, { id: "slack" }] };

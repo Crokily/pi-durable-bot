@@ -93,6 +93,8 @@ export type Bound<Row> = { ok: true; secret: string; row: Row } | Refused;
 
 export const refused = (status: number, code: string, error: string): Refused => ({ ok: false, status, code, error });
 export const ENDED = (state: string): Refused => refused(410, state, "This link has ended.");
+/** A link that lives while its bot, or Pots, stops: the page asks again, and the next answer says how things are. */
+export const STOPPING: Refused = refused(503, "not-running", "The bot is stopping now; try again in a moment.");
 const ELSEWHERE: Refused = refused(409, "elsewhere", "This link is open on another device.");
 export const MISSING: Refused = refused(404, "missing", "This link does not work.");
 

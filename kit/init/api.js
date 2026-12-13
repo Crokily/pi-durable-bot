@@ -113,3 +113,10 @@ export async function follow(api, after, receive, onFailure) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }
+
+// Only a real end is final: a link that still lives (open, started) comes back, whatever the answer was.
+export const ended = (result) => {
+  const code = result.code ?? result.state;
+  if (code === "open" || code === "started") return false;
+  return result.http === 410 || ["missing", "ended", "expired", "cancelled", "revoked", "restarted", "done"].includes(code);
+};

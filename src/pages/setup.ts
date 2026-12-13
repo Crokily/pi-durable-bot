@@ -8,7 +8,7 @@ import type { Language } from "../core/language.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
-import { ENDED, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
+import { ENDED, STOPPING, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 import type { BotPages } from "./store.ts";
 
@@ -307,7 +307,8 @@ export class SetupLinks {
     const row = await this.#links.row(token);
     if (!row) return MISSING;
     if (!this.#links.mine(row, secret)) return refused(403, "elsewhere", "Only the device that pressed Start can use this link.");
-    if (this.#links.state(row) !== "started" || this.#stopped) return ENDED(this.#links.state(row));
+    if (this.#stopped && this.#links.state(row) === "started") return STOPPING;
+    if (this.#links.state(row) !== "started") return ENDED(this.#links.state(row));
     const until = this.#clock() + SETUP_IDLE_MS;
     // The link ended or reached its time since it was read: the action is refused, as on a link that ended.
     if (!(await this.#links.touch(row, until))) return ENDED(this.#links.state((await this.#links.byId(row.id)) ?? row));

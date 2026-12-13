@@ -363,7 +363,7 @@ describe("Discord channel", () => {
     expect(toBot!.quote).toEqual({ author: "Pots", text: "shall I ship v3?" });
   });
 
-  it("marks a forward, a reply to a deleted message, link previews, and names people by their nickname in the server", async () => {
+  it("marks a forward, a reply to a deleted message and link previews, and names people by their own name, not a server's nickname", async () => {
     const { gateway, translate } = await connect();
     const events = await gateway([
       ["MESSAGE_CREATE", message({ id: "710", content: "", message_reference: { type: 1, message_id: "9", channel_id: "99" }, message_snapshots: [{ message: { content: "the plan" } }] })],
@@ -383,9 +383,19 @@ describe("Discord channel", () => {
     expect(forward!.quote).toBeUndefined();
     expect(toDeleted).toMatchObject({ replyTo: "discord:#20/700", quote: { deleted: true } });
     expect(linked).toMatchObject({
-      person: { address: "discord:@200", name: "Ally" },
+      person: { address: "discord:@200", name: "Alice" },
       previews: [{ url: "https://example.com/a", site: "Example", title: "A", text: "About A" }],
     });
+    // An update that gives no embeds clears the previews; one that does not give embeds says nothing of them.
+    const { embeds: _embeds, ...withoutEmbeds } = message({ id: "713", pinned: true });
+    const updates = await gateway([
+      ["MESSAGE_UPDATE", message({ id: "712", content: "look https://example.com/a", embeds: [] })],
+      ["MESSAGE_UPDATE", withoutEmbeds],
+    ]);
+    const [cleared, untouched] = await Promise.all(updates.map(async (event) => (await translate(event.raw))[0]!));
+    expect(cleared!.previews).toEqual([]);
+    expect(untouched).toMatchObject({ message: "discord:#20/713" });
+    expect(untouched!.previews).toBeUndefined();
   });
 
   it("makes a server's welcome message a join, once, and leaves out the bot's own", async () => {

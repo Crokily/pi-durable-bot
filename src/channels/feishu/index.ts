@@ -1572,8 +1572,10 @@ function files(m: Message): { files?: FileInfo[] } {
     return {};
   }
   const url = (key: string, type: "image" | "file") => `feishu-file:${m.id}/${key}?type=${type}`;
+  // Feishu does not say an image's format, only that it is an image.
+  const image = (key: string): FileInfo => ({ name: "image.png", type: "image/*", url: url(key, "image") });
   const list: FileInfo[] = [];
-  if (m.type === "image" && c.image_key) list.push({ name: "image.png", url: url(c.image_key, "image") });
+  if (m.type === "image" && c.image_key) list.push(image(c.image_key));
   if ((m.type === "file" || m.type === "audio" || m.type === "media") && c.file_key) {
     const name = c.file_name ?? (m.type === "audio" ? "audio.opus" : m.type === "media" ? "video.mp4" : undefined);
     list.push({ ...(name ? { name } : {}), url: url(c.file_key, "file") });
@@ -1581,7 +1583,7 @@ function files(m: Message): { files?: FileInfo[] } {
   if (m.type === "post") {
     const post = postOf(c);
     for (const element of ((post.content_v2 ?? post.content ?? []) as any[][]).flat()) {
-      if (element?.tag === "img" && element.image_key) list.push({ name: "image.png", url: url(element.image_key, "image") });
+      if (element?.tag === "img" && element.image_key) list.push(image(element.image_key));
       if (element?.tag === "media" && element.file_key) list.push({ name: "video.mp4", url: url(element.file_key, "file") });
     }
   }

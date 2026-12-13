@@ -39,8 +39,10 @@ import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, 
 //                                                                      object ID Teams did not give, by their Teams ID
 //                                                                      (28:… for the bot, 29:… for a person)
 // A thread is its first message, as in Slack: <id>:#<channel ID>/<root ID>. Teams gives a channel's events the
-// conversation ID with ";messageid=<root ID>"; the address has the root as its own part. Group chats and DMs have no
-// threads. The tenant is the env file's, so it is in no address.
+// conversation ID with ";messageid=<root ID>"; the address has the root as its own part. A chat's thread (its reply
+// chain) is its root message too, <id>:#<chat ID>/<root ID>, but a message in it keeps its chat address
+// <id>:#<chat ID>/<message ID>: Graph gives chat messages without their thread, and a message has one address.
+// The tenant is the env file's, so it is in no address.
 
 /**
  * What the inbox stores for this channel. activity: an activity as Teams sent it, with when it came. history: a
@@ -117,10 +119,14 @@ interface State {
   recovering: Record<string, number>;
 }
 
-/** Where a message is: its conversation, and the root of its thread in a channel. */
+/**
+ * Where a message is: its conversation, and the root of its thread: root in a channel, part of a message's address;
+ * chain in a chat (its reply chain), which is not.
+ */
 interface Where {
   conversation: string;
   root?: string;
+  chain?: string;
 }
 
 /** An address taken apart. */
@@ -571,7 +577,8 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   #threadAt(where: Where): Address | undefined {
-    return where.root ? `${this.id}:#${where.conversation}/${where.root}` : undefined;
+    const root = where.root ?? where.chain;
+    return root ? `${this.id}:#${where.conversation}/${root}` : undefined;
   }
 
   #parse(address: Address): Parsed {
@@ -647,7 +654,7 @@ export class TeamsChannel implements ChannelAdapter {
     const mentioned = (activity.entities ?? []).filter((entity: any) => entity?.type === "mention" && entity.mentioned?.id);
     const from = activity.from as Account | undefined;
     const thread = this.#threadAt(where);
-    const isReply = thread !== undefined && where.root !== activity.id;
+    const isReply = thread !== undefined && (where.root ?? where.chain) !== activity.id;
     const { text, quoted: inHtml } = activityText(activity);
     const shown = activityQuote(activity);
     const quoted = inHtml ?? shown?.id;
@@ -815,7 +822,7 @@ export class TeamsChannel implements ChannelAdapter {
    */
   #history(conversation: string, message: GraphMessage, since?: number): Happening[] {
     if (message.messageType && message.messageType !== "message") return [];
-    const where: Where = { conversation, ...(message.replyToId ? { root: message.replyToId } : {}) };
+    const where = this.#graphWhere(conversation, message);
     const created = Date.parse(message.createdDateTime ?? "");
     const at = Number.isFinite(created) ? created : Date.now();
     const address = this.#messageAt(where, message.id);
@@ -896,7 +903,7 @@ export class TeamsChannel implements ChannelAdapter {
     const where = whereOf(activity);
     if (!where || !activity.id) return [];
     const thread = this.#threadAt(where);
-    const isReply = thread !== undefined && where.root !== activity.id;
+    const isReply = thread !== undefined && (where.root ?? where.chain) !== activity.id;
     const at = Date.parse(activity.timestamp ?? "");
     return [
       {
@@ -940,6 +947,12 @@ export class TeamsChannel implements ChannelAdapter {
     if (account.aadObjectId) return account.aadObjectId;
     const known = Object.entries(this.#state.people).find(([, person]) => person.id === account.id)?.[0];
     return known ?? account.id!;
+  }
+
+  /** Where a message that Graph gives is: replyToId is the root of a channel's thread; a chat message is in no thread. */
+  #graphWhere(conversation: string, message: GraphMessage): Where {
+    const channel = placeKind(conversation, this.#state.conversations[conversation]?.type) === "channel";
+    return { conversation, ...(channel && message.replyToId ? { root: message.replyToId } : {}) };
   }
 
   #placeInfo(conversation: string): PlaceInfo {
@@ -1001,7 +1014,7 @@ export class TeamsChannel implements ChannelAdapter {
         messages.sort((a, b) => (Date.parse(a.createdDateTime ?? "") || 0) - (Date.parse(b.createdDateTime ?? "") || 0));
         for (const message of messages) {
           if (stopping.aborted) return;
-          const where: Where = { conversation, ...(message.replyToId ? { root: message.replyToId } : {}) };
+          const where = this.#graphWhere(conversation, message);
           await sink.receive(`history:${messageKey(where, message.id)}:${message.lastModifiedDateTime ?? ""}`, { source: "history", conversation, message, since } satisfies Raw);
           added++;
         }
@@ -1105,12 +1118,20 @@ export class TeamsChannel implements ChannelAdapter {
     const target = await this.#target(to);
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
+    // A reply in a chat's thread goes to its reply chain (agent-chat-threads); one in a channel's, as it always did.
+    const path = target.chain ? `${target.conversation}/replyChains/${target.chain}` : `${conversationId}/activities`;
     await this.#sink?.sending(this.place(target.conversation));
-    const answer = (await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, activity, { posts: true })) as { id?: string };
+    const answer = (await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${path}`, activity, { posts: true })) as { id?: string };
     if (!answer?.id) throw new Error("Teams took the message but gave no ID");
-    const sent: Activity = { ...activity, id: answer.id, conversation: { id: conversationId }, ...(this.#botId ? { from: { id: this.#botId, name: this.#env.botName } } : {}), timestamp: new Date().toISOString() };
-    const where: Where = { conversation: target.conversation, ...(target.root ? { root: target.root } : {}) };
-    return { message: this.#messageAt(where, answer.id), place: this.place(target.conversation), raw: { source: "sent", sendId, markdown: text, activity: sent } satisfies Raw };
+    const sent: Activity = {
+      ...activity,
+      id: answer.id,
+      conversation: { id: conversationId },
+      ...(target.chain ? { channelData: { replyChain: { id: target.chain } } } : {}),
+      ...(this.#botId ? { from: { id: this.#botId, name: this.#env.botName } } : {}),
+      timestamp: new Date().toISOString(),
+    };
+    return { message: this.#messageAt(target, answer.id), place: this.place(target.conversation), raw: { source: "sent", sendId, markdown: text, activity: sent } satisfies Raw };
   }
 
   /**
@@ -1167,15 +1188,31 @@ export class TeamsChannel implements ChannelAdapter {
 
   /**
    * Where a send goes. A place: a new post in a channel, or a message in a chat. A thread, or a message in one: a reply in
-   * that thread. A channel's root message: a reply in its thread. A message in a chat: a message in that chat. A person:
-   * the DM with them, made when there is none.
+   * that thread. A channel's root message: a reply in its thread. A message in a chat: a reply in its thread (reply
+   * chain) when it has one, else a message in that chat. A person: the DM with them, made when there is none.
    */
   async #target(to: Address): Promise<Where> {
     const parsed = this.#parse(to);
     if ("user" in parsed) return { conversation: await this.#dm(parsed.user) };
     if (parsed.root) return { conversation: parsed.conversation, root: parsed.root };
     if (parsed.message && placeKind(parsed.conversation, this.#state.conversations[parsed.conversation]?.type) === "channel") return { conversation: parsed.conversation, root: parsed.message };
-    return { conversation: parsed.conversation };
+    const chain = parsed.message ? await this.#chainOf(to, parsed.message) : undefined;
+    return { conversation: parsed.conversation, ...(chain ? { chain } : {}) };
+  }
+
+  /**
+   * The thread (reply chain) a chat message is in, from what the log keeps of it and of its thread: the chain its
+   * activity names, or the message itself when the log has replies in its thread. A chat message's address does not say.
+   */
+  async #chainOf(address: Address, message: string): Promise<string | undefined> {
+    const raws = ((await this.#sink?.logged(address).catch(() => [])) ?? []) as { id?: unknown; channelData?: { replyChain?: { id?: unknown } } }[];
+    for (const raw of raws) {
+      if (typeof raw?.id !== "string") continue;
+      if (raw.id !== message) return message;
+      const chain = raw.channelData?.replyChain?.id;
+      if (typeof chain === "string" && chain && chain !== message) return chain;
+    }
+    return undefined;
   }
 
   /** The DM conversation with a person: the one Teams gave, or a new one (Teams makes it, or gives the one there is). */
@@ -1367,17 +1404,22 @@ export class TeamsChannel implements ChannelAdapter {
 class TeamsError extends Error {}
 
 /**
- * The conversation of an activity, without ";messageid=", and the root of its thread: channelData.replyChain.id, as
- * Microsoft asks (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads), or
- * else the ";messageid=" of the conversation ID that a channel's events have.
+ * The conversation of an activity, without ";messageid=", and the root of its thread: the ";messageid=" of the
+ * conversation ID that a channel's events have, or else channelData.replyChain.id, as Microsoft asks
+ * (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads). In a chat that
+ * root is the chain, apart from the message's address and event ID.
  */
 function whereOf(activity: Activity): Where | undefined {
   const id = activity.conversation?.id;
   if (typeof id !== "string" || !id) return undefined;
   const [conversation] = id.split(";");
-  const chain = activity.channelData?.replyChain?.id;
-  const root = (typeof chain === "string" && chain ? chain : undefined) ?? /;messageid=([^;]+)/.exec(id)?.[1];
-  return { conversation: conversation!, ...(root ? { root } : {}) };
+  const given = activity.channelData?.replyChain?.id;
+  const chain = typeof given === "string" && given ? given : undefined;
+  const root = /;messageid=([^;]+)/.exec(id)?.[1];
+  if (root) return { conversation: conversation!, root };
+  if (!chain) return { conversation: conversation! };
+  const channel = activity.channelData?.channel?.id !== undefined || placeKind(conversation!, activity.conversation?.conversationType) === "channel";
+  return { conversation: conversation!, ...(channel ? { root: chain } : { chain }) };
 }
 
 /**
@@ -1556,7 +1598,8 @@ function activityFiles(activity: Activity): { files?: FileInfo[] } {
     if (type === "application/vnd.microsoft.teams.file.download.info" && attachment.content?.downloadUrl) {
       files.push({ ...(attachment.name ? { name: attachment.name } : {}), ...(attachment.content.fileType ? { type: mimeOf(attachment.content.fileType) } : {}), url: attachment.content.downloadUrl });
     } else if (type.startsWith("image/") && attachment.contentUrl) {
-      files.push({ ...(attachment.name ? { name: attachment.name } : {}), ...(type !== "image/*" ? { type } : {}), url: attachment.contentUrl });
+      // "image/*" for a pasted image, whose format Teams does not say: still an image.
+      files.push({ ...(attachment.name ? { name: attachment.name } : {}), type, url: attachment.contentUrl });
     } else if (type === "reference" && attachment.contentUrl) {
       files.push({ ...(attachment.name ? { name: attachment.name } : {}), url: attachment.contentUrl });
     }

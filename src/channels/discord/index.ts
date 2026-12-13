@@ -648,13 +648,13 @@ export class DiscordChannel implements ChannelAdapter {
         ...(message.type === MessageType.Reply ? quoteOf(message) : {}),
         // Discord shows "Forwarded", without the original author.
         ...(message.message_reference?.type === FORWARD ? { forwardedFrom: "" } : {}),
-        ...(author ? { person: await this.#personInfo(author, message.member?.nick) } : {}),
+        ...(author ? { person: await this.#personInfo(author) } : {}),
         fromMe: author !== undefined && author.id === this.#botUserId,
         mentionsMe,
         text: await this.#text(message, guild),
         mentions: (message.mentions ?? []).map((user) => this.person(user.id)),
         ...files(message),
-        ...previews(message),
+        ...previews(message, kind !== "message"),
         ...(sendId ? { sendId } : {}),
         raw: message,
         ...this.#nested(message),
@@ -738,7 +738,7 @@ export class DiscordChannel implements ChannelAdapter {
         ...(where.thread ? { thread: this.#threadAt(where) } : {}),
         fromMe: message.author !== undefined && message.author.id === this.#botUserId,
         ...files(message),
-        ...previews(message),
+        ...previews(message, true),
         raw: message,
         ...this.#nested(message),
       },
@@ -923,12 +923,15 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /** nick: the person's nickname in the server, which people there see instead of their name. */
-  async #personInfo(user: ApiUser | string, nick?: string | null): Promise<PersonInfo> {
+  /**
+   * A person by their own name, the same in every server: a server's nickname is not the person's, so a message in
+   * another server would rename them in this one.
+   */
+  async #personInfo(user: ApiUser | string): Promise<PersonInfo> {
     const id = typeof user === "string" ? user : user.id;
     if (id === this.#botUserId) return this.me!;
     if (typeof user !== "string" && user.username) {
-      const person = { address: this.person(id), name: nick || user.member?.nick || displayName(user), bot: user.bot === true };
+      const person = { address: this.person(id), name: displayName(user), bot: user.bot === true };
       this.#people.set(id, { person, at: Date.now() });
       return person;
     }
@@ -1415,14 +1418,18 @@ function quoteOf(message: ApiMessage): { quote?: NonNullable<Happening["quote"]>
   return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}) } };
 }
 
-/** The link previews Discord shows under a message: its embeds for links (a bot's rich embeds are in the text). */
-function previews(message: ApiMessage): { previews?: PreviewInfo[] } {
+/**
+ * The link previews Discord shows under a message: its embeds for links (a bot's rich embeds are in the text). Where
+ * Discord gives the embeds of an edit or update, also none (they were removed); where it does not, nothing.
+ */
+function previews(message: ApiMessage, changed: boolean): { previews?: PreviewInfo[] } {
+  if (message.embeds === undefined) return {};
   const list = (message.embeds ?? []).flatMap((embed) =>
     embed.type !== "rich" && embed.url
       ? [{ url: embed.url, ...(embed.provider?.name ? { site: embed.provider.name } : {}), ...(embed.title ? { title: embed.title } : {}), ...(embed.description ? { text: embed.description } : {}) }]
       : [],
   );
-  return list.length ? { previews: list } : {};
+  return list.length || changed ? { previews: list } : {};
 }
 
 /** The smallest Discord ID made at this time, for "messages after". */

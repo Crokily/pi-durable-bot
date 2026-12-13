@@ -294,7 +294,7 @@ describe("Feishu channel: receiving", () => {
     };
     const [h] = await one(received({ message_id: "om_p1", message_type: "post", content: JSON.stringify(content), mentions: [{ key: "@_user_1", id: { open_id: BOB }, name: "Bob" }] }));
     expect(h!.text).toBe("**Plan**\n**bold** and [link](https://example.com)\n@Bob\n(image)");
-    expect(h!.files).toEqual([{ name: "image.png", url: "feishu-file:om_p1/img_1?type=image" }]);
+    expect(h!.files).toEqual([{ name: "image.png", type: "image/*", url: "feishu-file:om_p1/img_1?type=image" }]);
   });
 
   it("gives a text someone edited, which Feishu gives as HTML, as plain lines, and the bot's md without its hard-break spaces", async () => {
@@ -312,7 +312,7 @@ describe("Feishu channel: receiving", () => {
   it("gives images, files, audio and video as files that fetchFile downloads, and a card as short text", async () => {
     const { one, channel, fake } = await connect();
     const [image] = await one(received({ message_id: "om_i1", message_type: "image", content: JSON.stringify({ image_key: "img_v3_1" }) }));
-    expect(image!.files).toEqual([{ name: "image.png", url: "feishu-file:om_i1/img_v3_1?type=image" }]);
+    expect(image!.files).toEqual([{ name: "image.png", type: "image/*", url: "feishu-file:om_i1/img_v3_1?type=image" }]);
     const [file] = await one(received({ message_id: "om_f1", message_type: "file", content: JSON.stringify({ file_key: "file_v3_1", file_name: "report.pdf" }) }));
     expect(file!.files).toEqual([{ name: "report.pdf", url: "feishu-file:om_f1/file_v3_1?type=file" }]);
     const [video] = await one(received({ message_id: "om_v1", message_type: "media", content: JSON.stringify({ file_key: "file_v3_2", image_key: "img_2", file_name: "clip.mp4", duration: 3000 }) }));

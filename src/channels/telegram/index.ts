@@ -29,7 +29,8 @@ import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 //   message  <id>:#<chat ID>/<message ID>   telegram:#-1001234567890/42
 //   person   <id>:@<user ID>                telegram:@123456789       (a chat that posts as itself, such as a channel: its chat ID)
 // A thread is a forum topic, by the address of the service message that created it, which is logged as a notice, not as
-// a message. Outside topics there are no threads: a reply is a message in the chat that answers another one (replyTo).
+// a message. The General topic, which no message created, is <id>:#<chat ID>/1: Telegram's ID for it. Outside topics
+// there are no threads: a reply is a message in the chat that answers another one (replyTo).
 // A private chat has the ID of the person in it.
 
 /** A message as this file reads it: the SDK's type, with the service fields used here. */
@@ -135,10 +136,30 @@ const REMEMBER = 50_000;
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
 
 /**
+ * The forum topic's ID of the General topic. Telegram marks no message in it as a topic message and gives it no
+ * message_thread_id, and refuses that ID in a send: a message without one goes there
+ * (https://github.com/tdlib/telegram-bot-api/blob/master/telegram-bot-api/Client.cpp, is_topic_message).
+ */
+const GENERAL_TOPIC = 1;
+
+/** The forum topic of a message: its message_thread_id, or the General topic for any other message of a forum supergroup. */
+function topicOf(m: TgMessage): number | undefined {
+  if (m.is_topic_message && m.message_thread_id) return m.message_thread_id;
+  return m.chat.type === "supergroup" && (m.chat as TgChat).is_forum ? GENERAL_TOPIC : undefined;
+}
+
+/** message_thread_id for a send to a topic; none for the General topic, which is where a send without one goes. */
+function inTopic(topic: number | undefined): { message_thread_id?: number } {
+  return topic && topic !== GENERAL_TOPIC ? { message_thread_id: topic } : {};
+}
+
+/**
  * A forum topic's name, where a message gives it: the service message that created the topic or renamed it, or one in
- * the topic that answers nothing, which Telegram gives as a reply to the topic's first message.
+ * the topic that answers nothing, which Telegram gives as a reply to the topic's first message. The General topic's
+ * name is "General", as the app shows it, unless the message renames it.
  */
 function topicName(m: TgMessage): string | undefined {
+  if (topicOf(m) === GENERAL_TOPIC) return m.forum_topic_edited?.name ?? "General";
   return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
 }
 
@@ -467,17 +488,19 @@ class TelegramChannel implements ChannelAdapter {
         : undefined;
     const text = m.quote?.text ?? (inner ? (inner.text ?? inner.caption) : undefined);
     if (!inner && !m.external_reply && !m.quote) return {};
-    return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}) } };
+    // Only the part the reply quotes, which its author chose; else the answered message's whole text.
+    return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}), ...(m.quote?.text ? { part: true } : {}) } };
   }
 
   /**
    * The thread of a message: its forum topic, by the topic's first message, a conversation of its own in Telegram. This
    * holds also for a reply to another message in the topic. Outside topics there is none: a reply there is a message
-   * of the chat that shows what it answers, not a thread (#answered).
+   * of the chat that shows what it answers, not a thread (#answered). In a forum, a message in no other topic is in
+   * the General topic.
    */
   #threadOf(m: TgMessage): Address | undefined {
-    if (m.is_topic_message && m.message_thread_id) return this.message(String(m.chat.id), m.message_thread_id);
-    return undefined;
+    const topic = topicOf(m);
+    return topic ? this.message(String(m.chat.id), topic) : undefined;
   }
 
   /**
@@ -493,10 +516,11 @@ class TelegramChannel implements ChannelAdapter {
   /** Remember the forum topic of a message and of the message it answers, for replies to them. */
   #learnTopics(m: TgMessage): void {
     for (const each of [m, m.reply_to_message]) {
-      if (!each?.is_topic_message || !each.message_thread_id) continue;
+      const topic = each ? topicOf(each) : undefined;
+      if (!each || !topic) continue;
       const chat = String(each.chat.id);
-      remember(this.#topics, `${chat}/${each.message_id}`, each.message_thread_id);
-      remember(this.#topics, `${chat}/${each.message_thread_id}`, each.message_thread_id);
+      remember(this.#topics, `${chat}/${each.message_id}`, topic);
+      remember(this.#topics, `${chat}/${topic}`, topic);
     }
   }
 
@@ -627,7 +651,7 @@ class TelegramChannel implements ChannelAdapter {
     if (refused) throw new Error(refused);
     const params = {
       chat_id: target.chat,
-      ...(target.topic ? { message_thread_id: target.topic } : {}),
+      ...inTopic(target.topic),
       ...(target.reply ? { reply_parameters: { message_id: target.reply, ...(target.anyway ? { allow_sending_without_reply: true } : {}) } } : {}),
     };
     await this.#sink?.sending(this.place(target.chat));
@@ -685,7 +709,7 @@ class TelegramChannel implements ChannelAdapter {
     show: async (at) => {
       const target = await this.#target(at);
       if (this.#chats.get(target.chat)?.type === "channel") return;
-      await this.#api("sendChatAction", { chat_id: target.chat, action: "typing", ...(target.topic ? { message_thread_id: target.topic } : {}) }, undefined, false);
+      await this.#api("sendChatAction", { chat_id: target.chat, action: "typing", ...inTopic(target.topic) }, undefined, false);
     },
   };
 
@@ -709,6 +733,8 @@ class TelegramChannel implements ChannelAdapter {
     const parsed = this.#parse(to);
     if ("user" in parsed) return { chat: parsed.user };
     if (parsed.message === undefined) return { chat: parsed.chat };
+    // The General topic: a message in it, which is where a send without a topic goes.
+    if (parsed.message === GENERAL_TOPIC && (await this.#hasTopics(parsed.chat)) === true) return { chat: parsed.chat, topic: GENERAL_TOPIC };
     const topic = this.#topics.get(`${parsed.chat}/${parsed.message}`) ?? (await this.#topicFromLog(to, parsed.chat, parsed.message));
     if (topic === parsed.message) return { chat: parsed.chat, topic };
     if (topic) return { chat: parsed.chat, reply: parsed.message, topic, anyway: true };

@@ -172,6 +172,8 @@ describe("translate", () => {
     // message it answers.
     const [reply] = await translate(updates.replyToBot);
     expect(reply).toMatchObject({ mentionsMe: true, replyTo: "telegram:#-100200/22", text: "yes please", quote: { author: "Pots", text: "Shall I deploy?" } });
+    // The answered message's whole text: no part.
+    expect(reply!.quote).toEqual({ author: "Pots", text: "Shall I deploy?" });
     expect(reply).not.toHaveProperty("thread");
     expect(reply).not.toHaveProperty("threadRoot");
 
@@ -192,7 +194,7 @@ describe("translate", () => {
     expect(inTopic).not.toHaveProperty("quote");
     // The header above a reply: only the part it quotes, when it quotes one; a reply to another chat names who sent it.
     const partial = { ...updates.replyToBot, update_id: 1030, message: { ...updates.replyToBot.message, message_id: 40, quote: { text: "deploy" } } };
-    expect((await translate(partial))[0]).toMatchObject({ quote: { author: "Pots", text: "deploy" } });
+    expect((await translate(partial))[0]!.quote).toEqual({ author: "Pots", text: "deploy", part: true });
     const elsewhere = {
       update_id: 1031,
       message: { message_id: 41, from: updates.group.message.from, chat: updates.group.message.chat, date: 1, text: "see this", external_reply: { origin: { type: "user", sender_user: { id: 5, is_bot: false, first_name: "Eve" }, date: 1 }, message_id: 3 } },
@@ -573,6 +575,32 @@ describe("sending", () => {
       { message_id: 20, allow_sending_without_reply: true },
       { message_id: 10, allow_sending_without_reply: true },
     ]);
+  });
+
+  it("puts a forum's messages outside its topics in the General topic, and sends there without its topic ID", async () => {
+    await channel.start(sink());
+    const translate = async (update: object) => channel.translate(JSON.parse(JSON.stringify(update)));
+    // Telegram marks no message of General as a topic message and gives it no message_thread_id.
+    const ops = updates.topicMessage.message.chat;
+    const general = { update_id: 1200, message: { message_id: 30, from: updates.topicMessage.message.from, chat: ops, date: 1793080400, text: "anyone around?" } };
+    const reply = { update_id: 1201, message: { message_id: 31, from: updates.group.message.from, chat: ops, date: 1793080401, text: "yes", reply_to_message: general.message } };
+    const [first] = await translate(general);
+    expect(first).toMatchObject({ message: "telegram:#-100300/30", thread: "telegram:#-100300/1", threadRoot: "telegram:#-100300/1", threadName: "General" });
+    expect(first).not.toHaveProperty("replyTo");
+    const [answer] = await translate(reply);
+    expect(answer).toMatchObject({ message: "telegram:#-100300/31", thread: "telegram:#-100300/1", replyTo: "telegram:#-100300/30" });
+    // A group without topics has no General topic.
+    expect(await translate(updates.group)).toEqual([expect.not.objectContaining({ thread: expect.anything() })]);
+
+    // Telegram refuses General's ID in a send: to General, and a reply in it, go without one.
+    await channel.send("telegram:#-100300/1", "here", "s1");
+    await channel.send("telegram:#-100300/30", "me too", "s2");
+    expect(methods("sendRichMessage").map((call) => call.params)).toEqual([
+      { chat_id: "-100300", rich_message: { markdown: "here" } },
+      { chat_id: "-100300", reply_parameters: { message_id: 30, allow_sending_without_reply: true }, rich_message: { markdown: "me too" } },
+    ]);
+    await channel.working!.show("telegram:#-100300/1");
+    expect(methods("sendChatAction").map((call) => call.params)).toEqual([{ chat_id: "-100300", action: "typing" }]);
   });
 
   it("writes to a person in their private chat, and says what to do when they never started the bot", async () => {

@@ -288,12 +288,17 @@ describe("login pages", { timeout: 60_000 }, () => {
     const page = await http(f, "GET", path, { origin: null });
     expect(page.status).toBe(200);
     expect(page.headers["content-security-policy"]).toContain("default-src 'none'; script-src 'self'");
+    expect(page.headers["content-security-policy"]).toContain("font-src 'self'");
+    expect(page.headers["content-security-policy"]).toContain("connect-src 'self';");
     expect(page.headers["x-frame-options"]).toBe("DENY");
     expect(page.headers["cache-control"]).toBe("no-store");
     expect(page.body).toContain("Coworker asks you to sign in to Fake Paste");
     expect(page.body).toContain("Sign in to Fake for me, please.");
     expect(page.body).toContain('src="../../__pots/kit/login/login.js"');
     expect((await http(f, "GET", path, { origin: null, lang: "zh-CN,zh;q=0.9" })).body).toContain("Coworker 请你登录 Fake Paste");
+    const pt = await http(f, "GET", path, { origin: null, lang: "de, en;q=0.4, pt-BR;q=0.9" });
+    expect(pt.body).toContain('<html lang="pt-BR">');
+    expect(pt.body).toContain("Coworker pediu que você entre em Fake Paste");
     for (const file of ["login.js", "login.css"]) expect((await http(f, "GET", `/__pots/kit/login/${file}`)).status).toBe(200);
     // Before Start: no choices, no login.
     const before = await stateOf(f, path, "");

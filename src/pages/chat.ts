@@ -106,7 +106,7 @@ interface SecretAsk {
 }
 
 export interface ChatState {
-  cursor: number;
+  cursor: string;
   lines: ChatLine[];
   open: SecretAsk[];
   status: StatusFacts;
@@ -128,6 +128,8 @@ export interface ChatOptions {
 }
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+// A status change between polls matters too. Compare with what the page last saw, even if no line arrived.
+const cursor = (offset: number, status: StatusFacts) => `${offset}.${hash(JSON.stringify(status)).slice(0, 16)}`;
 const NOT_RUNNING: StatusFacts = { running: false, channels: [] };
 
 export class BotChats {
@@ -224,20 +226,19 @@ export class BotChats {
    * The DM for the page. after: the cursor of the last answer; the answer waits, up to chatTimes.waitMs, until the DM
    * has a new line or the bot's status changed. Without it, the last lines of the DM.
    */
-  async state(token: string, secret: string | undefined, after?: number): Promise<Answer<ChatState>> {
+  async state(token: string, secret: string | undefined, after?: string): Promise<Answer<ChatState>> {
     const own = await this.#own(token, secret, false);
     if ("ok" in own) return own;
+    const offset = after === undefined ? 0 : Number.parseInt(after, 10);
     let status = await this.#status();
     if (after !== undefined) {
-      const was = JSON.stringify(status);
       const deadline = Date.now() + chatTimes.waitMs;
-      while (!this.#stopped && this.#dm.end() <= after && Date.now() < deadline) {
+      while (!this.#stopped && cursor(offset, status) === after && this.#dm.end() <= offset && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, chatTimes.lookMs));
         status = await this.#status();
-        if (JSON.stringify(status) !== was) break;
       }
     }
-    const read = this.#dm.readFrom(after ?? 0);
+    const read = this.#dm.readFrom(offset);
     const lines = (after === undefined ? read.lines.slice(-FIRST_LINES) : read.lines).map((line) => this.#line(line));
     const open = this.#dm.openRequests().map((line) => ({
       message: line.id,
@@ -247,7 +248,7 @@ export class BotChats {
       keys: [...line.secret!.keys],
     }));
     const row = (await this.#links.byId(own.id)) ?? own;
-    return { ok: true, cursor: read.offset, lines, open, status, expires: row.expires_at };
+    return { ok: true, cursor: cursor(read.offset, status), lines, open, status, expires: row.expires_at };
   }
 
   /** The person's message into the DM, once per the page's send ID; it waits there while the bot does not run. */

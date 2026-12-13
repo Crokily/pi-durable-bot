@@ -408,7 +408,7 @@ export class SetupLinks {
    * Make the bot with the current choice, and start it in the gateway. The link keeps the bot's ID before its folder is
    * written: a press again, after a failed start or a lost answer, only finishes the same bot and starts it again.
    */
-  async make(token: string, secret: string | undefined, name: string): Promise<Answer<{ bot: { id: string; name: string }; chat: string | null; handoff: string | null }>> {
+  async make(token: string, secret: string | undefined, name: string, language: Language): Promise<Answer<{ bot: { id: string; name: string }; chat: string | null; handoff: string | null }>> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
     const given = typeof name === "string" ? name.trim() : "";
@@ -430,7 +430,7 @@ export class SetupLinks {
         if (!existsSync(join(this.#options.botsDir, id, "bot.json"))) {
           const others = botIds(this.#options.botsDir).filter((each) => each !== id);
           const maker = { person: row.person, command: "pots init", page: true } as const;
-          createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language: row.language }) }, this.#options.botsDir);
+          createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language }) }, this.#options.botsDir);
         }
         await this.#options.startBot(id);
       } catch (error) {

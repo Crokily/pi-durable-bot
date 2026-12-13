@@ -138,12 +138,18 @@ describe("the chat link", () => {
     expect(page.status).toBe(200);
     expect(page.headers["content-security-policy"]).toContain("font-src 'self'");
     const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
-    expect(facts).toMatchObject({ bot: "Ada", lang: "en", local: false, handoff: false });
-    expect(facts.words.title).toBe("Chat with Ada");
+    expect(facts).toMatchObject({ name: "Ada", lang: "en", local: false, mine: false });
+    expect(page.body).toContain("<title>Chat with Ada</title>");
+    expect(page.body).toContain('src="../../__pots/kit/init/chat.js"');
+    expect(page.body).toContain('id="go"');
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: "https://evil.example" })).status).toBe(403);
     const start = await http(f, "POST", `${path}start`, { body: {} });
     const header = String(start.headers["set-cookie"]);
     expect(header).toMatch(/^pots_chat=[A-Za-z0-9_-]+; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+    const resumed = await http(f, "GET", path, { cookie: cookieOf(start) });
+    expect(resumed.body).toContain('"mine":true');
+    expect(resumed.body).not.toContain('id="go"');
+    expect((await http(f, "GET", path)).status).toBe(403);
     expect((await http(f, "POST", `${path}start`, { body: {} })).json).toMatchObject({ ok: false, code: "elsewhere" });
     expect((await http(f, "GET", `${path}state`)).json).toMatchObject({ ok: false, code: "elsewhere" });
     // pots page list and unlink know it, as the bot's other links.
@@ -156,7 +162,10 @@ describe("the chat link", () => {
   it("opens a link of the setup page only with its hand-off code, at once", async () => {
     const made = await f.pages.chat.create({ handoff: true });
     const path = `/c/${made.token}/`;
-    expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).handoff).toBe(true);
+    const before = await http(f, "GET", path);
+    expect(before.status).toBe(403);
+    expect(before.body).not.toContain(made.handoff!);
+    expect(before.body).not.toContain('id="go"');
     expect((await http(f, "POST", `${path}start`, { body: {} })).json).toMatchObject({ ok: false, code: "elsewhere" });
     expect((await http(f, "POST", `${path}start`, { body: { handoff: "wrong" } })).json).toMatchObject({ ok: false, code: "elsewhere" });
     const start = await http(f, "POST", `${path}start`, { body: { handoff: made.handoff } });
@@ -195,6 +204,18 @@ describe("the chat link", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     botLine(f, { text: "news" });
     expect((await waiting).json.lines.map((line: { text: string }) => line.text)).toEqual(["news"]);
+  });
+
+  it("reports a status change between polls even when the bot wrote no new line", async () => {
+    const { path, cookie } = await started(f);
+    f.state.status.busy = {};
+    botLine(f, { text: "hello" });
+    const first = (await http(f, "GET", `${path}state`, { cookie })).json;
+    delete f.state.status.busy;
+    const next = (await http(f, "GET", `${path}state?after=${first.cursor}`, { cookie })).json;
+    expect(next.lines).toEqual([]);
+    expect(next.cursor).not.toBe(first.cursor);
+    expect(next.status).toEqual({ running: true, channels: ["terminal"] });
   });
 
   it("answers a request for secrets once, into its file only", async () => {
@@ -255,5 +276,15 @@ describe("the chat link", () => {
     const path = new URL(made.url).pathname;
     expect((await http(f, "GET", path, { host: "pages.example.test" })).status).toBe(403);
     expect((await http(f, "GET", path)).status).toBe(200);
+  });
+
+  it("keeps the LAN warning in chat after Start, including for the secret form", async () => {
+    const made = await f.pages.chat.create({ lan: true });
+    const path = `/c/${made.token}/`;
+    expect((await http(f, "GET", path)).body).toContain('<p class="notice">This connection is not encrypted.');
+    const cookie = cookieOf(await http(f, "POST", `${path}start`, { body: {} }));
+    const page = await http(f, "GET", path, { cookie });
+    const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
+    expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false });
   });
 });

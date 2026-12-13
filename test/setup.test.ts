@@ -45,7 +45,7 @@ function control(method: string, path: string, body?: unknown): Promise<{ status
 const port = () => (JSON.parse(readFileSync(join(gateway.home, "settings.json"), "utf8")) as { pagePort: number }).pagePort;
 
 /** The browser on this computer. */
-function page(method: string, path: string, options: { body?: unknown; cookie?: string } = {}): Promise<{ status: number; headers: Record<string, unknown>; json: any }> {
+function page(method: string, path: string, options: { body?: unknown; cookie?: string } = {}): Promise<{ status: number; headers: Record<string, unknown>; text: string; json: any }> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { origin: `http://127.0.0.1:${port()}` };
     if (options.body !== undefined) headers["content-type"] = "application/json";
@@ -61,7 +61,7 @@ function page(method: string, path: string, options: { body?: unknown; cookie?: 
         } catch {
           // HTML
         }
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, json });
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, text, json });
       });
     });
     req.on("error", reject);
@@ -84,6 +84,13 @@ describe("the setup page", { timeout: 120_000 }, () => {
     expect((await page("POST", `${path}try`, { body: { model: "fake/coworker" }, cookie })).json).toMatchObject({ ok: true, model: "fake/coworker" });
     const made = await page("POST", `${path}create`, { body: { name: "Ada" }, cookie });
     expect(made.json).toMatchObject({ ok: true, bot: { id: "ada", name: "Ada" }, chat: expect.stringMatching(/^\.\.\/\.\.\/c\/[A-Za-z0-9_-]{24}\/$/), handoff: expect.any(String) });
+    // Reloading after creation can finish the hand-off. The code only travels in the owner's state response.
+    const resume = await page("GET", path, { cookie });
+    expect(resume.text).toContain('id="resume"');
+    expect(resume.text).not.toContain(made.json.handoff);
+    expect((await page("GET", path)).text).not.toContain('id="resume"');
+    expect((await page("GET", `${path}state`)).json.bot).toBeUndefined();
+    expect((await page("GET", `${path}state`, { cookie })).json.bot).toEqual({ ...made.json.bot, chat: made.json.chat, handoff: made.json.handoff });
     // It runs now, with no wait for the gateway's next scan, and greets in the language of the page.
     expect(gateway.pots("status")).toMatch(/^ada: Ada, fake\/coworker, /m);
     // The bot takes its first wake from first-wake.md; it greets in the language of the page.

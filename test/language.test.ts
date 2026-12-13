@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { firstWake } from "../src/bot/new-bot.ts";
 import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
-import { CHAT_WORDS, SETUP_WORDS } from "../src/pages/setup-words.ts";
+import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
 // The language pots init, pots login and pots chat speak, and that a new bot greets in: the computer's, when it is
 // English, Chinese or Portuguese, else English.
@@ -46,15 +46,13 @@ describe("what Pots says to people", () => {
     }
   });
 
-  it("has every line of the setup and chat pages in every language, with the same fields", () => {
+  it("has every line of the setup, login and chat pages in every language, with the same fields", () => {
     const fields = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
-    for (const set of [SETUP_WORDS, CHAT_WORDS] as unknown as Record<string, Record<string, string>>[]) {
-      for (const [language, words] of Object.entries(set)) {
-        expect(Object.keys(words).sort(), language).toEqual(Object.keys(set.en!).sort());
-        for (const [key, value] of Object.entries(words)) {
-          expect(value.trim(), `${language}.${key}`).not.toBe("");
-          expect(fields(value), `${language}.${key}`).toEqual(fields(set.en![key]!));
-        }
+    for (const [language, words] of Object.entries(SETUP_WORDS)) {
+      expect(Object.keys(words).sort(), language).toEqual(Object.keys(SETUP_WORDS.en).sort());
+      for (const key of Object.keys(words) as (keyof typeof words)[]) {
+        expect(words[key].trim(), `${language}.${key}`).not.toBe("");
+        expect(fields(words[key]), `${language}.${key}`).toEqual(fields(SETUP_WORDS.en[key]));
       }
     }
   });

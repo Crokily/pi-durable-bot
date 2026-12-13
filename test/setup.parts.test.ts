@@ -155,7 +155,7 @@ describe("the setup link", () => {
     expect(page.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
     const facts = JSON.parse(/<script type="application\/json" id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ lang: "pt", local: false, user: "mia", others: [] });
-    expect(facts.words.go).toBe("Certo, continuar");
+    expect(facts.words.go).toBe("Aceitar e continuar");
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).lang).toBe("zh");
     // Before Start the state says nothing of the setup.
     expect((await http(f, "GET", `${path}state`)).json).toEqual({ state: "open", mine: false, v: expect.any(Number), now: expect.any(Number), expires: expect.any(Number), local: false });
@@ -221,13 +221,13 @@ describe("the setup link", () => {
     expect((await http(f, "POST", `${path}create`, { body: { name: "  " }, cookie })).json).toMatchObject({ ok: false, code: "invalid", error: "Give it a name." });
     expect((await http(f, "POST", `${path}create`, { body: { name: "A\nB" }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     f.state.failStarts = 1;
-    const failed = await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie });
+    const failed = await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie, lang: "pt-BR" });
     expect(failed.status).toBe(500);
     expect(failed.json).toEqual({ ok: false, code: "failed", error: "Slack said invalid_auth" });
     const dir = join(f.botsDir, "ada");
     expect(JSON.parse(readFileSync(join(dir, "bot.json"), "utf8"))).toMatchObject({ name: "Ada", model: "fake-key/fake-key-small", channels: [{ id: "terminal", type: "terminal" }] });
     // The bot greets in the language the person set it up in.
-    expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("Simplified Chinese");
+    expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("Brazilian Portuguese");
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("started");
     // Another name on the second press changes nothing: the link keeps the bot it began.
     const made = await http(f, "POST", `${path}create`, { body: { name: "Bob" }, cookie });
@@ -306,11 +306,14 @@ describe("the setup link", () => {
     expect(made).toMatchObject({ via: "lan", url: `http://${ip}:${f.host.port}/i/${made.url.split("/")[4]}/`, note: LAN_NOTE });
     const path = new URL(made.url).pathname;
     const origin = `http://${ip}:${f.host.port}`;
-    expect((await http(f, "GET", path, { at: ip, origin: null })).status).toBe(200);
+    const page = await http(f, "GET", path, { at: ip, origin: null });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<p class="notice">This connection is not encrypted.');
     const start = await http(f, "POST", `${path}start`, { body: {}, at: ip, origin });
     expect(start.json).toMatchObject({ ok: true, login: expect.any(String) });
     // The page signs in on the setup store's login link, at the same address.
     expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: ip, origin: null })).status).toBe(200);
+    expect((await http(f, "GET", `/g/${start.json.login}/`, { at: ip, origin: null })).body).toContain('<p class="notice">This connection is not encrypted.');
     // Another link, of the public address, is not served there.
     const other = await f.host.setupLink({ local: false, language: "en", person: "mia" });
     expect((await http(f, "GET", new URL(other.url).pathname, { at: ip, origin: null })).status).toBe(404);

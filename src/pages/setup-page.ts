@@ -1,102 +1,135 @@
 import type { Language } from "../core/language.ts";
 import { desktopHeaders } from "./desktop-page.ts";
-import type { SetupState, SetupView } from "./setup.ts";
-import { SETUP_WORDS, type SetupWords } from "./setup-words.ts";
+import { SETUP_WORDS } from "./setup-words.ts";
 
-// The shell of the setup page (/i/<token>/) and of its ended page: server-rendered, with the page's facts and words as
-// JSON, so a failed request never shows a word's key. The page's script and look are in the kit (kit/init/).
+export const escape = (text: string) =>
+  text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+export const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 
-/** The kit's folder, relative to a setup link's page (/i/<token>/), which keeps any path a proxy puts in front. */
-const KIT = "../../__pots/kit/init/";
-
-const escape = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-const htmlLang = (lang: Language) => (lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en");
-
-/** The language of the page: the first of the browser's that Pots speaks, else the computer's. */
-export function pickLanguage(acceptLanguage: string | undefined, fallback: Language): Language {
-  const ranges = (acceptLanguage ?? "")
-    .split(",")
-    .map((part) => {
-      const [tag, ...params] = part.trim().toLowerCase().split(";");
-      const q = Number(params.find((param) => param.trim().startsWith("q="))?.trim().slice(2) ?? 1);
-      return { tag: tag ?? "", q: Number.isFinite(q) ? q : 0 };
-    })
-    .filter((range) => range.tag && range.q > 0)
-    .sort((a, b) => b.q - a.q);
-  for (const { tag } of ranges) {
-    for (const lang of ["zh", "pt", "en"] as const) if (tag === lang || tag.startsWith(`${lang}-`)) return lang;
-  }
-  return fallback;
-}
-
-/**
- * The headers of the setup and chat pages: those of the login and desktop pages, and the page's own fonts. Pictures
- * the person adds to a message are shown from blob: URLs, which that CSP allows already.
- */
-export function setupHeaders(hosts: readonly (string | undefined)[]): Record<string, string> {
-  const headers = desktopHeaders(hosts);
-  return { ...headers, "content-security-policy": `${headers["content-security-policy"]}; font-src 'self'` };
-}
-
-/** What the setup page's script needs, as JSON in the page. */
-interface SetupFacts {
+export interface PageOptions {
   lang: Language;
-  /** The page is opened on this computer. */
-  local: boolean;
-  /** The page goes through a Cloudflare Quick Tunnel. */
-  quickTunnel: boolean;
-  /** The page is reached over the local network, by plain HTTP. */
-  lan: boolean;
-  /** Who sets up: the user of this computer that Pots runs as. */
-  user: string;
-  /** The bots this computer has already. */
-  others: string[];
-  words: SetupWords;
+  quickTunnel?: boolean;
+  lan?: boolean;
+  local?: boolean;
 }
 
-function page(lang: Language, title: string, body: string, head = ""): string {
+/** Respect the browser's language order and fall back to the computer's language. */
+export function pickLanguage(acceptLanguage: string | undefined, fallback: Language): Language {
+  let result = fallback;
+  let best = 0;
+  for (const part of (acceptLanguage ?? "").toLowerCase().split(",")) {
+    const [range, ...params] = part.trim().split(";");
+    const language = range.trim().split("-")[0];
+    const q = Number(params.find((p) => p.trim().startsWith("q="))?.split("=")[1] ?? 1);
+    if ((language === "en" || language === "zh" || language === "pt") && q > best && q <= 1) {
+      best = q;
+      result = language;
+    }
+  }
+  return result;
+}
+
+/** These pages use only same-origin HTTP, without the desktop viewer's WebSocket exceptions. */
+export function setupHeaders(): Record<string, string> {
+  const headers = desktopHeaders([]);
+  headers["content-security-policy"] += "; font-src 'self'";
+  return headers;
+}
+
+const kit = "../../__pots/kit/";
+
+/** Only the facts needed before Start go in the shell. In particular, no link token or hand-off code. */
+export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat", facts = {}): string {
+  const { lang, quickTunnel, lan, local } = options;
+  const words = SETUP_WORDS[lang];
+  const json = JSON.stringify({ lang, words, quickTunnel, lan, local, ...facts }).replace(/</g, "\\u003c");
   return `<!doctype html>
-<html lang="${htmlLang(lang)}">
+<html lang="${lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en"}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
 <title>${escape(title)}</title>
-<link rel="stylesheet" href="${KIT}init.css">
-${head}</head>
+<link rel="stylesheet" href="${kit}init/base.css">
+${
+  script
+    ? `<link rel="stylesheet" href="${kit}${script}.css">
+<script type="module" src="${kit}${script}.js"></script>`
+    : ""
+}
+</head>
 <body>
-${body}
+${
+  script
+    ? `<script type="application/json" id="pots-facts">${json}</script>
+<noscript>${words.noScript}</noscript><div class="vh" role="status" id="status"></div>`
+    : ""
+}
+<main id="app">${body}</main>
 </body>
-</html>
-`;
+</html>`;
 }
 
-/** JSON in a script element that does not run: "<" is escaped so the text cannot end the element. */
-export const factsScript = (facts: unknown) => `<script type="application/json" id="pots-facts">${JSON.stringify(facts).replace(/</g, "\\u003c")}</script>`;
-
-/** The page of a link that is open or started: the shell, and the script that does the rest. */
-export function renderSetupPage(view: SetupView, options: { lang: Language; quickTunnel: boolean; lan: boolean; others: readonly string[] }): string {
-  const words = SETUP_WORDS[options.lang];
-  const facts: SetupFacts = { lang: options.lang, local: view.local, quickTunnel: options.quickTunnel, lan: options.lan, user: view.person, others: [...options.others], words };
-  return page(
-    options.lang,
-    words.title,
-    `${factsScript(facts)}
-<main id="app"><h1>${escape(words.setUp)}</h1><noscript><p>${escape(words.noScript)}</p></noscript></main>`,
-    `<script type="module" src="${KIT}init.js"></script>\n`,
-  );
-}
-
-/** The page of a setup link that ended, or of none. chat: the chat link's path, for the browser that made the bot. */
-export function renderSetupEnded(state: Exclude<SetupState, "open" | "started"> | "missing", lang: Language, options: { chat?: string } = {}): string {
-  const words = SETUP_WORDS[lang];
-  const title = state === "made" ? words.done : words.ended;
-  return page(
-    lang,
+export function endedPage(lang: Language, title: string, note: string, done = false): string {
+  return shell(
+    { lang },
     title,
-    `${factsScript({ lang, state, ...(options.chat ? { chat: options.chat } : {}), words })}
-<main class="ended"><h1>${escape(title)}</h1>${state === "made" && options.chat ? `<p><a href="${escape(options.chat)}">${escape(words.continue)}</a></p>` : `<p>${escape(words.endedText)}</p>`}</main>`,
+    `<section class="scene center"><span class="seal" aria-hidden="true">${done ? "✓" : "π"}</span>
+<h1>${escape(title)}</h1><p>${escape(note)}</p></section>`,
   );
+}
+
+export function warning(options: PageOptions) {
+  const words = SETUP_WORDS[options.lang];
+  const note = options.quickTunnel ? words.tunnel : options.lan ? words.lan : "";
+  return note ? `<p class="notice">${note}</p>` : "";
+}
+
+export function renderSetupPage(view: { person: string; local: boolean }, options: PageOptions & { others: readonly string[] }): string {
+  const w = SETUP_WORDS[options.lang];
+  const account = view.person ? escape(fill(w.accountName, { user: view.person })) : w.account;
+  return shell(
+    { ...options, local: view.local },
+    w.setup,
+    `<section class="scene consent center">
+  <div class="welcome" aria-hidden="true"></div>
+  <div class="eyebrow">${w.setup}</div>
+  <h1 tabindex="-1">${w.consent}</h1>
+  <div class="panel permissions">
+    <ul class="facts">
+      <li data-icon="terminal">${w.commands}</li>
+      <li data-icon="pointer">${w.screen}</li>
+      <li data-icon="person"><span>${account}</span></li>
+      <li data-icon="bolt"><strong>${w.permission}</strong></li>
+    </ul>
+    <p class="notice" data-icon="bulb">${w.advice}</p>
+    ${options.others?.length ? `<p class="note">${w.others} · ${escape(options.others.join(", "))}</p>` : ""}
+    ${warning(options)}
+  </div>
+  <div role="alert"></div>
+  <div class="actions"><button class="btn primary" id="go" disabled>${w.go}</button><button class="quiet" id="cancel" disabled>${w.cancel}</button></div>
+  <p class="fine" data-icon="lock">${w.privateLink}</p>
+</section>`,
+    "init/init",
+    { user: view.person, others: options.others },
+  );
+}
+
+export function renderSetupEnded(state: string, lang: Language, resume = false): string {
+  const w = SETUP_WORDS[lang];
+  if (state === "made") {
+    if (!resume) return endedPage(lang, w.ended, w.newChat);
+    return shell(
+      { lang },
+      w.continueChat,
+      `<section class="scene center"><h1 tabindex="-1">${w.continueChat}</h1>
+<div role="alert"></div><button class="btn primary" id="resume">${w.continue}</button></section>`,
+      "init/init",
+    );
+  }
+  if (state === "cancelled") return endedPage(lang, w.cancelled, w.nothing);
+  if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
+  return endedPage(lang, state === "missing" ? w.missing : w.ended, w.newSetup);
 }

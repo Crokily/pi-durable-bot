@@ -17,7 +17,8 @@ import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, re
 import type { ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
 
-// The page server's routes, on 127.0.0.1 only; people reach it through the public address:
+// The page server's routes, on 127.0.0.1 and through the public address. The optional LAN listener serves only
+// LAN setup and chat links, setup sign-in and the kit:
 //   GET  /p/<token>/<path>            a file of the link's page folder; a folder gives its index.html
 //   GET  /p/<token>/__pots/info       {"page", "version"}
 //   POST /p/<token>/__pots/submit     a page's answers, all or a part: wakes the bot, once per submission ID
@@ -31,7 +32,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   GET  /g/<token>/                  the login page, Pots' own; its script is in the kit (kit/login/)
 //   GET  /g/<token>/state[?after=N]   the login link's state; with after, it waits until the state is newer than N
 //   POST /g/<token>/start             Start: binds the link to this browser with a cookie
-//   POST /g/<token>/login             {"provider", "way": "oauth" | "api_key"}: pi's login begins
+//   POST /g/<token>/login             {provider, way: "oauth" | "api_key", replace?}: replace is a confirmed stored revision
 //   POST /g/<token>/answer            {"question", "value"}: the answer to pi's open question
 //   POST /g/<token>/cancel            the sign-in that runs stops
 //   POST /g/<token>/done              the person is done: the link ends
@@ -50,6 +51,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   POST /i/<token>/try               {model}: asks it for a word; {ok, model, name} makes it the current choice
 //   POST /i/<token>/local             {server, baseUrl, apiKey?, model?, contextWindow?, replace?}: without model, the
 //                                     server's models {ok, models: [{id, name}]}; with it, adds it to pi and tries it
+//                                     as /try does, returning {ok, model, name}
 //   POST /i/<token>/create            {name}: makes the bot with the current choice and starts it; {ok, bot: {id, name},
 //                                     chat, handoff}; a press again only starts the same bot again
 //   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
@@ -59,21 +61,23 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //                                     "bot" | "you", text?, message?, emoji?, files?: [{name, type}], secret?: {file,
 //                                     path, keys}, answers?}), the last 200 at first, then those after the cursor; open:
 //                                     the requests for secrets no line answers ({message, text, file, path, keys});
-//                                     status: the bot's, as facts; with after, it waits for a new line or a new status
+//                                     status: the bot's, as facts; after is the opaque cursor string returned last time,
+//                                     so the page waits for a new line or a new status
 //   POST /c/<token>/send              {id, text, files?: [file ID]}: the person's message, once per id; {ok, message}
 //   POST /c/<token>/upload            the file's bytes, up to 10 MB, with x-file-name (URI-encoded) and content-type;
 //                                     kept for the bot, never served back; {ok, file: {id, name, type, size}}
 //   POST /c/<token>/secret            {message, values: {KEY: value}}: answers one request for secrets, into its file in
 //                                     the secrets folder only; empty keys are skipped; {ok, saved, skipped}
 //   POST /c/<token>/done              the person is done: the link ends
-//   Errors of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, ended or expired 410 (code: the
-//   state), elsewhere 403, busy 409, no-model 409, invalid 400, unreachable 502, unauthorized 401, no-list 422,
+//   Errors of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, 410 with the link
+//   state when ended, elsewhere or origin 403, busy or no-model 409, invalid 400 (413 for an oversized upload),
+//   ended 409 (a secret request already answered), unreachable 502, unauthorized 401, no-list 422,
 //   failed 502 (a model or pi) or 500 (the bot's start), local 403 (a local link asked through a public address).
 //   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
 //                                     channel checks them itself
 // Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
-// password page gets a sandbox of its own, and the desktop and login pages a CSP that lets them load and talk only to
-// this address.
+// password page gets a sandbox of its own, and desktop, login, setup and chat get a CSP that lets them load and talk
+// only to this address.
 
 /** The largest body of a page's answers or a password page's form. */
 const MAX_BODY = 64 * 1024;
@@ -149,7 +153,7 @@ export class PageRequests {
     response.setHeader("referrer-policy", "no-referrer");
     response.setHeader("x-content-type-options", "nosniff");
     this.#lanAllowed(request.url ?? "/")
-      .then((allowed) => (allowed ? this.#route(request, response) : text(response, 404, "Not found.")))
+      .then((allowed) => (allowed ? this.#route(request, response, true) : text(response, 404, "Not found.")))
       .catch((error: unknown) => {
         this.#host.print("page request failed", { error: error instanceof Error ? error.message : String(error) });
         if (!response.headersSent) text(response, 500, "Something went wrong.");
@@ -172,7 +176,7 @@ export class PageRequests {
     return false;
   }
 
-  async #route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async #route(request: IncomingMessage, response: ServerResponse, lan = false): Promise<void> {
     const raw = request.url ?? "/";
     const queryAt = raw.indexOf("?");
     const path = queryAt >= 0 ? raw.slice(0, queryAt) : raw;
@@ -199,7 +203,7 @@ export class PageRequests {
     const desktop = DESKTOP_PATH.exec(path);
     if (desktop) return this.#desktop(request, response, desktop[1]!, desktop[2], query);
     const login = LOGIN_PATH.exec(path);
-    if (login) return this.#login(request, response, login[1]!, login[2], query);
+    if (login) return this.#login(request, response, login[1]!, login[2], query, lan);
     const setup = SETUP_PATH.exec(path);
     if (setup) return this.#setup(request, response, setup[1]!, setup[2], query);
     const chat = CHAT_PATH.exec(path);
@@ -350,12 +354,12 @@ export class PageRequests {
     json(response, 200, result);
   }
 
-  async #login(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
+  async #login(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
     // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    const lang = pickLang(request.headers["accept-language"]);
-    for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
+    const lang = pickLanguage(request.headers["accept-language"], "en");
+    for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
     const secret = cookie(request, LOGIN_COOKIE);
     if (rest === "/") {
@@ -364,7 +368,7 @@ export class PageRequests {
       if (!bot || !view) return html(response, 404, renderLoginEnded("missing", "", lang));
       if (view.state === "open" || view.state === "started") {
         const providerName = view.provider ? bot.login.providerName(view.provider) : undefined;
-        return html(response, 200, renderLoginPage(view, bot.botName, { lang, quickTunnel: this.#host.quickTunnel(), minutes: LOGIN_MINUTES, ...(providerName ? { providerName } : {}) }));
+        return html(response, 200, renderLoginPage(view, bot.botName, { lang, lan, quickTunnel: !lan && this.#host.quickTunnel(), minutes: LOGIN_MINUTES, ...(providerName ? { providerName } : {}) }));
       }
       return html(response, 410, renderLoginEnded(view.state, bot.botName, lang));
     }
@@ -422,7 +426,7 @@ export class PageRequests {
     const method = request.method ?? "GET";
     // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    for (const [name, value] of Object.entries(setupHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
+    for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const setup = this.#host.setup();
     const secret = cookie(request, SETUP_COOKIE);
     const view = setup ? await setup.view(token, secret) : undefined;
@@ -434,10 +438,10 @@ export class PageRequests {
       if (!setup || !view) return html(response, 404, renderSetupEnded("missing", lang));
       if (refusedHere) return html(response, 403, renderSetupEnded("revoked", lang));
       if (view.state === "open" || view.state === "started") {
-        return html(response, 200, renderSetupPage(view, { lang, quickTunnel: !view.local && this.#host.quickTunnel(), lan: false, others: this.#host.botIds() }));
+        return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botIds() }));
       }
-      const state = await setup.state(token, secret);
-      return html(response, 410, renderSetupEnded(view.state, lang, state?.bot?.chat ? { chat: state.bot.chat } : {}));
+      const resume = view.state === "made" && view.mine && !!(await setup.state(token, secret))?.bot?.chat;
+      return html(response, 410, renderSetupEnded(view.state, lang, resume));
     }
     const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
     if (!setup || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
@@ -486,14 +490,14 @@ export class PageRequests {
               ? await setup.try(token, secret, String(value.model ?? ""))
               : rest === "/local"
                 ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, contextWindow: value.contextWindow, replace: value.replace })
-                : await setup.make(token, secret, String(value.name ?? ""));
+                : await setup.make(token, secret, String(value.name ?? ""), lang);
     return result.ok ? json(response, 200, result) : fail(result);
   }
 
   async #chat(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
     const method = request.method ?? "GET";
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    for (const [name, value] of Object.entries(setupHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
+    for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.chat.view(token)) !== undefined);
     const secret = cookie(request, CHAT_COOKIE);
     const view = bot ? await bot.chat.view(token, secret) : undefined;
@@ -501,20 +505,22 @@ export class PageRequests {
     const refusedHere = view?.local === true && this.#viaPublicHost(request);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
-      if (!bot || !view) return html(response, 404, renderChatEnded("missing", "", lang));
-      if (refusedHere) return html(response, 403, renderChatEnded("revoked", bot.botName, lang));
+      if (!bot || !view) return html(response, 404, renderChatEnded("missing", lang));
+      if (refusedHere) return html(response, 403, renderChatEnded("revoked", lang));
       if (view.state === "open" || view.state === "started") {
-        return html(response, 200, renderChatPage(view, bot.botName, { lang, local: view.local, quickTunnel: !view.local && this.#host.quickTunnel() }));
+        if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang));
+        const quickTunnel = !view.local && !view.lan && this.#host.quickTunnel();
+        return html(response, 200, renderChatPage({ name: bot.botName, lang, mine: view.mine, local: view.local, lan: view.lan, quickTunnel }));
       }
-      return html(response, 410, renderChatEnded(view.state, bot.botName, lang));
+      return html(response, 410, renderChatEnded(view.state, lang));
     }
     const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
     if (!bot || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
     if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
     if (rest === "/state") {
       if (method !== "GET") return text(response, 405, "Use GET.");
-      const after = /[?&]after=(\d{1,15})(?:&|$)/.exec(query)?.[1];
-      const state = await bot.chat.state(token, secret, after === undefined ? undefined : Number(after));
+      const after = /[?&]after=(\d{1,15}\.[\da-f]{16})(?:&|$)/.exec(query)?.[1];
+      const state = await bot.chat.state(token, secret, after);
       if (response.destroyed) return;
       return state.ok ? json(response, 200, state) : fail(state);
     }

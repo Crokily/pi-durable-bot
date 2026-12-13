@@ -202,7 +202,7 @@ export async function runGateway(): Promise<void> {
   await rescan();
   const timer = setInterval(() => void rescan(), SCAN_MS);
   // The gateway's own pages: the setup links of pots init, before any bot exists.
-  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow }).catch((error: unknown) => {
+  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, local) => running.get(id)?.bot.setupChat(local) }).catch((error: unknown) => {
     log("setup pages failed", { error: String(error) });
     return undefined;
   });

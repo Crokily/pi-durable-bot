@@ -45,6 +45,7 @@ import { vncPasswordPath } from "../pages/desktop.ts";
 import { decodeVncPasswordFile } from "../pages/rfb.ts";
 import { ControlServer } from "./control.ts";
 import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
+import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
 import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
 import { notedModels } from "./model-notes.ts";
@@ -448,6 +449,7 @@ export class Bot implements WakeTarget {
     }
     // A page's answers and a one-time link that is used or ends wake the bot now, as pots wake does, once per request
     // ID: written in the link's own transaction, then the timers look again.
+    const statusOf: { read?: () => Promise<RawStatus> } = {};
     const pages = await BotPages.open({
       id,
       dir: paths.dir,
@@ -464,6 +466,8 @@ export class Bot implements WakeTarget {
       print,
       desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
       login: { models: () => env.models, ...piLoginHelpers },
+      // The chat page's status line: the bot's own status, once the bot is made below.
+      chat: { status: async () => statusFacts(await statusOf.read?.()) },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
     if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));
@@ -730,6 +734,7 @@ export class Bot implements WakeTarget {
         await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"));
         unlinkSync(paths.firstWake);
       }
+      statusOf.read = () => bot!.#status();
       await pages.resume();
       await bot.#control.start();
       env.pages.register(pages);
@@ -762,6 +767,7 @@ export class Bot implements WakeTarget {
       await this.#pages.stopCleanup();
       await this.#pages.desktop.stop();
       this.#pages.login.stop();
+      this.#pages.chat.stop();
       await this.#control.stop();
       await this.#gateway.pauseWakes();
       await this.#agent.close();
@@ -1527,7 +1533,14 @@ export class Bot implements WakeTarget {
           ...(optional(body.for) ? { person: optional(body.for)! } : {}),
         }),
       "GET /page/server": async () => this.#env.pages.status(),
-      "GET /status": async () => ({
+      "POST /page/chat": async (body: Record<string, unknown>) => this.#env.pages.chat(this.#pages, { local: body.local === true, ...(optional(body.for) ? { person: optional(body.for)! } : {}) }),
+      "GET /status": () => this.#status(),
+    };
+  }
+
+  /** The bot's status, for pots status, pots chat and the chat page. */
+  async #status() {
+    return {
         id: this.id,
         version: VERSION,
         name: this.#definition.name,
@@ -1539,8 +1552,13 @@ export class Bot implements WakeTarget {
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
-      }),
-    };
+      };
+  }
+
+  /** A chat link for the setup page that made this bot, with its one-time hand-off code. */
+  async setupChat(local: boolean): Promise<{ token: string; handoff: string }> {
+    const made = await this.#pages.chat.create({ handoff: true, local });
+    return { token: made.token, handoff: made.handoff! };
   }
 }
 

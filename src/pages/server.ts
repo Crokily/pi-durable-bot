@@ -3,6 +3,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import type { Print } from "../gateway/config.ts";
+import { MAX_FILE_BYTES } from "../gateway/files.ts";
+import { CHAT_COOKIE } from "./chat.ts";
+import { renderChatEnded, renderChatPage } from "./chat-page.ts";
 import { DESKTOP_COOKIE } from "./desktop.ts";
 import { desktopHeaders, pickLang, renderDesktopEnded, renderDesktopPage } from "./desktop-page.ts";
 import { contentType, openFile, pageFolder, pathSegments, type Resolved } from "./files.ts";
@@ -49,6 +52,20 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //                                     server's models {ok, models: [{id, name}]}; with it, adds it to pi and tries it
 //   POST /i/<token>/create            {name}: makes the bot with the current choice and starts it; {ok, bot: {id, name},
 //                                     chat, handoff}; a press again only starts the same bot again
+//   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
+//   POST /c/<token>/start             {handoff?}: binds the link to this browser with a cookie; a link the setup page
+//                                     made takes its one-time hand-off code; {ok, expires}
+//   GET  /c/<token>/state[?after=c]   {ok, cursor, lines, open, status, expires}: lines of the DM ({id, type, at, from:
+//                                     "bot" | "you", text?, message?, emoji?, files?: [{name, type}], secret?: {file,
+//                                     path, keys}, answers?}), the last 200 at first, then those after the cursor; open:
+//                                     the requests for secrets no line answers ({message, text, file, path, keys});
+//                                     status: the bot's, as facts; with after, it waits for a new line or a new status
+//   POST /c/<token>/send              {id, text, files?: [file ID]}: the person's message, once per id; {ok, message}
+//   POST /c/<token>/upload            the file's bytes, up to 10 MB, with x-file-name (URI-encoded) and content-type;
+//                                     kept for the bot, never served back; {ok, file: {id, name, type, size}}
+//   POST /c/<token>/secret            {message, values: {KEY: value}}: answers one request for secrets, into its file in
+//                                     the secrets folder only; empty keys are skipped; {ok, saved, skipped}
+//   POST /c/<token>/done              the person is done: the link ends
 //   Errors of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, ended or expired 410 (code: the
 //   state), elsewhere 403, busy 409, no-model 409, invalid 400, unreachable 502, unauthorized 401, no-list 422,
 //   failed 502 (a model or pi) or 500 (the bot's start), local 403 (a local link asked through a public address).
@@ -71,6 +88,7 @@ const DESKTOP_PATH = new RegExp(`^/d/(${TOKEN})(/.*)?$`);
 const DESKTOP_SOCKET = new RegExp(`^/d/(${TOKEN})/ws$`);
 const LOGIN_PATH = new RegExp(`^/g/(${TOKEN})(/.*)?$`);
 const SETUP_PATH = new RegExp(`^/i/(${TOKEN})(/.*)?$`);
+const CHAT_PATH = new RegExp(`^/c/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
 /** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
 const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
@@ -151,6 +169,8 @@ export class PageRequests {
     if (login) return this.#login(request, response, login[1]!, login[2], query);
     const setup = SETUP_PATH.exec(path);
     if (setup) return this.#setup(request, response, setup[1]!, setup[2], query);
+    const chat = CHAT_PATH.exec(path);
+    if (chat) return this.#chat(request, response, chat[1]!, chat[2], query);
     if (path.startsWith("/__pots/kit/")) return this.#kit(request, response, path.slice("/__pots/kit/".length));
     if (CHANNEL_PATH.test(path)) return this.#channel(request, response, path);
     return text(response, 404, "Not found.");
@@ -434,6 +454,74 @@ export class PageRequests {
               : rest === "/local"
                 ? await setup.local(token, secret, { server: value.server, baseUrl: value.baseUrl, apiKey: value.apiKey, model: value.model, contextWindow: value.contextWindow, replace: value.replace })
                 : await setup.make(token, secret, String(value.name ?? ""));
+    return result.ok ? json(response, 200, result) : fail(result);
+  }
+
+  async #chat(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
+    const method = request.method ?? "GET";
+    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    for (const [name, value] of Object.entries(setupHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
+    const bot = await this.#owner(token, async (each) => (await each.chat.view(token)) !== undefined);
+    const secret = cookie(request, CHAT_COOKIE);
+    const view = bot ? await bot.chat.view(token, secret) : undefined;
+    const lang = pickLanguage(request.headers["accept-language"], "en");
+    const refusedHere = view?.local === true && this.#viaPublicHost(request);
+    if (rest === "/") {
+      if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
+      if (!bot || !view) return html(response, 404, renderChatEnded("missing", "", lang));
+      if (refusedHere) return html(response, 403, renderChatEnded("revoked", bot.botName, lang));
+      if (view.state === "open" || view.state === "started") {
+        return html(response, 200, renderChatPage(view, bot.botName, { lang, local: view.local, quickTunnel: !view.local && this.#host.quickTunnel() }));
+      }
+      return html(response, 410, renderChatEnded(view.state, bot.botName, lang));
+    }
+    const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
+    if (!bot || !view) return fail({ status: 404, code: "missing", error: "This link does not work." });
+    if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
+    if (rest === "/state") {
+      if (method !== "GET") return text(response, 405, "Use GET.");
+      const after = /[?&]after=(\d{1,15})(?:&|$)/.exec(query)?.[1];
+      const state = await bot.chat.state(token, secret, after === undefined ? undefined : Number(after));
+      if (response.destroyed) return;
+      return state.ok ? json(response, 200, state) : fail(state);
+    }
+    if (!["/start", "/send", "/upload", "/secret", "/done"].includes(rest)) return text(response, 404, "Not found.");
+    if (method !== "POST") return text(response, 405, "Use POST.");
+    if (!this.#sameSite(request)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." });
+    if (rest === "/upload") {
+      const bytes = await readBody(request, MAX_FILE_BYTES);
+      if (!bytes) return json(response, 413, { ok: false, code: "invalid", error: `The file is over ${MAX_FILE_BYTES / 1024 / 1024} MB.` }, true);
+      let name = "file";
+      try {
+        name = decodeURIComponent(String(request.headers["x-file-name"] ?? "file"));
+      } catch {
+        // A name that is not URI-encoded: the plain default.
+      }
+      const result = await bot.chat.upload(token, secret, name, String(request.headers["content-type"] ?? ""), bytes);
+      return result.ok ? json(response, 200, result) : fail(result);
+    }
+    const body = await readBody(request);
+    if (!body) return json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true);
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(body.toString("utf8") || "{}") as Record<string, unknown>;
+      if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("not an object");
+    } catch {
+      return json(response, 400, { ok: false, code: "invalid", error: "the body is not a JSON object" });
+    }
+    if (rest === "/start") {
+      const result = await bot.chat.start(token, secret, typeof value.handoff === "string" ? value.handoff : undefined);
+      if (!result.ok) return fail(result);
+      // No Path, as the other links: the browser takes /c/<token>. The link ends a day after the last action.
+      response.setHeader("set-cookie", `${CHAT_COOKIE}=${result.secret}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt });
+    }
+    const result =
+      rest === "/send"
+        ? await bot.chat.send(token, secret, { id: value.id, text: value.text, files: value.files })
+        : rest === "/secret"
+          ? await bot.chat.secret(token, secret, { message: value.message, values: value.values })
+          : await bot.chat.done(token, secret);
     return result.ok ? json(response, 200, result) : fail(result);
   }
 

@@ -124,7 +124,7 @@ export interface SetupOptions {
   /** Start the bot of this folder now, in the gateway: resolves when it runs, or throws why it does not. */
   readonly startBot: (id: string) => Promise<void>;
   /** The bot's chat link for the page that made it, with a one-time hand-off code; undefined where there is none. */
-  readonly chatLink?: (bot: string) => Promise<{ token: string; handoff: string } | undefined>;
+  readonly chatLink?: (bot: string, local: boolean) => Promise<{ token: string; handoff: string } | undefined>;
 }
 
 /** A reason for the page: one line, short, never a provider's raw JSON. */
@@ -435,7 +435,7 @@ export class SetupLinks {
       }
       let chat: { token: string; handoff: string } | undefined;
       try {
-        chat = await this.#options.chatLink?.(id);
+        chat = await this.#options.chatLink?.(id, row.local === 1);
       } catch (error) {
         this.#options.print("setup page: no chat link", { bot: id, error: error instanceof Error ? error.message : String(error) });
       }

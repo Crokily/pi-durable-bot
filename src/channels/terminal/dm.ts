@@ -48,11 +48,11 @@ export class TerminalDm {
     this.place = `dm-${person}`;
   }
 
-  /** The person writes a message; answers: the request for secrets it answers. */
-  say(text: string, options: { answers?: string; files?: FileInfo[] } = {}): TerminalLine {
+  /** The person writes a message; answers: the request for secrets it answers; id: the line's ID, else a new one. */
+  say(text: string, options: { answers?: string; files?: FileInfo[]; id?: string } = {}): TerminalLine {
     mkdirSync(this.dir, { recursive: true });
     const line: TerminalLine = {
-      id: `m-${randomUUID()}`,
+      id: options.id ?? `m-${randomUUID()}`,
       type: "message",
       at: Date.now(),
       place: this.place,

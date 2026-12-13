@@ -80,10 +80,21 @@ describe("the setup page", { timeout: 120_000 }, () => {
     expect((await page("GET", `/g/${start.json.login}/state`)).json).toMatchObject({ state: "open" });
     expect((await page("POST", `${path}try`, { body: { model: "fake/coworker" }, cookie })).json).toMatchObject({ ok: true, model: "fake/coworker" });
     const made = await page("POST", `${path}create`, { body: { name: "Ada" }, cookie });
-    expect(made.json).toMatchObject({ ok: true, bot: { id: "ada", name: "Ada" } });
+    expect(made.json).toMatchObject({ ok: true, bot: { id: "ada", name: "Ada" }, chat: expect.stringMatching(/^\.\.\/\.\.\/c\/[A-Za-z0-9_-]{24}\/$/), handoff: expect.any(String) });
     // It runs now, with no wait for the gateway's next scan, and greets in the language of the page.
     expect(gateway.pots("status")).toMatch(/^ada: Ada, fake\/coworker, /m);
     // The bot takes its first wake from first-wake.md; it greets in the language of the page.
     await waitFor(() => model.requests.some((each) => JSON.stringify(each).includes("This computer is set to Brazilian Portuguese")), { what: "the new bot's first wake" });
+    // The page moves to the bot's chat link with the hand-off code, in one step, and talks in the bot's terminal DM.
+    const chat = new URL(made.json.chat, `http://127.0.0.1${path}`).pathname;
+    const chatStart = await page("POST", `${chat}start`, { body: { handoff: made.json.handoff } });
+    expect(chatStart.json).toMatchObject({ ok: true });
+    const chatCookie = String(chatStart.headers["set-cookie"]).split(";")[0]!;
+    const state = await page("GET", `${chat}state`, { cookie: chatCookie });
+    expect(state.json).toMatchObject({ ok: true, status: { running: true, channels: ["terminal"] } });
+    expect((await page("POST", `${chat}send`, { body: { id: "first", text: "Olá, Ada" }, cookie: chatCookie })).json).toMatchObject({ ok: true });
+    await waitFor(() => model.requests.some((each) => JSON.stringify(each).includes("Olá, Ada")), { what: "the message from the chat page" });
+    // The bot made the link: pots page list shows it.
+    expect(gateway.pots("page", "list", "--bot", "ada")).toContain("/c/");
   });
 });

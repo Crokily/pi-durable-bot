@@ -360,9 +360,32 @@ export class PageHost {
     };
   }
 
+  /**
+   * pots chat --browser or --link: a link to the bot's chat page, its terminal DM in a browser. local: for this
+   * computer's browser, at 127.0.0.1.
+   */
+  async chat(bot: BotPages, input: { local: boolean; person?: string }): Promise<{ link: string; url: string; expires: string; via: Via; note?: string }> {
+    this.#ready();
+    const made = await bot.chat.create({ local: input.local, ...(input.person ? { person: input.person } : {}) });
+    let address: { base?: string; via: Via };
+    try {
+      address = input.local ? { base: `http://127.0.0.1:${this.#port}`, via: "local" } : await this.#address(true);
+    } catch (error) {
+      await bot.revoke(made.id);
+      throw error;
+    }
+    return {
+      link: made.id,
+      url: `${address.base}/c/${made.token}/`,
+      expires: new Date(made.expiresAt).toISOString(),
+      via: address.via,
+      ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_SETUP_NOTE } : {}),
+    };
+  }
+
   /** pots page unlink: by link ID or by URL. */
   async unlink(bot: BotPages, link: string): Promise<string> {
-    const token = /\/(?:p|s|d|g)\/([A-Za-z0-9_-]{16,128})(?:\/|$)/.exec(link)?.[1];
+    const token = /\/(?:p|s|d|g|c)\/([A-Za-z0-9_-]{16,128})(?:\/|$)/.exec(link)?.[1];
     const revoked = await bot.revoke(token ?? link.trim());
     if (!revoked) throw new Error(`there is no link ${JSON.stringify(link)} of this bot (pots page list shows them)`);
     return `Unlinked ${revoked}.`;
@@ -425,6 +448,16 @@ export class PageHost {
         started: iso(link.started),
         ended: iso(link.ended),
         signedIn: link.signedIn,
+      })),
+      chatLinks: listing.chatLinks.map((link) => ({
+        link: link.link,
+        url: url(`/c/${link.token}/`),
+        for: link.for,
+        created: iso(link.created),
+        expires: iso(link.expires),
+        state: link.state,
+        started: iso(link.started),
+        ended: iso(link.ended),
       })),
     };
   }

@@ -8,6 +8,8 @@ import { CLAIM_LINE, removeClaim, writeSecrets } from "../core/env-file.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
+import type { StatusFacts } from "../bot/status-facts.ts";
+import { BotChats } from "./chat.ts";
 import { BotDesktop } from "./desktop.ts";
 import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem } from "./files.ts";
 import { type LinkWakes, Links, newToken } from "./links.ts";
@@ -138,6 +140,7 @@ export interface PageListing {
   secretLinks: { link: string; token: string; file: string; keys: string[]; for: string | null; created: number; expires: number; state: "open" | "used" | "expired" }[];
   desktopLinks: Awaited<ReturnType<BotDesktop["list"]>>;
   loginLinks: Awaited<ReturnType<BotLogins["list"]>>;
+  chatLinks: Awaited<ReturnType<BotChats["list"]>>;
 }
 
 export interface BotPagesOptions {
@@ -164,6 +167,8 @@ export interface BotPagesOptions {
   };
   /** For login pages: pi's models of this process, and how a login is tried. Without it, no login link can be made. */
   readonly login?: Omit<LoginOptions, "sql" | "wakes" | "print" | "clock">;
+  /** For chat pages: the bot's status, as facts. */
+  readonly chat?: { readonly status: () => Promise<StatusFacts> };
 }
 
 /** "made for X", for the notes and the page: who a link was made for, never who used it. */
@@ -180,6 +185,8 @@ export class BotPages {
   readonly desktop: BotDesktop;
   /** The bot's login pages. */
   readonly login: BotLogins;
+  /** The bot's chat pages: its terminal DM in a browser. */
+  readonly chat: BotChats;
   readonly #sql: Sql;
   readonly #options: BotPagesOptions;
   readonly #clock: () => number;
@@ -193,11 +200,12 @@ export class BotPages {
   /** Test hooks: a crash between the steps of a password page's submission. */
   readonly crashTests = { beforeSecretWrite: () => {}, afterSecretWrite: () => {}, afterSecretUsed: () => {} };
 
-  private constructor(options: BotPagesOptions, desktop: BotDesktop, login: BotLogins) {
+  private constructor(options: BotPagesOptions, desktop: BotDesktop, login: BotLogins, chat: BotChats) {
     this.id = options.id;
     this.dir = options.dir;
     this.desktop = desktop;
     this.login = login;
+    this.chat = chat;
     this.#sql = options.sql;
     this.#options = options;
     this.#clock = options.clock ?? Date.now;
@@ -228,7 +236,16 @@ export class BotPages {
       print: options.print,
       ...(options.clock ? { clock: options.clock } : {}),
     });
-    return new BotPages(options, desktop, login);
+    const chat = await BotChats.open({
+      sql: options.sql,
+      dir: options.dir,
+      secretsDir: options.secretsDir,
+      wakes: options.wakes,
+      print: options.print,
+      ...(options.clock ? { clock: options.clock } : {}),
+      ...(options.chat ? { status: options.chat.status } : {}),
+    });
+    return new BotPages(options, desktop, login, chat);
   }
 
   /** Run work alone for this page, in this process: the one gateway is the only process that serves and cleans. */
@@ -279,6 +296,7 @@ export class BotPages {
   async resume(): Promise<void> {
     await this.desktop.resume();
     await this.login.resume();
+    await this.chat.resume();
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
       // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
       if (await this.#written(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
@@ -354,6 +372,8 @@ export class BotPages {
     if (desktop) return desktop;
     const login = await this.login.revoke(link);
     if (login) return login;
+    const chat = await this.chat.revoke(link);
+    if (chat) return chat;
     const now = this.#clock();
     return this.#sql.transaction(async (tx) => {
       const number = /^([LS])(\d+)$/.exec(link);
@@ -413,6 +433,7 @@ export class BotPages {
       })),
       desktopLinks: await this.desktop.list(),
       loginLinks: await this.login.list(),
+      chatLinks: await this.chat.list(),
     };
   }
 
@@ -593,6 +614,7 @@ export class BotPages {
     await this.#secrets.forget("state IN ('open', 'used', 'revoked') AND (state != 'used' OR woken_at IS NOT NULL)");
     await this.desktop.cleanup();
     await this.login.cleanup();
+    await this.chat.cleanup();
     return deleted;
   }
 }

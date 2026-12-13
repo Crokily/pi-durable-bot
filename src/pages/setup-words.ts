@@ -322,3 +322,36 @@ const pt: SetupWords = {
 };
 
 export const SETUP_WORDS: Record<Language, SetupWords> = { en, zh, pt };
+
+/** The words of the chat page, the bot's terminal DM in a browser. {bot}: the bot's name. */
+export interface ChatWords {
+  readonly title: string;
+  readonly start: string;
+  readonly ended: string;
+  readonly endedText: string;
+  readonly noScript: string;
+}
+
+export const CHAT_WORDS: Record<Language, ChatWords> = {
+  en: {
+    title: "Chat with {bot}",
+    start: "Start",
+    ended: "This chat link has ended",
+    endedText: "For a new one, run pots chat --browser, or pots chat --link for another device. The chat stays the same.",
+    noScript: "This page needs JavaScript. Or run pots chat in a terminal.",
+  },
+  zh: {
+    title: "和 {bot} 聊天",
+    start: "开始",
+    ended: "这个聊天链接已失效",
+    endedText: "要新的链接，运行 pots chat --browser；在别的设备上用，运行 pots chat --link。聊天记录不变。",
+    noScript: "这个页面需要 JavaScript。也可以在终端里运行 pots chat。",
+  },
+  pt: {
+    title: "Conversar com {bot}",
+    start: "Começar",
+    ended: "Este link de conversa terminou",
+    endedText: "Para um novo, execute pots chat --browser, ou pots chat --link para outro dispositivo. A conversa continua a mesma.",
+    noScript: "Esta página precisa de JavaScript. Ou execute pots chat em um terminal.",
+  },
+};

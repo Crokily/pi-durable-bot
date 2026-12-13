@@ -74,7 +74,7 @@ ${body}
 }
 
 /** JSON in a script element that does not run: "<" is escaped so the text cannot end the element. */
-const factsScript = (facts: unknown) => `<script type="application/json" id="pots-facts">${JSON.stringify(facts).replace(/</g, "\\u003c")}</script>`;
+export const factsScript = (facts: unknown) => `<script type="application/json" id="pots-facts">${JSON.stringify(facts).replace(/</g, "\\u003c")}</script>`;
 
 /** The page of a link that is open or started: the shell, and the script that does the rest. */
 export function renderSetupPage(view: SetupView, options: { lang: Language; quickTunnel: boolean; lan: boolean; others: readonly string[] }): string {

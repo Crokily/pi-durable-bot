@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Compaction, Thinking } from "../agent/agent.ts";
 import type { JudgeSetting } from "../agent/judge.ts";
 import { Effect, Schema } from "effect";
 import type { ChannelConfig } from "../core/channel.ts";
+import { socketAddress } from "../core/home.ts";
 import { OUTAGE_LINES, type OutageKey, RETIRED_OUTAGE_LINES } from "../core/outage.ts";
 
 /** bot.json: who the bot is and where it is. The agent may edit it; changes apply while running. */
@@ -115,16 +114,8 @@ export function botPaths(dir: string) {
 
 export type BotPaths = ReturnType<typeof botPaths>;
 
-/**
- * The control endpoint of a bot: a Unix socket in its folder, or a named pipe on Windows. A Unix socket path must be
- * short (104 bytes on macOS), so a deep folder gets its socket in the temporary directory instead.
- */
-function controlAddress(dir: string): string {
-  const name = `pots-${createHash("sha256").update(process.platform === "win32" ? dir.toLowerCase() : dir).digest("hex").slice(0, 16)}`;
-  if (process.platform === "win32") return `\\\\.\\pipe\\${name}`;
-  const socket = join(dir, "control.sock");
-  return Buffer.byteLength(socket) < 100 ? socket : join(tmpdir(), `${name}.sock`);
-}
+/** The control endpoint of a bot: a Unix socket in its folder (or in the temporary directory for a deep one), or a named pipe on Windows. */
+const controlAddress = (dir: string): string => socketAddress(dir, "control.sock");
 
 /** A bot ID: lowercase letters, digits, "_" and "-". It names the bot's folder. */
 export const BOT_ID = /^[a-z0-9][a-z0-9_-]*$/;

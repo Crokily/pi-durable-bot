@@ -7,7 +7,7 @@ import { Command, Flag, Prompt } from "effect/cli";
 import { type RawStatus, type StatusFacts, statusFacts } from "../bot/status-facts.ts";
 import { type TerminalLine as Line, TerminalDm, unanswered } from "../channels/terminal/dm.ts";
 import { SECRETS_DIR } from "../core/home.ts";
-import { botDir, control, resolveBot, userError } from "./control.ts";
+import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } from "./control.ts";
 import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
@@ -263,16 +263,19 @@ const chatPage = (id: string, here: boolean) =>
       openLink(made.url);
       return yield* Console.log(`${w.openingPage}\n${w.ifNotOpened(made.url)}`);
     }
-    const made = yield* control(id, "POST", "/page/chat", { local: false }).pipe(
-      Effect.map((made) => made as { url: string; via: string; note?: string }),
-      Effect.catch((error) =>
-        Effect.gen(function* () {
-          yield* Console.log(w.linkFailed(error.message));
-          if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(error);
-          return (yield* control(id, "POST", "/page/chat", { lan: true })) as { url: string; via: string; note?: string };
-        }),
-      ),
-    );
+    const addresses = yield* gatewayCall("GET", "/setup/address");
+    const facts = addresses.ok ? (addresses.result as { via?: string; address?: string }) : {};
+    if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
+    const answer = yield* controlAnswer(id, "POST", "/page/chat", { local: false });
+    let made: { url: string; via: string; note?: string };
+    if (answer.ok) made = answer.result as typeof made;
+    else {
+      // Over the local network only when no public address could be had, not when the bot does not run or said no.
+      if (answer.code !== "address") return yield* Effect.fail(userError(answer.error));
+      yield* Console.log(w.linkFailed(answer.error));
+      if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(userError(answer.error));
+      made = (yield* control(id, "POST", "/page/chat", { lan: true })) as typeof made;
+    }
     if (made.via === "quick-tunnel" && made.note) yield* Console.log(made.note);
     yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -64,6 +64,30 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(await ask("GET", "/version")).toEqual({ status: 200, body: { ok: true, result: { version } } });
     // A route this gateway does not have: what an older gateway answers a newer pots command.
     expect((await ask("POST", "/no-such-route")).status).toBe(404);
+  });
+
+  it.skipIf(process.platform === "win32")("says to restart a gateway from before the setup page, which has no control socket, and pots init --link asks for no terminal", async () => {
+    // A gateway of an earlier version: it runs (pots start), started a minute ago, and has no gateway.sock.
+    const home = join(gateway.home, "older-home");
+    mkdirSync(home, { recursive: true });
+    const older = join(home, "pots.mjs");
+    writeFileSync(older, "setInterval(() => {}, 1000);\n");
+    const process_ = spawn(process.execPath, [older, "start"], { stdio: "ignore" });
+    try {
+      const pid = join(home, "gateway.pid");
+      writeFileSync(pid, `${process_.pid}\n`);
+      const minuteAgo = new Date(Date.now() - 60_000);
+      utimesSync(pid, minuteAgo, minuteAgo);
+      const started = Date.now();
+      const result = await gateway.run(["init", "--link"], { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
+      expect(result.stdout).toContain("The Pots service that runs is older than this pots command");
+      expect(result.stderr).toContain("run pots service restart, then pots init again");
+      expect(result.stderr).not.toContain("--yes");
+      expect(result.status).toBe(1);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      process_.kill();
+    }
   });
 
   it("ends when a command is done, after all its output, also when something left a connection open", async () => {

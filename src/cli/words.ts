@@ -92,6 +92,16 @@ export interface Words {
   /** The setup page, from pots init. */
   serviceFirst: (kind: string) => string;
   oldGateway: (version: string) => string;
+  /** Without a terminal to ask in: what makes an older service serve the setup page. */
+  restartOld: string;
+  /** --no-service, and no Pots service runs to serve the setup page. */
+  noServicePage: string;
+  /** The service could not be installed or started for the page: the bot is made without it. */
+  noServiceAfter: (reason: string) => string;
+  /** While a new Quick Tunnel starts for a link. */
+  tunnelStarting: string;
+  /** pots init stops waiting: the gateway cannot say what happens to the link any more. */
+  pageLost: (reason: string) => string;
   restartService: string;
   inTerminal: string;
   noPage: (reason: string) => string;
@@ -200,6 +210,11 @@ const en: Words = {
   answeredElsewhere: "This request was answered on the chat page already. Nothing was saved here.",
   serviceFirst: (kind) => `First Pots starts its background service (${kind}): it serves the setup page, and it starts again when you log in.`,
   oldGateway: (version) => `The Pots service that runs is older than this pots command (${version}). It has no setup page.`,
+  restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
+  noServicePage: "--no-service, and no Pots service runs to serve it",
+  noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
+  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.",
+  pageLost: (reason) => `pots init cannot follow the setup page any more (${reason}). The page itself goes on; pots status shows the bot once it is made.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
   inTerminal: "Set up here in the terminal",
   noPage: (reason) => `No setup page: ${reason}. The setup goes on here in the terminal.`,
@@ -304,6 +319,11 @@ const zh: Words = {
   answeredElsewhere: "这个请求已经在聊天页面上回答了。这里没有保存任何内容。",
   serviceFirst: (kind) => `Pots 先启动后台服务（${kind}）：设置页面由它提供。以后你登录电脑，它会自己启动。`,
   oldGateway: (version) => `正在运行的 Pots 服务比这个 pots 命令（${version}）旧，没有设置页面。`,
+  restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
+  noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
+  noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
+  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。",
+  pageLost: (reason) => `pots init 没法再跟进设置页面（${reason}）。页面本身照常；bot 建好后，pots status 会显示它。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
   inTerminal: "在这个终端里设置",
   noPage: (reason) => `没法用设置页面：${reason}。下面在终端里接着设置。`,
@@ -410,6 +430,11 @@ const pt: Words = {
   answeredElsewhere: "Este pedido já foi respondido na página de conversa. Nada foi salvo aqui.",
   serviceFirst: (kind) => `Primeiro o Pots inicia o serviço em segundo plano (${kind}): ele serve a página de configuração e inicia de novo quando você entra no computador.`,
   oldGateway: (version) => `O serviço do Pots que está rodando é mais antigo que este comando pots (${version}). Ele não tem a página de configuração.`,
+  restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
+  noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
+  noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
+  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto.",
+  pageLost: (reason) => `O pots init não consegue mais acompanhar a página de configuração (${reason}). A página continua; pots status mostra o bot quando ele for criado.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
   inTerminal: "Configurar aqui no terminal",
   noPage: (reason) => `Sem página de configuração: ${reason}. A configuração continua aqui no terminal.`,

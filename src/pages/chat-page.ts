@@ -23,5 +23,6 @@ export function renderChatPage(options: PageOptions & { name: string; mine?: boo
 export function renderChatEnded(state: string, lang: Language): string {
   const w = SETUP_WORDS[lang];
   if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
+  if (state === "local") return endedPage(lang, w.localOnly, w.newChat);
   return endedPage(lang, state === "done" ? w.chatDone : state === "missing" ? w.missing : w.ended, w.newChat, state === "done");
 }

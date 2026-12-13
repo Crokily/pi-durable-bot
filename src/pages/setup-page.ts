@@ -130,6 +130,6 @@ export function renderSetupEnded(state: string, lang: Language, resume = false):
     );
   }
   if (state === "cancelled") return endedPage(lang, w.cancelled, w.nothing);
-  if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
+  if (state === "local") return endedPage(lang, w.localOnly, w.newSetup);
   return endedPage(lang, state === "missing" ? w.missing : w.ended, w.newSetup);
 }

@@ -90,15 +90,21 @@ export function plain(value, fallback = W.failed) {
 export function reason(result, fallback) {
   const words = {
     offline: W.network,
-    network: W.unreachable,
     unreachable: W.unreachable,
     unauthorized: W.unauthorized,
     busy: W.busy,
     gone: W.gone,
     elsewhere: W.elsewhere,
     "no-list": W.noList,
+    local: W.localOnly,
+    missing: W.missing,
+    ended: W.ended,
+    origin: W.failed,
   };
-  return Object.hasOwn(words, result.code) ? words[result.code] : plain(result.error, result.code === "invalid" ? W.invalid : fallback);
+  if (Object.hasOwn(words, result.code)) return words[result.code];
+  // What Pots says of an input is in English; a provider's or a server's error is in its own words.
+  if (result.code === "invalid") return document.documentElement.lang === "en" ? plain(result.error, W.invalid) : W.invalid;
+  return plain(result.error, fallback);
 }
 
 const paths = {

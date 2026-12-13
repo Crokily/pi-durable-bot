@@ -43,7 +43,7 @@ function stopped(result) {
   if (!elsewhere && !ended(result)) return false;
   scope.dispose();
   if (elsewhere) end(W.elsewhere, W.otherBrowser);
-  else if (result.state === "cancelled") end(W.cancelled, W.nothing);
+  else if ((result.code ?? result.state) === "cancelled") end(W.cancelled, W.nothing);
   else end(result.code === "missing" ? W.missing : W.ended, W.newSetup);
   return true;
 }

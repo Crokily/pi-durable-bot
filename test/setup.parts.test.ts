@@ -286,7 +286,9 @@ describe("the setup link", () => {
     expect(made.note).toBeUndefined();
     const path = new URL(made.url).pathname;
     // Through the public address, by Host or by X-Forwarded-Host, a local link does not work.
-    expect((await http(f, "GET", path, { host: "pages.example.test" })).status).toBe(403);
+    const refused = await http(f, "GET", path, { host: "pages.example.test" });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toContain("This link works only in this computer’s browser");
     expect((await http(f, "POST", `${path}start`, { body: {}, host: "pages.example.test" })).json).toMatchObject({ ok: false, code: "local" });
     const local = await started(f, true);
     expect(await f.sql.all("SELECT local FROM bot_login_links ORDER BY id")).toEqual([{ local: 1 }]);
@@ -317,7 +319,8 @@ describe("the setup link", () => {
     // Another link, of the public address, is not served there.
     const other = await f.host.setupLink({ local: false, language: "en", person: "mia" });
     expect((await http(f, "GET", new URL(other.url).pathname, { at: ip, origin: null })).status).toBe(404);
-    expect((await http(f, "GET", "/__pots/kit/none.js", { at: ip, origin: null })).status).toBe(404);
+    // The kit the page loads is.
+    expect((await http(f, "GET", "/__pots/kit/init/init.js", { at: ip, origin: null })).status).toBe(200);
     // The link ends: the page server stops listening there.
     await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: ip, origin });
     await new Promise((resolve) => setTimeout(resolve, 600));

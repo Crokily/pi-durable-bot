@@ -42,7 +42,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //                                     reason?} or null), bot ({id, name, chat, handoff} once made, or null); with after,
 //                                     it waits until v is newer
 //   POST /i/<token>/start             the consent's "OK, continue": binds the link to this browser with a cookie;
-//                                     {ok, expires, login}
+//                                     {ok, now, expires, login}
 //   POST /i/<token>/cancel            the person says no: the link ends and nothing is made
 //   GET  /i/<token>/ais               {ok, ready, subscriptions, more, apiKey, local}: what pots init offers, structured
 //   POST /i/<token>/login             {ok, login}: the page's login link, a fresh one when the last one ended
@@ -56,7 +56,7 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //                                     chat, handoff}; a press again only starts the same bot again
 //   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
 //   POST /c/<token>/start             {handoff?}: binds the link to this browser with a cookie; a link the setup page
-//                                     made takes its one-time hand-off code; {ok, expires}
+//                                     made takes its one-time hand-off code; {ok, now, expires}
 //   GET  /c/<token>/state[?after=c]   {ok, cursor, lines, open, status, now, expires}: lines of the DM ({id, type, at, from:
 //                                     "bot" | "you", text?, message?, emoji?, files?: [{name, type}], secret?: {file,
 //                                     path, keys}, answers?}), the last 200 at first, then those after the cursor; open:
@@ -69,10 +69,12 @@ import type { BotPages, OpenedLink } from "./store.ts";
 //   POST /c/<token>/secret            {message, values: {KEY: value}}: answers one request for secrets, into its file in
 //                                     the secrets folder only; empty keys are skipped; {ok, saved, skipped}
 //   POST /c/<token>/done              the person is done: the link ends
-//   Errors of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, 410 with the link
-//   state when ended, elsewhere or origin 403, busy or no-model 409, invalid 400 (413 for an oversized upload),
-//   ended 409 (a secret request already answered), unreachable 502, unauthorized 401, no-list 422,
-//   failed 502 (a model or pi) or 500 (the bot's start), local 403 (a local link asked through a public address).
+//   Errors of the routes of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, 410 with the
+//   link state when ended, elsewhere 409 at a Start from a second browser and 403 for its other requests, origin 403,
+//   busy or no-model 409, invalid 400 (413 for an oversized upload), ended 409 (a secret request already answered),
+//   unreachable 502, unauthorized 401, no-list 422, failed 502 (a model or pi) or 500 (the bot's start), local 403 (a
+//   local link asked through a public address). A path or method these routes do not have gets a plain-text 404 or
+//   405, and a failure of Pots itself a plain-text 500, which the page takes as Pots not answering.
 //   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
 //                                     channel checks them itself
 // Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
@@ -436,7 +438,7 @@ export class PageRequests {
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
       if (!setup || !view) return html(response, 404, renderSetupEnded("missing", lang));
-      if (refusedHere) return html(response, 403, renderSetupEnded("revoked", lang));
+      if (refusedHere) return html(response, 403, renderSetupEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
         return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botIds() }));
       }
@@ -506,7 +508,7 @@ export class PageRequests {
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
       if (!bot || !view) return html(response, 404, renderChatEnded("missing", lang));
-      if (refusedHere) return html(response, 403, renderChatEnded("revoked", lang));
+      if (refusedHere) return html(response, 403, renderChatEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
         if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang));
         const quickTunnel = !view.local && !view.lan && this.#host.quickTunnel();

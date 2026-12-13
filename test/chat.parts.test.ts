@@ -274,7 +274,11 @@ describe("the chat link", () => {
     const made = await f.host.chat(f.pages, { local: true });
     expect(made).toMatchObject({ via: "local", url: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${f.host.port}/c/`)) });
     const path = new URL(made.url).pathname;
-    expect((await http(f, "GET", path, { host: "pages.example.test" })).status).toBe(403);
+    const refused = await http(f, "GET", path, { host: "pages.example.test" });
+    expect(refused.status).toBe(403);
+    // It says that the link works only in this computer's browser, and how to get one for another device.
+    expect(refused.body).toContain("This link works only in this computer’s browser");
+    expect(refused.body).toContain("pots chat --link");
     expect((await http(f, "GET", path)).status).toBe(200);
   });
 

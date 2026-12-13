@@ -315,7 +315,7 @@ export class BotChats {
     } catch (error) {
       return refused(400, "invalid", error instanceof Error ? error.message : String(error));
     }
-    if (answer === "missing") return refused(404, "missing", "There is no such request.");
+    if (answer === "missing") return refused(400, "invalid", "There is no such request.");
     if (answer === "answered") return refused(409, "ended", "This request was answered already.");
     this.#options.print("chat page answered a request for secrets", { link: this.#links.id(own), saved: answer.saved, skipped: answer.skipped });
     return { ok: true, saved: answer.saved, skipped: answer.skipped };

@@ -3,6 +3,7 @@ import { dkimVerify } from "mailauth";
 import { type AddressObject, type HeaderValue, type ParsedMail, simpleParser } from "mailparser";
 import { Marked } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
+import addressparser from "nodemailer/lib/addressparser";
 
 // One email, as the channel keeps it: parsed from the message's source with mailparser, its DKIM signatures checked
 // with mailauth. Its text is its plain text part; its HTML part, unchanged, is a file of it. Also the text of the bot's
@@ -44,6 +45,11 @@ export interface Mail {
   /** Its Date header, in Unix ms. */
   readonly date?: number;
   readonly from?: Mailbox;
+  /**
+   * Its Return-Path, which the receiving server adds: where the email's sender takes bounces and automatic replies
+   * (RFC 3834). "" when it is null ("<>"), as a bounce's is.
+   */
+  readonly returnPath?: string;
   readonly replyTo?: readonly Mailbox[];
   readonly to: readonly Mailbox[];
   readonly cc: readonly Mailbox[];
@@ -149,6 +155,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
+    ...returnPath(parsed),
     ...(parsed.replyTo ? { replyTo: mailboxes(parsed.replyTo) } : {}),
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
@@ -166,7 +173,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
           : [{ index, ...(file.filename ? { name: file.filename } : {}), ...(file.contentType ? { type: file.contentType } : {}), size: file.size }],
       ),
     ],
-    ...automatic(parsed.headers, parsed.from),
+    ...automatic(parsed.headers, parsed.headerLines, parsed.from),
     signatures,
     ...(["to", "cc"].some((name) => parsed.headerLines.filter((line) => line.key === name).length > 1) ? { repeated: true } : {}),
   };
@@ -206,13 +213,14 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
   return file.content;
 }
 
-/** The head of an email from its header lines alone, such as IMAP gives them: what a reply needs. */
-export async function readHead(headers: Buffer, at: number): Promise<Mail> {
+/** The head of an email from its header lines alone, such as IMAP gives them. */
+async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
   return {
     id: parsed.messageId?.trim() ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
+    ...returnPath(parsed),
     ...(parsed.replyTo ? { replyTo: mailboxes(parsed.replyTo) } : {}),
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
@@ -221,8 +229,35 @@ export async function readHead(headers: Buffer, at: number): Promise<Mail> {
     references: list(parsed.references),
     text: "",
     files: [],
-    ...automatic(parsed.headers, parsed.from),
+    ...automatic(parsed.headers, parsed.headerLines, parsed.from),
   };
+}
+
+/**
+ * The Return-Path the last server added: the first one, at the top of the header, parsed with nodemailer's
+ * addressparser (comments and quoted strings as RFC 5322 says). "" when it is null ("<>"), or anything but one plain
+ * address, so no automatic reply goes to a guess.
+ */
+function returnPath(parsed: ParsedMail): { returnPath?: string } {
+  const value = fields(parsed.headerLines, "return-path")[0];
+  if (value === undefined) return {};
+  const paths = addressparser(value);
+  const path = paths.length === 1 && !paths[0]!.group && !paths[0]!.name ? paths[0]!.address : undefined;
+  return { returnPath: (path && plainAddress(path)) || "" };
+}
+
+/**
+ * An address as it goes to SMTP, in lower case: one addr-spec of plain characters, with no quoting, comment, space,
+ * comma or second "@", which every parser reads the same way. Undefined for anything else.
+ */
+export function plainAddress(address: string): string | undefined {
+  const value = address.trim();
+  return /^[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+@[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+$/.test(value) ? value.toLowerCase() : undefined;
+}
+
+/** Each header field of this name, as written (unfolded), in the order of the header. */
+function fields(lines: ParsedMail["headerLines"], name: string): string[] {
+  return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
 function list(value: string | string[] | undefined): string[] {
@@ -241,27 +276,22 @@ function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[
   });
 }
 
-/** Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's, a bulk sender's, a bounce. */
-function automatic(headers: Map<string, HeaderValue>, from: AddressObject | undefined): { automatic?: string } {
-  const text = (name: string) => {
-    const value = headers.get(name);
-    if (value === undefined) return undefined;
-    if (typeof value === "string") return value.trim();
-    const object = value as { value?: unknown; text?: unknown };
-    return String(object.value ?? object.text ?? "").trim();
-  };
-  const submitted = text("auto-submitted");
-  if (submitted && submitted.toLowerCase() !== "no") return { automatic: `Auto-Submitted: ${submitted}` };
-  const precedence = text("precedence");
-  if (precedence && /^(bulk|list|junk|auto_reply)$/i.test(precedence)) return { automatic: `Precedence: ${precedence}` };
-  for (const [name, written] of [
-    ["x-autoreply", "X-Autoreply"],
-    ["x-autorespond", "X-Autorespond"],
-  ] as const) {
-    if (text(name) !== undefined) return { automatic: `${written}: ${text(name)}` };
+/**
+ * Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's (RFC 2369 and 2919), a bulk
+ * sender's, a bounce. Each field of a name counts, as written: a header may have one twice.
+ */
+function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerLines"], from: AddressObject | undefined): { automatic?: string } {
+  // Auto-Submitted: a keyword, then perhaps parameters and comments; only "no" is a person's.
+  for (const value of fields(lines, "auto-submitted")) {
+    const keyword = value.replace(/\([^()]*\)/g, " ").split(";")[0]!.trim().toLowerCase();
+    if (keyword !== "no") return { automatic: `Auto-Submitted: ${value}` };
   }
-  const listId = text("list-id");
-  if (listId) return { automatic: `List-Id: ${listId}` };
+  const precedence = fields(lines, "precedence").find((value) => /^(bulk|list|junk|auto_reply)\b/i.test(value));
+  if (precedence !== undefined) return { automatic: `Precedence: ${precedence}` };
+  for (const written of ["X-Autoreply", "X-Autorespond", "List-Id", "List-Post", "List-Help", "List-Subscribe", "List-Unsubscribe", "List-Owner", "List-Archive"]) {
+    const value = fields(lines, written.toLowerCase())[0];
+    if (value !== undefined) return { automatic: `${written}: ${value}` };
+  }
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;
   if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value === "multipart/report") {

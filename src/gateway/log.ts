@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, Layer } from "effect";
-import type { Address, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
+import type { Address, AutomaticLine, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
 import type { Sql, SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS gw_outbox (
   state TEXT NOT NULL,
   message TEXT,
   created_at INTEGER NOT NULL,
-  sent_at INTEGER
+  sent_at INTEGER,
+  answering TEXT
 );
 
 CREATE TABLE IF NOT EXISTS gw_pending_wakes (
@@ -116,6 +117,7 @@ const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definiti
   ["gw_messages", "also_in_place", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_places", "description", "TEXT"],
   ["gw_people", "bot", "INTEGER"],
+  ["gw_outbox", "answering", "TEXT"],
 ];
 
 /** What the agent is told about these tables. Keep in sync with SCHEMA. */
@@ -130,7 +132,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one) or group. description: what the place is for, as the platform shows it.
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
-- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at): what you sent with send.
+- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers).
 - gw_inbox(channel, event_id, received_at, raw, state, error): the raw events as received.
 - gw_forms(name, form, updated_at): the forms stored with pots form add; form is the platform's JSON.
 - gw_spans(span_id, trace_id, parent_id, name, start_at, end_at, status, error, attributes, links): what the gateway did, the last 7 days. One trace per wake: name wake (attributes reason, place, events, submission), its sends (name send, attributes send, to, result). pots trace shows them.
@@ -215,6 +217,8 @@ export interface OutboxRecord {
   state: string;
   message: string | null;
   created_at: number;
+  /** Of Pots' own automatic line: the message it answers. */
+  answering: string | null;
 }
 
 /**
@@ -272,7 +276,7 @@ export class MessageLog extends Context.Service<
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     // Outbox
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
-    outboxStart(sendId: string, to: Address, text: string): Effect.Effect<void, LogError>;
+    outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
     // State
     getState(key: string): Effect.Effect<string | undefined, LogError>;
@@ -487,10 +491,12 @@ function makeLog(sql: Sql): MessageLog["Service"] {
             return new Map(rows.map((row) => [row.address, row.name]));
           }),
 
-    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at FROM gw_outbox WHERE send_id = ?", sendId)),
+    outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering FROM gw_outbox WHERE send_id = ?", sendId)),
 
-    outboxStart: (sendId, to, text) =>
-      dbAt((now) => sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at) VALUES (?, ?, ?, 'sending', ?)", sendId, to, text, now)),
+    outboxStart: (sendId, to, text, line) =>
+      dbAt((now) =>
+        sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null),
+      ),
 
     outboxDone: (sendId, message) =>
       dbAt((now) => sql.run("UPDATE gw_outbox SET state = 'sent', message = ?, sent_at = ? WHERE send_id = ?", message, now, sendId)),

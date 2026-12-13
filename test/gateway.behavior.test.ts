@@ -553,6 +553,24 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("shows when a run that failed before a restart ended, not when the gateway started again", async () => {
+    model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }));
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1 && failedRuns() === 1, { what: "the line, and the failed run" });
+    const shown = () => Date.parse(/last failed run (.+?): /.exec(gateway.pots("status"))?.[1] ?? "");
+    const before = shown();
+    expect(before).not.toBeNaN();
+    await gateway.kill();
+    // Long enough that the start's own time would show seconds later.
+    await pause(2_500);
+    await gateway.start();
+    // The time shown has whole seconds.
+    expect(Math.abs(shown() - before)).toBeLessThanOrEqual(1_000);
+    forget();
+  });
+
   it("also says so for a run that starts right after the failed one", async () => {
     model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }), { delayMs: 1_500 });
     gateway = new TestGateway({ model });
@@ -616,14 +634,22 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(gateway.sent()).toHaveLength(1);
     // Killed in the middle of the wait: it waits on after the start, and tells no one twice.
     await gateway.kill();
+    const restarted = Date.now();
     await gateway.start();
     await pause(minute / 2);
     expect(gateway.sent()).toHaveLength(1);
-    // The gaps double, as before the kill.
+    // The gaps double, before the kill and across it: a try after the start comes when the one before it set.
+    await waitFor(() => agentRequests(model).some((request) => request.at > restarted), { what: "a try after the start", timeout: 20_000 });
     const gaps = agentRequests(model)
       .map((request, index, list) => (index === 0 ? 0 : request.at - list[index - 1]!.at))
       .slice(1);
-    for (let each = 1; each < gaps.length; each++) expect(gaps[each]!).toBeGreaterThanOrEqual(gaps[each - 1]! - 50);
+    expect(gaps.length).toBeGreaterThanOrEqual(3);
+    // Each about twice the one before. The first ones are short, so a busy computer's timer delays count most there:
+    // none is shorter than the one before by more than those, the last is many times the first, and the one across the
+    // restart is longer than the one before it.
+    for (let each = 1; each < gaps.length; each++) expect(gaps[each]!).toBeGreaterThanOrEqual(gaps[each - 1]! - 150);
+    expect(gaps.at(-1)!).toBeGreaterThanOrEqual(16 * gaps[0]!);
+    expect(gaps.at(-1)!).toBeGreaterThanOrEqual(1.5 * gaps.at(-2)!);
 
     down = false;
     await waitFor(() => gateway.sent().length === 3, { what: "the answers", timeout: 30_000 });

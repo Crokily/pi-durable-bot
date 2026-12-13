@@ -43,6 +43,15 @@ export class Bytes {
   }
 }
 
+/** An answer that starts, HTTP 200 with the first part of a JSON body, and then never goes on. */
+export class Stall {
+  readonly head: string;
+
+  constructor(head: string) {
+    this.head = head;
+  }
+}
+
 type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 
 interface Header {
@@ -313,6 +322,11 @@ export class FakeFeishu {
       }
     }
     if (!routed) answer = this.#builtIn(recorded) ?? answer;
+    if (answer instanceof Stall) {
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      response.write(answer.head);
+      return;
+    }
     if (answer instanceof Bytes) {
       response.writeHead(200, { "content-type": answer.type, "content-length": String(answer.data.length) }).end(answer.data);
       return;

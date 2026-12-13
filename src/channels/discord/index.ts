@@ -1,8 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -23,7 +23,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 
@@ -290,7 +290,7 @@ export class DiscordChannel implements ChannelAdapter {
         if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
       }
       state.fallback = earlier(state.fallback, snowflakeAt(lastAlive));
-      writeState(this.#stateFile, state);
+      writeState(this.#stateFile, state, 2);
     }
     this.#running = new AbortController();
     const client = new Client({
@@ -360,7 +360,7 @@ export class DiscordChannel implements ChannelAdapter {
             delete this.#state.ended;
             this.#sessions++;
             try {
-              writeState(this.#stateFile, this.#state);
+              writeState(this.#stateFile, this.#state, 2);
             } catch (error) {
               sink.log("could not keep where the backfill starts", { error: String(error) });
             }
@@ -997,7 +997,7 @@ export class DiscordChannel implements ChannelAdapter {
   /** Keep what is no longer needed: a write that fails only means a place is read again. */
   #save(): void {
     try {
-      writeState(this.#stateFile, this.#state);
+      writeState(this.#stateFile, this.#state, 2);
     } catch (error) {
       this.#env.log("could not keep where the backfill starts", { error: String(error) });
     }
@@ -1069,7 +1069,7 @@ export class DiscordChannel implements ChannelAdapter {
       delete state.ended;
     }
     if (stopping.aborted) return;
-    writeState(this.#stateFile, state);
+    writeState(this.#stateFile, state, 2);
     let added = 0;
     for (const channel of channels) {
       const parent = placeOf(channel);
@@ -1474,15 +1474,3 @@ function readState(file: string): State {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

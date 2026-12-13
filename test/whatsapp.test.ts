@@ -83,14 +83,14 @@ function sink(receive: ChannelSink["receive"] = async () => {}): ChannelSink & {
   };
 }
 
-function make(http: ChannelHttp = fakeHttp().http): ChannelAdapter {
-  return createChannel({ id: "whatsapp", type: "whatsapp", secrets: join(dir, "whatsapp.env") }, { botDir: dir, botName: "Pots", http, log: () => {} }, graph.url);
+function make(http: ChannelHttp = fakeHttp().http, requestMs?: number): ChannelAdapter {
+  return createChannel({ id: "whatsapp", type: "whatsapp", secrets: join(dir, "whatsapp.env") }, { botDir: dir, botName: "Pots", http, log: () => {} }, graph.url, undefined, requestMs);
 }
 
 /** A fresh page server and the channel it serves, started with this sink. */
-async function started(store: ReturnType<typeof sink> = sink()) {
+async function started(store: ReturnType<typeof sink> = sink(), requestMs?: number) {
   const page = fakeHttp();
-  channel = make(page.http);
+  channel = make(page.http, requestMs);
   await channel.start(store);
   return { page, store };
 }
@@ -579,6 +579,17 @@ describe("sending", () => {
     expect(graph.calls.at(-1)!.body.reaction.emoji).toBe("");
   });
 
+  it("gives up on a request Meta does not answer, and does not send a message again that may have gone through", async () => {
+    await channel.stop();
+    await started(sink(), 300);
+    const before = graph.calls.length;
+    graph.script({ hang: true });
+    await expect(channel.send(place, "on it", "send-h")).rejects.toThrow(/did not answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again/);
+    expect(graph.calls.length).toBe(before + 1);
+    graph.script({ hang: true });
+    await expect(channel.call("GET /MEDIA1", {})).rejects.toThrow(/did not answer within 1 s$/);
+  });
+
   it("marks the message read and shows the typing sign", async () => {
     await channel.working!.show(message("wamid.in.1"));
     expect(graph.calls.at(-1)!.body).toMatchObject({ status: "read", message_id: "wamid.in.1", typing_indicator: { type: "text" } });
@@ -634,6 +645,23 @@ describe("sending", () => {
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3]));
     expect(graph.calls.filter((call) => call.path === "/v25.0/MEDIA1")[0]!.authorization).toBe(`Bearer ${TOKEN}`);
     expect(graph.calls.find((call) => call.path === "/media/MEDIA1")!.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("gives up on a file host that does not answer, and on a download under way when the channel stops", async () => {
+    await channel.stop();
+    await started(sink(), 300);
+    const forever = new AbortController().signal;
+    graph.script({ json: { url: `${graph.url}/media/MEDIA1`, id: "MEDIA1" } });
+    graph.script({ hang: true });
+    await expect(channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, forever)).rejects.toThrow(/file host did not answer within 1 s/);
+    await channel.stop();
+    await started(sink(), 60_000);
+    graph.script({ json: { url: `${graph.url}/media/MEDIA1`, id: "MEDIA1" } });
+    graph.script({ hang: true });
+    const download = channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, forever);
+    await vi.waitFor(() => expect(graph.calls.some((call) => call.path === "/media/MEDIA1")).toBe(true));
+    await channel.stop();
+    await expect(download).rejects.toThrow();
   });
 
   it("says what to do when the 24-hour window is closed", async () => {

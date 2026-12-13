@@ -51,16 +51,19 @@ export function removeClaim(path: string, claim: string): void {
   if (kept.length < lines.length) writeWhole(file, kept);
 }
 
+/** Lines of KEY=value, written with writePrivateFile. */
 function writeWhole(file: string, lines: readonly string[]): void {
   writePrivateFile(file, `${lines.join("\n")}\n`);
 }
 
 /**
- * Write a file whole and readable only by this user, also one that was there: to a part file next to it, then renamed.
- * A symbolic link stays one: the file it points to is written, also when that is not there yet.
+ * Write a file whole and readable only by this user, also one that was there, in a folder only this user opens when it
+ * is made: to a part file next to it, then renamed, so a crash leaves the old file or the new one. A symbolic link
+ * stays one: the file it points to is written, also when that is not there yet.
  */
 export function writePrivateFile(file: string, text: string): void {
   const target = linkTarget(file);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   const part = `${target}.${randomBytes(6).toString("hex")}.part`;
   try {
     writeFileSync(part, text, { mode: 0o600 });
@@ -96,4 +99,9 @@ function linkTarget(file: string): string {
     // From the folder the link is in, as the file system finds it, also when that folder is reached through a link.
     path = resolve(realFolder(dirname(path)), link);
   }
+}
+
+/** Write a channel's state file as JSON with writePrivateFile; indent as JSON.stringify takes it. */
+export function writeState(file: string, state: unknown, indent?: number): void {
+  writePrivateFile(file, `${JSON.stringify(state, null, indent)}\n`);
 }

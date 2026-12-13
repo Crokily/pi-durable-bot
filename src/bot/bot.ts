@@ -689,7 +689,8 @@ export class Bot implements WakeTarget {
       // A run that ended without an answer just before the last process stopped: its line, which went out once, if at all.
       const failure = await agent.runFailure();
       if (failure?.reason === "model_error" && !agent.runInputs && (await agent.owesAnswer())) {
-        bot.#lastError = { at: Date.now(), error: failure.detail ?? "the model request failed" };
+        // When the run ended, not when this process started.
+        bot.#lastError = { at: failure.endedAt ?? Date.now(), error: failure.detail ?? "the model request failed" };
         await bot.#tellEnded(failure.inputs, failure.detail ?? "");
       }
       if (env.availability) {

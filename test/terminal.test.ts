@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -175,8 +175,12 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     expect(existsSync(join(home, "pots", "bots"))).toBe(false);
   });
 
-  it("init adds a local server to pi's models.json and tries it", () => {
+  it("init adds a local server to pi's models.json, readable only by this user, and tries it", () => {
     home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    // A models.json that others may read: the server's key makes it this user's only.
+    mkdirSync(join(home, "pi"), { recursive: true });
+    writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: {} }));
+    chmodSync(join(home, "pi", "models.json"), 0o644);
     const screen = inTerminal(
       ["init", "--no-service", "--no-chat"],
       [
@@ -199,6 +203,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     );
     const file = JSON.parse(readFileSync(join(home, "pi", "models.json"), "utf8")) as { providers: Record<string, { baseUrl: string; models: { id: string }[] }> };
     expect(file.providers.local).toMatchObject({ baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "m" }] });
+    expect(statSync(join(home, "pi", "models.json")).mode & 0o777).toBe(0o600);
     expect(screen).toContain("local/m does not answer:");
     // Back to the question, where the model pi now has is offered.
     expect(screen).toContain(`local/m does not answer. It stays in ${join(home, "pi", "models.json")}.`);

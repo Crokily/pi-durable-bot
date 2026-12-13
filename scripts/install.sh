@@ -232,13 +232,13 @@ main() {
 
   bots=$("$pots" bot list) || fail "pots bot list failed. Fix what it says above, then run this again."
   if [ -n "$bots" ]; then
-    # An update: the bots are there. The service is written again, for this node and this package, and restarted.
+    # An update: the bots are there. The service is written again, for this node and this package; that restarts it.
     services=$("$pots" status | sed -n 's/^service: installed (\(.*\))$/\1/p')
     if [ -n "$services" ]; then
       scope=
       if [ "$services" = systemd ]; then scope=--system; fi
-      # shellcheck disable=SC2015,SC2086 # either failing fails; no scope is no word
-      "$pots" service install $scope && "$pots" service restart || fail "Pots is updated, but its service did not start again. See pots service logs."
+      # shellcheck disable=SC2086 # no scope is no word
+      "$pots" service install $scope || fail "Pots is updated, but its service did not start again. See pots service logs."
     fi
     words updated "$version"
   elif [ -n "$no_init" ]; then

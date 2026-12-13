@@ -247,7 +247,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots mcp add \| remove \| list \| login \| logout` | Gerencia os [servidores MCP](docs/computer.md#mcp-servers) de todos os bots deste computador e seus logins |
 | `pots chat` | Conversa com um bot neste terminal |
 | `pots status` | Mostra o estado do gateway, do serviço e de cada bot |
-| `pots service install \| uninstall \| restart \| logs` | Gerencia o gateway como serviço em segundo plano: launchd no macOS, systemd no Linux (`--system` para servidor) e Agendador de Tarefas no Windows. `restart` espera o novo gateway iniciar e mostra a versão e os bots em execução |
+| `pots service install \| uninstall \| restart \| logs` | Gerencia o gateway como serviço em segundo plano: launchd no macOS, systemd no Linux (`--system` para servidor) e Agendador de Tarefas no Windows. `install` e `restart` esperam o novo gateway iniciar e mostram a versão e os bots em execução |
 | `pots start` | Executa o gateway neste terminal em vez de usar o serviço |
 | `pots bot new \| list` | Cria e lista bots |
 | `pots trace` | Mostra o que um bot fez: os últimos acionamentos ou um acionamento específico, desde os eventos que o dispararam até a execução, os agentes filhos que ele iniciou e as mensagens que enviou. Mostra também que parte de cada requisição ao modelo foi atendida pelo cache de prompts do provedor |

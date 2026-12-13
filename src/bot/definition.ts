@@ -53,7 +53,7 @@ interface BotSettings {
   debounceMaxMs: number;
   /** The judge wakes the bot when both answers are at least this probable. */
   judgeThreshold: number;
-  /** How many earlier messages of the place the judge sees. */
+  /** How many of the place's own messages the judge sees, each with its thread, at most. */
   judgeContextMessages: number;
   /** pi-durable compaction, the fallback when the agent does not turn the page. Unset values fit the model's context window. */
   compaction: Compaction;
@@ -70,7 +70,7 @@ interface BotSettings {
 const DEFAULT_SETTINGS: BotSettings = {
   debounceMs: 3_000,
   debounceMaxMs: 20_000,
-  judgeThreshold: 0.5,
+  judgeThreshold: 0.35,
   judgeContextMessages: 20,
   compaction: {},
   maxChildren: 50,

@@ -16,7 +16,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { replySubject, withoutQuote } from "../src/channels/email/mail.ts";
+import { conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
@@ -58,11 +58,17 @@ interface Stored {
   raw: unknown;
 }
 
-function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; sending?: string[] } = {}): ChannelSink {
+/** keep: the log keeps what was stored, as the gateway's does for email it does not log as unlisted. */
+function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[] } = {}): ChannelSink {
   return {
     receive: options.receive ?? (async (id, raw) => void stored.push({ id, raw })),
     newestMessage: async () => undefined,
-    logged: async (message) => (options.logged?.has(message) ? [options.logged.get(message)] : []),
+    logged: async (message) => {
+      if (options.logged?.has(message)) return [options.logged.get(message)];
+      if (!options.keep) return [];
+      const happenings = (await Promise.all(stored.map(({ raw }) => channel!.translate(JSON.parse(JSON.stringify(raw)))))).flat();
+      return happenings.flatMap((each) => (each.kind === "message" && each.message === message ? [each.raw] : []));
+    },
     sending: async (place) => void options.sending?.push(place),
     threads: async () => [],
     places: async () => [],
@@ -107,6 +113,7 @@ describe("email channel: receiving", () => {
       kind: "message",
       at: at.getTime(),
       place: { kind: "dm" },
+      placeName: "Booth quote",
       message: `${h.place!.address}/q1@example.com`,
       person: { address: "email:@colin@example.com", name: "Colin" },
       fromMe: false,
@@ -222,7 +229,7 @@ describe("email channel: receiving", () => {
 
   it("puts an email and the replies to it in one place, also a reply that comes before what it answers, and leaves out the quote of an email it has", async () => {
     const stored: Stored[] = [];
-    await make().start(sink(stored));
+    await make().start(sink(stored, { keep: true }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Trip", text: "Book a hotel", messageId: "<root@x>" }, signed));
     server.deliver(
       await email(
@@ -253,6 +260,52 @@ describe("email channel: receiving", () => {
     // The quote of an email the channel did not have stays.
     expect(early!.text).toContain("> Lunch?");
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
+  });
+
+  it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
+    const stored: Stored[] = [];
+    // The log keeps nothing of what is stored: who, where and when only.
+    await make().start(sink(stored));
+    server.deliver(await email({ from: "Ann <ann@acme.com>", to: [BOT, "colin@example.com"], subject: "Invoice", text: "Please send the invoice to our new address.", messageId: "<ann@x>" }));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    server.deliver(
+      await email(
+        {
+          from: COLIN,
+          to: BOT,
+          cc: "ann@acme.com",
+          subject: "Re: Invoice",
+          text: "Juno, please handle this.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Ann <ann@acme.com> wrote:\n> Please send the invoice to our new address.\n",
+          inReplyTo: "<ann@x>",
+          references: ["<ann@x>"],
+          messageId: "<colin@x>",
+        },
+        signed,
+      ),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const [ann, reply] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(reply!.place!.address).toBe(ann!.place!.address);
+    expect(reply!.text).toContain("> Please send the invoice to our new address.");
+    expect(reply!.text).not.toContain("left out");
+  });
+
+  it("keeps the quote of an email the log keeps only cut", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored, { keep: true }));
+    const long = `${"word ".repeat(20_000)}THE END`;
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Notes", text: long, messageId: "<long@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    server.deliver(
+      await email(
+        { from: COLIN, to: BOT, subject: "Re: Notes", text: "See the end.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Colin <colin@example.com> wrote:\n> THE END\n", inReplyTo: "<long@x>", references: ["<long@x>"], messageId: "<end@x>" },
+        signed,
+      ),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const [notes, reply] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(notes!.text).toContain("(Cut here: the email's text has");
+    expect(reply!.text).toContain("> THE END");
   });
 
   it("marks automatic email, reads the plain text part, and gives the HTML part and the attachments as files, read again from INBOX", async () => {
@@ -903,6 +956,10 @@ describe("email channel: bot.json", () => {
     expect(replySubject("Trip")).toBe("Re: Trip");
     expect(replySubject("RE: Trip")).toBe("RE: Trip");
     expect(replySubject("回复：行程")).toBe("回复：行程");
+    // A conversation is named as mail apps show it, without the replies' and forwards' prefixes.
+    expect(conversationName("Re: Fwd: RE[2]: Trip")).toBe("Trip");
+    expect(conversationName("回复：转发: 行程")).toBe("行程");
+    expect(conversationName("Report: Q3")).toBe("Report: Q3");
     expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
     // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
@@ -944,7 +1001,8 @@ describe("email channel: wakeFrom in the log", () => {
     };
     const owner = await decide(new Set(["email:@colin@example.com"]));
     expect(owner.decided).toEqual(["to the waker", "unlisted", "unlisted", "unlisted"]);
-    for (const table of ["gw_inbox", "gw_events", "gw_messages"]) {
+    // Nor the subject, which names the conversation only for listed mail.
+    for (const table of ["gw_inbox", "gw_events", "gw_messages", "gw_places", "gw_threads"]) {
       for (const { name } of await owner.sql.all<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)) {
         expect(await owner.sql.all(`SELECT 1 FROM ${table} WHERE CAST("${name}" AS TEXT) LIKE '%SECRET%'`)).toEqual([]);
       }

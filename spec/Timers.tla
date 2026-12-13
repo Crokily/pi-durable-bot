@@ -1,233 +1,551 @@
 ------------------------------- MODULE Timers -------------------------------
 (***************************************************************************)
-(* Timed wakes and routines, as src/gateway/timers.ts and                  *)
-(* src/gateway/routines.ts keep them in bot_timers, bot_routines and       *)
-(* bot_routine_runs. One routine, which wakes the bot with a note         *)
-(* (Work = "note"), runs a command (Work = "run"), or starts a child       *)
-(* (Work = "child"), and the process may die at any point.                 *)
-(*                                                                        *)
-(* A time of the routine is claimed in one transaction: next_at moves to  *)
-(* the next time after now, and a run row is written: "woke" and a        *)
-(* pending wake for a note, "running" for a command or a child, or        *)
-(* "skipped" while the routine was still busy. So a crash never loses or  *)
-(* repeats a time: every time before next_at is in exactly one run, and a  *)
-(* run that starts late is for all the times that passed (TimesOnce,      *)
-(* LateRun).                                                              *)
-(*                                                                        *)
-(* A routine is busy while its command or child works, or while its note  *)
-(* wake is not fired yet: a run row "woke" with a pending timer. A child   *)
-(* keeps the routine busy after its run row ended, until the child ends.   *)
-(* A time is skipped only while it was busy (SkipWhileBusy).               *)
-(*                                                                        *)
-(* A failed run (a non-zero exit, a timeout, a command or child that      *)
-(* could not start) sets failing and writes one pending wake, unless      *)
-(* failing is already set; a run that succeeds clears it. So a failure    *)
-(* streak wakes the bot once (FailureOnce, FailingFlag).                  *)
-(*                                                                        *)
-(* A wake fires like a timer: the bot gets it under timer:<id>, then the  *)
-(* row is marked fired. pi-durable keeps one submission per ID, so a      *)
-(* crash between the two gives the bot the same wake again, not a second  *)
-(* one (taken). The agent's wake is not modelled: that it runs is the      *)
-(* waker's (Debounce.tla, Inbox.tla).                                      *)
-(*                                                                        *)
-(* Assumptions:                                                           *)
-(* - Time is whole ticks, and a routine's times are Every, 2*Every, ...   *)
-(*   from when it was added. The model starts with the routine added at 0. *)
-(* - The clock stops at Horizon, so the model is finite.                  *)
-(* - After a crash, a child that started and did not end still works, as  *)
-(*   pi-durable keeps children across a restart; a command does not.      *)
-(* - A run the settle at the start marks stopped keeps no end time in the *)
-(*   database; the model keeps when the crash stopped it, to check the    *)
-(*   skip, in ended.                                                      *)
+(* Timed wakes and routines, as src/gateway/timers.ts,                     *)
+(* src/gateway/routines.ts and src/agent/children.ts keep them across      *)
+(* Pots SQLite (bot_timers, bot_routines, bot_routine_runs) and            *)
+(* pi-durable (wake submissions and live children).                        *)
+(*                                                                         *)
+(* Models:                                                                 *)
+(* - A stopped period while the gateway is down: the clock still advances  *)
+(*   and a child committed in pi-durable still runs, and on start          *)
+(*   settleRoutines + routinesDue run BEFORE pending wakes are delivered   *)
+(*   (timers.ts:428-449, bug #183).                                        *)
+(* - Claim vs. start as separate steps (timers.ts:272-330,                 *)
+(*   children.ts:697-731): committing the "running" row in SQLite happens  *)
+(*   before launching a command or committing a child in pi-durable, and   *)
+(*   committing a child in pi-durable happens before Pots marks the run    *)
+(*   row "child", with crash points between every step.                    *)
+(* - Serial delivery under one lock in due_at order with retries on        *)
+(*   failure before or after pi-durable accepts the wake (timers.ts:157,   *)
+(*   184-221, 408).                                                        *)
+(* - Standalone timed wakes (pots wake): future due_at, --id (request_id)  *)
+(*   dedupe, and cancellation (timers.ts:461-487).                         *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    Every,      \* the routine's period
-    Work,       \* "note", "run" or "child"
-    Horizon,    \* the clock stops here
-    MaxCrashes,
-    MaxTimers   \* enough for every run to have its wake
+    Every,           \* routine period (> 0)
+    Work,            \* "note", "run", "child", or "none" (standalone wakes only)
+    Horizon,         \* clock stops here so the state space is finite
+    MaxCrashes,      \* maximum process crashes
+    MaxDeliverFails, \* maximum delivery errors (before or after submission)
+    WakeReqs,        \* set of standalone --id request keys (e.g. {} or {"r1", "r2"})
+    MaxTimers        \* upper bound on bot_timers rows
 
-ASSUME Every > 0 /\ Horizon >= Every /\ Work \in {"note", "run", "child"} /\ MaxTimers >= Horizon \div Every + 1
+ASSUME /\ Every > 0
+       /\ Horizon >= Every
+       /\ Work \in {"note", "run", "child", "none"}
+       /\ MaxTimers >= 1
 
-Outcomes == IF Work = "run" THEN {"exit", "failed"} ELSE IF Work = "child" THEN {"child", "error"} ELSE {}
-Successes == IF Work = "run" THEN {"exit"} ELSE {"child"}
-Failures == {"failed", "error"}
+Max(S) == CHOOSE x \in S : \A y \in S : y <= x
+
+Successes == IF Work = "run" THEN {"exit"} ELSE IF Work = "child" THEN {"child"} ELSE {}
+Failures  == IF Work = "run" THEN {"failed"} ELSE IF Work = "child" THEN {"error"} ELSE {}
+EndedResults == {"exit", "failed", "child", "error"}
 
 VARIABLES
-    now,        \* the clock
-    nextAt,     \* durable: bot_routines.next_at
-    failing,    \* durable: bot_routines.failing
-    runs,       \* durable: bot_routine_runs, in order: [due, times, started, result, ended]
-    timers,     \* durable: bot_timers: [run, kind, created, state, firedAt]; a timer's ID is its index
-    working,    \* in memory: the command runs, or the child is being started
-    childWorks, \* in memory: the child the routine started works
-    childEnd,   \* 0 while the child works, else when it ended
-    taken,      \* the agent's wakes: pi-durable keeps one submission per ID
-    deliveries, \* history: how often each wake was given
-    crashes
+    now,            \* wall clock (0..Horizon)
+    gateway,        \* "up", "down", or "starting" (between settleRoutines and routinesDue)
+    nextAt,         \* durable (Pots SQLite): bot_routines.next_at
+    failing,        \* durable (Pots SQLite): bot_routines.failing (0 or 1)
+    runs,           \* durable (Pots SQLite): seq of [due, times, started, result, ended]
+    timers,         \* durable (Pots SQLite): seq of [kind, run, req, dueAt, created, state, firedAt, cancelledAt]
+    fiber,          \* in-memory FiberMap entry: [active, run, phase]
+    children,       \* durable (pi-durable): seq of [run, started, ended] (ended = 0 while live)
+    delivering,     \* in-memory lock holder for fireDue: 0 (free) or timer ID k
+    deliverPhase,   \* "idle", "sending", or "submitted"
+    wakes,          \* durable (pi-durable): set of timer IDs accepted under timer:<id>
+    runWoken,       \* history: distinct pi-durable submissions per routine run index
+    reqWoken,       \* history: distinct pi-durable submissions per standalone request_id
+    missedNoteDues, \* history: due times missed during a stop while an older note wake was still pending
+    crashes,
+    deliverFails
 
-vars == <<now, nextAt, failing, runs, timers, working, childWorks, childEnd, taken, deliveries, crashes>>
+vars == <<now, gateway, nextAt, failing, runs, timers, fiber, children,
+          delivering, deliverPhase, wakes, runWoken, reqWoken, missedNoteDues,
+          crashes, deliverFails>>
+
+NoFiber == [active |-> FALSE, run |-> 0, phase |-> "none"]
+
+LockFree == delivering = 0
+
+LiveChild == \E c \in 1..Len(children) : children[c].ended = 0
+
+PendingNoteTimer ==
+    \E k \in 1..Len(timers) :
+        timers[k].kind = "note" /\ timers[k].state = "pending"
+
+RoutineBusy ==
+    CASE Work = "run"   -> fiber.active
+      [] Work = "child" -> fiber.active \/ LiveChild
+      [] Work = "note"  -> PendingNoteTimer
+      [] OTHER          -> FALSE
 
 Init ==
     /\ now = 0
+    /\ gateway = "up"
     /\ nextAt = Every
     /\ failing = 0
     /\ runs = <<>>
     /\ timers = <<>>
-    /\ working = FALSE
-    /\ childWorks = FALSE
-    /\ childEnd = 0
-    /\ taken = {}
-    /\ deliveries = [k \in 1..MaxTimers |-> 0]
+    /\ fiber = NoFiber
+    /\ children = <<>>
+    /\ delivering = 0
+    /\ deliverPhase = "idle"
+    /\ wakes = {}
+    /\ runWoken = [i \in 1..MaxTimers |-> 0]
+    /\ reqWoken = [r \in WakeReqs |-> 0]
+    /\ missedNoteDues = {}
     /\ crashes = 0
+    /\ deliverFails = 0
 
-Max(S) == CHOOSE x \in S : \A y \in S : y <= x
-
-\* The running run, if one runs.
-HasRunning == \E i \in 1..Len(runs) : runs[i].result = "running"
-LastRunning == CHOOSE i \in 1..Len(runs) : runs[i].result = "running"
-ChildStarted == \E i \in 1..Len(runs) : runs[i].result = "child"
-
-\* A note wake that is not fired blocks its routine, also while it is delivered and not recorded.
-PendingNoteWake == \E k \in 1..Len(timers) : timers[k].kind = "note" /\ timers[k].state # "fired"
-
-\* A second passes.
+\* Wall clock advances while gateway is up or down (models stopped periods too).
 Tick ==
     /\ now < Horizon
+    /\ gateway \in {"up", "down"}
     /\ now' = now + 1
-    /\ UNCHANGED <<nextAt, failing, runs, timers, working, childWorks, childEnd, taken, deliveries, crashes>>
+    /\ UNCHANGED <<gateway, nextAt, failing, runs, timers, fiber, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
 
-\* routinesDue claims a time: next_at moves past now, and the run is kept, in one transaction. A note adds its wake in
-\* the same transaction; a command or a child starts after it.
+\* Core routinesDue transaction (timers.ts:337-408).
+ClaimRoutineAction ==
+    LET times == (now - nextAt) \div Every + 1
+        next  == nextAt + times * Every
+        runId == Len(runs) + 1
+    IN  /\ nextAt' = next
+        /\ IF RoutineBusy
+              THEN /\ runs' = Append(runs, [due |-> nextAt, times |-> times, started |-> now, result |-> "skipped", ended |-> now])
+                   /\ UNCHANGED <<timers, fiber>>
+              ELSE IF Work = "note"
+                      THEN /\ Len(timers) < MaxTimers
+                           /\ runs' = Append(runs, [due |-> nextAt, times |-> times, started |-> now, result |-> "woke", ended |-> now])
+                           /\ timers' = Append(timers, [kind |-> "note", run |-> runId, req |-> "none",
+                                                        dueAt |-> nextAt, created |-> now, state |-> "pending",
+                                                        firedAt |-> 0, cancelledAt |-> 0])
+                           /\ UNCHANGED fiber
+                      ELSE \* Work \in {"run", "child"}: claim commits "running" row before launching work
+                           /\ runs' = Append(runs, [due |-> nextAt, times |-> times, started |-> now, result |-> "running", ended |-> 0])
+                           /\ fiber' = [active |-> TRUE, run |-> runId, phase |-> "claimed"]
+                           /\ UNCHANGED timers
+
+\* Normal tick-driven routinesDue while gateway is up and lock is free.
 Due ==
-    /\ now >= nextAt
-    /\ LET times == (now - nextAt) \div Every + 1
-           next == nextAt + times * Every
-           busy == working \/ childWorks \/ PendingNoteWake
-           result == IF busy THEN "skipped" ELSE IF Work = "note" THEN "woke" ELSE "running"
-       IN /\ nextAt' = next
-          /\ runs' = Append(runs, [due |-> nextAt, times |-> times, started |-> now, result |-> result, ended |-> IF result = "running" THEN 0 ELSE now])
-          /\ timers' = IF result = "woke" THEN Append(timers, [run |-> Len(runs) + 1, kind |-> "note", created |-> now, state |-> "pending", firedAt |-> 0]) ELSE timers
-          /\ working' = IF result = "running" THEN TRUE ELSE working
-    /\ UNCHANGED <<now, failing, childWorks, childEnd, taken, deliveries, crashes>>
+    /\ gateway = "up"
+    /\ LockFree
+    /\ Work # "none"
+    /\ nextAt <= now
+    /\ Len(runs) < MaxTimers
+    /\ ClaimRoutineAction
+    /\ UNCHANGED <<now, gateway, failing, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* A command ended, or a child started or could not start: the run row is updated, and a failed run wakes the bot once
-\* until a run succeeds. A child keeps the routine busy after this, until EndChild.
-Finish(outcome) ==
-    /\ HasRunning
-    /\ working
-    /\ outcome \in Outcomes
-    /\ LET i == LastRunning
-           bad == outcome \in Failures
-       IN /\ runs' = [runs EXCEPT ![i].result = outcome, ![i].ended = now]
-          /\ working' = FALSE
-          /\ childWorks' = (outcome = "child") \/ childWorks
-          /\ childEnd' = IF outcome = "child" THEN 0 ELSE childEnd
-          /\ IF bad
-                THEN IF failing = 0
-                        THEN /\ failing' = 1
-                             /\ timers' = Append(timers, [run |-> i, kind |-> "failure", created |-> now, state |-> "pending", firedAt |-> 0])
-                        ELSE /\ failing' = failing /\ timers' = timers
-                ELSE /\ failing' = 0 /\ timers' = timers
-    /\ UNCHANGED <<now, nextAt, taken, deliveries, crashes>>
+\* Separate step after claim: launch command (timers.ts:272-298).
+LaunchRun ==
+    /\ gateway = "up"
+    /\ Work = "run"
+    /\ fiber.active
+    /\ fiber.phase = "claimed"
+    /\ fiber' = [fiber EXCEPT !.phase = "running"]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
 
-\* The child ended: it keeps the routine busy no more.
+\* Command finishes and commits result + optional failure wake under lock (timers.ts:243-269).
+FinishRun(outcome) ==
+    /\ gateway = "up"
+    /\ LockFree
+    /\ Work = "run"
+    /\ fiber.active
+    /\ fiber.phase = "running"
+    /\ outcome \in {"exit", "failed"}
+    /\ LET i == fiber.run
+       IN  /\ runs' = [runs EXCEPT ![i].result = outcome, ![i].ended = now]
+           /\ fiber' = NoFiber
+           /\ IF outcome = "failed"
+                 THEN IF failing = 0
+                         THEN /\ Len(timers) < MaxTimers
+                              /\ failing' = 1
+                              /\ timers' = Append(timers, [kind |-> "failure", run |-> i, req |-> "none",
+                                                           dueAt |-> now, created |-> now, state |-> "pending",
+                                                           firedAt |-> 0, cancelledAt |-> 0])
+                         ELSE /\ UNCHANGED <<failing, timers>>
+                 ELSE /\ failing' = 0
+                      /\ UNCHANGED timers
+    /\ UNCHANGED <<now, gateway, nextAt, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* Separate step after claim: children.start commits in pi-durable (children.ts:697-731)
+\* BEFORE Pots SQLite updates bot_routine_runs! Crash between this and FinishChild leaves
+\* a live child in pi-durable and a "running" row in Pots (settled to "stopped" on restart).
+LaunchChildOk ==
+    /\ gateway = "up"
+    /\ Work = "child"
+    /\ fiber.active
+    /\ fiber.phase = "claimed"
+    /\ ~LiveChild
+    /\ children' = Append(children, [run |-> fiber.run, started |-> now, ended |-> 0])
+    /\ fiber' = [fiber EXCEPT !.phase = "child_committed"]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* children.start sees an earlier child already live in pi-durable -> returns { working } (children.ts:699-700).
+LaunchChildBusy ==
+    /\ gateway = "up"
+    /\ Work = "child"
+    /\ fiber.active
+    /\ fiber.phase = "claimed"
+    /\ LiveChild
+    /\ fiber' = [fiber EXCEPT !.phase = "child_busy"]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* children.start fails (cap / held / error) without creating a child (children.ts:702-707, timers.ts:324).
+LaunchChildError ==
+    /\ gateway = "up"
+    /\ Work = "child"
+    /\ fiber.active
+    /\ fiber.phase = "claimed"
+    /\ ~LiveChild
+    /\ fiber' = [fiber EXCEPT !.phase = "child_error"]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* Pots finishes a child start commit under lock (timers.ts:320-325).
+FinishChild ==
+    /\ gateway = "up"
+    /\ LockFree
+    /\ Work = "child"
+    /\ fiber.active
+    /\ fiber.phase \in {"child_committed", "child_busy", "child_error"}
+    /\ LET i == fiber.run
+       IN  /\ fiber' = NoFiber
+           /\ CASE fiber.phase = "child_committed" ->
+                       /\ runs' = [runs EXCEPT ![i].result = "child", ![i].ended = now]
+                       /\ failing' = 0
+                       /\ UNCHANGED timers
+                [] fiber.phase = "child_busy" ->
+                       \* skipChild (timers.ts:304-311)
+                       /\ runs' = [runs EXCEPT ![i].result = "skipped", ![i].ended = now]
+                       /\ UNCHANGED <<failing, timers>>
+                [] fiber.phase = "child_error" ->
+                       /\ runs' = [runs EXCEPT ![i].result = "error", ![i].ended = now]
+                       /\ IF failing = 0
+                             THEN /\ Len(timers) < MaxTimers
+                                  /\ failing' = 1
+                                  /\ timers' = Append(timers, [kind |-> "failure", run |-> i, req |-> "none",
+                                                               dueAt |-> now, created |-> now, state |-> "pending",
+                                                               firedAt |-> 0, cancelledAt |-> 0])
+                             ELSE UNCHANGED <<failing, timers>>
+    /\ UNCHANGED <<now, gateway, nextAt, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* A child in pi-durable finishes (can happen whether Pots gateway is up or down!).
 EndChild ==
     /\ Work = "child"
-    /\ ChildStarted
-    /\ childWorks
-    /\ childWorks' = FALSE
-    /\ childEnd' = now
-    /\ UNCHANGED <<now, nextAt, failing, runs, timers, working, taken, deliveries, crashes>>
+    /\ LiveChild
+    /\ LET c == CHOOSE idx \in 1..Len(children) : children[idx].ended = 0
+       IN  children' = [children EXCEPT ![c].ended = now]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
 
-\* The agent gets the wake, then the row is marked fired. The ID is the timer's, so a second delivery is the same wake.
-Deliver(k) ==
-    /\ k \in 1..MaxTimers
-    /\ k <= Len(timers)
+\* Standalone timed wake: pots wake --id <req> at dueAt (timers.ts:461-478).
+\* Repeating the same request_id returns the existing row without inserting a second one.
+AddWake(req, dueAt) ==
+    /\ gateway = "up"
+    /\ LockFree
+    /\ req \in WakeReqs
+    /\ dueAt \in now..Horizon
+    /\ IF \E k \in 1..Len(timers) : timers[k].req = req
+          THEN UNCHANGED timers
+          ELSE /\ Len(timers) < MaxTimers
+               /\ timers' = Append(timers, [kind |-> "wake", run |-> 0, req |-> req,
+                                            dueAt |-> dueAt, created |-> now, state |-> "pending",
+                                            firedAt |-> 0, cancelledAt |-> 0])
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
+
+\* Cancel a pending standalone wake under lock (timers.ts:479-487).
+CancelWake(k) ==
+    /\ gateway = "up"
+    /\ LockFree
+    /\ k \in 1..Len(timers)
+    /\ timers[k].kind = "wake"
     /\ timers[k].state = "pending"
-    /\ timers' = [timers EXCEPT ![k].state = "delivering"]
-    /\ taken' = taken \cup {k}
-    /\ deliveries' = [deliveries EXCEPT ![k] = @ + 1]
-    /\ UNCHANGED <<now, nextAt, failing, runs, working, childWorks, childEnd, crashes>>
+    /\ timers' = [timers EXCEPT ![k].state = "cancelled", ![k].cancelledAt = now]
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   missedNoteDues, crashes, deliverFails>>
 
-Record(k) ==
-    /\ k \in 1..MaxTimers
-    /\ k <= Len(timers)
-    /\ timers[k].state = "delivering"
-    /\ timers' = [timers EXCEPT ![k].state = "fired", ![k].firedAt = now]
-    /\ UNCHANGED <<now, nextAt, failing, runs, working, childWorks, childEnd, taken, deliveries, crashes>>
+\* Pending timers that are due right now.
+DuePending == {k \in 1..Len(timers) : timers[k].state = "pending" /\ timers[k].dueAt <= now}
 
-\* The process dies: a running run is stopped at the start (settleRoutines), a wake delivered but not recorded is
-\* given again, and the in-memory work is gone, but a started child goes on.
+\* Earliest due pending timer (ORDER BY due_at, tie-broken by row id k).
+EarliestDuePending ==
+    CHOOSE k \in DuePending :
+        \A j \in DuePending :
+            timers[k].dueAt < timers[j].dueAt \/ (timers[k].dueAt = timers[j].dueAt /\ k <= j)
+
+\* fireDue acquires lock and starts delivering the earliest due pending timer (timers.ts:157, 200-211).
+StartDeliver ==
+    /\ gateway = "up"
+    /\ LockFree
+    /\ DuePending # {}
+    /\ delivering' = EarliestDuePending
+    /\ deliverPhase' = "sending"
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber, children,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* Helper: submit timer k to pi-durable with dedupe key timer:k (like Inbox.tla:162-181).
+SubmitToPiDurable(k) ==
+    IF k \in wakes
+       THEN UNCHANGED <<wakes, runWoken, reqWoken>>
+       ELSE /\ wakes' = wakes \cup {k}
+            /\ IF timers[k].kind = "wake"
+                  THEN /\ reqWoken' = [reqWoken EXCEPT ![timers[k].req] = @ + 1]
+                       /\ UNCHANGED runWoken
+                  ELSE /\ runWoken' = [runWoken EXCEPT ![timers[k].run] = @ + 1]
+                       /\ UNCHANGED reqWoken
+
+\* config.fireTimer delivers timer k to pi-durable and returns ok (timers.ts:188-191).
+DeliverSubmit ==
+    /\ gateway = "up"
+    /\ delivering # 0
+    /\ deliverPhase = "sending"
+    /\ SubmitToPiDurable(delivering)
+    /\ deliverPhase' = "submitted"
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber, children,
+                   delivering, missedNoteDues, crashes, deliverFails>>
+
+\* Pots marks bot_timers fired and releases lock (timers.ts:193).
+RecordFired ==
+    /\ gateway = "up"
+    /\ delivering # 0
+    /\ deliverPhase = "submitted"
+    /\ timers' = [timers EXCEPT ![delivering].state = "fired", ![delivering].firedAt = now]
+    /\ delivering' = 0
+    /\ deliverPhase' = "idle"
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
+
+\* Delivery fails BEFORE pi-durable accepts the wake: lock released, row stays pending for retry (timers.ts:208, 220).
+DeliverFailBefore ==
+    /\ gateway = "up"
+    /\ delivering # 0
+    /\ deliverPhase = "sending"
+    /\ deliverFails < MaxDeliverFails
+    /\ deliverFails' = deliverFails + 1
+    /\ delivering' = 0
+    /\ deliverPhase' = "idle"
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber, children,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes>>
+
+\* Delivery fails AFTER pi-durable accepted the wake (like Inbox.tla:175-181): row stays pending,
+\* lock released, and the retry uses the same timer ID k so pi-durable dedupes it.
+DeliverFailAfter ==
+    /\ gateway = "up"
+    /\ delivering # 0
+    /\ deliverPhase = "sending"
+    /\ delivering \notin wakes
+    /\ deliverFails < MaxDeliverFails
+    /\ deliverFails' = deliverFails + 1
+    /\ SubmitToPiDurable(delivering)
+    /\ delivering' = 0
+    /\ deliverPhase' = "idle"
+    /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber, children,
+                   missedNoteDues, crashes>>
+
+\* Process dies at any point: in-memory fibers and lock are lost; SQLite and pi-durable survive.
 Crash ==
+    /\ gateway = "up"
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
-    /\ runs' = [i \in 1..Len(runs) |-> IF runs[i].result = "running" THEN [runs[i] EXCEPT !.result = "stopped", !.ended = now] ELSE runs[i]]
-    /\ timers' = [k \in 1..Len(timers) |-> IF timers[k].state = "delivering" THEN [timers[k] EXCEPT !.state = "pending"] ELSE timers[k]]
-    /\ working' = FALSE
-    /\ UNCHANGED <<now, nextAt, failing, childWorks, childEnd, taken, deliveries>>
+    /\ gateway' = "down"
+    /\ fiber' = NoFiber
+    /\ delivering' = 0
+    /\ deliverPhase' = "idle"
+    /\ UNCHANGED <<now, nextAt, failing, runs, timers, children,
+                   wakes, runWoken, reqWoken, missedNoteDues, deliverFails>>
 
-Next == Tick \/ Due \/ EndChild \/ (\E outcome \in Outcomes : Finish(outcome)) \/ Crash \/ (\E k \in 1..MaxTimers : Deliver(k) \/ Record(k))
+\* Gateway starts (timers.ts:442-445): settleRoutines marks interrupted "running" rows "stopped",
+\* then moves to "starting" so routinesDue runs BEFORE pending wakes can fire.
+Start ==
+    /\ gateway = "down"
+    /\ runs' = [i \in 1..Len(runs) |->
+                  IF runs[i].result = "running"
+                     THEN [runs[i] EXCEPT !.result = "stopped", !.ended = now]
+                     ELSE runs[i]]
+    /\ missedNoteDues' = IF Work = "note" /\ PendingNoteTimer /\ nextAt <= now
+                            THEN missedNoteDues \cup {nextAt}
+                            ELSE missedNoteDues
+    /\ gateway' = "starting"
+    /\ UNCHANGED <<now, nextAt, failing, timers, fiber, children,
+                   delivering, deliverPhase, wakes, runWoken, reqWoken,
+                   crashes, deliverFails>>
 
-Spec == Init /\ [][Next]_vars
-        /\ WF_vars(Tick)
-        /\ WF_vars(Due)
-        /\ WF_vars(EndChild)
-        /\ WF_vars(\E outcome \in Outcomes : Finish(outcome))
-        /\ \A k \in 1..MaxTimers : WF_vars(Deliver(k)) /\ WF_vars(Record(k))
+\* Startup step (timers.ts:447-448): routinesDue claims/skips missed times BEFORE schedule/fireDue!
+StartupRoutinesDue ==
+    /\ gateway = "starting"
+    /\ gateway' = "up"
+    /\ IF Work # "none" /\ nextAt <= now /\ Len(runs) < MaxTimers
+          THEN ClaimRoutineAction
+          ELSE UNCHANGED <<nextAt, runs, timers, fiber>>
+    /\ UNCHANGED <<now, failing, children, delivering, deliverPhase,
+                   wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Every time before next_at is in exactly one run, in order, and next_at is the next time.
+Next ==
+    \/ Tick
+    \/ Due
+    \/ LaunchRun
+    \/ \E o \in {"exit", "failed"} : FinishRun(o)
+    \/ LaunchChildOk
+    \/ LaunchChildBusy
+    \/ LaunchChildError
+    \/ FinishChild
+    \/ EndChild
+    \/ \E r \in WakeReqs : \E d \in now..Horizon : AddWake(r, d)
+    \/ \E k \in 1..MaxTimers : CancelWake(k)
+    \/ StartDeliver
+    \/ DeliverSubmit
+    \/ RecordFired
+    \/ DeliverFailBefore
+    \/ DeliverFailAfter
+    \/ Crash
+    \/ Start
+    \/ StartupRoutinesDue
+
+Fairness ==
+    /\ WF_vars(Tick)
+    /\ WF_vars(Start)
+    /\ WF_vars(StartupRoutinesDue)
+    /\ WF_vars(Due)
+    /\ WF_vars(LaunchRun)
+    /\ WF_vars(\E o \in {"exit", "failed"} : FinishRun(o))
+    /\ WF_vars(LaunchChildOk \/ LaunchChildBusy \/ LaunchChildError)
+    /\ WF_vars(FinishChild)
+    /\ WF_vars(EndChild)
+    /\ WF_vars(StartDeliver)
+    /\ WF_vars(DeliverSubmit)
+    /\ WF_vars(RecordFired)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
+
+\* ======================== INVARIANTS ========================
+
+\* Every routine time before next_at is in exactly one run, in order, and next_at is next.
 TimesOnce ==
-    /\ (Len(runs) = 0 => nextAt = Every)
-    /\ (Len(runs) > 0 => runs[1].due = Every)
-    /\ \A i \in 1..(Len(runs) - 1) : runs[i].due + runs[i].times * Every = runs[i + 1].due
-    /\ (Len(runs) > 0 => runs[Len(runs)].due + runs[Len(runs)].times * Every = nextAt)
+    Work # "none" =>
+        /\ (Len(runs) = 0 => nextAt = Every)
+        /\ (Len(runs) > 0 => runs[1].due = Every)
+        /\ \A i \in 1..(Len(runs) - 1) : runs[i].due + runs[i].times * Every = runs[i + 1].due
+        /\ (Len(runs) > 0 => runs[Len(runs)].due + runs[Len(runs)].times * Every = nextAt)
 
-\* A run that starts late is for every time up to when it started, and says how many.
-LateRun == \A i \in 1..Len(runs) : runs[i].started >= runs[i].due /\ runs[i].times = (runs[i].started - runs[i].due) \div Every + 1
+\* A run that starts late accounts for every missed time up to when it started.
+LateRun ==
+    \A i \in 1..Len(runs) :
+        /\ runs[i].started >= runs[i].due
+        /\ runs[i].times = (runs[i].started - runs[i].due) \div Every + 1
 
-\* The next time is after the last claim.
+\* Next scheduled time is strictly after the last claim.
 NextAfterClaim == (Len(runs) = 0) \/ nextAt > runs[Len(runs)].started
 
-\* One run at a time, and one note wake.
+\* At most one running row, at most one pending note wake, at most one live child in pi-durable.
 OneAtATime ==
     /\ Cardinality({i \in 1..Len(runs) : runs[i].result = "running"}) <= 1
-    /\ Cardinality({k \in 1..Len(timers) : timers[k].kind = "note" /\ timers[k].state # "fired"}) <= 1
+    /\ Cardinality({k \in 1..Len(timers) : timers[k].kind = "note" /\ timers[k].state = "pending"}) <= 1
+    /\ Cardinality({c \in 1..Len(children) : children[c].ended = 0}) <= 1
 
-\* A time is skipped only while the routine was busy: a run still ran, a note wake was not fired, or a child still
-\* worked. A run's busy time is [started, ended], ended 0 while it goes on; a wake's is from created to firedAt; a
-\* child's is from its start to childEnd.
+\* Bug #183: a missed time claimed on startup while an older --note wake was still pending
+\* is skipped instead of creating a second wake.
+NoDoubleNoteAfterStop ==
+    \A i \in 1..Len(runs) :
+        runs[i].due \in missedNoteDues => runs[i].result = "skipped"
+
+\* A time is skipped only while busy: a running command/fiber, a live child in pi-durable
+\* (even if its Pots run row was settled to "stopped" after a crash), or a pending note wake.
 SkipWhileBusy ==
     \A i \in 1..Len(runs) :
         runs[i].result = "skipped" =>
-            \E j \in 1..(i - 1) :
-                \/ runs[j].started <= runs[i].started /\ (runs[j].ended = 0 \/ runs[j].ended >= runs[i].started)
-                \/ Work = "child" /\ runs[j].result = "child" /\ (childEnd = 0 \/ childEnd >= runs[i].started)
-                \/ \E k \in 1..Len(timers) : timers[k].run = j /\ timers[k].kind = "note" /\ timers[k].created <= runs[i].started /\ (timers[k].firedAt = 0 \/ timers[k].firedAt >= runs[i].started)
+            \/ \E j \in 1..(i - 1) :
+                   runs[j].started <= runs[i].started /\ (runs[j].ended = 0 \/ runs[j].ended >= runs[i].started)
+            \/ \E c \in 1..Len(children) :
+                   children[c].started <= runs[i].ended /\ (children[c].ended = 0 \/ children[c].ended >= runs[i].started)
+            \/ \E k \in 1..Len(timers) :
+                   timers[k].kind = "note" /\ timers[k].run < i
+                   /\ timers[k].created <= runs[i].started
+                   /\ (timers[k].firedAt = 0 \/ timers[k].firedAt >= runs[i].started)
 
-\* Two failure wakes are in two failure streaks: a successful run is between them.
+\* Helper: previous ended runs before i.
+PrevEnded(i) == {j \in 1..(i - 1) : runs[j].result \in EndedResults}
+
+\* Run i started a new failure streak (so it MUST insert exactly one failure wake).
+StartsFailureStreak(i) ==
+    /\ runs[i].result \in Failures
+    /\ (PrevEnded(i) = {} \/ runs[Max(PrevEnded(i))].result \in Successes)
+
+\* Every eligible run has exactly one wake row; non-eligible runs have zero.
+\* Cannot pass vacuously if wake insertion is dropped.
+WakeForRun ==
+    /\ \A i \in 1..Len(runs) :
+           LET noteTimers == {k \in 1..Len(timers) : timers[k].kind = "note" /\ timers[k].run = i}
+               failTimers == {k \in 1..Len(timers) : timers[k].kind = "failure" /\ timers[k].run = i}
+           IN  /\ Cardinality(noteTimers) = IF runs[i].result = "woke" THEN 1 ELSE 0
+               /\ Cardinality(failTimers) = IF StartsFailureStreak(i) THEN 1 ELSE 0
+    /\ \A k \in 1..Len(timers) :
+           /\ (timers[k].kind = "note" => runs[timers[k].run].result = "woke")
+           /\ (timers[k].kind = "failure" => StartsFailureStreak(timers[k].run))
+
+\* Two failure wakes always have a successful run between them.
 FailureOnce ==
     \A k, l \in 1..Len(timers) :
         k < l /\ timers[k].kind = "failure" /\ timers[l].kind = "failure" =>
             \E m \in (timers[k].run + 1)..(timers[l].run - 1) : runs[m].result \in Successes
 
-\* failing is set exactly while the last ended run failed.
-Ended == {i \in 1..Len(runs) : runs[i].result \in {"exit", "failed", "child", "error"}}
-FailingFlag == failing = IF Ended = {} THEN 0 ELSE IF runs[Max(Ended)].result \in Failures THEN 1 ELSE 0
+\* failing flag matches whether the last ended run failed.
+Ended == {i \in 1..Len(runs) : runs[i].result \in EndedResults}
+FailingFlag ==
+    failing = IF Ended = {} THEN 0 ELSE IF runs[Max(Ended)].result \in Failures THEN 1 ELSE 0
 
-\* A wake is for the run that made it.
-WakeForRun ==
+\* Distinct pi-durable submissions per logical wake (like Inbox.tla:240):
+\* at most one submission per routine run and per standalone --id request.
+TakenOnce ==
+    /\ \A i \in 1..MaxTimers : runWoken[i] <= 1
+    /\ \A r \in WakeReqs : reqWoken[r] <= 1
+
+\* Standalone --id dedupe: at most one row per request_id.
+RequestIdUnique ==
+    \A r \in WakeReqs :
+        Cardinality({k \in 1..Len(timers) : timers[k].req = r}) <= 1
+
+\* No timer is ever delivered or marked fired before its due_at.
+NotBeforeDue ==
+    /\ (delivering # 0 => now >= timers[delivering].dueAt)
+    /\ \A k \in 1..Len(timers) : timers[k].firedAt > 0 => timers[k].firedAt >= timers[k].dueAt
+
+\* A standalone wake cancelled strictly before its due time is never delivered.
+CancelledBeforeDueNeverTaken ==
     \A k \in 1..Len(timers) :
-        /\ (timers[k].kind = "note" => runs[timers[k].run].result = "woke")
-        /\ (timers[k].kind = "failure" => runs[timers[k].run].result \in Failures)
+        timers[k].state = "cancelled" /\ timers[k].cancelledAt < timers[k].dueAt =>
+            k \notin wakes /\ reqWoken[timers[k].req] = 0
 
-\* A wake the bot got is one wake: a second delivery of its ID changes nothing.
-TakenOnce == \A k \in 1..MaxTimers : (k \in taken) <=> (deliveries[k] >= 1)
+\* ======================== LIVENESS ========================
 
-\* In the end every wake is fired and taken.
-AllSettled == <>[](\A k \in 1..MaxTimers : k > Len(timers) \/ timers[k].state = "fired")
-AllTaken == <>[](\A k \in 1..MaxTimers : k > Len(timers) \/ k \in taken)
+\* Every timer eventually settles to fired or cancelled.
+AllSettled ==
+    <>[](\A k \in 1..MaxTimers : k > Len(timers) \/ timers[k].state \in {"fired", "cancelled"})
+
+\* Every eligible routine run and every non-cancelled standalone wake is eventually taken ONCE.
+AllTaken ==
+    <>[](\A i \in 1..MaxTimers :
+             i > Len(runs)
+             \/ /\ (runs[i].result = "woke" => runWoken[i] = 1)
+                /\ (StartsFailureStreak(i) => runWoken[i] = 1))
+    /\ <>[](\A k \in 1..MaxTimers :
+             k > Len(timers)
+             \/ timers[k].kind # "wake"
+             \/ timers[k].state = "cancelled"
+             \/ reqWoken[timers[k].req] = 1)
 
 =============================================================================

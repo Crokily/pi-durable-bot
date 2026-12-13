@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Api, AuthEvent, AuthInteraction, AuthPrompt, AuthType, Model, Models, Provider } from "@earendil-works/pi-ai";
 import { type Context, Console, Effect, Redacted, Terminal } from "effect";
 import { Prompt } from "effect/cli";
+import { writePrivateFile } from "../core/env-file.ts";
 import { runningGateway } from "../core/home.ts";
 import { userError } from "./control.ts";
 import { type Words, words } from "./words.ts";
@@ -429,7 +430,8 @@ const setUpLocal = (models: Models) =>
       models: [...existing, { id: modelId, contextWindow }],
     } as (typeof providers)[string];
     mkdirSync(dirname(modelsFile), { recursive: true });
-    writeFileSync(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
+    // It holds the server's key.
+    writePrivateFile(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
     yield* Effect.promise(() => models.refresh());
     const name = `${server.provider}/${modelId}`;
     yield* Console.log(w.addedTo(name, modelsFile));

@@ -24,14 +24,11 @@ export function formatTime(ms: number): string {
  */
 export const TIME_SCALE = Number(process.env.POTS_TEST_TIME_SCALE) || 1;
 
-/** "2026-11-25 22:16:41 +11:00": the machine's local time, to the second, with its offset from UTC. */
-export function localTime(ms: number): string {
+/** "2026-11-25 22:16": the machine's local date and time, to the minute, as chat apps show a message's time. */
+export function localMinute(ms: number): string {
   const date = new Date(ms);
   const two = (n: number) => String(n).padStart(2, "0");
-  const offset = -date.getTimezoneOffset();
-  const sign = offset < 0 ? "-" : "+";
-  const zone = `${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
-  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())} ${zone}`;
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
 /**

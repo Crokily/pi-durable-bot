@@ -60,7 +60,18 @@ const inDm = (fields: Record<string, unknown> = {}) => activity({ conversation: 
 
 /** A sink like the gateway's: it drops a known event ID, and keeps raws as JSON, as the inbox does. */
 /** sending: told when the adapter is about to post in a place. */
-function memorySink(options: { lastAlive?: number; newest?: Record<string, string>; places?: string[]; fail?: (id: string) => boolean; delay?: Promise<void>; sending?: (place: string) => void } = {}) {
+function memorySink(
+  options: {
+    lastAlive?: number;
+    newest?: Record<string, string>;
+    places?: string[];
+    fail?: (id: string) => boolean;
+    delay?: Promise<void>;
+    sending?: (place: string) => void;
+    logged?: (message: string) => unknown[];
+    threadOf?: (message: string) => string | undefined;
+  } = {},
+) {
   const events: { id: string; raw: any }[] = [];
   const logs: string[] = [];
   const sink: ChannelSink = {
@@ -70,7 +81,8 @@ function memorySink(options: { lastAlive?: number; newest?: Record<string, strin
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
     newestMessage: async (place) => options.newest?.[place],
-    logged: async () => [],
+    logged: async (message) => options.logged?.(message) ?? [],
+    threadOf: async (message) => options.threadOf?.(message),
     sending: async (place) => options.sending?.(place),
     threads: async () => [],
     places: async () => options.places ?? [],
@@ -344,6 +356,21 @@ describe("Teams: what each activity becomes", () => {
     expect(reply).toMatchObject({ message: `teams:#${CHANNEL}/1731800000001/1731800000002`, thread: `teams:#${CHANNEL}/1731800000001`, threadRoot: `teams:#${CHANNEL}/1731800000001`, mentionsMe: false });
     expect(chat).toMatchObject({ place: { address: `teams:#${CHAT}`, kind: "group", name: "Release" }, message: `teams:#${CHAT}/1731800000003`, text: "in the chat" });
     expect(dm).toMatchObject({ place: { address: `teams:#${DM}`, kind: "dm", name: "Alice" }, text: "hi **there**" });
+    // A thread's root as Teams names it in channelData.replyChain, also where the conversation ID does not say (threads in
+    // chats). A message in a chat's thread keeps its chat address and event ID: Graph gives it without its thread.
+    await sockets.send(
+      activity({ id: "1731800000011", text: "in a chat thread", conversation: { id: CHAT, conversationType: "groupChat", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, replyChain: { id: "1731800000003" } } }),
+    );
+    expect(events.at(-1)!.id).toBe(`message:${CHAT}/1731800000011`);
+    const [inChatThread] = (await translated(channel, events)).slice(-1);
+    expect(inChatThread).toMatchObject({ message: `teams:#${CHAT}/1731800000011`, thread: `teams:#${CHAT}/1731800000003`, threadRoot: `teams:#${CHAT}/1731800000003` });
+    // The root itself, which names its own chain, is in no thread; a reply in a channel's thread named only by its chain keeps its compound address.
+    await sockets.send(activity({ id: "1731800000003", type: "messageUpdate", channelData: { tenant: { id: TENANT }, eventType: "editMessage", replyChain: { id: "1731800000003" } } }));
+    await sockets.send(activity({ id: "1731800000012", conversation: { id: CHANNEL, conversationType: "channel", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, team: TEAM, channel: { id: CHANNEL }, replyChain: { id: "1731800000001" } } }));
+    const [rootEdit, channelReply] = (await translated(channel, events)).slice(-2);
+    expect(rootEdit).toMatchObject({ kind: "edit", message: `teams:#${CHAT}/1731800000003` });
+    expect(rootEdit!.thread).toBeUndefined();
+    expect(channelReply).toMatchObject({ message: `teams:#${CHANNEL}/1731800000001/1731800000012`, thread: `teams:#${CHANNEL}/1731800000001` });
   });
 
   it("a reply with a quote in a chat answers the quoted message, and the quote is not part of its text; a bot is a bot", async () => {
@@ -356,6 +383,8 @@ describe("Teams: what each activity becomes", () => {
     await sockets.send(activity({ id: "1731800000007", text: "done", from: { id: "28:other-app", name: "CI" }, conversation: chat }));
     const [reply, app] = await translated(channel, events);
     expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
+    // The quote as Teams shows it above the reply: who wrote the quoted message, and its preview.
+    expect(reply!.quote).toEqual({ author: "Bob", text: "ship it?" });
     expect(reply!.thread).toBeUndefined();
     // The quote cut to its ID, author and time, for a log that keeps no copy of its author's words; the plain text, which
     // mixes the quote and the reply, left out.
@@ -380,8 +409,11 @@ describe("Teams: what each activity becomes", () => {
       person: "teams:@29:bob",
       raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
     });
+    // The entity alone gives the quoted message and its quote.
+    expect(quotedInEntity).toMatchObject({ replyTo: `teams:#${CHAT}/1731800000005`, quote: { author: "Bob", text: "ship it?" } });
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
+    expect(app!.quote).toBeUndefined();
   });
 
   it("edits, deletes, reactions on the bot's messages, joins, leaves, the app added, and changes to a team", async () => {
@@ -437,7 +469,7 @@ describe("Teams: what each activity becomes", () => {
     const [dm, post] = await translated(channel, events);
     expect(dm!.files).toEqual([
       { name: "plan.pdf", type: "application/pdf", url: "https://contoso.sharepoint.com/download?tempauth=abc" },
-      { url: `${fake.origin}/files/image-1` },
+      { type: "image/*", url: `${fake.origin}/files/image-1` },
     ]);
     expect(post!.files).toEqual([{ name: "notes.docx", url: "https://contoso.sharepoint.com/sites/lab/Shared%20Documents/notes.docx" }]);
 
@@ -522,6 +554,66 @@ describe("Teams: sending", () => {
       text: "Hi <at>Bob</at>",
       entities: [{ type: "mention", text: "<at>Bob</at>", mentioned: { id: BOB.id, name: "Bob" } }],
     });
+  });
+
+  it("replies in a chat's thread at its address, at a reply in it, and keeps a message with no thread a chat message", async () => {
+    const root = "1731800000003";
+    const chained = (id: string) => ({ id, conversation: { id: CHAT }, channelData: { replyChain: { id: root } } });
+    // What the log keeps: the root and a reply in its thread, a reply in it alone, and a message in no thread.
+    const logged: Record<string, unknown[]> = {
+      [`teams:#${CHAT}/${root}`]: [chained("1731800000011"), chained(root)],
+      [`teams:#${CHAT}/1731800000011`]: [chained("1731800000011")],
+      [`teams:#${CHAT}/1731800000004`]: [{ id: "1731800000004", conversation: { id: CHAT }, channelData: { replyChain: { id: "1731800000004" } } }],
+    };
+    const { sockets, channel, fake } = await connect({ logged: (message) => logged[message] ?? [] });
+    await sockets.send(activity({ id: root }));
+    let next = 1731800000100;
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: String(next++) }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: String(next++) }));
+
+    const inThread = await channel.send(`teams:#${CHAT}/${root}`, "in the thread", "s1");
+    expect(inThread.message).toBe(`teams:#${CHAT}/1731800000100`);
+    const [sent] = await channel.translate(inThread.raw);
+    expect(sent).toMatchObject({ message: `teams:#${CHAT}/1731800000100`, thread: `teams:#${CHAT}/${root}`, threadRoot: `teams:#${CHAT}/${root}`, fromMe: true, sendId: "s1" });
+    await channel.send(`teams:#${CHAT}/1731800000011`, "also in the thread", "s2");
+    await channel.send(`teams:#${CHAT}/1731800000004`, "in the chat", "s3");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+      `/teams/v3/conversations/${CHAT}/activities`,
+    ]);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/replyChains/.*")[0]!.body).toEqual({ type: "message", text: "in the thread", textFormat: "markdown" });
+  });
+
+  it("replies in a chat's thread at a reply whose last copy (a Graph edit) does not name the chain: by the thread the log has it in", async () => {
+    const root = "1731800000003";
+    const reply = `teams:#${CHAT}/1731800000011`;
+    // Graph's copy of the edit has no channelData; the log still has the reply in the thread.
+    const { sockets, channel, fake } = await connect({
+      logged: (message) => (message === reply ? [{ id: "1731800000011", body: { content: "edited" } }] : []),
+      threadOf: (message) => (message === reply ? `teams:#${CHAT}/${root}` : undefined),
+    });
+    await sockets.send(activity({ id: root }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: "1731800000101" }));
+    await channel.send(reply, "in the thread", "s1");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+    ]);
+  });
+
+  it("sends a reply chain to the chat that contains the conversation, as channelData.chat names it", async () => {
+    const root = "1731800000003";
+    const conversation = "a:personal-1";
+    const chained = { id: root, conversation: { id: conversation }, channelData: { chat: { id: CHAT }, replyChain: { id: root } } };
+    const reply = { id: "1731800000011", conversation: { id: conversation }, channelData: { chat: { id: CHAT }, replyChain: { id: root } } };
+    const { sockets, channel, fake } = await connect({ logged: (message) => (message === `teams:#${conversation}/${root}` ? [reply, chained] : []) });
+    await sockets.send(activity({ id: root, conversation: { id: conversation, conversationType: "personal", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, chat: { id: CHAT }, replyChain: { id: root } } }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: "1731800000101" }));
+    await channel.send(`teams:#${conversation}/${root}`, "in the thread", "s1");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+    ]);
   });
 
   it("ends a bare URL before the Chinese punctuation after it, which GitHub's Markdown would link too", async () => {
@@ -774,6 +866,22 @@ describe("Teams: backfill", () => {
     expect(happenings.map((h) => [h.message, h.text]).sort()).toEqual([
       [`teams:#${CHANNEL}/${since - 2000}/${since + 50}`, `in ${since - 2000}`],
       [`teams:#${CHANNEL}/${since - 1000}/${since + 50}`, `in ${since - 1000}`],
+    ]);
+  });
+
+  it("gives a message in a chat's thread the same address live and from Graph, which gives it without its thread", async () => {
+    const since = 1731800000000;
+    const { channel, fake, events, sink, sockets } = await connect({ state, lastAlive: since, places: [`teams:#${CHAT}`] });
+    await sockets.send(activity({ id: String(since + 50), text: "live", channelData: { tenant: { id: TENANT }, replyChain: { id: String(since + 10) } } }));
+    // A chat message from Graph has no replyToId; one that had would still be the same message.
+    fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({ value: [graphMessage(since + 50), graphMessage(since + 60, { replyToId: String(since + 10) })] }));
+    await channel.backfill(sink);
+    expect(events.map((event) => event.id)).toEqual([`message:${CHAT}/${since + 50}`, `history:${CHAT}/${since + 50}:${at(since + 50)}`, `history:${CHAT}/${since + 60}:${at(since + 60)}`]);
+    const happenings = await translated(channel, events);
+    expect(happenings.map((h) => [h.message, h.thread ?? null])).toEqual([
+      [`teams:#${CHAT}/${since + 50}`, `teams:#${CHAT}/${since + 10}`],
+      [`teams:#${CHAT}/${since + 50}`, null],
+      [`teams:#${CHAT}/${since + 60}`, null],
     ]);
   });
 

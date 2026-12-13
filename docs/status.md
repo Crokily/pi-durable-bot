@@ -1,6 +1,9 @@
 # Status
 
-pi-durable-bot runs every day as a teammate in a real workspace. What works today and what is next:
+pi-durable-bot runs every day as a teammate in a real workspace. What works today, then where to find what is next.
+
+## What works today
+
 
 - [x] Slack adapter (socket mode), with backfill after downtime
 - [x] Discord adapter (Gateway WebSocket), with backfill after downtime. A send again after a crash carries the same nonce, which Discord matches to the first message only for a few minutes, so when the bot is back later it can send twice
@@ -26,5 +29,15 @@ pi-durable-bot runs every day as a teammate in a real workspace. What works toda
 - [x] MCP servers and code mode, through pi's own MCP support
 - [x] Pages, buttons, forms and a password page, with a public address that needs no setup
 - [x] A desktop page: a person takes over the bot's screen from a link, on a phone or a computer, and hands it back
-- [ ] More adapters: QQ
-- [ ] `pots init` in a web page, for people who do not use a terminal
+
+## What is next
+
+Plans are GitHub issues, with a label for their status:
+
+- [In progress](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+is%3Aopen+label%3A%22status%3A+in+progress%22): the maintainers are working on it
+- [Planned](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+is%3Aopen+label%3A%22status%3A+planned%22): we mean to do it, and it has not started
+- [Ideas](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+is%3Aopen+label%3A%22status%3A+idea%22): directions we may take, not scheduled
+- [Help wanted](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22): contributors' help is welcome, such as a test where the maintainers have no access
+- [Not planned](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+label%3A%22status%3A+not+planned%22): decided against, each with the reason
+
+An issue labelled [design first](https://github.com/Crokily/pi-durable-bot/issues?q=is%3Aissue+is%3Aopen+label%3A%22design+first%22) has no settled design yet: discuss it there before you open a pull request. To ask for something new, open an issue as [CONTRIBUTING.md](../CONTRIBUTING.md) says.

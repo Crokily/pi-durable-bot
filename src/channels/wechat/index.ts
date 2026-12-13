@@ -1,12 +1,12 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { pipeline, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage, WorkingSign } from "../../core/channel.ts";
-import { expandHome } from "../../core/env-file.ts";
+import { expandHome, writeState } from "../../core/env-file.ts";
 import { VERSION } from "../../core/version.ts";
 
 // Personal WeChat (微信), through Tencent's WeChat ClawBot (微信ClawBot) plugin: the iLink bot API at
@@ -126,8 +126,9 @@ export function validateChannel(config: ChannelConfig): void {
   readLogin(secretsFile(config));
 }
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv, cdn = DEFAULT_CDN): ChannelAdapter {
-  return new WeChatChannel(config.id, secretsFile(config), cdn, env);
+/** waitScale: the poll's own waits (after a failure, between empty polls, for a new login) are this much of their length; less in tests. */
+export function createChannel(config: ChannelConfig, env: ChannelEnv, cdn = DEFAULT_CDN, waitScale = 1): ChannelAdapter {
+  return new WeChatChannel(config.id, secretsFile(config), cdn, env, waitScale);
 }
 
 /** An answer of the iLink API that is not a success: its ret or errcode, and errmsg. Never the token. */
@@ -144,6 +145,7 @@ class WeChatChannel implements ChannelAdapter {
   readonly id: string;
   readonly #secrets: string;
   readonly #cdn: string;
+  readonly #waitScale: number;
   readonly #env: ChannelEnv;
   readonly #stateFile: string;
   #state: State;
@@ -162,10 +164,11 @@ class WeChatChannel implements ChannelAdapter {
   /** Typing tickets by user ID, from getconfig. */
   readonly #tickets = new Map<string, { ticket: string; at: number }>();
 
-  constructor(id: string, secrets: string, cdn: string, env: ChannelEnv) {
+  constructor(id: string, secrets: string, cdn: string, env: ChannelEnv, waitScale = 1) {
     this.id = id;
     this.#secrets = secrets;
     this.#cdn = cdn.replace(/\/+$/, "");
+    this.#waitScale = waitScale;
     this.#env = env;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
@@ -251,8 +254,8 @@ class WeChatChannel implements ChannelAdapter {
     let timeout = POLL_MS;
     /** Wait, and end the wait early for a stop or a new login. */
     const pause = async (ms: number) => {
-      for (const until = Date.now() + ms; Date.now() < until && !signal.aborted; ) {
-        await sleep(Math.min(5_000, until - Date.now()), undefined, { signal }).catch(() => {});
+      for (const until = Date.now() + ms * this.#waitScale; Date.now() < until && !signal.aborted; ) {
+        await sleep(Math.min(5_000 * this.#waitScale, until - Date.now()), undefined, { signal }).catch(() => {});
         if (this.#newLogin(sink)) return;
       }
     };
@@ -355,7 +358,8 @@ class WeChatChannel implements ChannelAdapter {
 
   // ---- Translate ----
 
-  async translate(value: unknown): Promise<Happening[]> {
+  /** receivedAt: the time of a message that has none of its own, also when it is translated again after a restart. */
+  async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
     const m = raw.message;
     const fromMe = raw.source === "sent" || m.message_type === 2 || (this.#botId !== undefined && m.from_user_id === this.#botId);
@@ -363,7 +367,7 @@ class WeChatChannel implements ChannelAdapter {
     const user = (fromMe ? m.to_user_id : m.from_user_id) ?? "";
     if (!user) return [];
     const place: PlaceInfo = { address: this.place(user), kind: "dm" };
-    const at = m.create_time_ms ?? Date.now();
+    const at = m.create_time_ms ?? receivedAt;
     const id = messageId(m);
     const author = fromMe ? (this.me ?? { address: this.person(m.from_user_id || "bot"), bot: true }) : { address: this.person(user), bot: false };
     if (m.delete_time_ms) {
@@ -802,15 +806,3 @@ function readState(file: string): State {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

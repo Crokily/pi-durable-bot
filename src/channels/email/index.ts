@@ -1,14 +1,14 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import MailComposer from "nodemailer/lib/mail-composer";
 import type { ParsedMail } from "mailparser";
 import type { Address, AutomaticLine, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, SentMessage } from "../../core/channel.ts";
-import { expandHome } from "../../core/env-file.ts";
+import { expandHome, writeState } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
-import { fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
+import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 // Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
 // an agent, set up through its API), or an ordinary mailbox such as Gmail, iCloud, Fastmail or 163 with an app
@@ -23,7 +23,7 @@ import { fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress
 
 /**
  * What the inbox stores for this channel: an email INBOX got, one AgentMail's WebSocket told of first, or one the bot
- * sent (by send, with its send ID, or by call). trim: it answers an email the channel knows, whose quote can go.
+ * sent (by send, with its send ID, or by call). trim: it answers an email the log keeps, whose quote can go.
  */
 type Raw =
   | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean; mail: Mail }
@@ -303,7 +303,7 @@ class EmailChannel implements ChannelAdapter {
     // A key DNS did not give now: IMAP brings it, and holds it until DNS answers.
     if (temporary || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
+    const trim = await this.#hasParent(mail, conversation);
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
     this.#remember(mail.id, conversation);
     this.#write(this.#kept);
@@ -382,7 +382,7 @@ class EmailChannel implements ChannelAdapter {
     // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new.
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
-      const trim = mail.inReplyTo !== undefined && this.#kept.ids[mail.inReplyTo] !== undefined;
+      const trim = await this.#hasParent(mail, conversation);
       const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
@@ -502,11 +502,13 @@ class EmailChannel implements ChannelAdapter {
           : {}),
     }));
     const { text: _text, ...kept } = m;
+    const name = conversationName(m.subject);
     return [
       {
         kind: "message",
         at: m.at,
         place: { address: this.place(raw.conversation), kind: others.size <= 1 ? "dm" : "group" },
+        ...(name ? { placeName: name } : {}),
         message: this.message(raw.conversation, m.id),
         ...(m.inReplyTo ? { replyTo: this.message(raw.conversation, m.inReplyTo) } : {}),
         person,
@@ -628,6 +630,18 @@ class EmailChannel implements ChannelAdapter {
   /** The Message-ID Pots gave a send before each bot had a key: a hash of the send ID alone. */
   #legacyId(sendId: string): string {
     return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
+  }
+
+  /**
+   * Whether the log keeps the whole text of the email this one answers (in the conversation the channel noted for it,
+   * else in this one's), so the bot has it and its quote can go. Not when the channel saw it but the log keeps only
+   * who, where and when, as for email from someone not on wakeFrom, nor when it is not in the log yet, nor when its text
+   * was cut or not read: then the quote is all the bot has of it.
+   */
+  async #hasParent(mail: Mail, conversation: string): Promise<boolean> {
+    if (mail.inReplyTo === undefined) return false;
+    const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
+    return parent !== undefined && parent.cut === undefined && !parent.unread;
   }
 
   /** An email the log keeps, by its conversation and Message-ID. */
@@ -936,15 +950,3 @@ function readState(file: string): State | undefined {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

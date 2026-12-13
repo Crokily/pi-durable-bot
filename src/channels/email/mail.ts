@@ -62,6 +62,8 @@ export interface Mail {
   readonly text: string;
   /** The text was longer and is cut at TEXT_LIMIT characters; this was its length. */
   readonly cut?: number;
+  /** Its text could not be read: it is too large, so only its header was, or it could not be parsed. */
+  readonly unread?: true;
   readonly files: readonly MailFile[];
   /** Why it is automatic email, such as an auto-reply, a list's or a delivery report: the header that says so. */
   readonly automatic?: string;
@@ -101,7 +103,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
   try {
     const head = await readHead(header, at);
     const megabytes = Math.round(size / 1024 / 1024);
-    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [] };
+    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [], unread: true };
   } catch (error) {
     return unreadable(header, at, error);
   }
@@ -110,7 +112,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
 /** An email no one can read still came: it is kept, with why, and not read again and again. */
 function unreadable(source: Buffer, at: number, error: unknown): Mail {
   const why = error instanceof Error ? error.message : String(error);
-  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] };
+  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [], unread: true };
 }
 
 async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; temporary: boolean }> {
@@ -326,6 +328,16 @@ export function withoutQuote(text: string): { text: string; quote?: string } {
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };
   return { text: kept, quote: lines.slice(header, end).join("\n") };
+}
+
+/** A conversation's name as mail apps show it: the subject without the "Re:" and "Fwd:" in front. */
+export function conversationName(subject: string): string {
+  let name = subject.trim();
+  for (let before = ""; before !== name; ) {
+    before = name;
+    name = name.replace(/^(?:re|fwd?|aw|wg|sv|vs|antw|tr|rv|回复|答复|回覆|转发|轉寄|轉發)\s*(?:\[\d+\]|\(\d+\))?\s*[:：]\s*/i, "").trim();
+  }
+  return name;
 }
 
 /** The subject of a reply: the one it answers, with "Re: " in front unless it has one. */

@@ -251,7 +251,7 @@ irm https://pots.sh/install.ps1 | iex
 | `pots mcp add \| remove \| list \| login \| logout` | 本机所有 bot 的 [MCP 服务器](docs/computer.md#mcp-servers)，以及登录它们 |
 | `pots chat` | 在这个终端里跟 bot 聊 |
 | `pots status` | 网关、服务和每个 bot 的状态 |
-| `pots service install \| uninstall \| restart \| logs` | 把网关作为后台服务：macOS 上用 launchd，Linux 上用 systemd（服务器上加 `--system`），Windows 上用任务计划程序。`restart` 会等新的网关跑起来，再报告它的版本和正在运行哪些 bot |
+| `pots service install \| uninstall \| restart \| logs` | 把网关作为后台服务：macOS 上用 launchd，Linux 上用 systemd（服务器上加 `--system`），Windows 上用任务计划程序。`install` 和 `restart` 会等新的网关跑起来，再报告它的版本和正在运行哪些 bot |
 | `pots start` | 改为在这个终端里运行网关 |
 | `pots bot new \| list` | 新建 bot、列出 bot |
 | `pots trace` | bot 做了什么：最近几次唤醒，或者某一次唤醒从事件到运行的全过程、它启动的子 agent 的运行、它发出的消息，以及每次模型请求有多少由服务商的 prompt cache 提供 |

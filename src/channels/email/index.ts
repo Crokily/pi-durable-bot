@@ -2,11 +2,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, dirname, join } from "node:path";
 import MailComposer from "nodemailer/lib/mail-composer";
+import type { ParsedMail } from "mailparser";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, SentMessage } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, messageIdOf, type Server } from "./imap.ts";
-import { attachmentOf, htmlOf, type Mail, type Mailbox, plainOf, readHead, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
+import { fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainOf, readHead, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 // Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
 // an agent, set up through its API), or an ordinary mailbox such as Gmail, iCloud, Fastmail or 163 with an app
@@ -195,8 +196,8 @@ class EmailChannel implements ChannelAdapter {
   readonly #done = new Set<number>();
   /** When each held message was first tried, by UID. */
   readonly #tries = new Map<number, number>();
-  /** The source last read for a file, so the files of one email are read from the server once. */
-  #lastSource?: { key: string; source: Promise<Buffer> };
+  /** The email last read for a file, parsed, so the files of one email are read from the server and parsed once. */
+  #lastSource?: { key: string; parsed: Promise<ParsedMail> };
 
   constructor(id: string, settings: Settings, env: ChannelEnv, resolver: Resolver | undefined) {
     this.id = id;
@@ -324,7 +325,7 @@ class EmailChannel implements ChannelAdapter {
       this.#write({ ...state, ids, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) });
       this.#done.clear();
       for (let i = 0; i < again.length; i += BATCH) {
-        for (const message of await inbox.fetch(again.slice(i, i + BATCH))) await this.#take(message, inbox.uidValidity, true);
+        for await (const message of inbox.fetch(again.slice(i, i + BATCH))) await this.#take(message, inbox.uidValidity, true);
         this.#write(this.#kept);
       }
     }
@@ -332,7 +333,7 @@ class EmailChannel implements ChannelAdapter {
     let held = false;
     for (let i = 0; i < uids.length; i += BATCH) {
       let next = this.#kept;
-      for (const message of await inbox.fetch(uids.slice(i, i + BATCH))) {
+      for await (const message of inbox.fetch(uids.slice(i, i + BATCH))) {
         const outcome = await this.#take(message, inbox.uidValidity);
         if (outcome === "held") held = true;
         else if (!held) next = { ...this.#kept, uid: message.uid, at: Math.max(next.at ?? 0, message.at) };
@@ -346,7 +347,8 @@ class EmailChannel implements ChannelAdapter {
   /** Store one email from INBOX, unless it waits for DNS. again: read after INBOX was renumbered, below the cursor. */
   async #take(fetched: Fetched, uidValidity: number, again = false): Promise<"stored" | "held"> {
     const key = fetched.uid;
-    const { mail, temporary } = await readMail(fetched.source, fetched.at, this.#resolver);
+    // Of an email too large to read, only its header came.
+    const { mail, temporary } = fetched.large ? { mail: await readLarge(fetched.source, fetched.at, fetched.large), temporary: false } : await readMail(fetched.source, fetched.at, this.#resolver);
     if (temporary && !again) {
       const first = this.#tries.get(key) ?? Date.now();
       this.#tries.set(key, first);
@@ -470,7 +472,8 @@ class EmailChannel implements ChannelAdapter {
     if (m.replyTo?.length && !(m.replyTo.length === 1 && m.replyTo[0]!.address === m.from?.address)) head.push(`Reply-To: ${people(m.replyTo)}`);
     if (m.automatic) head.push(m.automatic);
     const trimmed = raw.source !== "sent" && raw.trim ? withoutQuote(m.text) : { text: m.text };
-    let body = trimmed.text;
+    // An email with only an HTML part: the bot opens the part, a file of the message, when it wants to read it.
+    let body = !trimmed.text.trim() && m.files.some((file) => file.index === "html") ? `(This email has no plain text part; its HTML part is the file ${HTML_FILE}.)` : trimmed.text;
     if (trimmed.quote) body += "\n\n(The quoted earlier email of this conversation is left out.)";
     if (m.cut) body += `\n\n(Cut here: the email's text has ${m.cut} characters.)`;
     if (m.refused?.length) body += `\n\n(The SMTP server refused this email for ${m.refused.join(", ")}; the others got it.)`;
@@ -792,28 +795,30 @@ class EmailChannel implements ChannelAdapter {
   }
 
   /**
-   * An attachment, by the URL translate gave it: the email is read again, from INBOX by its UID (imaps://…), or through
-   * AgentMail's API (…/raw), and the attachment taken from it. The files of one email read it once.
+   * A file of an email (an attachment, or its HTML part), by the URL translate gave it: the email is read again, from
+   * INBOX by its UID (imaps://…), or through AgentMail's API (…/raw), and the file taken from it. The files of one
+   * email, also asked for at once, read and parse it once.
    */
   async fetchFile(file: FileInfo, signal?: AbortSignal): Promise<Uint8Array> {
     const url = file.url ?? "";
-    const imap = /^imaps:\/\/[^/]+\/INBOX;UIDVALIDITY=(\d+);UID=(\d+)#(\d+)$/.exec(url);
-    const agentmail = this.#agentmail && url.startsWith(this.#agentmail.messageUrl("")) ? /^(.*)\/raw#(\d+)$/.exec(url) : null;
-    if (!imap && !agentmail) throw new Error(`not an attachment of this mailbox: ${url}`);
+    const imap = /^imaps:\/\/[^/]+\/INBOX;UIDVALIDITY=(\d+);UID=(\d+)#(\d+|html)$/.exec(url);
+    const agentmail = this.#agentmail && url.startsWith(this.#agentmail.messageUrl("")) ? /^(.*)\/raw#(\d+|html)$/.exec(url) : null;
+    if (!imap && !agentmail) throw new Error(`not a file of this mailbox's email: ${url}`);
     const key = imap ? `${imap[1]}:${imap[2]}` : agentmail![1]!;
     if (this.#lastSource?.key !== key) {
       if (imap && !this.#imap) throw new Error(`channel ${this.id} is not started`);
       const source = imap
         ? this.#imap!.source(Number(imap[1]), Number(imap[2]))
         : this.#agentmail!.source(decodeURIComponent(agentmail![1]!.slice(this.#agentmail!.messageUrl("").length)), signal);
-      const entry = { key, source };
-      // A read that failed is not kept: the next try reads again.
-      source.catch(() => {
+      const entry = { key, parsed: source.then(parse) };
+      // A read or parse that failed is not kept: the next try reads again.
+      entry.parsed.catch(() => {
         if (this.#lastSource === entry) this.#lastSource = undefined;
       });
       this.#lastSource = entry;
     }
-    return attachmentOf(await this.#lastSource.source, Number(imap ? imap[3] : agentmail![2]));
+    const index = imap ? imap[3]! : agentmail![2]!;
+    return fileOf(await this.#lastSource.parsed, index === "html" ? index : Number(index));
   }
 }
 

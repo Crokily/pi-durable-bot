@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { convert } from "html-to-text";
 import { dkimVerify } from "mailauth";
-import { type AddressObject, type HeaderValue, simpleParser } from "mailparser";
+import { type AddressObject, type HeaderValue, type ParsedMail, simpleParser } from "mailparser";
 import { Marked } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 
 // One email, as the channel keeps it: parsed from the message's source with mailparser, its DKIM signatures checked
-// with mailauth, its text read as the person wrote it. Also the text of the bot's own email, as HTML.
+// with mailauth. Its text is its plain text part; its HTML part, unchanged, is a file of it. Also the text of the bot's
+// own email, as HTML.
 
 /** An address in a header: lower case, and the display name the sender gave it. */
 export interface Mailbox {
@@ -14,9 +14,12 @@ export interface Mailbox {
   readonly name?: string;
 }
 
-/** An attachment: index is its place among the message's attachments, for fetching it again. */
+/**
+ * A file of the email: an attachment, whose index is its place among the message's attachments, or "html", the email's
+ * HTML part. The index is for fetching it again.
+ */
 interface MailFile {
-  readonly index: number;
+  readonly index: number | "html";
   readonly name?: string;
   readonly type?: string;
   readonly size: number;
@@ -49,10 +52,8 @@ export interface Mail {
   readonly subject: string;
   readonly inReplyTo?: string;
   readonly references: readonly string[];
-  /** The text as the reader sees it: the HTML part as text, else the plain text part. */
+  /** The plain text part, as the sender wrote it; empty when the email has none. */
   readonly text: string;
-  /** The text came from the HTML part. */
-  readonly fromHtml?: boolean;
   /** The text was longer and is cut at TEXT_LIMIT characters; this was its length. */
   readonly cut?: number;
   readonly files: readonly MailFile[];
@@ -68,6 +69,9 @@ export interface Mail {
 /** The longest text kept of one email. A longer one is cut, and says so. */
 const TEXT_LIMIT = 100_000;
 
+/** The name of the file that is an email's HTML part. */
+export const HTML_FILE = "email.html";
+
 /** A DNS resolver as mailauth takes it, for tests. */
 export type Resolver = (name: string, type: string) => Promise<unknown>;
 
@@ -76,19 +80,39 @@ export type Resolver = (name: string, type: string) => Promise<unknown>;
  * later. own: the bot's own email, whose text is its plain part.
  */
 export async function readMail(source: Buffer, at: number, resolver?: Resolver, own = false): Promise<{ mail: Mail; temporary: boolean }> {
-  let parsed: Awaited<ReturnType<typeof simpleParser>>;
   try {
-    parsed = await simpleParser(source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, skipTextLinks: true, keepCidLinks: true });
+    return await read(source, at, resolver, own);
   } catch (error) {
-    // An email no one can read still came: it is kept, with why, and not read again and again.
-    const id = `<${createHash("sha256").update(source).digest("hex").slice(0, 32)}@pots.invalid>`;
-    const why = error instanceof Error ? error.message : String(error);
-    return { mail: { id, at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] }, temporary: false };
+    return { mail: unreadable(source, at, error), temporary: false };
   }
-  // What the reader sees: the HTML part when there is one, without what it hides, else the plain text part. A sender's
-  // plain text part can carry text its HTML part hides. Of the bot's own email, the text it wrote: the plain part.
-  const html = typeof parsed.html === "string" && parsed.html.trim() && !(own && parsed.text?.trim()) ? htmlText(parsed.html) : undefined;
-  const whole = (html || parsed.text || "").replace(/\r\n/g, "\n").trimEnd();
+}
+
+/**
+ * An email too large to read, from its header alone: who sent it, to whom, its subject, and its size. No signature
+ * can be checked without its body, and it has no files.
+ */
+export async function readLarge(header: Buffer, at: number, size: number): Promise<Mail> {
+  try {
+    const head = await readHead(header, at);
+    const megabytes = Math.round(size / 1024 / 1024);
+    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [] };
+  } catch (error) {
+    return unreadable(header, at, error);
+  }
+}
+
+/** An email no one can read still came: it is kept, with why, and not read again and again. */
+function unreadable(source: Buffer, at: number, error: unknown): Mail {
+  const why = error instanceof Error ? error.message : String(error);
+  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] };
+}
+
+async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; temporary: boolean }> {
+  const parsed = await simpleParser(source, PARSE);
+  // The text is the plain text part. The HTML part is a file, as it came: the bot reads it, or opens it in a browser,
+  // when it wants to. The bot's own HTML part is only its text, made from Markdown.
+  const html = typeof parsed.html === "string" && parsed.html.trim() && !(own && parsed.text?.trim()) ? parsed.html : undefined;
+  const whole = (parsed.text ?? "").replace(/\r\n/g, "\n").trimEnd();
   const text = whole.length > TEXT_LIMIT ? whole.slice(0, TEXT_LIMIT) : whole;
   let signatures: Signature[] = [];
   let temporary = false;
@@ -121,7 +145,7 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
   const date = parsed.date?.getTime();
   const references = list(parsed.references);
   const mail: Mail = {
-    id: parsed.messageId?.trim() || `<${createHash("sha256").update(source).digest("hex").slice(0, 32)}@pots.invalid>`,
+    id: parsed.messageId?.trim() || idOf(source),
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
@@ -132,14 +156,16 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
     ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
     references,
     text,
-    ...(html ? { fromHtml: true } : {}),
     ...(whole.length > TEXT_LIMIT ? { cut: whole.length } : {}),
-    files: parsed.attachments.flatMap((file, index) =>
-      // A tracking pixel in the HTML is no file anyone sent.
-      file.contentType?.startsWith("image/") && file.contentDisposition !== "attachment" && file.size < 1024
-        ? []
-        : [{ index, ...(file.filename ? { name: file.filename } : {}), ...(file.contentType ? { type: file.contentType } : {}), size: file.size }],
-    ),
+    files: [
+      ...(html ? [{ index: "html" as const, name: HTML_FILE, type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html) }] : []),
+      ...parsed.attachments.flatMap((file, index) =>
+        // A tracking pixel in the HTML is no file anyone sent.
+        file.contentType?.startsWith("image/") && file.contentDisposition !== "attachment" && file.size < 1024
+          ? []
+          : [{ index, ...(file.filename ? { name: file.filename } : {}), ...(file.contentType ? { type: file.contentType } : {}), size: file.size }],
+      ),
+    ],
     ...automatic(parsed.headers, parsed.from),
     signatures,
     ...(["to", "cc"].some((name) => parsed.headerLines.filter((line) => line.key === name).length > 1) ? { repeated: true } : {}),
@@ -148,9 +174,33 @@ export async function readMail(source: Buffer, at: number, resolver?: Resolver, 
   return { mail, temporary };
 }
 
-/** The attachment of a message's source at this index, as readMail counted them. */
-export async function attachmentOf(source: Buffer, index: number): Promise<Buffer> {
-  const parsed = await simpleParser(source, { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, keepCidLinks: true });
+/** How mailparser reads an email: nothing converted between text and HTML, links and images left as they are. */
+const PARSE = { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, skipTextLinks: true, keepCidLinks: true };
+
+/** An email's ID when it has no Message-ID, or cannot be read: a hash of its source. */
+function idOf(source: Buffer): string {
+  return `<${createHash("sha256").update(source).digest("hex").slice(0, 32)}@pots.invalid>`;
+}
+
+/**
+ * The HTML part as a file: its text in UTF-8, as mailparser decoded it from the email's charset, after a byte order
+ * mark, which a browser follows before a <meta charset> in the HTML that names the charset the email was sent in.
+ */
+function htmlFile(html: string): Buffer {
+  return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(html, "utf8")]);
+}
+
+/** A message's source parsed, as readMail parses it, for its files. */
+export function parse(source: Buffer): Promise<ParsedMail> {
+  return simpleParser(source, PARSE);
+}
+
+/** A file of a parsed message, by its index as readMail gave it: an attachment, or "html", the HTML part. */
+export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
+  if (index === "html") {
+    if (typeof parsed.html !== "string") throw new Error("the email has no HTML part");
+    return htmlFile(parsed.html);
+  }
   const file = parsed.attachments[index];
   if (!file) throw new Error(`the email has no attachment ${index}`);
   return file.content;
@@ -171,6 +221,7 @@ export async function readHead(headers: Buffer, at: number): Promise<Mail> {
     references: list(parsed.references),
     text: "",
     files: [],
+    ...automatic(parsed.headers, parsed.from),
   };
 }
 
@@ -219,36 +270,6 @@ function automatic(headers: Map<string, HeaderValue>, from: AddressObject | unde
   return {};
 }
 
-/** Elements a reader does not see, whose text is left out: hidden by the sender, or not content. */
-const HIDDEN = [
-  "head",
-  "script",
-  "style",
-  "title",
-  "template",
-  "[hidden]",
-  '[style*="display:none"]',
-  '[style*="display: none"]',
-  '[style*="visibility:hidden"]',
-  '[style*="visibility: hidden"]',
-];
-
-/** An HTML part as text, as a reader sees it: links with their address, no images, nothing hidden. */
-function htmlText(html: string): string {
-  return convert(html, {
-    wordwrap: false,
-    selectors: [
-      ...HIDDEN.map((selector) => ({ selector, format: "skip" })),
-      { selector: "img", format: "skip" },
-      { selector: "a", options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
-      ...["h1", "h2", "h3", "h4", "h5", "h6"].map((selector) => ({ selector, options: { uppercase: false } })),
-      { selector: "table", format: "dataTable", options: { uppercaseHeaderCells: false } },
-    ],
-  })
-    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
-    .trim();
-}
-
 /**
  * The text without the quote of an earlier email at its end: a run of "> " lines, and the line or two before it that
  * end with a colon and say who wrote it ("On Tue, … wrote:", "…写道："). Text after the quote, or a quote with no such
@@ -267,8 +288,11 @@ export function withoutQuote(text: string): { text: string; quote?: string } {
   const said = (line: string | undefined) => line !== undefined && /[:：]\s*$/.test(line.trim());
   if (said(lines[header - 1])) header--;
   else return { text };
-  // An attribution line that wrapped: "On Tue, … Colin Zheng <" / "colin@example.com> wrote:".
-  if (header > 0 && lines[header - 1]!.trim() && !said(lines[header - 1]) && lines[header - 1]!.length > 40) header--;
+  // An attribution line that wrapped: "On Tue, … Colin Zheng <" / "colin@example.com> wrote:", or "… <colin@example.com>"
+  // / "wrote:". A line before an attribution that stands alone is the sender's own.
+  const line = lines[header]!.trim();
+  const before = lines[header - 1]?.trim() ?? "";
+  if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };
   return { text: kept, quote: lines.slice(header, end).join("\n") };

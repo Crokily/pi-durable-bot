@@ -53,7 +53,10 @@ function answer(request: Request): unknown {
 
 const send = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+const lines = createInterface({ input: process.stdin });
+// The client is gone when stdin closes: exit, also while the gate keeps a timer waiting.
+lines.on("close", () => process.exit(0));
+lines.on("line", (line) => {
   if (!line.trim()) return;
   const request = JSON.parse(line) as Request;
   // A notification gets no answer.

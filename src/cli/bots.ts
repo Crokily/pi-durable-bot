@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { BOT_ID, DEFAULT_JUDGE, DEFAULT_MODEL } from "../bot/definition.ts";
+import { BOT_ID, DEFAULT_JUDGE, DEFAULT_MODEL, readDefinition } from "../bot/definition.ts";
 import { terminalPerson } from "../channels/terminal/index.ts";
 import { BOTS_DIR, runningGateway } from "../core/home.ts";
 import { botDir, botError, control, listBots, userError } from "./control.ts";
@@ -182,14 +182,15 @@ const list = Command.make("list", {}, () =>
     for (const id of listBots()) {
       const file = join(botDir(id), "bot.json");
       let definition: { name?: string; model?: string } = {};
-      // A bot.json that cannot be read: the bot is listed with why, as the gateway, which keeps it out, says in
-      // bot.json.error.
+      // A bot.json that is not valid, read and checked as the gateway does: the bot is listed with why, as the gateway,
+      // which keeps it out, says in bot.json.error.
       let invalid = "";
       try {
-        definition = JSON.parse(readFileSync(file, "utf8")) as typeof definition;
+        definition = readDefinition(file).definition;
       } catch (error) {
         const kept = botError(id);
-        invalid = `; bot.json is not valid: ${kept.mark !== undefined ? kept.reason : `${String(error instanceof Error ? error.message : error).split("\n")[0]!.replace(/\.$/, "")} (${file})`}`;
+        const message = String(error instanceof Error ? error.message : error).split("\n")[0]!;
+        invalid = `; bot.json is not valid: ${kept.mark !== undefined ? kept.reason : `${(message.startsWith(`${file}: `) ? message.slice(file.length + 2) : message).replace(/\.$/, "")} (${file})`}`;
       }
       const status = yield* control(id, "GET", "/status").pipe(
         Effect.map((result) => ((result as { busy?: boolean }).busy ? "working" : "idle")),

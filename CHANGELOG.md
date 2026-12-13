@@ -2,6 +2,11 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.5 (unreleased)
+
+### Changed
+- **The memory tidy names a memory that reads as a rule or a preference only when it is new or changed since the last tidy.** It named the same old memories every day, such as a record of who decided what and when, until the main agent wrote into each file that someone had decided; bots busy with other work never did, and one bot, after the fourth reminder about the same memory, moved into its AGENTS.md a rule the person had said not to keep. Now a memory the bot left as it was after a tidy named it is not named again until its file changes; a file that says what was decided is still not named. The main agent's note after a tidy no longer says that a later tidy knows its decision only from the memory's file.
+
 ## 0.9.4 (2026-12-13)
 
 An HTML email from a stranger can no longer stall the gateway: the bot gets an email's plain text, and its HTML as a file. A routine whose time passed while the computer slept or the gateway was stopped now runs once when Pots can, and says how late it is. Binding WeChat gives the person one link whose page always shows the QR code that is valid now. GPT-6.3 Astra comes with pi 1.10.0.

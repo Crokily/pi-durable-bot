@@ -1,0 +1,26 @@
+import { endedPage, escape, fill, type PageOptions, shell, warning } from "./setup-page.ts";
+import { SETUP_WORDS, type PageLanguage } from "./setup-words.ts";
+
+export function renderChatPage(options: PageOptions & { name: string; mine?: boolean }): string {
+  const { name, mine } = options;
+  const w = SETUP_WORDS[options.lang];
+  const title = fill(w.chat, { name });
+  const start = `<section class="scene center">
+    <div class="welcome" aria-hidden="true"></div>
+    <h1 tabindex="-1">${escape(title)}</h1>
+    <div class="panel stack">
+      <p>${escape(fill(w.chatNote, { name }))}</p>
+      <p class="note">${w.privateLink}</p>
+      ${warning(options)}
+    </div>
+    <div role="alert"></div>
+    <button class="btn primary" id="go">${w.start}</button>
+  </section>`;
+  return shell(options, title, mine ? "" : start, "init/chat", { name, mine });
+}
+
+export function renderChatEnded(state: string, lang: PageLanguage): string {
+  const w = SETUP_WORDS[lang];
+  if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
+  return endedPage(lang, state === "done" ? w.chatDone : state === "missing" ? w.missing : w.ended, w.newChat, state === "done");
+}

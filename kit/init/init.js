@@ -29,6 +29,10 @@ let scope = requests();
 let login;
 let firstGrid = true;
 let name = "Pots";
+/** The model that answered, which the bot is made with: {model, name}. */
+let choice = null;
+/** The bot a create began that did not start: {id, name, model, modelName}. A press again starts it. */
+let reserved = null;
 
 // One screen owns the requests, timers, keyboard shortcuts and actor it starts.
 function enter(prefix) {
@@ -107,12 +111,17 @@ async function boot() {
   if (state.state === "made" && state.bot) return bridge(state.bot);
   if (state.state === "started" && state.mine) {
     login = state.login;
-    if (state.choice?.ok) return nameStep();
+    reserved = state.reserved || null;
+    if (reserved) return nameStep();
+    if (state.choice?.ok) {
+      choice = { model: state.choice.model, name: state.choice.name };
+      return nameStep();
+    }
     if (login) {
       const active = await enter(loginPath(login)).state();
       if (active?.mine && active.login) {
-        const { provider, name, way } = active.login;
-        return connect({ id: provider, name }, way, false, active);
+        const { provider, name, icon, way } = active.login;
+        return connect({ id: provider, name, icon }, way, false, active);
       }
     }
     return grid();
@@ -237,7 +246,7 @@ async function connect(item, way, fresh = false, resume) {
       step(
         fill(W.loginFailed, { provider: item.name }),
         grid,
-        h("div", { role: "alert" }, outcome.superseded ? W.superseded : plain(outcome.error)),
+        h("div", { role: "alert" }, outcome.refused ? W.keyRefused : outcome.superseded ? W.superseded : plain(outcome.error)),
         button(W.retry, retry),
       );
     },
@@ -287,7 +296,7 @@ async function models(item, way, outcome) {
       say(status.textContent);
       const result = await api.tryModel(model.ref);
       if (stopped(result)) return;
-      if (result.ok) return power(result.name || model.name);
+      if (result.ok) return power({ model: result.model || model.ref, name: result.name || model.name });
       pet.flag("thinking", false);
       pet.eyes("");
       busy.replaceWith(arrow);
@@ -302,23 +311,30 @@ async function models(item, way, outcome) {
   }
 }
 
+/** A moment of the animation: next after duration, or at once on a key or click. Whichever comes first ends both. */
 function moment(api, duration, next) {
-  const signal = api.signal;
-  const timer = setTimeout(next, reduced.matches ? 0 : duration);
-  signal.addEventListener("abort", () => clearTimeout(timer));
+  const life = new AbortController();
+  api.signal.addEventListener("abort", () => life.abort(), { once: true });
+  const go = () => {
+    if (life.signal.aborted) return;
+    life.abort();
+    next();
+  };
+  const timer = setTimeout(go, reduced.matches ? 0 : duration);
+  life.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   const skip = (e) => {
     if (e.isComposing) return;
     e.preventDefault();
-    clearTimeout(timer);
-    next();
+    go();
   };
-  for (const event of ["keydown", "click"]) window.addEventListener(event, skip, { signal, once: true });
+  for (const event of ["keydown", "click"]) window.addEventListener(event, skip, { signal: life.signal, once: true });
 }
 
-function power(model) {
+function power(answered) {
+  choice = answered;
   const api = enter();
   const slot = h("div.power");
-  show(h("section.scene.center", {}, slot, heading(fill(W.answered, { model }))));
+  show(h("section.scene.center", {}, slot, heading(fill(W.answered, { model: answered.name }))));
   const pet = mount(slot, { signal: api.signal, pose: "powered" });
   pet.eyes("shine");
   pet.sparks();
@@ -327,7 +343,10 @@ function power(model) {
 
 function nameStep() {
   const api = enter();
-  const input = field({ value: name, "aria-label": W.name });
+  // After a failed start the bot is begun: its name and model stay, and the button starts it again.
+  if (reserved) name = reserved.name;
+  const model = reserved ? { model: reserved.model, name: reserved.modelName } : choice;
+  const input = field({ value: name, "aria-label": W.name, readOnly: !!reserved });
   const slot = h("div.crouch");
   const error = alertBox();
   const go = h("button.btn.primary", { type: "submit" }, icon("spark"), W.bring);
@@ -340,9 +359,16 @@ function nameStep() {
     },
     W.step2,
   );
-  show(h("section.scene.name.center", {}, nav, heading(W.name), h("p", {}, W.nameNote), form, slot));
-  input.focus({ preventScroll: true });
-  input.select();
+  show(h("section.scene.name.center", {}, nav, heading(W.name), h("p", {}, W.nameNote), model && h("p.note", {}, fill(W.withModel, { model: model.name })), form, slot));
+  if (reserved) {
+    nav.querySelector("button").disabled = true;
+    error.textContent = W.startFailed;
+    go.replaceChildren(icon("spark"), W.retry);
+    go.focus({ preventScroll: true });
+  } else {
+    input.focus({ preventScroll: true });
+    input.select();
+  }
   async function create(e) {
     e.preventDefault();
     if (go.disabled) return;
@@ -356,7 +382,7 @@ function nameStep() {
     go.disabled = input.disabled = nav.querySelector("button").disabled = true;
     go.replaceChildren(spinner(), fill(W.waking, { name }));
     pet.eyes("narrow");
-    const result = await api.create(name);
+    const result = await api.create(name, model?.model);
     if (result?.code === "no-model") return grid();
     if (result?.code === "offline" || result?.http === 410) {
       // Creation may have succeeded just before the connection dropped.
@@ -365,8 +391,9 @@ function nameStep() {
       if (state.mine && state.bot) return bridge(state.bot);
     }
     if (stopped(result)) return;
-    if (result.ok) return bridge(result.bot);
+    if (result.ok) return bridge({ ...result.bot, chat: result.chat, handoff: result.handoff });
     input.readOnly = result.code !== "invalid" && result.code !== "busy";
+    if (input.readOnly && model) reserved = { id: "", name, model: model.model, modelName: model.name };
     nav.querySelector("button").disabled = input.readOnly;
     go.disabled = input.disabled = false;
     go.replaceChildren(icon("spark"), W.retry);
@@ -377,12 +404,25 @@ function nameStep() {
   }
 }
 
-async function bridge(bot) {
-  const path = chatPath(bot.chat);
-  if (!path) {
-    scope.dispose();
+/** A fresh hand-off to the made bot's chat, from the setup link: when there was none, or its Start's answer was lost. */
+async function handOff(bot, error) {
+  const setup = enter();
+  const slot = h("div.bridge");
+  show(h("section.scene.center", {}, slot, heading(fill(W.waking, { name: bot.name })), error));
+  mount(slot, { signal: setup.signal, pose: "spin" }).eyes("happy");
+  const result = await setup.handoff();
+  if (!result) return;
+  if (result.ok) return bridge({ ...bot, chat: result.chat, handoff: result.handoff }, true);
+  if (ended(result) || result.code === "elsewhere") {
+    setup.dispose();
     return end(W.ended, W.newChat);
   }
+  error.replaceChildren(reason(result), button(W.retry, () => handOff(bot, alertBox()), "quiet"));
+}
+
+async function bridge(bot, fresh = false) {
+  const path = chatPath(bot.chat);
+  if (!path || !bot.handoff) return handOff(bot, alertBox());
   const api = enter(path);
   const slot = h("div.bridge");
   const error = alertBox();
@@ -412,6 +452,8 @@ async function bridge(bot) {
   const result = await api.start(bot.handoff);
   if (!result) return;
   if (!result.ok) {
+    // The hand-off was used, and its answer lost: a fresh one, once.
+    if (result.code === "elsewhere" && !fresh) return handOff(bot, error);
     if (ended(result) || result.code === "elsewhere") return location.replace(path);
     error.replaceChildren(
       reason(result),

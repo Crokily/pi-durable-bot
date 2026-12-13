@@ -110,7 +110,8 @@ const ICONS: Record<string, string> = {
   local: "vllm-color",
 };
 
-const iconOf = (id: string) => ICONS[id.replace(/-\d+$/, "")] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
+/** A provider's icon in kit/init/icons, by pi's provider ID (a numbered one, such as ollama-2, as its first). */
+const iconOf = (id: string): string | undefined => ICONS[id.replace(/-\d+$/, "")] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
 const withIcon = <T extends { id: string }>(item: T): T & { icon?: string } => {
   const icon = iconOf(item.id);
   return icon ? { ...item, icon } : item;
@@ -120,6 +121,24 @@ const withIcon = <T extends { id: string }>(item: T): T & { icon?: string } => {
 function nameOf(provider: Provider): string {
   const label = provider.auth.oauth?.loginLabel?.replace(/^Sign in with\s+/i, "");
   return label || provider.auth.oauth?.name || provider.name;
+}
+
+/** The local server a provider ID was added for (ollama, ollama-2, …), or undefined. */
+const localServerOf = (id: string) => LOCAL_SERVERS.find((server) => server.provider === id.replace(/-\d+$/, ""));
+
+/**
+ * A ready local server for people: the server's name (the address's host for another OpenAI-compatible server), and its
+ * models as the detail, never the provider ID pi keeps it under.
+ */
+async function localReady(models: Models, id: string): Promise<{ name: string; detail?: string } | undefined> {
+  const server = localServerOf(id);
+  if (!server) return undefined;
+  const listed = await models.getAvailable(id).catch(() => [] as readonly Model<Api>[]);
+  const address = listed[0]?.baseUrl;
+  const host = address && URL.canParse(address) ? new URL(address).host : undefined;
+  const name = server.provider === "local" ? (host ?? server.title) : id === server.provider || !host ? server.title : `${server.title} · ${host}`;
+  const detail = listed.map((model) => model.name || model.id).join(", ");
+  return { name, ...(detail ? { detail } : {}) };
 }
 
 /** pi's model layer, loaded when it is needed, so pots starts fast. */
@@ -141,11 +160,13 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
   // with a key in the environment can still choose to sign in with their subscription.
   const signedIn = new Set<string>();
   for (const id of readyIds) if ((await models.checkAuth(id).catch(() => undefined))?.type === "oauth") signedIn.add(id);
-  const ready = readyIds.map((id) => {
+  const ready: ReadyChoice[] = [];
+  for (const id of readyIds) {
     const provider = providers.find((item) => item.id === id);
-    const name = signedIn.has(id) ? (main.find((item) => item.id === id)?.name ?? (provider ? nameOf(provider) : id)) : (provider?.name ?? id);
-    return withIcon({ id, name, signedIn: signedIn.has(id) });
-  });
+    const local = signedIn.has(id) ? undefined : await localReady(models, id);
+    const name = signedIn.has(id) ? (main.find((item) => item.id === id)?.name ?? (provider ? nameOf(provider) : id)) : (local?.name ?? provider?.name ?? id);
+    ready.push(withIcon({ id, name, ...(local?.detail ? { detail: local.detail } : {}), signedIn: signedIn.has(id) }));
+  }
   const subscriptions: AIChoice[] = main
     // Google AI's provider comes with pi-agy, which Pots adds when it is chosen.
     .filter((item) => !signedIn.has(item.id) && (item.id === AGY || providers.some((provider) => provider.id === item.id && provider.auth.oauth)))
@@ -235,14 +256,16 @@ interface ProviderEntry {
 
 /**
  * Add a model of an OpenAI-compatible server to pi's models.json, the file the pi command line reads, in the format pi
- * documents, and return it as pi now knows it, with the provider ID it got. A new address gets a provider ID of its
- * own (ollama, then ollama-2), so the bots that use the first server keep it; replace: the person chose to point that
- * provider at the new address. What else the file and the provider have stays. The key is stored as it was typed. The
- * file is written whole, readable only by this user.
+ * documents, and return it as pi now knows it, with the provider ID it got. A provider that other bots may use is never
+ * changed under them: a new address, or a different key for the same address, gets a provider ID of its own (ollama,
+ * then ollama-2); replace: the person chose to point that provider at the new address and key. At the same address,
+ * no key typed keeps the provider's key, and a model it lists already keeps its settings (contextWindow only when one
+ * is given). What else the file and the provider have stays. The key is stored as it was typed. The file is written
+ * whole, readable only by this user.
  */
 export async function addLocalModel(
   models: Models,
-  server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow: number; replace?: boolean },
+  server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow?: number; replace?: boolean },
 ): Promise<{ provider: string; model: Model<Api> | undefined }> {
   const problem = localProblem(server);
   if (problem) throw new Error(problem);
@@ -250,22 +273,30 @@ export async function addLocalModel(
   const modelsFile = join(getAgentDir(), "models.json");
   const file = existsSync(modelsFile) ? (JSON.parse(readFileSync(modelsFile, "utf8")) as { providers?: Record<string, ProviderEntry> }) : {};
   const providers = file.providers ?? {};
+  const key = server.apiKey ? literalKey(server.apiKey) : undefined;
   const sameAddress = (entry: ProviderEntry | undefined) => entry?.baseUrl?.replace(/\/$/, "") === server.baseUrl.replace(/\/$/, "");
+  // The same server as this provider: its address, and no other key than it has.
+  const same = (entry: ProviderEntry | undefined) => sameAddress(entry) && (key === undefined || entry?.apiKey === key);
   let provider = server.provider;
   if (!server.replace) {
-    for (let n = 2; providers[provider] && !sameAddress(providers[provider]); n++) provider = `${server.provider}-${n}`;
+    for (let n = 2; providers[provider] && !same(providers[provider]); n++) provider = `${server.provider}-${n}`;
   }
   const before = providers[provider] ?? {};
+  const listed = (before.models ?? []).find((model) => model.id === server.modelId);
   const kept = (before.models ?? []).filter((model) => model.id !== server.modelId);
+  const model = { ...listed, id: server.modelId, ...(server.contextWindow !== undefined ? { contextWindow: server.contextWindow } : listed ? {} : { contextWindow: DEFAULT_CONTEXT }) };
   providers[provider] = {
     api: "openai-completions",
     compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
     ...before,
     baseUrl: server.baseUrl,
-    apiKey: literalKey(server.apiKey || "none"),
-    models: [...kept, { id: server.modelId, contextWindow: server.contextWindow }],
+    apiKey: key ?? (server.replace || before.apiKey === undefined ? "none" : before.apiKey),
+    models: [...kept, model],
   };
   writePrivateFile(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
   await models.refresh();
   return { provider, model: models.getModel(provider, server.modelId) };
 }
+
+/** A local model's context window when the person gives none. */
+const DEFAULT_CONTEXT = 32_768;

@@ -39,7 +39,7 @@ export function setupHeaders(): Record<string, string> {
 const kit = "../../__pots/kit/";
 
 /** Only the facts needed before Start go in the shell. In particular, no link token or hand-off code. */
-export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat", facts = {}): string {
+export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {
   const { lang, quickTunnel, lan, local } = options;
   const words = SETUP_WORDS[lang];
   const json = JSON.stringify({ lang, words, quickTunnel, lan, local, ...facts }).replace(/</g, "\\u003c");
@@ -52,11 +52,11 @@ export function shell(options: PageOptions, title: string, body: string, script?
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
 <title>${escape(title)}</title>
+<link rel="icon" href="${kit}init/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${kit}init/base.css">
 ${
   script
-    ? `<link rel="stylesheet" href="${kit}${script}.css">
-<script type="module" src="${kit}${script}.js"></script>`
+    ? `${script === "init/ended" ? "" : `<link rel="stylesheet" href="${kit}${script}.css">\n`}<script type="module" src="${kit}${script}.js"></script>`
     : ""
 }
 </head>
@@ -72,12 +72,14 @@ ${
 </html>`;
 }
 
+/** A page whose link ended: the Pots creature, as on every other screen (happy when it ended done), its title and note. */
 export function endedPage(lang: Language, title: string, note: string, done = false): string {
   return shell(
     { lang },
     title,
-    `<section class="scene center"><span class="seal" aria-hidden="true">${done ? "✓" : "π"}</span>
+    `<section class="scene center"><div class="welcome" aria-hidden="true"${done ? ' data-pose="logo"' : ""}></div>
 <h1>${escape(title)}</h1><p>${escape(note)}</p></section>`,
+    "init/ended",
   );
 }
 

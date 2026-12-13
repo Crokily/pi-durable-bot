@@ -445,19 +445,6 @@ button:disabled {
   background: #1e357a32;
   filter: blur(5px);
 }
-.seal {
-  display: grid;
-  place-items: center;
-  width: 76px;
-  aspect-ratio: 1;
-  border-radius: 23px;
-  color: white;
-  font-size: 48px;
-  font-weight: 780;
-  line-height: 1;
-  background: linear-gradient(160deg, #7fa8ff, #c9c6ff 60%, #ffd3b8);
-  box-shadow: var(--edge), var(--shadow);
-}
 .item {
   width: 100%;
   text-align: start;

@@ -156,9 +156,12 @@ async function open(dir: string, site: FakeSite, settings: Record<string, unknow
     login: {
       models: () => models,
       defaultModel: async (provider) => (provider === "fake-device" ? "fake-device-small" : undefined),
-      tryModel: async (_models, model) => {
+      tryModel: async (models, model) => {
         await state.probe;
-        return model === "fake-key/fake-key-large" ? "401 bad key" : undefined;
+        // The provider refuses a key with "refused" in it, and echoes it, as OpenAI's 401 does.
+        const key = (await models.getAuth(model.split("/")[0]!).catch(() => undefined))?.auth.apiKey;
+        if (key?.includes("refused")) return `401 {"error":{"message":"Incorrect API key provided: ${key}"}}`;
+        return model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded"}}' : undefined;
       },
     },
   });
@@ -312,7 +315,7 @@ describe("login pages", { timeout: 60_000 }, () => {
     const cookie = cookieOf(start);
     const mine = await stateOf(f, path, cookie);
     expect(mine).toMatchObject({ state: "started", mine: true, expires: f.state.now + LOGIN_MINUTES * 60_000 });
-    expect(mine.choices!.oauth.map((choice) => [choice.id, choice.name])).toEqual(expect.arrayContaining([["fake-device", "Sign in with Fake Device"], ["fake-paste", "Fake Paste (subscription)"]]));
+    expect(mine.choices!.oauth.map((choice) => [choice.id, choice.name])).toEqual(expect.arrayContaining([["fake-device", "Fake Device"], ["fake-paste", "Fake Paste (subscription)"]]));
     expect(mine.choices!.api_key.map((choice) => choice.id)).toEqual(expect.arrayContaining(["fake-key", "fake-aws"]));
     expect([...mine.choices!.oauth, ...mine.choices!.api_key].map((choice) => choice.id)).not.toContain("google-ai-ultra");
     // Another browser cannot start it, see its login, or act on it.
@@ -329,7 +332,7 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect((await http(f, "POST", `${path}login`, { body: { provider: "fake-device", way: "oauth" }, cookie })).json).toEqual({ ok: true });
     // pi asks for the way: the device code comes first, marked; pi's "(default)" goes.
     const asked = await until(f, path, cookie, (state) => state.login?.question !== undefined, "pi's question");
-    expect(asked.login).toMatchObject({ provider: "fake-device", name: "Sign in with Fake Device", way: "oauth", replaces: false });
+    expect(asked.login).toMatchObject({ provider: "fake-device", name: "Fake Device", way: "oauth", replaces: false });
     expect(asked.login!.question).toEqual({
       id: expect.any(String),
       type: "select",
@@ -357,13 +360,13 @@ describe("login pages", { timeout: 60_000 }, () => {
       f.site.approved = true;
       const done = await until(f, path, cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the outcome");
       expect(Date.now() - asking).toBeLessThan(5_000);
-      expect(done.outcomes).toEqual([{ ok: true, provider: "fake-device", name: "Sign in with Fake Device", way: "oauth", replaced: false, model: "fake-device/fake-device-small", models: 2 }]);
+      expect(done.outcomes).toEqual([{ ok: true, provider: "fake-device", name: "Fake Device", way: "oauth", replaced: false, model: "fake-device/fake-device-small", models: 2 }]);
     } finally {
       loginTimes.waitMs = 20_000;
     }
     await waitFor(() => f.woke.length === 1, { what: "the wake" });
     expect(f.woke[0]).toEqual({
-      note: "login page: someone used link G1 (made for test:@alice) and signed in to Sign in with Fake Device (provider fake-device, subscription), for every bot and pi on this computer. Usable now: fake-device/fake-device-large, fake-device/fake-device-small. fake-device/fake-device-small answered when Pots tried it.",
+      note: "login page: someone used link G1 (made for test:@alice) and signed in to Fake Device (provider fake-device, subscription), for every bot and pi on this computer. Usable now: fake-device/fake-device-large, fake-device/fake-device-small. fake-device/fake-device-small answered when Pots tried it.",
       requestId: "login:G1:1",
     });
     expect(await f.models.listCredentials()).toContainEqual({ providerId: "fake-device", type: "oauth" });
@@ -374,7 +377,7 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect((await http(f, "POST", `${path}answer`, { body: { question: key.login!.question!.id, value: "sk-test\nmore" }, cookie })).status).toBe(400);
     expect((await http(f, "POST", `${path}answer`, { body: { question: key.login!.question!.id, value: "  sk-secret-123 " }, cookie })).json).toEqual({ ok: true });
     const second = await until(f, path, cookie, (state) => (state.outcomes?.length ?? 0) === 2, "the second outcome");
-    expect(second.outcomes![1]).toEqual({ ok: true, provider: "fake-key", name: "Fake Key", way: "api_key", replaced: false, model: "fake-key/fake-key-large", modelProblem: "401 bad key", models: 2 });
+    expect(second.outcomes![1]).toEqual({ ok: true, provider: "fake-key", name: "Fake Key", way: "api_key", replaced: false, model: "fake-key/fake-key-large", modelProblem: "400 model is overloaded", models: 2 });
     await waitFor(() => f.woke.length === 2, { what: "the second wake" });
     expect(f.woke[1]!.requestId).toBe("login:G1:2");
     expect(f.woke[1]!.note).toContain("signed in to Fake Key (provider fake-key, API key)");
@@ -382,7 +385,7 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(JSON.stringify(f.woke)).not.toContain("sk-secret");
     expect(JSON.stringify(await f.models.getAuth("fake-key"))).toContain("sk-secret-123");
     // Done ends the link; the bot heard of each login, so no more wake.
-    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
+    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 2 });
     expect((await http(f, "GET", path, { origin: null })).status).toBe(410);
     expect((await http(f, "GET", path, { origin: null })).body).toContain("All set");
     expect(f.woke).toHaveLength(2);
@@ -400,7 +403,8 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(asked.login!.question).toEqual({ id: expect.any(String), type: "manual_code", message: "Paste the code:", placeholder: "code#state" });
     await http(f, "POST", `${path}answer`, { body: { question: asked.login!.question!.id, value: "wrong#state-1" }, cookie });
     const failed = await until(f, path, cookie, (state) => (state.outcomes?.length ?? 0) === 1, "the failure");
-    expect(failed.outcomes![0]).toMatchObject({ ok: false, cancelled: false, error: expect.stringContaining("invalid_grant") });
+    // pi's error, one line: its known text, never the raw JSON nor what the person pasted, which it echoed.
+    expect(failed.outcomes![0]).toMatchObject({ ok: false, cancelled: false, error: "Token exchange failed: invalid_grant" });
     // Again, now with the right code.
     await http(f, "POST", `${path}login`, { body: { provider: "fake-paste", way: "oauth" }, cookie });
     const again = await until(f, path, cookie, (state) => state.login?.question?.type === "manual_code", "the code question again");
@@ -437,7 +441,9 @@ describe("login pages", { timeout: 60_000 }, () => {
     const cancelled = await until(f, path, cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) === 1, "the cancel");
     expect(cancelled.outcomes![0]).toMatchObject({ ok: false, cancelled: true, error: "Cancelled." });
     // Nobody signed in when the link ends: the bot hears of it once.
-    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
+    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 0 });
+    // Not "All set": nothing was signed in.
+    expect((await http(f, "GET", path, { origin: null })).body).toContain("Sign-in link closed");
     await waitFor(() => f.woke.length === 1, { what: "the wake" });
     expect(f.woke[0]).toEqual({ note: "login page: someone pressed Done on link G1 (made for anyone) without signing in to anything.", requestId: "login:G1:end" });
   });
@@ -547,6 +553,50 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
       expect(f.woke.map((wake) => wake.note).join("\n")).not.toMatch(/POTS_LOGIN_TEST_VAR|from-a-command|touch/);
     } finally {
       delete process.env.POTS_LOGIN_TEST_VAR;
+    }
+  });
+
+  it("takes back a key the provider refuses, puts back the key before it, says so, and wakes nobody", async () => {
+    const { path, cookie } = await started(f);
+    // No key before: a refused one leaves none, and the provider is not ready.
+    const refused = await signInKey(path, cookie, "sk-refused-1");
+    expect(refused.outcomes!.at(-1)).toEqual({ ok: false, provider: "fake-key", name: "Fake Key", way: "api_key", cancelled: false, refused: true, error: "The provider refused this key." });
+    expect(await f.models.listCredentials()).not.toContainEqual(expect.objectContaining({ providerId: "fake-key" }));
+    expect(await f.models.getAvailable("fake-key")).toEqual([]);
+    // A key that works, then a refused one that replaces it: the first comes back.
+    expect((await signInKey(path, cookie, "sk-good-1")).outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key" });
+    await waitFor(() => f.woke.length === 1, { what: "the good key's wake" });
+    expect((await signInKey(path, cookie, "sk-refused-2")).outcomes!.at(-1)).toMatchObject({ ok: false, refused: true });
+    expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe("sk-good-1");
+    expect(readFileSync(join(f.dir, "auth.json"), "utf8")).not.toContain("refused");
+    // The bot heard only of the key that worked; the page's words never show a key.
+    expect(f.woke).toHaveLength(1);
+    expect(JSON.stringify(await stateOf(f, path, cookie))).not.toContain("sk-");
+    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true, signedIn: 1 });
+  });
+
+  it("names the providers as the setup page does, in the page's language, with their icons", async () => {
+    const { path, cookie } = await started(f);
+    const zh = (await http(f, "GET", `${path}state`, { cookie, lang: "zh-CN" })).json as LoginState;
+    const oauth = zh.choices!.oauth.map((choice) => choice.name);
+    // Each name once: no two rows of one subscription.
+    expect(new Set(oauth).size).toBe(oauth.length);
+    expect(oauth).toEqual(expect.arrayContaining(["Fake Device", "Fake Paste (subscription)"]));
+  });
+
+  it("waits for news on a started link also after a restart", async () => {
+    const { path, cookie } = await started(f);
+    const first = await stateOf(f, path, cookie);
+    await close(f);
+    f = await open(f.dir, f.site, { publicUrl: PUBLIC }, f.state, f.woke);
+    loginTimes.waitMs = 300;
+    try {
+      const began = Date.now();
+      await stateOf(f, path, cookie, (await stateOf(f, path, cookie)).version);
+      expect(Date.now() - began).toBeGreaterThanOrEqual(250);
+      expect(first.state).toBe("started");
+    } finally {
+      loginTimes.waitMs = 20_000;
     }
   });
 
@@ -774,7 +824,7 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     expect(done.outcomes![0]).toMatchObject({ ok: true, provider: "fake-paste" });
     await waitFor(() => f.woke.length === 1, { what: "the login's wake" });
     // The sign-in that gave way is not counted as one that failed.
-    expect((await http(f, "POST", `${left.path}done`, { body: {}, cookie: left.cookie })).json).toEqual({ ok: true });
+    expect((await http(f, "POST", `${left.path}done`, { body: {}, cookie: left.cookie })).json).toEqual({ ok: true, signedIn: 0 });
     await waitFor(() => f.woke.length === 2, { what: "the first link's end" });
     expect(f.woke[1]!.note).toContain("pressed Done");
     expect(f.woke[1]!.note).not.toContain("failed");

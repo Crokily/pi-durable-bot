@@ -733,7 +733,8 @@ export class Bot implements WakeTarget {
       }
       await timers.start();
       if (existsSync(paths.firstWake)) {
-        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"));
+        // Once, also when a crash came between the wake and the file's removal.
+        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"), { requestId: "first-wake" });
         unlinkSync(paths.firstWake);
       }
       statusOf.read = () => bot!.#status();
@@ -1570,8 +1571,10 @@ export class Bot implements WakeTarget {
   }
 
   /** A chat link for the setup page that made this bot, with its one-time hand-off code. */
-  async setupChat(address: { local: boolean; lan: boolean }): Promise<{ token: string; handoff: string }> {
+  async setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string }> {
     const made = await this.#pages.chat.create({ handoff: true, ...address });
+    // A fresh hand-off: the one given before ends.
+    if (replaces) await this.#pages.chat.revoke(replaces);
     return { token: made.token, handoff: made.handoff! };
   }
 }

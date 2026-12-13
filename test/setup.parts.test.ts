@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { envApiKeyAuth, fauxAssistantMessage, fauxProvider, type Provider } from "@earendil-works/pi-ai";
@@ -40,10 +40,32 @@ interface Fixture {
   pages: BotPages;
   setup: SetupLinks;
   host: PageHost;
-  state: { now: number; failStarts: number; started: string[] };
+  state: State;
 }
 
-async function open(dir: string, state: Fixture["state"] = { now: Date.now(), failStarts: 0, started: [] }): Promise<Fixture> {
+/** The test's clock, starts that fail or wait, and the chat links the fake gateway makes. */
+interface State {
+  now: number;
+  failStarts: number;
+  started: string[];
+  startGate?: Promise<void>;
+  chatFails?: number;
+  chats?: { bot: string; token: string; replaces?: string }[];
+  tryGate?: Promise<void>;
+  /** The fake try's error echoes this, as a provider's 401 may echo a key. */
+  echo?: string;
+}
+
+/** Wait until check holds, a few seconds at most. */
+async function waitUntil(check: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function open(dir: string, state: State = { now: Date.now(), failStarts: 0, started: [] }): Promise<Fixture> {
   const settingsFile = join(dir, "settings.json");
   writeFileSync(settingsFile, JSON.stringify({ publicUrl: PUBLIC }));
   const botsDir = join(dir, "bots");
@@ -61,10 +83,25 @@ async function open(dir: string, state: Fixture["state"] = { now: Date.now(), fa
     print: () => {},
     clock,
     defaultModel: async () => "fake-key-small",
-    tryModel: async (_models, model) => (model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded","type":"x"}}' : undefined),
+    tryModel: async (_models, model) => {
+      await state.tryGate;
+      if (state.echo) return `401 {"error":{"message":"Incorrect API key provided: ${state.echo}"}}`;
+      return model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded","type":"x"}}' : undefined;
+    },
     addAgy: async () => [],
+    chatLink: async (bot, _address, replaces) => {
+      if (!state.chats) return undefined;
+      if ((state.chatFails ?? 0) > 0) {
+        state.chatFails! -= 1;
+        throw new Error("the bot's pages are not up yet");
+      }
+      const token = `chat${state.chats.length + 1}`.padEnd(24, "x");
+      state.chats.push({ bot, token, ...(replaces ? { replaces } : {}) });
+      return { token, handoff: `code-${state.chats.length}` };
+    },
     startBot: async (id) => {
       state.started.push(id);
+      await state.startGate;
       if (state.failStarts > 0) {
         state.failStarts -= 1;
         throw new Error("Slack said invalid_auth\nmore detail");
@@ -155,6 +192,13 @@ describe("the setup link", () => {
     expect(page.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
     const facts = JSON.parse(/<script type="application\/json" id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ lang: "pt", local: false, user: "mia", others: [] });
+    // The tab has Pots' icon from the kit.
+    expect(page.body).toContain('<link rel="icon" href="../../__pots/kit/init/favicon.svg" type="image/svg+xml">');
+    expect((await http(f, "GET", "/__pots/kit/init/favicon.svg")).status).toBe(200);
+    // The consent names the other bots by their names, also one whose name could not become its ID.
+    mkdirSync(join(f.botsDir, "bot"));
+    writeFileSync(join(f.botsDir, "bot", "bot.json"), JSON.stringify({ name: "小星" }));
+    expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).others).toEqual(["小星"]);
     expect(facts.words.go).toBe("Aceitar e continuar");
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).lang).toBe("zh");
     // Before Start the state says nothing of the setup.
@@ -199,7 +243,7 @@ describe("the setup link", () => {
 
   it("keeps one current model with its last try, and makes the bot only with one that answered", async () => {
     const { path, cookie } = await started(f);
-    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
+    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
     const good = await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
     expect(good.json).toMatchObject({ ok: true, model: "fake-key/fake-key-small" });
     const bad = await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie });
@@ -208,7 +252,7 @@ describe("the setup link", () => {
     expect(bad.json).toEqual({ ok: false, code: "failed", error: "400 model is overloaded" });
     expect((await http(f, "GET", `${path}state`, { cookie })).json.choice).toEqual({ model: "fake-key/fake-key-large", name: expect.any(String), ok: false, reason: "400 model is overloaded" });
     // The one that answered before is not the choice any more.
-    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
+    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
     expect((await http(f, "POST", `${path}try`, { body: { model: "nope" }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     expect((await http(f, "POST", `${path}try`, { body: { model: "fake-key/none" }, cookie })).json).toMatchObject({ ok: false, code: "failed", error: "pi cannot use fake-key/none on this computer: sign in or add a key first." });
     expect((await http(f, "POST", `${path}local`, { body: { server: "ollama", baseUrl: "file:///etc/passwd" }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
@@ -221,7 +265,7 @@ describe("the setup link", () => {
     expect((await http(f, "POST", `${path}create`, { body: { name: "  " }, cookie })).json).toMatchObject({ ok: false, code: "invalid", error: "Give it a name." });
     expect((await http(f, "POST", `${path}create`, { body: { name: "A\nB" }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     f.state.failStarts = 1;
-    const failed = await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie, lang: "pt-BR" });
+    const failed = await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie, lang: "pt-BR" });
     expect(failed.status).toBe(500);
     expect(failed.json).toEqual({ ok: false, code: "failed", error: "Slack said invalid_auth" });
     const dir = join(f.botsDir, "ada");
@@ -230,7 +274,7 @@ describe("the setup link", () => {
     expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("Brazilian Portuguese");
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("started");
     // Another name on the second press changes nothing: the link keeps the bot it began.
-    const made = await http(f, "POST", `${path}create`, { body: { name: "Bob" }, cookie });
+    const made = await http(f, "POST", `${path}create`, { body: { name: "Bob", model: "fake-key/fake-key-small" }, cookie });
     expect(made.json).toEqual({ ok: true, bot: { id: "ada", name: "Ada" }, chat: null, handoff: null });
     expect(f.state.started).toEqual(["ada", "ada"]);
     expect(existsSync(join(f.botsDir, "ada-2"))).toBe(false);
@@ -239,12 +283,12 @@ describe("the setup link", () => {
     const state = (await http(f, "GET", `${path}state`, { cookie })).json;
     expect(state).toMatchObject({ state: "made", bot: { id: "ada", name: "Ada" } });
     expect((await f.pages.login.view(login))?.state).toBe("revoked");
-    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie })).json).toMatchObject({ ok: false, code: "made" });
+    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "made" });
     expect((await http(f, "GET", path, { cookie })).status).toBe(410);
     // A second setup link takes the next free ID.
     const second = await started(f);
     await http(f, "POST", `${second.path}try`, { body: { model: "fake-key/fake-key-small" }, cookie: second.cookie });
-    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada" }, cookie: second.cookie })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
+    expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie: second.cookie })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
   });
 
   it("works unopened for an hour, and after Start until an hour after the last action", async () => {
@@ -253,7 +297,11 @@ describe("the setup link", () => {
     f.state.now += SETUP_UNOPENED_MS - 1_000;
     expect((await http(f, "GET", `${path}ais`, { cookie })).status).toBe(200);
     f.state.now += 2_000;
-    expect((await http(f, "GET", new URL(unopened.url).pathname)).status).toBe(410);
+    const ended = await http(f, "GET", new URL(unopened.url).pathname);
+    expect(ended.status).toBe(410);
+    // The ended page shows the Pots creature, as every other screen does.
+    expect(ended.body).toContain('<div class="welcome" aria-hidden="true"></div>');
+    expect(ended.body).toContain("init/ended.js");
     // The action a moment ago moved the end.
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("started");
     f.state.now += SETUP_IDLE_MS;
@@ -275,9 +323,11 @@ describe("the setup link", () => {
     const first = (await http(f, "GET", `${path}state`, { cookie })).json;
     const waiting = http(f, "GET", `${path}state?after=${first.v}`, { cookie });
     await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    // The try begins: the model is the choice, not good yet; then it answered.
     const news = (await waiting).json;
     expect(news.v).toBeGreaterThan(first.v);
-    expect(news.choice).toMatchObject({ ok: true });
+    expect(news.choice).toMatchObject({ model: "fake-key/fake-key-small" });
+    expect((await http(f, "GET", `${path}state?after=${first.v}`, { cookie })).json.choice).toMatchObject({ ok: true });
   });
 
   it("opens a local link only at this computer's address, with a login link that shows every way of pi's", async () => {
@@ -325,6 +375,131 @@ describe("the setup link", () => {
     await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: ip, origin });
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect((await http(f, "GET", path, { at: ip, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0);
+  });
+
+  it("never keeps or shows a key the person typed in a reason, nor raw JSON", async () => {
+    const { path, cookie } = await started(f);
+    const key = "my-local-server-key-123";
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: [{ id: "m1" }] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    // pi's models.json is the one the fixture's model runtime reads.
+    const before = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = f.dir;
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+      // The fake try echoes the key, as a provider's 401 may.
+      f.state.echo = key;
+      const answer = await http(f, "POST", `${path}local`, { body: { server: "local", baseUrl, apiKey: key, model: "m1" }, cookie });
+      expect(answer.json.ok).toBe(false);
+      expect(JSON.stringify(answer.json)).not.toContain(key);
+      expect(JSON.stringify(await f.sql.all("SELECT model_reason FROM setup_links"))).not.toContain(key);
+      expect(answer.json.error).toBe("401 Incorrect API key provided: …");
+    } finally {
+      if (before === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = before;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("runs a link's actions one after another: Cancel waits for a create, and is refused while it runs", async () => {
+    const { path, cookie } = await started(f);
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    let release!: () => void;
+    f.state.startGate = new Promise((resolve) => (release = resolve));
+    const making = http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
+    await waitUntil(() => f.state.started.length === 1);
+    expect((await f.sql.get<{ creating: number }>("SELECT creating FROM setup_links"))!.creating).toBe(1);
+    const cancel = http(f, "POST", `${path}cancel`, { body: {}, cookie });
+    release();
+    expect((await making).json).toMatchObject({ ok: true, bot: { id: "ada" } });
+    // The Cancel came after the create: the bot is made, and the page is not told that nothing was.
+    expect((await cancel).json).toMatchObject({ ok: false, code: "made" });
+    expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("made");
+  });
+
+  it("refreshes the login link once when two requests ask at the same time, and ends the old one", async () => {
+    const { path, cookie, login } = await started(f);
+    await f.pages.revoke(login);
+    const [a, b] = await Promise.all([http(f, "POST", `${path}login`, { body: {}, cookie }), http(f, "POST", `${path}login`, { body: {}, cookie })]);
+    expect(a.json.login).toBe(b.json.login);
+    expect(a.json.login).not.toBe(login);
+    expect(await f.sql.all("SELECT state FROM bot_login_links ORDER BY id")).toEqual([{ state: "revoked" }, { state: "open" }]);
+  });
+
+  it("makes the bot only with the model the page shows, which a new try clears until it answers", async () => {
+    const { path, cookie } = await started(f);
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    // A second tab tries another model: while it runs, the first one is no longer the choice.
+    let release!: () => void;
+    f.state.tryGate = new Promise((resolve) => (release = resolve));
+    const trying = http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie });
+    await waitUntil(async () => (await http(f, "GET", `${path}state`, { cookie })).json.choice?.model === "fake-key/fake-key-large");
+    expect((await http(f, "GET", `${path}state`, { cookie })).json.choice).toMatchObject({ model: "fake-key/fake-key-large", ok: false });
+    const making = http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
+    release();
+    await trying;
+    expect((await making).json).toMatchObject({ ok: false, code: "no-model" });
+    f.state.tryGate = undefined;
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    // The page shows another model than the current one: refused.
+    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-large" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
+    expect((await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
+    expect(f.state.started).toEqual([]);
+  });
+
+  it("after a failed start, tells the page the bot it began, its name and model, until it starts", async () => {
+    const { path, cookie } = await started(f);
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    f.state.failStarts = 1;
+    await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
+    const state = (await http(f, "GET", `${path}state`, { cookie })).json;
+    expect(state.reserved).toEqual({ id: "ada", name: "Ada", model: "fake-key/fake-key-small", modelName: expect.any(String) });
+    // Its model stays: no other try.
+    expect((await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie })).json).toMatchObject({ ok: false, code: "creating" });
+    // After a failed start, the person may still say no.
+    expect((await http(f, "POST", `${path}cancel`, { body: {}, cookie })).json).toEqual({ ok: true });
+  });
+
+  it("gives the browser that made the bot a fresh hand-off when the first could not be made or was lost", async () => {
+    f.state.chats = [];
+    f.state.chatFails = 1;
+    const { path, cookie } = await started(f);
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    const made = await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
+    expect(made.json).toMatchObject({ ok: true, chat: null, handoff: null });
+    // The made page still resumes, and asks for the hand-off.
+    expect((await http(f, "GET", path, { cookie })).body).toContain('id="resume"');
+    expect((await http(f, "POST", `${path}handoff`, { body: {}, cookie: "pots_setup=other" })).json).toMatchObject({ ok: false, code: "elsewhere" });
+    const first = await http(f, "POST", `${path}handoff`, { body: {}, cookie });
+    expect(first.json).toEqual({ ok: true, chat: `../../c/${f.state.chats[0]!.token}/`, handoff: "code-1" });
+    // Its Start's answer was lost: another one, and the one before ends.
+    const second = await http(f, "POST", `${path}handoff`, { body: {}, cookie });
+    expect(second.json).toMatchObject({ ok: true, handoff: "code-2" });
+    expect(f.state.chats[1]).toMatchObject({ bot: "ada", replaces: f.state.chats[0]!.token });
+    expect((await http(f, "GET", `${path}state`, { cookie })).json.bot).toMatchObject({ chat: second.json.chat, handoff: "code-2" });
+    // Not after an hour.
+    f.state.now += SETUP_IDLE_MS + 1;
+    expect((await http(f, "POST", `${path}handoff`, { body: {}, cookie })).json).toMatchObject({ ok: false, code: "made" });
+  });
+
+  it("finishes a create a restart cut off as made when the bot's folder is whole", async () => {
+    const { path, cookie } = await started(f);
+    await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+    let release!: () => void;
+    f.state.startGate = new Promise((resolve) => (release = resolve));
+    const making = http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie }).catch(() => undefined);
+    await waitUntil(() => f.state.started.length === 1);
+    // The gateway stops in the middle; at its next start the bot's folder is whole, so it runs.
+    f.setup.stop();
+    await f.host.stop();
+    await f.sql.close();
+    release();
+    await making;
+    f = await open(f.dir, { ...f.state, startGate: undefined });
+    expect((await http(f, "GET", `${path}state`, { cookie })).json).toMatchObject({ state: "made", bot: { id: "ada" } });
   });
 
   it("keeps its links across a restart", async () => {

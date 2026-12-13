@@ -13,8 +13,10 @@ function expire(result) {
   api.dispose();
   // pots login --link stops its page server as soon as Done succeeds.
   if (result?.state === "done" || result?.code === "done") {
-    document.title = W.loginDone;
-    return end(W.loginDone, W.close);
+    // "All set" only when a sign-in was kept.
+    const title = result.signedIn === 0 ? W.loginClosed : W.loginDone;
+    document.title = title;
+    return end(title, W.close);
   }
   location.reload();
 }
@@ -50,8 +52,11 @@ async function start(pressed) {
     return failed(state, box);
   }
   if (state.state === "started") {
-    if (!state.mine) return end(W.elsewhere, W.otherBrowser);
-    if (state.login) return begin({ id: state.login.provider, name: state.login.name }, state.login.way, state);
+    if (!state.mine) {
+      api.dispose();
+      return end(W.elsewhere, W.otherBrowser);
+    }
+    if (state.login) return begin({ id: state.login.provider, name: state.login.name, icon: state.login.icon }, state.login.way, state);
     if (state.outcomes?.length) return outcome(state.outcomes.at(-1));
     return choose(state);
   }
@@ -70,7 +75,7 @@ async function refresh() {
   if (!state) return;
   if (ended(state)) return expire(state);
   if (!state.ok) return end(fill(W.loginTitle, facts), reason(state), button(W.retry, refresh));
-  if (state.login) return begin({ id: state.login.provider, name: state.login.name }, state.login.way, state);
+  if (state.login) return begin({ id: state.login.provider, name: state.login.name, icon: state.login.icon }, state.login.way, state);
   choose(state);
 }
 
@@ -99,20 +104,25 @@ function choose(state) {
   else list.textContent = W.noModels;
   const until = fill(W.linkUntil, { time: time(state.expires - state.now + Date.now()) });
   const nav = navigation(scope, null, until, mascot);
-  nav.append(button(W.done, () => done(box), "quiet"));
+  nav.append(button(W.done, () => done(box, watch), "quiet"));
   show(h("section.scene", {}, nav, heading(fill(W.loginTitle, facts)), h("p", {}, W.scope), box, choices.length > 1 && tabs, list));
   if (choices.length === 1) list.prepend(h("p.note", {}, tabs.firstChild.textContent));
-  follow(
-    scope,
-    state.version,
-    (next) => {
-      if (ended(next)) return expire(next);
-      box.replaceChildren();
-      if (next.login) begin({ id: next.login.provider, name: next.login.name }, next.login.way, next);
-      else if (next.outcomes?.length > state.outcomes?.length) outcome(next.outcomes.at(-1));
-    },
-    (result) => failed(result, box),
-  );
+  let version = state.version;
+  function watch() {
+    follow(
+      scope,
+      version,
+      (next) => {
+        if (ended(next)) return expire(next);
+        version = next.version;
+        box.replaceChildren();
+        if (next.login) begin({ id: next.login.provider, name: next.login.name, icon: next.login.icon }, next.login.way, next);
+        else if (next.outcomes?.length > state.outcomes?.length) outcome(next.outcomes.at(-1));
+      },
+      (result) => failed(result, box),
+    );
+  }
+  watch();
 }
 
 function outcome(result) {
@@ -126,7 +136,7 @@ function outcome(result) {
     if (result.model) details.push(result.modelProblem ? plain(result.modelProblem, W.noAnswer) : fill(W.modelReady, result));
     if (result.judge) details.push(result.judgeProblem ? plain(result.judgeProblem, W.noAnswer) : fill(W.judgeReady, { model: result.judge }));
     if (!result.model && !result.judge) details.push(W.noModels);
-  } else if (!result.cancelled) details.push(result.superseded ? W.superseded : plain(result.error));
+  } else if (!result.cancelled) details.push(result.refused ? W.keyRefused : result.superseded ? W.superseded : plain(result.error));
   const box = alertBox();
   show(
     h(
@@ -143,16 +153,18 @@ function outcome(result) {
         button(W.done, () => done(box), result.ok ? "btn primary" : "quiet"),
         result.ok
           ? !facts.provider && button(W.another, refresh, "quiet")
-          : button([W.retry, icon("arrow")], () => begin({ id: result.provider, name: result.name }, result.way)),
+          : button([W.retry, icon("arrow")], () => begin({ id: result.provider, name: result.name, icon: result.icon }, result.way)),
       ),
     ),
   );
 }
 
-async function done(box) {
+/** Done: the link ends. When that fails, the screen follows the link's state again. */
+async function done(box, again) {
   api.cancel("state");
   const result = await api.done();
   if (!result) return;
-  if (result.ok) return expire({ state: "done" });
+  if (result.ok) return expire({ state: "done", signedIn: result.signedIn });
   failed(result, box);
+  if (!ended(result) && result.code !== "elsewhere") again?.();
 }

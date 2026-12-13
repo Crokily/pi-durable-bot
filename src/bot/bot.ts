@@ -23,6 +23,7 @@ import { openResources } from "../agent/resources.ts";
 import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, validateChannel } from "../channels/load.ts";
+import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
@@ -460,7 +461,10 @@ export class Bot implements WakeTarget {
       login: { models: () => env.models, ...piLoginHelpers },
       // The chat page's status line: the bot's own status, once the bot is made below.
       // The page is the bot's terminal DM, so its terminal channel is not one of the chat apps the page lists.
-      chat: { status: async () => statusFacts(await statusOf.read?.(), current().channels.find((channel) => channel.type === "terminal")?.id) },
+      chat: {
+        status: async () => statusFacts(await statusOf.read?.(), current().channels.find((channel) => channel.type === "terminal")?.id),
+        terminal: () => terminalChannel(paths.dir, current().channels)?.dir,
+      },
     });
     // Crash tests: between the steps of a password page's submission. The next start must finish the sequence.
     if (CRASH_TESTS) Object.assign(pages.crashTests, secretCrashTests(paths.dir, print));

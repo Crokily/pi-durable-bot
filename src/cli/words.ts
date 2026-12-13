@@ -89,6 +89,8 @@ export interface Words {
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
   answeredElsewhere: string;
+  /** What an answer to a request for secrets did, in pots chat or on the chat page. */
+  secretsAnswered: (saved: string, skipped: string) => string;
   /** The setup page, from pots init. */
   serviceFirst: (kind: string) => string;
   oldGateway: (version: string) => string;
@@ -99,6 +101,7 @@ export interface Words {
   inBrowser: string;
   onLan: string;
   openingPage: string;
+  openingChat: string;
   ifNotOpened: (url: string) => string;
   openOnDevice: string;
   linkFailed: (error: string) => string;
@@ -189,7 +192,7 @@ const en: Words = {
   running: (name) => `${name} is running. Talk to it with pots chat, or in your browser with pots chat --browser. It helps you finish the setup there.`,
   you: "you",
   edited: "(edited)",
-  reacted: (name, emoji) => `${name} reacted :${emoji}:`,
+  reacted: (name, emoji) => `${name} reacted ${emoji}`,
   deleted: (name) => `${name} deleted a message`,
   notRunning: (name) => `${name} is not running. Your messages wait until it starts (pots service install, or pots start).`,
   talking: (name) => `You are talking to ${name}. To leave, press Ctrl+C.`,
@@ -198,6 +201,7 @@ const en: Words = {
   asksForSecrets: (name, keys, file) => `${name} asks for ${keys}. What you type does not show. It goes only to ${file}, and ${name} does not see it. Press Enter on an empty line to skip one.`,
   couldNotSave: (error) => `It was not saved: ${error}`,
   answeredElsewhere: "This request was answered on the chat page already. Nothing was saved here.",
+  secretsAnswered: (saved, skipped) => [saved && `${saved} saved`, skipped && `skipped ${skipped}`].filter(Boolean).join("; "),
   serviceFirst: (kind) => `First Pots starts its background service (${kind}): it serves the setup page, and it starts again when you log in.`,
   oldGateway: (version) => `The Pots service that runs is older than this pots command (${version}). It has no setup page.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
@@ -207,6 +211,7 @@ const en: Words = {
   inBrowser: "In a browser on your phone or a computer (recommended)",
   onLan: "In a browser on this network: plain HTTP, only on a network that you trust",
   openingPage: "Opening the setup page in your browser.",
+  openingChat: "Opening the chat page in your browser.",
   ifNotOpened: (url) => `If it did not open, open this address in a browser on this computer. Do not share it:\n  ${url}`,
   openOnDevice: "Open this link on your phone or another computer. It works for an hour. Do not share it:",
   linkFailed: (error) => `Pots cannot make a link for another device: ${error}`,
@@ -293,7 +298,7 @@ const zh: Words = {
   running: (name) => `${name} 启动了。用 pots chat 和它聊，或用 pots chat --browser 在浏览器里聊，它会带你做完设置。`,
   you: "你",
   edited: "（改过）",
-  reacted: (name, emoji) => `${name} 回应了 :${emoji}:`,
+  reacted: (name, emoji) => `${name} 回应了 ${emoji}`,
   deleted: (name) => `${name} 删了一条消息`,
   notRunning: (name) => `${name} 没在运行。你的消息会等它启动（pots service install 或 pots start）。`,
   talking: (name) => `你在和 ${name} 聊天。要走开，按 Ctrl+C。`,
@@ -302,6 +307,7 @@ const zh: Words = {
   asksForSecrets: (name, keys, file) => `${name} 要 ${keys}。你输入的内容不显示，只写进 ${file}，${name} 看不到。直接按回车，就跳过这一项。`,
   couldNotSave: (error) => `没存上：${error}`,
   answeredElsewhere: "这个请求已经在聊天页面上回答了。这里没有保存任何内容。",
+  secretsAnswered: (saved, skipped) => [saved && `已保存 ${saved}`, skipped && `已跳过 ${skipped}`].filter(Boolean).join("；"),
   serviceFirst: (kind) => `Pots 先启动后台服务（${kind}）：设置页面由它提供。以后你登录电脑，它会自己启动。`,
   oldGateway: (version) => `正在运行的 Pots 服务比这个 pots 命令（${version}）旧，没有设置页面。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
@@ -311,6 +317,7 @@ const zh: Words = {
   inBrowser: "在手机或电脑的浏览器里（推荐）",
   onLan: "在这个网络里的浏览器上：普通 HTTP，只在你信任的网络里用",
   openingPage: "正在浏览器里打开设置页面。",
+  openingChat: "正在浏览器里打开聊天页面。",
   ifNotOpened: (url) => `如果没打开，在这台电脑的浏览器里打开这个地址。不要分享给别人：\n  ${url}`,
   openOnDevice: "在手机或另一台电脑上打开这个链接。1 小时内有效。不要分享给别人：",
   linkFailed: (error) => `Pots 没法生成给其他设备用的链接：${error}`,
@@ -399,7 +406,7 @@ const pt: Words = {
   running: (name) => `${name} está rodando. Fale com ele com pots chat, ou no navegador com pots chat --browser. Lá, ele ajuda você a terminar a configuração.`,
   you: "você",
   edited: "(editada)",
-  reacted: (name, emoji) => `${name} reagiu :${emoji}:`,
+  reacted: (name, emoji) => `${name} reagiu ${emoji}`,
   deleted: (name) => `${name} apagou uma mensagem`,
   notRunning: (name) => `${name} não está rodando. Suas mensagens esperam até ele iniciar (pots service install ou pots start).`,
   talking: (name) => `Você está falando com ${name}. Para sair, aperte Ctrl+C.`,
@@ -408,6 +415,7 @@ const pt: Words = {
   asksForSecrets: (name, keys, file) => `${name} pede ${keys}. O que você digita não aparece. Vai só para ${file}, e ${name} não vê. Aperte Enter numa linha vazia para pular um.`,
   couldNotSave: (error) => `Não foi salvo: ${error}`,
   answeredElsewhere: "Este pedido já foi respondido na página de conversa. Nada foi salvo aqui.",
+  secretsAnswered: (saved, skipped) => [saved && `${saved} — salvo`, skipped && `${skipped} — ignorado`].filter(Boolean).join("; "),
   serviceFirst: (kind) => `Primeiro o Pots inicia o serviço em segundo plano (${kind}): ele serve a página de configuração e inicia de novo quando você entra no computador.`,
   oldGateway: (version) => `O serviço do Pots que está rodando é mais antigo que este comando pots (${version}). Ele não tem a página de configuração.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
@@ -417,6 +425,7 @@ const pt: Words = {
   inBrowser: "Em um navegador no celular ou em um computador (recomendado)",
   onLan: "Em um navegador nesta rede: HTTP simples, só em uma rede em que você confia",
   openingPage: "Abrindo a página de configuração no navegador.",
+  openingChat: "Abrindo a página de conversa no navegador.",
   ifNotOpened: (url) => `Se ela não abriu, abra este endereço em um navegador neste computador. Não o compartilhe:\n  ${url}`,
   openOnDevice: "Abra este link no celular ou em outro computador. Ele vale por uma hora. Não o compartilhe:",
   linkFailed: (error) => `O Pots não consegue fazer um link para outro dispositivo: ${error}`,

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,8 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { type StatusFacts, statusFacts } from "../src/bot/status-facts.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
-import { CHAT_IDLE_MS, CHAT_UNOPENED_MS, chatTimes } from "../src/pages/chat.ts";
+import { terminalDir } from "../src/channels/terminal/index.ts";
+import { CHAT_IDLE_MS, CHAT_LIMITS, CHAT_UNOPENED_MS, chatTimes } from "../src/pages/chat.ts";
 import { PageHost } from "../src/pages/host.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
@@ -35,7 +36,7 @@ interface Fixture {
   state: { now: number; status: StatusFacts };
 }
 
-async function open(dir: string): Promise<Fixture> {
+async function open(dir: string, options: { botsDir?: string; terminal?: () => string | undefined } = {}): Promise<Fixture> {
   const settingsFile = join(dir, "settings.json");
   writeFileSync(settingsFile, JSON.stringify({ publicUrl: PUBLIC }));
   const state = { now: Date.now(), status: { running: true, channels: ["terminal"] } as StatusFacts };
@@ -49,16 +50,16 @@ async function open(dir: string): Promise<Fixture> {
     wakes: recordWakes([]),
     print: () => {},
     clock: () => state.now,
-    chat: { status: async () => state.status },
+    chat: { status: async () => state.status, ...(options.terminal ? { terminal: options.terminal } : {}) },
   });
   const cloudflared = async (): Promise<readonly string[]> => {
     throw new Error("no cloudflared in this test");
   };
-  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared });
+  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, ...(options.botsDir ? { botsDir: options.botsDir, secretsDir: join(dir, "secrets") } : {}) });
   await host.start();
   host.register(pages);
   await pages.resume();
-  return { dir, sql, pages, host, dm: new TerminalDm(dir), state };
+  return { dir, sql, pages, host, dm: new TerminalDm(options.terminal?.() ?? terminalDir(dir)), state };
 }
 
 async function close(f: Fixture): Promise<void> {
@@ -188,7 +189,7 @@ describe("the chat link", () => {
     const sent = await http(f, "POST", `${path}send`, { body: { id: "page-1", text: "from the page" }, cookie });
     expect(sent.json).toMatchObject({ ok: true, message: expect.any(String) });
     expect((await http(f, "POST", `${path}send`, { body: { id: "page-1", text: "from the page" }, cookie })).json.message).toBe(sent.json.message);
-    expect(f.dm.readFrom(0).lines.map((line) => line.text)).toEqual(["from pots chat", "hello", "from the page"]);
+    expect(f.dm.read().lines.map((line) => line.text)).toEqual(["from pots chat", "hello", "from the page"]);
     const next = (await http(f, "GET", `${path}state?after=${first.cursor}`, { cookie })).json;
     expect(next.lines).toEqual([{ id: sent.json.message, type: "message", at: expect.any(Number), from: "you", text: "from the page" }]);
     expect(next.status).toEqual({ running: false, notRunning: "bot.json is not valid", channels: [] });
@@ -223,7 +224,7 @@ describe("the chat link", () => {
     const ask = botLine(f, { text: "Your Slack tokens, please", secret: { file: "slack.env", keys: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] } });
     const state = (await http(f, "GET", `${path}state`, { cookie })).json;
     const file = join(f.dir, "secrets", "slack.env");
-    expect(state.open).toEqual([{ message: ask, text: "Your Slack tokens, please", file: "slack.env", path: file, keys: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] }]);
+    expect(state.open).toEqual([{ message: ask, text: "Your Slack tokens, please", at: expect.any(Number), file: "slack.env", path: file, keys: ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] }]);
     expect((await http(f, "POST", `${path}secret`, { body: { message: ask, values: { SLACK_APP_TOKEN: "xapp-1\nx" } }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     const answer = await http(f, "POST", `${path}secret`, { body: { message: ask, values: { SLACK_APP_TOKEN: "xapp-secret-1", SLACK_BOT_TOKEN: "" } }, cookie });
     expect(answer.json).toEqual({ ok: true, saved: ["SLACK_APP_TOKEN"], skipped: ["SLACK_BOT_TOKEN"] });
@@ -231,6 +232,8 @@ describe("the chat link", () => {
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(f.dm.file, "utf8")).not.toContain("xapp-secret-1");
     expect((await http(f, "POST", `${path}secret`, { body: { message: ask, values: { SLACK_APP_TOKEN: "again" } }, cookie })).json).toMatchObject({ ok: false, code: "ended" });
+    // What the answer did, as facts: the page shows it as a receipt, also after a reload and for pots chat's answers.
+    expect((await http(f, "GET", `${path}state`, { cookie })).json.lines.at(-1)).toMatchObject({ from: "you", answers: ask, saved: ["SLACK_APP_TOKEN"], skipped: ["SLACK_BOT_TOKEN"] });
     // pots chat finds it answered.
     expect(f.dm.answerSecret(ask, { SLACK_APP_TOKEN: "again" }, "pots chat", join(f.dir, "secrets"))).toBe("answered");
     expect((await http(f, "GET", `${path}state`, { cookie })).json.open).toEqual([]);
@@ -244,7 +247,7 @@ describe("the chat link", () => {
     expect(big.status).toBe(413);
     expect((await http(f, "POST", `${path}send`, { body: { id: "s1", text: "", files: ["f-none"] }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     expect((await http(f, "POST", `${path}send`, { body: { id: "s1", text: "", files: [upload.json.file.id] }, cookie })).json).toMatchObject({ ok: true });
-    const line = f.dm.readFrom(0).lines.at(-1)!;
+    const line = f.dm.read().lines.at(-1)!;
     expect(line.files).toEqual([{ name: "我的 图.png", type: "image/png", url: expect.stringMatching(/^uploads\/[\w-]+\/我的 图\.png$/) }]);
     expect(readFileSync(join(f.dm.dir, line.files![0]!.url!), "utf8")).toBe("a picture");
     const shown = (await http(f, "GET", `${path}state`, { cookie })).json.lines.at(-1);
@@ -290,6 +293,96 @@ describe("the chat link", () => {
     const page = await http(f, "GET", path, { cookie });
     const facts = JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ mine: true, lan: true, quickTunnel: false });
+  });
+
+  it("answers a question for news that waits with nothing once its link ends", async () => {
+    chatTimes.waitMs = 5_000;
+    const { path, cookie, link } = await started(f);
+    const first = (await http(f, "GET", `${path}state`, { cookie })).json;
+    const waiting = http(f, "GET", `${path}state?after=${first.cursor}`, { cookie });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const asked = Date.now();
+    await f.pages.chat.revoke(link);
+    botLine(f, { text: "after the end" });
+    const answer = await waiting;
+    expect(answer.json).toMatchObject({ ok: false, code: "revoked" });
+    expect(answer.body).not.toContain("after the end");
+    expect(Date.now() - asked).toBeLessThan(2_000);
+  });
+
+  it("writes a message once per send ID, also when the retry comes after a restart, and keeps the cookie with each action", async () => {
+    const { path, cookie } = await started(f);
+    const sent = await http(f, "POST", `${path}send`, { body: { id: "page-1", text: "once" }, cookie });
+    expect(sent.json).toMatchObject({ ok: true });
+    expect(String(sent.headers["set-cookie"])).toMatch(/^pots_chat=[A-Za-z0-9_-]+; Max-Age=\d+; HttpOnly; SameSite=Strict$/);
+    await close(f);
+    f = await open(f.dir);
+    const again = await http(f, "POST", `${path}send`, { body: { id: "page-1", text: "once" }, cookie });
+    expect(again.json.message).toBe(sent.json.message);
+    expect(f.dm.read().lines.map((line) => line.text)).toEqual(["once"]);
+  });
+
+  it("shows the DM in the folder of the bot's terminal channel, and has no chat without one", async () => {
+    let folder: string | undefined = join(f.dir, "elsewhere");
+    const g = await open(temp(), { terminal: () => folder });
+    try {
+      const { path, cookie } = await started(g);
+      expect(g.dm.dir).toBe(folder);
+      botLine(g, { text: "in the channel's folder" });
+      expect((await http(g, "GET", `${path}state`, { cookie })).json.lines.map((line: { text: string }) => line.text)).toEqual(["in the channel's folder"]);
+      folder = undefined;
+      expect((await http(g, "GET", `${path}state`, { cookie })).json).toMatchObject({ ok: false, code: "no-terminal" });
+      await expect(g.pages.chat.create()).rejects.toThrow("no terminal channel");
+    } finally {
+      await close(g);
+    }
+  });
+
+  it("refuses another browser's upload with an answer, keeps one set of limits, and removes the uploads that were not sent", async () => {
+    const { path, cookie } = await started(f);
+    const page = await http(f, "GET", path, { cookie });
+    expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!).limits).toEqual(CHAT_LIMITS);
+    // Refused before its bytes are read, and the browser still gets the answer.
+    const other = await http(f, "POST", `${path}upload`, { raw: Buffer.alloc(2 * 1024 * 1024), headers: { "x-file-name": "a.bin" } });
+    expect(other.json).toMatchObject({ ok: false, code: "elsewhere" });
+    const upload = async (name: string) => (await http(f, "POST", `${path}upload`, { raw: Buffer.from(name), headers: { "x-file-name": name }, cookie })).json.file.id as string;
+    const kept = await upload("sent.txt");
+    await upload("not-sent.txt");
+    const many = Array.from({ length: CHAT_LIMITS.files + 1 }, () => kept);
+    expect((await http(f, "POST", `${path}send`, { body: { id: "s0", text: "", files: many }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
+    expect((await http(f, "POST", `${path}send`, { body: { id: "s1", text: "a file", files: [kept] }, cookie })).json).toMatchObject({ ok: true });
+    expect((await http(f, "POST", `${path}done`, { body: {}, cookie })).json).toEqual({ ok: true });
+    const folders = readdirSync(join(f.dm.dir, "uploads"));
+    expect(folders).toHaveLength(1);
+    expect(readdirSync(join(f.dm.dir, "uploads", folders[0]!))).toEqual(["sent.txt"]);
+  });
+
+  it("says that a bot that does not run is not running, shows its conversation, and sends nothing", async () => {
+    const bots = temp();
+    const dir = join(bots, "ada");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "bot.json"), JSON.stringify({ name: "Ada", channels: [{ id: "terminal", type: "terminal" }] }));
+    const g = await open(dir, { botsDir: bots });
+    try {
+      const { path, cookie } = await started(g);
+      const unopened = new URL((await g.host.chat(g.pages, { local: false })).url).pathname;
+      botLine(g, { text: "before the stop" });
+      g.host.unregister("ada");
+      writeFileSync(join(dir, "bot.json.error"), "bot.json: the model x/y is not known\nmore lines");
+      expect((await http(g, "GET", path, { cookie })).status).toBe(200);
+      const state = (await http(g, "GET", `${path}state`, { cookie })).json;
+      expect(state).toMatchObject({ ok: true, status: { running: false, notRunning: "bot.json: the model x/y is not known" } });
+      expect(state.lines.map((line: { text: string }) => line.text)).toEqual(["before the stop"]);
+      const before = readFileSync(g.dm.file, "utf8");
+      expect((await http(g, "POST", `${path}send`, { body: { id: "s1", text: "hello?" }, cookie })).json).toMatchObject({ ok: false, code: "not-running" });
+      expect(readFileSync(g.dm.file, "utf8")).toBe(before);
+      const other = await http(g, "GET", unopened);
+      expect(other.status).toBe(503);
+      expect(other.body).toContain("Ada isn’t running");
+      expect((await http(g, "GET", "/c/AAAAAAAAAAAAAAAAAAAAAAAA/")).status).toBe(404);
+    } finally {
+      await close(g);
+    }
   });
 });
 

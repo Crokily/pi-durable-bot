@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ChannelHttp, ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { Print } from "../gateway/config.ts";
+import { StoppedChats } from "./chat.ts";
 import { ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
@@ -62,8 +63,10 @@ export interface PageHostOptions {
   /** The command that runs cloudflared; tests give a fake one. */
   readonly cloudflared?: () => Promise<readonly string[]>;
   readonly tunnel?: Pick<TunnelOptions, "backoff" | "startTimeoutMs" | "ready">;
-  /** The bots' folders, for the setup page; none by default. */
+  /** The bots' folders, for the setup page, and the chat pages of the bots that do not run now; none by default. */
   readonly botsDir?: string;
+  /** The secrets folder, for the chat pages of the bots that do not run now. */
+  readonly secretsDir?: string;
 }
 
 export interface PageServerStatus {
@@ -96,7 +99,9 @@ export class PageHost {
 
   constructor(options: PageHostOptions) {
     this.#options = options;
+    const stopped = options.botsDir ? new StoppedChats({ botsDir: options.botsDir, secretsDir: options.secretsDir ?? options.home, running: (id) => this.#bots.has(id) }) : undefined;
     this.#requests = new PageRequests({
+      stoppedChats: () => stopped,
       bots: () => this.#bots.values(),
       quickTunnel: () => this.#quickTunnel(),
       publicHosts: () => this.#publicHosts(),

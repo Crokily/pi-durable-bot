@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ScreenLeases } from "../agent/screen.ts";
@@ -20,11 +21,21 @@ import type { OwnVnc } from "./ultravnc.ts";
 export const PIN_FILE = "windows-pin.env";
 /** How often Pots looks whether the screen it unlocked is still in use. */
 const RELOCK_CHECK_MS = 5_000;
+/** How often the note that Pots owes a relock gets a new time while Pots waits to lock. */
+const RELOCK_NOTE_REFRESH_MS = 60_000;
+/**
+ * How old that note may be for a new gateway to lock the screen. Windows' task launcher starts the gateway again within
+ * seconds, and the note is at most a minute old when the gateway ends, so a crash leaves it younger than this. An older
+ * note means the gateway was down for minutes, and someone may have sat down at the computer meanwhile.
+ */
+const RELOCK_NOTE_FRESH_MS = 5 * 60_000;
 
 const execFileAsync = promisify(execFile);
 
 /** Windows' lock screen as Pots sees and drives it; tests give their own. */
 export interface LockSystem {
+  /** The session of this process. */
+  session(): Promise<string>;
   /** Whether the sign-in screen covers the desktop of this process's session. */
   locked(): Promise<boolean>;
   /** Lock the session, as Windows key + L does. */
@@ -77,6 +88,7 @@ export function listenerOf(netstat: string, port: number): number | undefined {
  * in there.
  */
 const windowsLockSystem: LockSystem = {
+  session: () => sessionOfThisProcess(),
   async locked() {
     const session = await sessionOfThisProcess();
     return parseTasklist(await tasklist(["/FI", "IMAGENAME eq LogonUI.exe", "/FI", `SESSION eq ${session}`])).some((row) => row.name.toLowerCase() === "logonui.exe");
@@ -108,6 +120,7 @@ export interface LockOptions {
   readonly system?: LockSystem;
   readonly print?: (message: string, data?: Record<string, unknown>) => void;
   readonly relockCheckMs?: number;
+  readonly now?: () => number;
 }
 
 /** What Pots did about the lock before a screen command; a note for the agent, or nothing when the screen was not locked. */
@@ -121,6 +134,12 @@ export class WindowsLock {
   #relock: ReturnType<typeof setInterval> | undefined;
   /** Unlocks and the lock again, one at a time. */
   #turn: Promise<unknown> = Promise.resolve();
+  /** When the note that Pots owes a relock last got its time. */
+  #noted = 0;
+  /** Since when an earlier gateway's note waits to be taken up, after a look at it failed for a reason that may pass. */
+  #recovering: number | undefined;
+  /** Looks again at that note. */
+  #retry: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: LockOptions) {
     this.#options = options;
@@ -133,6 +152,113 @@ export class WindowsLock {
 
   get #triedFile(): string {
     return join(this.#options.stateDir ?? join(POTS_HOME, "vnc"), "pin-tried");
+  }
+
+  /** While Pots owes a relock, a note of it for the next gateway after a crash: this session and a time, no secret. */
+  get #owedFile(): string {
+    return join(this.#options.stateDir ?? join(POTS_HOME, "vnc"), "relock-owed");
+  }
+
+  #now(): number {
+    return this.#options.now?.() ?? Date.now();
+  }
+
+  /** Note that Pots owes a relock, written whole: a crash while it is written leaves the note as it was. */
+  async #writeOwed(): Promise<void> {
+    const at = this.#now();
+    const session = await this.#system.session();
+    const file = this.#owedFile;
+    mkdirSync(join(file, ".."), { recursive: true });
+    const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+    try {
+      writeFileSync(part, `${JSON.stringify({ session, at })}\n`);
+      renameSync(part, file);
+    } catch (error) {
+      rmSync(part, { force: true });
+      throw error;
+    }
+    this.#noted = at;
+  }
+
+  async #noteOwed(): Promise<void> {
+    try {
+      await this.#writeOwed();
+    } catch (error) {
+      this.#options.print?.("could not note that Pots owes a relock", { error: String(error) });
+    }
+  }
+
+  #owedNoMore(): void {
+    try {
+      rmSync(this.#owedFile, { force: true });
+    } catch (error) {
+      this.#options.print?.("could not remove the note that Pots owes a relock", { error: String(error) });
+    }
+  }
+
+  /**
+   * The gateway's bots have started, with the screens that people held through desktop pages: a screen that an earlier
+   * gateway of this session unlocked and had not locked again, minutes ago at most, is Pots' to lock again once nobody
+   * holds it. An older note, one of another session, or a screen that is locked now, is dropped.
+   */
+  start(): Promise<void> {
+    return this.#queue(async () => {
+      this.#recovering = this.#now();
+      await this.#takeUp();
+    });
+  }
+
+  /** Look at an earlier gateway's note; when the look fails for a reason that may pass, look again at the next check. */
+  async #takeUp(): Promise<void> {
+    const drop = (why: string) => {
+      this.#endRecovery();
+      this.#owedNoMore();
+      this.#options.print?.(`an earlier gateway's relock is not taken up: ${why}`);
+    };
+    const again = (error: unknown) => {
+      if (this.#now() - this.#recovering! > RELOCK_NOTE_FRESH_MS) {
+        this.#endRecovery();
+        this.#options.print?.("could not take up an earlier gateway's relock", { error: String(error) });
+        return;
+      }
+      this.#options.print?.("could not look at an earlier gateway's relock yet: Pots looks again", { error: String(error) });
+      if (this.#retry) return;
+      this.#retry = setInterval(() => void this.checkRelock(), this.#options.relockCheckMs ?? RELOCK_CHECK_MS);
+      this.#retry.unref();
+    };
+    let text: string;
+    try {
+      text = readFileSync(this.#owedFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return again(error);
+      return this.#endRecovery();
+    }
+    let owed: { session?: unknown; at?: unknown };
+    try {
+      owed = JSON.parse(text);
+    } catch {
+      return drop("its note is not valid");
+    }
+    const age = this.#now() - Number(owed?.at);
+    if (!(age >= 0 && age <= RELOCK_NOTE_FRESH_MS)) return drop("it is too old");
+    let locked: boolean;
+    try {
+      if (owed.session !== (await this.#system.session())) return drop("it is of another session");
+      locked = await this.#system.locked();
+    } catch (error) {
+      return again(error);
+    }
+    if (locked) return drop("the screen is locked");
+    this.#endRecovery();
+    this.#options.print?.("an earlier gateway unlocked the screen: Pots locks it again once nobody holds it");
+    await this.#noteOwed();
+    this.#watchRelock();
+  }
+
+  #endRecovery(): void {
+    this.#recovering = undefined;
+    clearInterval(this.#retry);
+    this.#retry = undefined;
   }
 
   /** The PIN file as it was when Pots typed its PIN without seeing it unlock: not typed again until the file changes. */
@@ -165,6 +291,8 @@ export class WindowsLock {
     if (!locked) return { locked: false };
     // Locked by someone, or by Windows, after Pots unlocked it: it is no longer Pots' to lock again.
     this.#stopRelock();
+    this.#endRecovery();
+    this.#owedNoMore();
     const lockedNow = "Windows' screen is locked: its sign-in screen covers the desktop, so screenshots show it and your clicks and keys do not reach the apps.";
     const file = this.#pinFile;
     const stamp = fileStamp(file);
@@ -195,6 +323,8 @@ export class WindowsLock {
       const typed = await this.#type(use.target, pin, stamp);
       if (typed !== "unlocked") {
         if (typed !== "failed") return typed === "not locked" ? { locked: false } : failed(typed);
+        // The screen stayed locked: Pots owes no relock.
+        this.#owedNoMore();
         this.#options.print?.("the PIN did not unlock the screen");
         return {
           locked: true,
@@ -206,6 +336,9 @@ export class WindowsLock {
       this.#watchRelock();
       return { locked: true, unlocked: true, note: "Windows' screen was locked; Pots unlocked it with the person's PIN, and locks it again once you and the other agents are done with the screen." };
     } catch (error) {
+      // Typed, or maybe typed, with no answer whether the screen unlocked: Pots keeps the relock it noted, and locks the
+      // screen again once nobody holds it, unless it sees the screen locked first.
+      if (existsSync(this.#owedFile)) this.#watchRelock();
       return failed(error instanceof Error ? error.message : String(error));
     } finally {
       use.release();
@@ -219,15 +352,23 @@ export class WindowsLock {
    * window of the desktop. "not locked" when someone unlocked it meanwhile; another word says why it did not type.
    */
   async #type(target: VncTarget, pin: string, stamp: string): Promise<"unlocked" | "failed" | "not locked" | string> {
+    // Pots' VNC password goes only to the server Pots knows is its own.
+    const wrong = await this.#system.wrongServer(target.port);
+    if (wrong) return wrong;
+    if (!(await this.#system.locked())) return "not locked";
     const keys = await this.#system.keys(target);
     try {
-      const wrong = await this.#system.wrongServer(target.port);
-      if (wrong) return wrong;
       if (!(await this.#system.locked())) return "not locked";
       await keys.press(KEYSYM.control);
       await this.#system.sleep(1_500);
       if (!(await this.#system.locked())) return "not locked";
-      // From the first digit on, the PIN counts as tried until the screen is seen unlocked, also across a restart.
+      // From the first digit on, the PIN counts as tried until the screen is seen unlocked, also across a restart; and
+      // Pots owes a relock, also after a crash, since Windows may sign in at the last digit. No digit without that note.
+      try {
+        await this.#writeOwed();
+      } catch (error) {
+        return `Pots could not note the relock it would owe: ${error instanceof Error ? error.message : String(error)}`;
+      }
       this.#markTried(stamp);
       for (const char of pin) await keys.press(char.codePointAt(0)!);
       await this.#system.sleep(1_500);
@@ -253,7 +394,11 @@ export class WindowsLock {
   }
 
   #unlocked(): "unlocked" {
-    rmSync(this.#triedFile, { force: true });
+    try {
+      rmSync(this.#triedFile, { force: true });
+    } catch (error) {
+      this.#options.print?.("could not remove the note of the PIN as tried", { error: String(error) });
+    }
     return "unlocked";
   }
 
@@ -271,38 +416,57 @@ export class WindowsLock {
 
   /**
    * One look: lock again when nobody holds the screen, in turn with the unlocks, so that a screen command that starts
-   * meanwhile finds the screen locked and has it unlocked again. Pots keeps looking until it sees the screen locked.
+   * meanwhile finds the screen locked and has it unlocked again. Pots keeps looking until it sees the screen locked:
+   * then, also when someone else locked it, the relock is done.
    */
   checkRelock(): Promise<void> {
     return this.#queue(async () => {
+      if (this.#recovering !== undefined) await this.#takeUp();
       if (!this.#relock) return;
       try {
+        if (await this.#system.locked()) return this.#relocked();
+        if (this.#now() - this.#noted >= RELOCK_NOTE_REFRESH_MS) await this.#noteOwed();
         if (this.#options.leases().holder(this.#options.screen) !== undefined) return;
-        if (!(await this.#system.locked())) await this.#system.lock();
-        if (await this.#system.locked()) {
-          this.#stopRelock();
-          this.#options.print?.("screen locked again");
-        }
+        await this.#system.lock();
+        if (await this.#system.locked()) this.#relocked();
       } catch (error) {
         this.#options.print?.("could not lock the screen again", { error: error instanceof Error ? error.message : String(error) });
       }
     });
   }
 
+  #relocked(): void {
+    this.#stopRelock();
+    this.#owedNoMore();
+    this.#options.print?.("screen locked again");
+  }
+
   /** The gateway stops: a screen Pots unlocked is locked now, since nothing would lock it later. */
   stop(): Promise<void> {
     return this.#queue(async () => {
+      // An earlier gateway's note not looked at yet stays for the next gateway.
+      this.#endRecovery();
       if (!this.#relock) return;
       this.#stopRelock();
       try {
-        if (!(await this.#system.locked())) await this.#system.lock();
+        let locked = await this.#system.locked();
+        if (!locked) {
+          await this.#system.lock();
+          // Windows locks a moment after it is asked.
+          for (let wait = 0; !locked && wait < 6; wait++) {
+            await this.#system.sleep(500);
+            locked = await this.#system.locked();
+          }
+        }
+        // Left when the lock is not seen: the next gateway, started soon, tries again.
+        if (locked) this.#owedNoMore();
+        else this.#options.print?.("Windows did not show the lock yet: the next gateway locks the screen again");
       } catch (error) {
         this.#options.print?.("could not lock the screen again", { error: error instanceof Error ? error.message : String(error) });
       }
     });
   }
 }
-
 /** A file as it is now, to know whether it changed: its size and time; undefined when there is none. */
 function fileStamp(file: string): string | undefined {
   try {

@@ -1,6 +1,6 @@
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { dmTimes, TerminalDm } from "../src/channels/terminal/dm.ts";
 import { createChannel } from "../src/channels/test/index.ts";
@@ -185,6 +185,6 @@ describe("the terminal DM", () => {
     const bot = temp();
     expect(TerminalDm.of(bot, [{ id: "slack", type: "slack" }])).toBeUndefined();
     expect(TerminalDm.of(bot, [{ id: "terminal", type: "terminal" }])?.dir).toBe(join(bot, "terminal"));
-    expect(TerminalDm.of(bot, [{ id: "t", type: "terminal", dir: "~/elsewhere" }])?.dir).toBe(join(homedir(), "elsewhere"));
+    expect(resolve(TerminalDm.of(bot, [{ id: "t", type: "terminal", dir: "~/elsewhere" }])!.dir)).toBe(join(homedir(), "elsewhere"));
   });
 });

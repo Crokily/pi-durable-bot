@@ -8,13 +8,17 @@ import { Links, type LinkWakes, retryTimes, sayWakes, type StartedRow } from "..
 // The lifecycle every one-time link shares, on its own: a table of the test's, a clock the test moves.
 
 const dirs: string[] = [];
-afterAll(() => {
+const opened: Database[] = [];
+afterAll(async () => {
+  // Closed first: Windows does not remove a folder with a database still open in it.
+  for (const sql of opened) await sql.close();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 const open = async (): Promise<Database> => {
   const dir = mkdtempSync(join(tmpdir(), "pots-links-"));
   dirs.push(dir);
   const sql = await openDatabase(join(dir, "links.sqlite"));
+  opened.push(sql);
   await sql.exec(
     "CREATE TABLE test_links (id INTEGER PRIMARY KEY, token TEXT NOT NULL, made_for TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL, woken_at INTEGER, started_at INTEGER, browser TEXT, ended_at INTEGER)",
   );

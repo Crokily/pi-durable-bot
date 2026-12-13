@@ -145,6 +145,8 @@ const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-re
 const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
 /** How long one request may take in all, its tries included; a download only until its answer begins. */
 const REQUEST_MS = 30_000;
+/** A request that sends a file gets a minute more for each 5 MB it sends, as on Slack: enough down to about 0.7 Mbit/s. */
+const UPLOAD_MS_PER_BYTE = 60_000 / 5_000_000;
 
 function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with FEISHU_APP_ID and FEISHU_APP_SECRET`);
@@ -278,19 +280,24 @@ export class FeishuChannel implements ChannelAdapter {
     // after this must not move it past messages that came while the bot was down. A place with nothing logged, or not
     // known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end wins. A
     // fallback kept by a backfill that did not find every place is the start of every place logged since: it may have
-    // been one of them. A start that cannot be kept fails the start. On the first start there is nothing to fill.
+    // been one of them. A place whose backfill ended since then, with no time logged (it was empty, or the log does not
+    // list it), starts at the last time the gateway ran, as the fallback no longer covers it. A start that cannot be
+    // kept fails the start. On the first start there is nothing to fill.
     const lastAlive = sink.lastAlive();
     if (lastAlive !== undefined) {
       const state = this.#state;
+      const timed = new Set<string>();
       for (const place of await sink.places()) {
         const chat = this.#chatOf(place);
         const newest = chat ? await sink.newestMessage(place) : undefined;
         if (!chat || !newest) continue;
         const at = (await sink.logged(newest).catch(() => [])).map((raw) => this.#timeOfRaw(raw, newest)).find((time) => time !== undefined);
         if (at === undefined) continue;
+        timed.add(chat);
         state.recovering[chat] = Math.min(at, state.recovering[chat] ?? Infinity);
         if (state.fallback !== undefined && !state.ended?.includes(chat)) state.recovering[chat] = Math.min(state.recovering[chat], state.fallback);
       }
+      for (const chat of state.ended ?? []) if (!timed.has(chat)) state.recovering[chat] = Math.min(lastAlive, state.recovering[chat] ?? Infinity);
       state.fallback = Math.min(state.fallback ?? Infinity, lastAlive);
       writeState(this.#stateFile, state);
     }
@@ -333,7 +340,9 @@ export class FeishuChannel implements ChannelAdapter {
           .then(async () => {
             const from = this.#pendingSince ?? since;
             this.#pendingSince = undefined;
-            await this.#backfill(sink, () => from);
+            // A chat the backfill at start has not read yet starts at the fallback, while there is one.
+            const state = this.#state;
+            await this.#backfill(sink, (chat) => (state.fallback !== undefined && !state.ended?.includes(chat) ? Math.min(from, state.fallback) : from));
           })
           .catch((error) => sink.log("backfill failed", { error: String(error) }));
       },
@@ -514,7 +523,7 @@ export class FeishuChannel implements ChannelAdapter {
     const at = Number(header.create_time) || receivedAt;
     switch (header.event_type) {
       case "im.message.receive_v1": {
-        const message = fromEvent(e, receivedAt);
+        const message = fromEvent(e, at);
         return [await this.#message(message.type === "system" ? "system" : "message", message, e)];
       }
       case "im.message.recalled_v1": {
@@ -773,6 +782,10 @@ export class FeishuChannel implements ChannelAdapter {
     const chat = (this.#state.chats[m.chat] ??= {});
     if (m.chatType && chat.kind !== m.chatType) chat.kind = m.chatType;
     if (m.chatType === "p2p" && m.sender?.startsWith("ou_") && m.sender !== this.#bot?.openId) this.#state.dms[m.sender] = m.chat;
+    // A DM not found yet while the fallback is kept (the chat list has no DMs): it keeps the fallback as its own start,
+    // and the backfill under way reads it.
+    const { fallback, ended, recovering } = this.#state;
+    if (chat.kind === "p2p" && fallback !== undefined && !ended?.includes(m.chat) && recovering[m.chat] === undefined) recovering[m.chat] = fallback;
     // Other bots too: their apps have no contact to look up, so a mention is where their name shows.
     for (const mention of m.mentions) if (mention.id && mention.name && mention.id !== this.#bot?.openId) this.#knowName(mention.id, mention.name);
     this.#save();
@@ -810,7 +823,8 @@ export class FeishuChannel implements ChannelAdapter {
 
   /** Write the state file a second after a change, so a busy chat writes it once a second at most. */
   #save(): void {
-    if (this.#saveTimer) return;
+    // A stopped channel writes no more: a channel started in its place keeps the same file. stop writes it once last.
+    if (this.#saveTimer || this.#stopping.signal.aborted) return;
     this.#saveTimer = setTimeout(() => this.#flushState(), 1000);
     this.#saveTimer.unref();
   }
@@ -871,6 +885,11 @@ export class FeishuChannel implements ChannelAdapter {
         const kind = this.#state.chats[chat]?.kind;
         if (kind === "p2p" || kind === undefined) keep(chat);
       }
+      // DMs with a start of their own that the log did not list: found live while a backfill was under way.
+      const dms = () => {
+        for (const chat of Object.keys(recovering)) if (!chats.has(chat) && this.#state.chats[chat]?.kind === "p2p") keep(chat);
+      };
+      dms();
       const known = [...Object.keys(recovering)].filter((chat) => !chats.has(chat));
       this.#flushState();
       for (let pageToken: string | undefined; ; ) {
@@ -895,6 +914,7 @@ export class FeishuChannel implements ChannelAdapter {
       }
       // A group left unfinished that is no longer in the chat list: the bot is not in it any more.
       for (const chat of known) if (!chats.has(chat)) delete recovering[chat];
+      // A Set's loop also reaches the chats added to it while it runs.
       for (const chat of chats) {
         if (signal.aborted) return false;
         try {
@@ -910,6 +930,7 @@ export class FeishuChannel implements ChannelAdapter {
           if (isQuota(error) || signal.aborted) throw error;
           sink.log("backfill skipped a place", { chat, error: String(error) });
         }
+        dms();
       }
     } catch (error) {
       if (signal.aborted) return false;
@@ -1189,7 +1210,7 @@ export class FeishuChannel implements ChannelAdapter {
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const match = /^feishu-file:(om_[\w-]+)\/([^?]+)\?type=(image|file)$/.exec(file.url ?? "");
     if (!match) throw new Error(`not a Feishu file URL: ${file.url}`);
-    const response = await this.#request("GET", `/im/v1/messages/${match[1]}/resources/${encodeURIComponent(match[2]!)}`, { type: match[3]! }, { signal, download: true });
+    const response = await this.#request("GET", `/im/v1/messages/${match[1]}/resources/${encodeURIComponent(match[2]!)}`, { type: match[3]! }, { signal, download: true }, async (answer) => answer);
     if (!response.body) throw new Error("Feishu gave no content for the file");
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -1224,43 +1245,54 @@ export class FeishuChannel implements ChannelAdapter {
   /**
    * One request with the tenant token. A token Feishu no longer takes is got again once, and the request tried once
    * more. A rate limit with a short wait (5 seconds at most) is waited for once; a quota error is never tried again.
-   * The request, its tries included, has REQUEST_MS in all, and stop ends it. A POST that got no answer once it went out
-   * fails with an error that says it may have gone through, and is not sent again.
+   * The request, its tries included, has REQUEST_MS in all, more by the size of a file it sends, and stop ends it. read
+   * takes the answer within that time: a JSON answer is read whole; a download's content is read after, for as long as
+   * it takes. A POST that went out and got no whole answer fails with an error that says it may have gone through, and
+   * is not sent again.
    */
-  async #request(
+  async #request<T>(
     method: string,
     path: string,
-    query: Record<string, string | number> = {},
-    options: { body?: unknown; form?: FormData; signal?: AbortSignal; download?: boolean } = {},
-  ): Promise<Response> {
+    query: Record<string, string | number>,
+    options: { body?: unknown; form?: FormData; signal?: AbortSignal; download?: boolean },
+    read: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]));
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
     const what = `${method} ${path}`;
+    const ms = this.#requestMs + (options.form ? Math.ceil(formSize(options.form) * UPLOAD_MS_PER_BYTE) : 0);
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(new Error(`no answer within ${Math.ceil(this.#requestMs / 1000)} s`)), this.#requestMs);
+    const timer = setTimeout(() => timeout.abort(new Error(`no answer within ${Math.ceil(ms / 1000)} s`)), ms);
     timer.unref();
     const stopping = this.#stopping.signal;
     const signal = AbortSignal.any([timeout.signal, stopping, ...(options.signal ? [options.signal] : [])]);
+    // A try is out, and no answer refused it.
     let sent = false;
     try {
-      return await this.#tries(method, url, what, options, signal, () => (sent = true));
+      return await read(await this.#tries(method, url, what, options, signal, (out) => (sent = out)));
     } catch (error) {
       if (error instanceof FeishuError || options.signal?.aborted || !(timeout.signal.aborted || stopping.aborted)) throw error;
-      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(this.#requestMs / 1000)} s` : `channel ${this.id} stopped`;
+      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : `channel ${this.id} stopped`;
       throw new Error(method === "POST" && sent ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
     } finally {
-      // A download's content is read after this returns, for as long as it takes; a JSON answer within the time.
-      if (options.download) clearTimeout(timer);
+      clearTimeout(timer);
     }
   }
 
-  async #tries(method: string, url: string, what: string, options: { body?: unknown; form?: FormData; download?: boolean }, signal: AbortSignal, sending: () => void): Promise<Response> {
+  async #tries(
+    method: string,
+    url: string,
+    what: string,
+    options: { body?: unknown; form?: FormData; download?: boolean },
+    signal: AbortSignal,
+    sending: (out: boolean) => void,
+  ): Promise<Response> {
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
       const token = await abortable(this.#tenantToken(), signal);
       let response: Response;
       try {
-        sending();
+        sending(true);
         response = await fetch(url, {
           method,
           headers: { authorization: `Bearer ${token}`, ...(options.body !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}) },
@@ -1274,15 +1306,24 @@ export class FeishuChannel implements ChannelAdapter {
       const type = response.headers.get("content-type") ?? "";
       // A file is the answer as it is, also a JSON file: only a failed download has Feishu's error in it.
       if (response.ok && (options.download || !type.includes("application/json"))) return response;
-      const data = (await response
-        .clone()
-        .json()
-        .catch(() => ({}))) as {
+      // Read whole here, within the request's time: an answer that stops halfway is no answer.
+      const text = await response.text().catch((error: unknown) => {
+        if (signal.aborted || response.ok) throw error;
+        return "";
+      });
+      let data: {
         code?: number;
         msg?: string;
         error?: { troubleshooter?: string; field_violations?: { field?: string; description?: string }[]; helps?: { url?: string }[]; log_id?: string };
-      };
-      if (response.ok && (data.code === 0 || data.code === undefined)) return response;
+      } = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        if (response.ok) throw new Error(`Feishu ${what}: the answer is not whole JSON (${text.length} bytes)`);
+      }
+      if (response.ok && (data.code === 0 || data.code === undefined)) return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
+      // Feishu answered and refused it: this try did not go through.
+      sending(false);
       const hints = [
         ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
         // A missing scope comes with a link to the console's page that adds it.
@@ -1306,15 +1347,15 @@ export class FeishuChannel implements ChannelAdapter {
 
   /** A JSON request: its data, or with whole, the whole answer (code, msg, data, and fields outside data). */
   async #api(method: string, path: string, query: Record<string, string | number> = {}, options: { body?: unknown; form?: FormData; signal?: AbortSignal; whole?: boolean } = {}): Promise<unknown> {
-    const response = await this.#request(method, path, query, options);
     // An answer cut off on its way is no answer: it fails, and nothing reads it as an empty one.
-    const text = await response.text();
-    let data: { data?: unknown };
-    try {
-      data = text ? (JSON.parse(text) as { data?: unknown }) : {};
-    } catch {
-      throw new Error(`Feishu ${method} ${path}: the answer is not whole JSON (${text.length} bytes)`);
-    }
+    const data = await this.#request(method, path, query, options, async (response) => {
+      const text = await response.text();
+      try {
+        return (text ? JSON.parse(text) : {}) as { data?: unknown };
+      } catch {
+        throw new Error(`Feishu ${method} ${path}: the answer is not whole JSON (${text.length} bytes)`);
+      }
+    });
     return options.whole ? data : (data.data ?? {});
   }
 }
@@ -1645,6 +1686,13 @@ function files(m: Message): { files?: FileInfo[] } {
 }
 
 /** The work's result, or the signal's reason as soon as it aborts. The work goes on for whoever else waits for it. */
+/** The bytes a multipart form sends, about. */
+function formSize(form: FormData): number {
+  let size = 0;
+  for (const [, value] of form) size += typeof value === "string" ? Buffer.byteLength(value) : value.size;
+  return size;
+}
+
 function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return work;
   return new Promise<T>((resolve, reject) => {

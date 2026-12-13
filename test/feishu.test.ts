@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { createChannel } from "../src/channels/feishu/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
-import { Bytes, FakeFeishu, Reply } from "./support/feishu.ts";
+import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
 
 // The Feishu (Lark) adapter against a fake Feishu on this computer: its OpenAPI, and the long connection, so the SDK's
 // WSClient connects, takes events and acks them for real. The events are shaped as Feishu's docs show them.
@@ -323,6 +323,12 @@ describe("Feishu channel: receiving", () => {
     expect(join!.at).toBe(receivedAt);
   });
 
+  it("gives a message without a create_time of its own the time of its event", async () => {
+    const { channel } = await connect();
+    const [message] = await channel.translate({ source: "event", event: received({ message_id: "om_ht", create_time: undefined }, ALICE) }, TIME + 5000);
+    expect(message!.at).toBe(TIME);
+  });
+
   it("gives images, files, audio and video as files that fetchFile downloads, and a card as short text", async () => {
     const { one, channel, fake } = await connect();
     const [image] = await one(received({ message_id: "om_i1", message_type: "image", content: JSON.stringify({ image_key: "img_v3_1" }) }));
@@ -489,6 +495,33 @@ describe("Feishu channel: sending", () => {
     );
     expect(fake.requested("POST", "/im/v1/messages")).toHaveLength(1);
     await expect(channel.call!("GET /im/v1/chats", {})).rejects.toThrow(/^Feishu GET \/im\/v1\/chats: no answer within 1 s$/);
+  });
+
+  it("says a message may have gone through when Feishu's answer stops halfway", async () => {
+    const fake = await fakeFeishu();
+    const { channel } = await connect({ fake, requestMs: 300 });
+    fake.route("POST", "/im/v1/messages", () => new Stall('{"code":0,"data":{"message_id":"om_'));
+    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-p")).rejects.toThrow(/no answer within 1 s; it may have gone through/);
+    expect(fake.requested("POST", "/im/v1/messages")).toHaveLength(1);
+  });
+
+  it("does not say a message may have gone through when Feishu refused it, and time ran out while it waited to try again", async () => {
+    const fake = await fakeFeishu();
+    const { channel } = await connect({ fake, requestMs: 300 });
+    fake.route("POST", "/im/v1/messages", () => new Reply(429, { code: 230020, msg: "send rate limit" }, { "x-ogw-ratelimit-reset": "5" }));
+    await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-r")).rejects.toThrow(/^Feishu POST \/im\/v1\/messages: no answer within 1 s$/);
+  });
+
+  it("gives a request that sends a file more time, by the file's size", async () => {
+    const fake = await fakeFeishu();
+    const { channel, dir } = await connect({ fake, requestMs: 300 });
+    fake.route("POST", "/im/v1/files", async () => {
+      await sleep(800);
+      return { file_key: "file_big" };
+    });
+    // 200 KB: 2.4 s more.
+    writeFileSync(join(dir, "big.pdf"), Buffer.alloc(200_000));
+    expect(await channel.call("POST /open-apis/im/v1/files", { file_type: "pdf", file_name: "big.pdf", file: join(dir, "big.pdf") })).toMatchObject({ data: { file_key: "file_big" } });
   });
 
   it("sends to a place, a person and a message as a post with one md element, with a uuid from the send ID", async () => {
@@ -877,6 +910,75 @@ describe("Feishu channel: backfill and state", () => {
     const kept = JSON.parse(readFileSync(file, "utf8"));
     expect(kept.recovering).toEqual({ [DM]: TIME + 60_000 });
     expect(kept.fallback).toBeUndefined();
+  });
+
+  it("reads a chat found after a reconnect from the fallback, while the backfill at start has not found every chat", async () => {
+    const fake = await fakeFeishu();
+    let listed = false;
+    fake.route("GET", "/im/v1/chats", () => (listed ? { items: [{ chat_id: GROUP, name: "Lab" }], has_more: false } : new Reply(500, { code: 1, msg: "system busy" })));
+    fake.route("GET", "/im/v1/messages", () => ({ items: [], has_more: false }));
+    const { channel, sink, push } = await connect({ fake, lastAlive: TIME });
+    await expect(channel.backfill(sink)).rejects.toThrow(/system busy/);
+    // A live message in a group the log did not know, then the connection drops.
+    listed = true;
+    await push([received({ message_id: "om_live", create_time: String(Date.now()) })]);
+    fake.drop();
+    await until(() => fake.requested("GET", "/im/v1/messages").length > 0, 10_000);
+    expect(fake.requested("GET", "/im/v1/messages")[0]!.query.get("start_time")).toBe(String(Math.floor(TIME / 1000)));
+  });
+
+  it("gives a chat whose backfill ended empty a start of its own, so a later downtime is read in it", async () => {
+    const fake = await fakeFeishu();
+    fake.route("GET", "/im/v1/chats", () => ({ items: [], has_more: false }));
+    fake.route("GET", "/im/v1/messages", () => ({ items: [], has_more: false }));
+    const dir = mkdtempSync(join(tmpdir(), "pots-feishu-"));
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "channels"), { recursive: true });
+    const file = join(dir, "channels", "feishu.json");
+    // The DM was read to the end, empty, while another chat kept the fallback.
+    writeFileSync(file, JSON.stringify({ chats: { [DM]: { kind: "p2p" } }, recovering: {}, fallback: TIME, ended: [DM] }));
+    const second = await connect({ fake, dir, lastAlive: TIME + 600_000 });
+    // It dies before the backfill; meanwhile a live message was logged in the DM.
+    const left = readFileSync(file, "utf8");
+    await second.stop();
+    writeFileSync(file, left);
+    const place = `feishu:#${DM}`;
+    const third = await connect({ fake, dir, lastAlive: TIME + 900_000, places: [place], newest: { [place]: `${place}/om_l` }, logged: { [`${place}/om_l`]: [{ message_id: "om_l", create_time: String(TIME + 700_000) }] } });
+    await third.channel.backfill(third.sink);
+    const dm = fake.requested("GET", "/im/v1/messages").find((request) => request.query.get("container_id") === DM);
+    expect(dm?.query.get("start_time")).toBe(String(Math.floor((TIME + 600_000) / 1000)));
+  });
+
+  it("reads a DM first found while the backfill at start runs from the fallback, and keeps that start until it is read", async () => {
+    const fake = await fakeFeishu();
+    const chatList = Promise.withResolvers<void>();
+    fake.route("GET", "/im/v1/chats", async () => {
+      await chatList.promise;
+      return { items: [{ chat_id: GROUP, name: "Lab" }], has_more: false };
+    });
+    fake.route("GET", "/im/v1/messages", () => ({ items: [], has_more: false }));
+    const { channel, sink, push, dir } = await connect({ fake, lastAlive: TIME });
+    const backfill = channel.backfill(sink);
+    await until(() => fake.requested("GET", "/im/v1/chats").length === 1);
+    await push([received({ message_id: "om_dm", chat_id: DM, chat_type: "p2p", create_time: String(Date.now()) })]);
+    // Kept before the chat list answers: a crash now still reads the DM from the fallback.
+    await until(() => JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")).recovering[DM] === TIME, 3000);
+    chatList.resolve();
+    await backfill;
+    const dm = fake.requested("GET", "/im/v1/messages").find((request) => request.query.get("container_id") === DM);
+    expect(dm?.query.get("start_time")).toBe(String(Math.floor(TIME / 1000)));
+  });
+
+  it("writes nothing once it stopped, so a channel started in its place keeps its state", async () => {
+    const { channel, stop, dir } = await connect({ lastAlive: TIME });
+    await stop();
+    const file = join(dir, "channels", "feishu.json");
+    writeFileSync(file, JSON.stringify({ recovering: { [GROUP]: TIME }, fallback: TIME }));
+    const kept = readFileSync(file, "utf8");
+    // A translation still under way after the stop learns a name.
+    await channel.translate({ source: "event", event: received({ message_id: "om_after", mentions: [{ key: "@_user_1", id: { open_id: BOB }, name: "Bobby" }] }) });
+    await sleep(1300);
+    expect(readFileSync(file, "utf8")).toBe(kept);
   });
 
   it("does not start when it cannot keep where the backfill starts", async () => {

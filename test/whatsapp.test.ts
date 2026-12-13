@@ -647,6 +647,23 @@ describe("sending", () => {
     expect(graph.calls.find((call) => call.path === "/media/MEDIA1")!.authorization).toBe(`Bearer ${TOKEN}`);
   });
 
+  it("gives up on a file host that does not answer, and on a download under way when the channel stops", async () => {
+    await channel.stop();
+    await started(sink(), 300);
+    const forever = new AbortController().signal;
+    graph.script({ json: { url: `${graph.url}/media/MEDIA1`, id: "MEDIA1" } });
+    graph.script({ hang: true });
+    await expect(channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, forever)).rejects.toThrow(/file host did not answer within 1 s/);
+    await channel.stop();
+    await started(sink(), 60_000);
+    graph.script({ json: { url: `${graph.url}/media/MEDIA1`, id: "MEDIA1" } });
+    graph.script({ hang: true });
+    const download = channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, forever);
+    await vi.waitFor(() => expect(graph.calls.some((call) => call.path === "/media/MEDIA1")).toBe(true));
+    await channel.stop();
+    await expect(download).rejects.toThrow();
+  });
+
   it("says what to do when the 24-hour window is closed", async () => {
     graph.script({ status: 400, json: { error: { message: "Re-engagement message", code: 131047, error_data: { details: "Message failed to send because more than 24 hours have passed" } } } });
     await expect(channel.send(place, "hello", "send-3")).rejects.toThrow(/24 hours/);

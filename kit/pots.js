@@ -689,7 +689,19 @@
   function draftPlace(form, index) {
     var subtle = window.crypto && crypto.subtle;
     if (!linked || !subtle || !storage()) return Promise.resolve(null);
-    var file = location.pathname.slice(linked.length).replace(/(^|\/)index\.html$/, "$1");
+    // One file has one name, however the browser encoded it: each part of the path decoded and encoded the same way.
+    var file = location.pathname
+      .slice(linked.length)
+      .split("/")
+      .map(function (part) {
+        try {
+          return encodeURIComponent(decodeURIComponent(part));
+        } catch (error) {
+          return part;
+        }
+      })
+      .join("/")
+      .replace(/(^|\/)index\.html$/, "$1");
     var label = linked + "\n" + file + "\n" + (form.getAttribute("id") || form.getAttribute("name") || "#" + index);
     return Promise.all([subtle.digest("SHA-256", utf8("pots-draft-name\n" + label)), subtle.digest("SHA-256", utf8("pots-draft-key\n" + label))])
       .then(function (digests) {

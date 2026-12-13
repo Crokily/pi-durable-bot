@@ -497,6 +497,28 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
     }
   });
 
+  it("keeps one draft for one page file, however its name is encoded in the address", async () => {
+    const html = formPage({});
+    const page = await chrome.open(html, { width: 390 });
+    const url = await page.eval<string>("location.href");
+    await page.close();
+    const plain = await chrome.openUrl(chrome.serveFile(url, "Q&A.html", html), { width: 390 });
+    try {
+      await plain.eval("localStorage.clear()");
+      await plain.eval(`document.querySelector('input[value="prod"]').click()`);
+      await plain.eval(until(`${drafts}.length === 1`));
+    } finally {
+      await plain.close();
+    }
+    // The same file, its name encoded as another link to it may have it.
+    const encoded = await chrome.openUrl(chrome.serveFile(url, "Q%26A.html", html), { width: 390 });
+    try {
+      await encoded.eval(until(`document.querySelector('input[value="prod"]').checked`));
+    } finally {
+      await encoded.close();
+    }
+  });
+
   it("sends what is filled from a bar that stays in view as a partial answer, marks what Pots has, and sends a changed answer again", async () => {
     const page = await chrome.open(formPage({ between: '<div style="height: 900px">Read this first.</div>' }), { width: 390, height: 700 });
     try {

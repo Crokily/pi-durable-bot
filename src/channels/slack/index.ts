@@ -247,6 +247,13 @@ class SlackChannel implements ChannelAdapter {
     // Chat holds the adapter and its in-memory state, and the adapter keeps it. No handlers: the SDK only translates.
     const chat = new Chat({ userName: this.#env.botName, adapters: { slack: sdk }, state: createMemoryState(), logger: "warn" });
     await chat.initialize();
+    // The SDK only warns when auth.test fails: without the bot's own user ID, findSent cannot tell its sends from
+    // another bot's, so the channel is not usable.
+    const botUserId = sdk.botUserId;
+    if (!botUserId) {
+      await sdk.disconnect().catch(() => {});
+      throw new Error("Slack did not say who the bot is");
+    }
     this.#sdk = sdk;
     this.#sink = sink;
     this.#typingClient = new WebClient(tokens.SLACK_BOT_TOKEN!, {
@@ -257,8 +264,7 @@ class SlackChannel implements ChannelAdapter {
       ...(this.#apiUrl ? { slackApiUrl: this.#apiUrl } : {}),
     });
     this.#botToken = tokens.SLACK_BOT_TOKEN!;
-    this.#botUserId = sdk.botUserId;
-    if (!this.#botUserId) throw new Error("Slack did not say who the bot is");
+    this.#botUserId = botUserId;
   }
 
   async stop(): Promise<void> {
@@ -955,6 +961,8 @@ class SlackChannel implements ChannelAdapter {
   }
 
   async #findSent(channel: string, threadTs: string | undefined, sendId: string, since: number): Promise<SentMessage | undefined> {
+    // Not knowing whose a message is, the look fails: "not found" would let the send go out again.
+    if (!this.#botUserId) throw new Error(`channel ${this.id} does not know who the bot is yet`);
     const oldest = ((since - 60_000) / 1000).toFixed(6);
     const pages = threadTs
       ? paginate((cursor) => this.#client.conversations.replies({ channel, ts: threadTs, oldest, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }))

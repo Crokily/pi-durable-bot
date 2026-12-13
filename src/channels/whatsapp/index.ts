@@ -558,7 +558,17 @@ class WhatsAppChannel implements ChannelAdapter {
     const api = new URL(this.#apiUrl);
     const trusted = (url.protocol === "https:" && MEDIA_HOSTS.some((host) => host.test(url.hostname))) || (url.protocol === api.protocol && url.host === api.host);
     if (!trusted) throw new Error(`WhatsApp gave a file URL on ${url.protocol}//${url.host}, which is not one of its hosts; the token goes nowhere else`);
-    const response = await fetch(url, { headers: { authorization: `Bearer ${this.#token}` }, signal, redirect: "error" });
+    // Stop ends the download too; the file host has REQUEST_MS to begin its answer, and the content then takes as long
+    // as it takes.
+    const begun = new AbortController();
+    const timer = setTimeout(() => begun.abort(new Error(`WhatsApp's file host did not answer within ${Math.ceil(this.#requestMs / 1000)} s`)), this.#requestMs);
+    timer.unref();
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { authorization: `Bearer ${this.#token}` }, signal: AbortSignal.any([signal, this.#stopping.signal, begun.signal]), redirect: "error" });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok || !response.body) throw new Error(`WhatsApp's file host answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }

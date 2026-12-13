@@ -1039,6 +1039,19 @@ describe("sending", () => {
     expect(await channel.findSent("slack:#C0GENERAL", "tool:1", since)).toMatchObject({ message: mine.message });
   });
 
+  it("fails to look for a send while it does not know who the bot is, so the send is not posted again", async () => {
+    const { fake, channel } = await setUp({ retryConfig: { retries: 0 }, timeout: 2000 });
+    fake.fail("auth.test", 400);
+    const { sink } = memorySink();
+    await expect(channel.start(sink)).rejects.toThrow(/Slack did not say who the bot is/);
+    const since = Date.now();
+    const metadata = { event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } };
+    fake.post(GENERAL.id, { user: BOT.user_id, bot_id: BOT.bot_id, text: "mine", ts: (since / 1000).toFixed(6), metadata } as never);
+    await expect(channel.findSent("slack:#C0GENERAL", "tool:1", since)).rejects.toThrow();
+    await expect(channel.send("slack:#C0GENERAL", "again", "tool:1")).rejects.toThrow();
+    expect(fake.called("chat.postMessage")).toEqual([]);
+  });
+
   it("reacts by name, with or without colons, or by the emoji itself, and takes a reaction already there or already gone as done", async () => {
     const { fake, channel } = await connect();
     fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });

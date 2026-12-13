@@ -100,7 +100,9 @@ Read(s) ==
     /\ IF outbox[s] = "sent" THEN Leave(s) ELSE UNCHANGED line
     /\ UNCHANGED <<outbox, posted, done, crashes, retried>>
 
-\* log.outboxStart: the intent to send is on disk before the platform hears of it.
+\* log.outboxStart: the intent to send is on disk before the platform hears of it, with what the send carries (text,
+\* destination, Pots' own automatic line), so a send again is the same. A send the channel refuses (checkText) fails
+\* before this, and records nothing.
 Begin(s) ==
     /\ pc[s] = "begin"
     /\ outbox' = [outbox EXCEPT ![s] = "sending"]

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Clock, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { openDatabase } from "../../src/agent/agent.ts";
-import type { Address, ChannelAdapter, ChannelSink, Happening, SentMessage } from "../../src/core/channel.ts";
+import type { Address, AutomaticLine, ChannelAdapter, ChannelSink, Happening, SentMessage } from "../../src/core/channel.ts";
 import type { Judge } from "../../src/core/judge.ts";
 import type { Sql } from "../../src/core/sql.ts";
 import type { PlaceWake, WakeTarget } from "../../src/core/wake.ts";
@@ -199,7 +199,7 @@ export class MemoryChannel implements ChannelAdapter {
   readonly id = "mem";
   readonly me = { address: "mem:@bot", name: "Coworker" };
   /** The platform: every message on it, in order. */
-  readonly platform: { id: string; place: string; text: string; sendId?: string }[] = [];
+  readonly platform: { id: string; place: string; text: string; sendId?: string; answering?: Address }[] = [];
   /** Throw from send before the platform takes the message. */
   failBeforeSend = false;
   /** Downloads a file of a message, when a test sets it. */
@@ -237,10 +237,10 @@ export class MemoryChannel implements ChannelAdapter {
     ];
   }
 
-  async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  async send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage> {
     if (this.failBeforeSend) throw new Error("the platform is down");
     const place = this.placeOf(to)!.slice("mem:#".length);
-    const record = { id: `s${++this.#ids}`, place, text, sendId };
+    const record = { id: `s${++this.#ids}`, place, text, sendId, ...(line ? { answering: line.answering } : {}) };
     this.platform.push(record);
     return { message: `mem:#${place}/${record.id}`, place: `mem:#${place}`, raw: record };
   }

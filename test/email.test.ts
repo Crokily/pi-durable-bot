@@ -117,7 +117,7 @@ describe("email channel: receiving", () => {
     expect(channel!.placeOf(h.message!)).toBe(h.place!.address);
     expect(channel!.placeOf("email:@colin@example.com")).toBeUndefined();
     // An answer, which looks in nothing; then a look in Sent for a send, as after a crash.
-    await channel!.send(h.place!.address, "Done.", "read-only-1");
+    await channel!.send("email:@colin@example.com", "Done\nDone.", "read-only-1");
     await channel!.findSent(h.place!.address, "read-only-2", Date.now() - 60_000);
     // Read with EXAMINE and BODY.PEEK: no flag was set, and nothing was stored, moved or added.
     for (const message of server.control.listMessages("INBOX")) expect(message.flags).toEqual([]);
@@ -454,7 +454,7 @@ describe("email channel: receiving", () => {
     expect((await one(stored[3]!.raw)).person!.address).toBe("email:@ann@slow.example");
   });
 
-  it("keeps the new UIDs of a reading again that failed partway with the new UIDVALIDITY, so an answer finds its email in INBOX meanwhile", { timeout: 30_000 }, async () => {
+  it("keeps the new UIDs of a reading again that failed partway with the new UIDVALIDITY, and an answer threads an email the log keeps no header of by its ID", { timeout: 30_000 }, async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
     await channel!.stop();
@@ -476,12 +476,16 @@ describe("email channel: receiving", () => {
     expect(kept.renumbered.uidValidity).not.toBe(before);
     expect(kept.renumbered.uid).toBe(12);
     expect(kept.ids["<m1@x>"]).toEqual([expect.any(String), 1]);
-    // The log keeps no text of it: its header comes from INBOX, by the new UID.
-    await channel!.send((await one(stored[0]!.raw)).message!, "about m1", "s-m1");
-    expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<m1@x>");
+    // The log keeps no header of it: the answer threads it by its ID alone, and the bot gives the subject.
+    const m1 = (await one(stored[0]!.raw)).message!;
+    await expect(channel!.call("send", { inReplyTo: m1, to: COLIN, text: "about m1" })).rejects.toThrow(`needs "subject": the log keeps no header of ${m1}`);
+    await channel!.call("send", { inReplyTo: m1, to: COLIN, subject: "Re: m1", text: "about m1" });
+    const answer = await simpleParser(server.received[0]!.raw);
+    expect([answer.inReplyTo, answer.references, answer.subject]).toEqual(["<m1@x>", "<m1@x>", "Re: m1"]);
     blocked = false;
-    await vi.waitFor(() => expect(stored).toHaveLength(12), { timeout: 20_000 });
-    expect(new Set(stored.map((each) => each.id)).size).toBe(12);
+    const inbox = () => stored.filter((each) => each.id.startsWith("message:"));
+    await vi.waitFor(() => expect(inbox()).toHaveLength(12), { timeout: 20_000 });
+    expect(new Set(inbox().map((each) => each.id)).size).toBe(12);
     await vi.waitFor(() => expect(state()).toMatchObject({ uidValidity: kept.renumbered.uidValidity, uid: 12 }));
     expect(state().renumbered).toBeUndefined();
   });
@@ -518,59 +522,126 @@ describe("email channel: sending", () => {
     return { stored, logged, sending };
   }
 
-  it("answers all of a conversation's newest email from the bot's address, with the signature, in text and HTML", async () => {
-    const { stored, sending, logged } = await started();
-    server.deliver(await email({ from: COLIN, to: [BOT, "Bob <bob@acme.com>"], cc: "carol@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>", references: ["<older@x>"] }, signed));
+  it("refuses a send to a conversation or one of its emails, and says to answer with call(\"send\") naming the recipients", async () => {
+    const { stored } = await started();
+    server.deliver(await email({ from: COLIN, to: [BOT, "Bob <bob@acme.com>"], cc: "carol@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
-    const place = (await one(stored[0]!.raw)).place!.address;
-    expect(channel!.checkText!(place, "  ")).toBe("An email needs some text.");
-    const sent = await channel!.send(place, "Here is the **plan**:\n- fly Tuesday", "send-1");
-    expect(sending).toEqual([place]);
-    expect(server.received).toHaveLength(1);
+    const trip = await one(stored[0]!.raw);
+    const refusal = 'An email goes to the people you name. Answer with call("email", "send", { inReplyTo: "<message address>", to, cc, text }); the result lists whom it went to. send to email:@<address> starts a new email.';
+    expect(await channel!.checkText!(trip.place!.address, "  ")).toBe("An email needs some text.");
+    expect(await channel!.checkText!(trip.place!.address, "hi")).toBe(refusal);
+    expect(await channel!.checkText!(trip.message!, "hi")).toBe(refusal);
+    expect(await channel!.checkText!("email:@colin@example.com", "hi")).toBeUndefined();
+    await expect(channel!.send(trip.place!.address, "hi", "s-place")).rejects.toThrow(refusal);
+    await expect(channel!.send(trip.message!, "hi", "s-message")).rejects.toThrow(refusal);
+    expect(server.received).toHaveLength(0);
+  });
+
+  it('answers with call("send") from the bot\'s address, to the recipients it names, with the signature, in text and HTML, and says whom it went to', async () => {
+    const { stored, sending } = await started();
+    server.deliver(await email({ from: COLIN, to: [BOT, "Bob <bob@acme.com>"], cc: "carol@acme.com", replyTo: "list@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>", references: ["<older@x>"] }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    const trip = await one(stored[0]!.raw);
+    // inReplyTo only threads it: no one is named, so it does not go.
+    await expect(channel!.call("send", { inReplyTo: trip.message, text: "To all of you" })).rejects.toThrow('call("send") needs "to" (or "cc" or "bcc"): the people the email goes to. "inReplyTo" only threads it, and names no one');
+    expect(server.received).toHaveLength(0);
+    const result = await channel!.call("send", { inReplyTo: trip.message, to: COLIN, cc: "Bob <bob@acme.com>", text: "Here is the **plan**:\n- fly Tuesday" });
+    expect(result).toMatchObject({ to: [{ address: "colin@example.com", name: "Colin" }], cc: [{ address: "bob@acme.com", name: "Bob" }], subject: "Re: Trip" });
+    expect(sending).toEqual([trip.place!.address]);
     const { from, to, raw } = server.received[0]!;
     expect(from).toBe(BOT);
-    expect(to.sort()).toEqual(["bob@acme.com", "carol@acme.com", "colin@example.com"]);
+    expect(to.sort()).toEqual(["bob@acme.com", "colin@example.com"]);
     const mail = await simpleParser(raw);
     const names = (header: typeof mail.to) => (header && !Array.isArray(header) ? header.value.map((each) => [each.name, each.address]) : []);
     expect(names(mail.from)).toEqual([["Juno", BOT]]);
     expect(names(mail.to)).toEqual([["Colin", "colin@example.com"]]);
-    expect(names(mail.cc)).toEqual([
-      ["Bob", "bob@acme.com"],
-      ["", "carol@acme.com"],
-    ]);
+    expect(names(mail.cc)).toEqual([["Bob", "bob@acme.com"]]);
     expect(mail.subject).toBe("Re: Trip");
     expect(mail.inReplyTo).toBe("<trip@x>");
     expect(mail.references).toEqual(["<older@x>", "<trip@x>"]);
-    expect(mail.messageId).toMatch(/^<[0-9a-f]{24}\.pots@example\.org>$/);
-    expect(mail.headers.get("x-pots-send-id")).toBe("send-1");
     expect(mail.text).toBe("Here is the **plan**:\n- fly Tuesday\n\n-- \nJuno, Colin's AI assistant");
     expect(mail.html).toContain("<strong>plan</strong>");
     expect(mail.html).toContain("<li>fly Tuesday</li>");
     expect(mail.html).toContain("-- <br><p>Juno, Colin&#39;s AI assistant</p>");
-    expect(sent).toMatchObject({ place, message: `${place}/${mail.messageId!.slice(1, -1)}` });
-    const own = await one(sent.raw);
-    expect(own).toMatchObject({ fromMe: true, sendId: "send-1", person: { address: `email:@${BOT}` }, message: sent.message });
-    // The outbox logs it; the next send there answers it, to the same people, and the send ID makes the same Message-ID.
-    logged.set(own.message!, own.raw);
-    await channel!.send(place, "again", "send-1");
-    const again = await simpleParser(server.received[1]!.raw);
-    expect(again.messageId).toBe(mail.messageId);
-    expect(again.inReplyTo).toBe(mail.messageId);
-    expect(server.received[1]!.to.sort()).toEqual(["bob@acme.com", "carol@acme.com", "colin@example.com"]);
+    expect((result as { message: string }).message.startsWith(`${trip.place!.address}/`)).toBe(true);
   });
 
-  it("answers one email when sent to it, and starts a new conversation with a person, whose answer comes back to it", { timeout: 20_000 }, async () => {
+  it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {
+    // A state file from before, with the newest email of each conversation, still reads.
+    await started({ signature: undefined });
+    await channel!.stop();
+    const before = state();
+    writeFileSync(join(dir, "channels", "email.json"), JSON.stringify({ ...before, last: { "3f9a2b7c1d4e5f60": "<old@x>" } }));
+    await started({ signature: undefined });
+    expect(state().key).toBe(before.key);
+    expect(state().key).toMatch(/^[0-9a-f]{64}$/);
+    await channel!.send("email:@colin@example.com", "Hi\nthere", "send-1");
+    const first = (await simpleParser(server.received[0]!.raw)).messageId!;
+    expect(first).toMatch(/^<[0-9a-f]{24}\.pots@example\.org>$/);
+    // Not a hash of the send ID alone, which anyone could make.
+    const { createHash } = await import("node:crypto");
+    expect(first).not.toContain(createHash("sha256").update("send-1").digest("hex").slice(0, 24));
+    await channel!.stop();
+    await started({ signature: undefined });
+    await channel!.send("email:@colin@example.com", "Hi\nthere", "send-1");
+    expect((await simpleParser(server.received[1]!.raw)).messageId).toBe(first);
+    await channel!.stop();
+    // Another bot, on the same domain.
+    const other = mkdtempSync(join(tmpdir(), "pots-email-other-"));
+    try {
+      channel = createChannel(server.config(secrets, {}) as ChannelConfig, { botDir: other, botName: "Rex", log: () => {} }, dns);
+      await channel.start(sink());
+      await channel.send("email:@colin@example.com", "Hi\nthere", "send-1");
+      expect((await simpleParser(server.received[2]!.raw)).messageId).not.toBe(first);
+    } finally {
+      await channel?.stop();
+      channel = undefined;
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it("answers Pots' own line automatically, to the Return-Path of the email people wait on only, as RFC 3834 says", { timeout: 30_000 }, async () => {
+    const { stored } = await started();
+    const delivered = async (fields: Record<string, unknown>, returnPath?: string) =>
+      server.deliver(Buffer.concat([Buffer.from(returnPath === undefined ? "" : `Return-Path: ${returnPath}\r\n`), await email({ from: COLIN, to: BOT, ...fields }, signed)]));
+    await delivered({ cc: "bob@acme.com", replyTo: "list@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>", references: ["<older@x>"] }, "<bounces+colin@example.com>");
+    await delivered({ subject: "Away", text: "I am away", messageId: "<away@x>", headers: { "Auto-Submitted": "auto-replied" } }, "<colin@example.com>");
+    await delivered({ subject: "News", text: "news", messageId: "<news@x>", headers: { "List-Id": "<news.acme.com>" } }, "<news-bounces@acme.com>");
+    await delivered({ subject: "Null", text: "x", messageId: "<null@x>" }, "<>");
+    await delivered({ subject: "None", text: "x", messageId: "<none@x>" });
+    await vi.waitFor(() => expect(stored).toHaveLength(5), { timeout: 10_000 });
+    const [trip, away, news, nulled, none] = await Promise.all(stored.map((each) => one(each.raw)));
+    const line = "I am stuck: my model's usage limit is reached.";
+    expect(await channel!.checkText!(trip!.place!.address, line, { answering: trip!.message! })).toBeUndefined();
+    const sent = await channel!.send(trip!.place!.address, line, "stuck:1:email", { answering: trip!.message! });
+    expect(server.received.map((each) => each.to)).toEqual([["bounces+colin@example.com"]]);
+    const mail = await simpleParser(server.received[0]!.raw);
+    expect(mail.to && !Array.isArray(mail.to) ? mail.to.value.map((each) => each.address) : []).toEqual(["bounces+colin@example.com"]);
+    expect(mail.cc).toBeUndefined();
+    expect(mail.headers.get("auto-submitted")).toBe("auto-replied");
+    expect(mail.subject).toBe("Auto: Trip");
+    expect(mail.inReplyTo).toBe("<trip@x>");
+    expect(mail.references).toEqual(["<older@x>", "<trip@x>"]);
+    expect(sent.place).toBe(trip!.place!.address);
+    // No automatic reply to automatic email, a list's, a bounce, or an email with no Return-Path; refused before it is recorded.
+    const refusals = await Promise.all([away, news, nulled, none].map((each) => channel!.checkText!(each!.place!.address, line, { answering: each!.message! })));
+    expect(refusals).toEqual([
+      `No automatic reply to ${away!.message}: it is automatic email (Auto-Submitted: auto-replied).`,
+      `No automatic reply to ${news!.message}: it is automatic email (List-Id: <news.acme.com>).`,
+      `No automatic reply to ${nulled!.message}: its Return-Path is null.`,
+      `No automatic reply to ${none!.message}: it has no Return-Path.`,
+    ]);
+    await expect(channel!.send(away!.place!.address, line, "stuck:2:email", { answering: away!.message! })).rejects.toThrow("it is automatic email");
+    expect(server.received).toHaveLength(1);
+  });
+
+  it("starts a new conversation with a person, whose answer comes back to it", { timeout: 20_000 }, async () => {
     const { stored } = await started({ signature: undefined });
     server.deliver(await email({ from: COLIN, to: BOT, subject: "A", text: "first", messageId: "<a1@x>" }, signed));
-    server.deliver(await email({ from: "Bob <bob@acme.com>", to: BOT, cc: "colin@example.com", subject: "Re: A", text: "second", inReplyTo: "<a1@x>", references: ["<a1@x>"], messageId: "<a2@x>" }));
-    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     const first = await one(stored[0]!.raw);
-    await channel!.send(first.message!, "about the first", "s-a");
-    const answer = await simpleParser(server.received[0]!.raw);
-    expect(answer.inReplyTo).toBe("<a1@x>");
-    expect(answer.to && !Array.isArray(answer.to) ? answer.to.value.map((each) => each.address) : []).toEqual(["colin@example.com"]);
     const sent = await channel!.send("email:@colin@example.com", "Weekly report\nAll done.", "s-new");
-    const fresh = await simpleParser(server.received[1]!.raw);
+    const fresh = await simpleParser(server.received[0]!.raw);
     expect(fresh.subject).toBe("Weekly report");
     expect(fresh.text).toBe("All done.");
     expect(fresh.inReplyTo).toBeUndefined();
@@ -588,18 +659,19 @@ describe("email channel: sending", () => {
     const { stored } = await started();
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Hi", text: "hi", messageId: "<hi@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
-    const place = (await one(stored[0]!.raw)).place!.address;
-    const sent = await channel!.send(place, "hello", "send-copy");
+    const colin = "email:@colin@example.com";
+    const sent = await channel!.send(colin, "Hi\nhello", "send-copy");
+    const place = sent.place;
     expect(sent.message).toBe(`${place}/0100019b-server-id@email.amazonses.com`);
-    const found = await channel!.findSent(place, "send-copy", Date.now() - 60_000);
+    const found = await channel!.findSent(colin, "send-copy", Date.now() - 60_000);
     expect(found).toMatchObject({ message: expect.stringMatching(/^email:#[0-9a-f]{16}\//), place });
-    expect((await one(found!.raw)).text).toBe("Subject: Re: Hi\nTo: Colin <colin@example.com>\n\nhello\n\n-- \nJuno, Colin's AI assistant");
-    expect(await channel!.findSent(place, "never-sent", Date.now() - 60_000)).toBeUndefined();
+    expect((await one(found!.raw)).text).toBe("Subject: Hi\nTo: colin@example.com\n\nhello\n\n-- \nJuno, Colin's AI assistant");
+    expect(await channel!.findSent(colin, "never-sent", Date.now() - 60_000)).toBeUndefined();
     // A server that refuses the search: not "not sent", which would send it again.
     server.imap.script.add({ on: "command", command: "UID SEARCH", mailbox: "Sent", send: "$TAG NO [UNAVAILABLE] Try again later\r\n", times: 1 });
-    await expect(channel!.findSent(place, "send-copy", Date.now() - 60_000)).rejects.toThrow("refused to search");
+    await expect(channel!.findSent(colin, "send-copy", Date.now() - 60_000)).rejects.toThrow("refused to search");
     // An answer to the server's Message-ID is in the conversation.
-    server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Hi", text: "ok", inReplyTo: "<0100019b-server-id@email.amazonses.com>", references: ["<hi@x>", "<0100019b-server-id@email.amazonses.com>"], messageId: "<ok@x>" }, signed));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Hi", text: "ok", inReplyTo: "<0100019b-server-id@email.amazonses.com>", references: ["<0100019b-server-id@email.amazonses.com>"], messageId: "<ok@x>" }, signed));
     await vi.waitFor(() => expect(stored.map((each) => each.id)).toContain("message:<ok@x>"), { timeout: 10_000 });
     expect((await one(stored.at(-1)!.raw)).place!.address).toBe(place);
   });
@@ -618,7 +690,7 @@ describe("email channel: sending", () => {
     expect(sent).toMatch(/550|recipients/i);
   });
 
-  it('sends with call("send"): its own recipients, subject and files, or an answer to all of an email, logged as its own', async () => {
+  it('sends with call("send"): its own recipients, subject and files, logged as its own', async () => {
     const { stored } = await started();
     server.deliver(await email({ from: COLIN, to: [BOT, "bob@acme.com"], subject: "Docs", text: "send the docs", messageId: "<docs@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
@@ -635,11 +707,9 @@ describe("email channel: sending", () => {
     const own = stored.at(-1)!;
     expect(own.id).toMatch(/^call:</);
     expect(await one(own.raw)).toMatchObject({ fromMe: true, place: { address: docs.place!.address } });
-    await channel!.call("send", { inReplyTo: docs.message, text: "To all of you" });
-    expect(server.received[1]!.to.sort()).toEqual(["bob@acme.com", "colin@example.com"]);
     await channel!.call("send", { to: "email:@dana@acme.com", bcc: ["eve@acme.com"], subject: "New", text: "hi" });
-    expect(server.received[2]!.to).toEqual(["dana@acme.com", "eve@acme.com"]);
-    expect(server.received[2]!.raw.toString()).not.toMatch(/^bcc:/im);
+    expect(server.received[1]!.to).toEqual(["dana@acme.com", "eve@acme.com"]);
+    expect(server.received[1]!.raw.toString()).not.toMatch(/^bcc:/im);
     await expect(channel!.call("send", { to: "dana@acme.com", text: "no subject" })).rejects.toThrow('needs "subject"');
     await expect(channel!.call("send", { to: "dana@acme.com", subject: "x", text: "x", attachments: [{ path: join(dir, "missing.pdf") }] })).rejects.toThrow("no such file");
     await expect(channel!.call("messages.list", {})).rejects.toThrow('takes "send"');
@@ -824,20 +894,14 @@ describe("email channel: AgentMail", () => {
       const [file] = fast.files!;
       expect(file!.url).toBe(`http://127.0.0.1:${port}/v0/inboxes/${encodeURIComponent(BOT)}/messages/${encodeURIComponent("<fast@x>")}/raw#0`);
       expect(Buffer.from((await channel!.fetchFile!(file!, new AbortController().signal)) as Uint8Array).toString()).toBe("attached");
-      // The bot answers before IMAP brings the email: IMAP's copy does not make it the conversation's newest again, so
-      // the next answer answers the bot's.
-      const answered = await channel!.send(fast.place!.address, "first answer", "am-1");
-      // As the outbox logs it.
-      const own = await one(answered.raw);
-      logged.set(own.message!, own.raw);
+      // The bot answers before IMAP brings the email.
+      await channel!.call("send", { inReplyTo: fast.message, to: COLIN, text: "first answer" });
+      expect((await simpleParser(server.received.at(-1)!.raw)).inReplyTo).toBe("<fast@x>");
       // IMAP brings the same email later: not stored again; the email after it is.
       server.deliver(raw);
       server.deliver(await email({ from: COLIN, to: BOT, subject: "Slow", text: "later", messageId: "<later@x>" }, signed));
-      await vi.waitFor(() => expect(stored.map((each) => each.id)).toEqual(["message:<fast@x>", "message:<later@x>"]), { timeout: 10_000 });
+      await vi.waitFor(() => expect(stored.map((each) => each.id).filter((id) => id.startsWith("message:"))).toEqual(["message:<fast@x>", "message:<later@x>"]), { timeout: 10_000 });
       await vi.waitFor(() => expect(state().ids["<fast@x>"]).toEqual([fast.place!.address.slice("email:#".length), 1]));
-      await channel!.send(fast.place!.address, "second answer", "am-2");
-      const second = await simpleParser(server.received.at(-1)!.raw);
-      expect(second.inReplyTo).toBe(`<${answered.message.split("/").pop()}>`);
     } finally {
       await channel?.stop();
       channel = undefined;

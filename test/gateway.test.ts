@@ -217,6 +217,24 @@ describe("Gateway", () => {
     await sql.close();
   });
 
+  it("gives the channel Pots' own automatic line with the send, also the send again after it failed, and refuses one the channel would not send", async () => {
+    const { sql, gateway } = await openGateway();
+    const channel = new MemoryChannel();
+    channel.checkText = async (_to, _text, line) => (line?.answering === "mem:#general/bounce" ? "No automatic reply to a bounce." : undefined);
+    await gateway.start(target, [channel]);
+    await expect(gateway.send("line-0", "mem:#general", "I am stuck", [], undefined, { answering: "mem:#general/bounce" })).rejects.toThrow("No automatic reply to a bounce.");
+    expect(await sql.all("SELECT * FROM gw_outbox")).toEqual([]);
+    channel.failBeforeSend = true;
+    await expect(gateway.send("line-1", "mem:#general", "I am stuck", [], undefined, { answering: "mem:#general/m1" })).rejects.toThrow("the platform is down");
+    expect(await sql.all("SELECT state, answering FROM gw_outbox")).toEqual([{ state: "sending", answering: "mem:#general/m1" }]);
+    channel.failBeforeSend = false;
+    await gateway.send("line-1", "mem:#general", "I am stuck");
+    await gateway.send("plain", "mem:#general", "hello");
+    expect(channel.platform.map(({ text, answering }) => ({ text, answering }))).toEqual([{ text: "I am stuck", answering: "mem:#general/m1" }, { text: "hello", answering: undefined }]);
+    await gateway.stop();
+    await sql.close();
+  });
+
   it("can be stopped twice, and says so to calls after the stop", async () => {
     const { sql, gateway, prints } = await openGateway();
     await gateway.start(target, [new MemoryChannel()]);

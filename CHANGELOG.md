@@ -2,6 +2,21 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.5 (unreleased)
+
+In email, the bot now chooses whom each answer goes to; Pots no longer guesses. When the bot's model cannot answer, people waiting by email get one automatic reply, sent only to the address that standard says.
+
+### Changed
+- **Email: the bot names the recipients of every answer.** A send to an email conversation went to everyone on the conversation's newest email (reply all), also an email from someone the bot does not know, and the bot did not see who got it. Now an answer is `call` `send` with `inReplyTo` and the bot's own `to` and `cc`. `inReplyTo` only puts the email in the conversation ("Re:" subject and threading headers); without `to`, `cc` or `bcc` the call fails and says so. The result lists To and Cc. `send` to a conversation or one of its emails is refused before anything goes out, and the refusal says what to do instead. `send` to a person still starts a new email.
+- **Email: Pots' own lines are automatic replies.** While the bot's model cannot answer, the line Pots posts for it in an email conversation (stuck, stopped, no longer checked) goes only to the Return-Path of the email people waited on, with `Auto-Submitted: auto-replied`, an "Auto:" subject and the threading headers, as RFC 3834 says. There is none for automatic email, a list's email, a bounce or an email without a Return-Path. The chat apps post these lines as before.
+
+### Fixed
+- **Email: a Message-ID no one can guess.** The Message-ID of the bot's email was a hash of the send ID alone, so it could be guessed, and two bots on one domain could make the same one. It is now made with a random key of each bot's own, kept in the channel's state file, and is still the same when a send is tried again after a crash.
+- **Email: mailing-list email is marked automatic.** Email with a `List-Id` header was not marked as automatic email, because the channel read the header from the wrong place. Now it is, as email with `Auto-Submitted` or `Precedence: bulk` already was.
+
+### Upgrade notes
+- A script that runs `pots send` to an email conversation or one of its emails now fails. Use `pots call email send '{"inReplyTo": "<message address>", "to": "…", "text": "…"}'` (with the channel's ID in place of `email`).
+
 ## 0.9.4 (2026-12-13)
 
 An HTML email from a stranger can no longer stall the gateway: the bot gets an email's plain text, and its HTML as a file. A routine whose time passed while the computer slept or the gateway was stopped now runs once when Pots can, and says how late it is. Binding WeChat gives the person one link whose page always shows the QR code that is valid now. GPT-6.3 Astra comes with pi 1.10.0.

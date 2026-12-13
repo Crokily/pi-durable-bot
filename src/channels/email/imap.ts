@@ -159,16 +159,6 @@ export class Imap {
     });
   }
 
-  /** The header of a message in INBOX, by UID, if INBOX still has that UIDVALIDITY. */
-  async header(uidValidity: number, uid: number): Promise<Buffer | undefined> {
-    return this.session(async (client) => {
-      const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
-      if (Number(mailbox.uidValidity) !== uidValidity) return undefined;
-      const message = await client.fetchOne(String(uid), { uid: true, headers: true }, { uid: true });
-      return message ? message.headers : undefined;
-    });
-  }
-
   /** The Sent folder: the one marked \Sent, else one named so. */
   async #sent(client: ImapFlow): Promise<string | undefined> {
     const folders = await client.list();
@@ -328,7 +318,7 @@ function sendIdOf(headers: Buffer): string | undefined {
 }
 
 /** The Message-ID of a message's header lines. */
-export function messageIdOf(headers: Buffer): string | undefined {
+function messageIdOf(headers: Buffer): string | undefined {
   return /^message-id:[ \t]*(<[^<>\s]+>)/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
 }
 

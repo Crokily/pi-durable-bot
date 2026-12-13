@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, type Tracer } from "effect";
-import type { Address, ChannelAdapter } from "../core/channel.ts";
+import type { Address, AutomaticLine, ChannelAdapter } from "../core/channel.ts";
 import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadSend, type ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
@@ -42,7 +42,8 @@ export class Outbox extends Context.Service<
     /**
      * The send's span is a child of `parent` (the agent's tool call) and links to `wakes`, the spans of the wakes the
      * agent works on, looked up when the send's turn comes. Without a parent, as from the command line, it is a child of
-     * the first wake. The send takes its place in its place's line when the effect starts.
+     * the first wake. The send takes its place in its place's line when the effect starts. line: Pots' own automatic
+     * line, kept with the record, so the send again after a crash is the same.
      */
     send(
       sendId: string,
@@ -50,6 +51,7 @@ export class Outbox extends Context.Service<
       text: string,
       wakes?: Effect.Effect<readonly Tracer.AnySpan[]>,
       parent?: Tracer.AnySpan,
+      line?: AutomaticLine,
     ): Effect.Effect<SendResult, SendError>;
     readonly hooks: OutboxHooks;
   }
@@ -85,7 +87,7 @@ export class Outbox extends Context.Service<
       const lineOf = (to: Address) => placeOf(channels.list(), to).place ?? to;
 
       /** A send, or the destination of the send ID's first call when that is in another line: the send goes there. */
-      const send = (sendId: string, to: Address, text: string) =>
+      const send = (sendId: string, to: Address, text: string, line?: AutomaticLine) =>
         Effect.gen(function* () {
           if (!text.trim()) return yield* Effect.fail(new BadSend({ message: "text is empty" }));
           if (!sendId.trim()) return yield* Effect.fail(new BadSend({ message: "send ID is empty" }));
@@ -109,11 +111,12 @@ export class Outbox extends Context.Service<
               return { message: found.message, place: found.place, recovered: true };
             }
           } else {
-            const refused = adapter.checkText?.(to, text);
+            const refused = yield* platform(adapter.id, async () => adapter.checkText?.(to, text, line));
             if (refused) return yield* Effect.fail(new BadSend({ message: refused }));
-            yield* log.outboxStart(sendId, to, text);
+            yield* log.outboxStart(sendId, to, text, line);
           }
-          const sent = yield* platform(adapter.id, () => adapter.send(record?.to_address ?? to, record?.text ?? text, sendId)).pipe(
+          const kept = record ? (record.answering ? { answering: record.answering } : undefined) : line;
+          const sent = yield* platform(adapter.id, () => adapter.send(record?.to_address ?? to, record?.text ?? text, sendId, kept)).pipe(
             Effect.withSpan("channel.send", { attributes: { channel: adapter.id } }),
           );
           hooks.afterPlatformSend?.(sendId);
@@ -125,13 +128,13 @@ export class Outbox extends Context.Service<
 
       return Outbox.of({
         hooks,
-        send: (sendId, to, text, wakes = Effect.succeed([]), parent) => {
+        send: (sendId, to, text, wakes = Effect.succeed([]), parent, line) => {
           const attempt = (where: Address): Effect.Effect<SendResult, SendError> =>
             inLine(
               lineOf(where),
               Effect.flatMap(wakes, (spans) => {
                 const [first, ...rest] = parent ? [parent, ...spans] : spans;
-                return send(sendId, where, text).pipe(
+                return send(sendId, where, text, line).pipe(
                   Effect.withSpan("send", {
                     attributes: { send: sendId, to: where },
                     ...(first ? { parent: first } : {}),

@@ -812,9 +812,12 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
     await gateway.start();
 
-    gateway.say("dm-alice", "alice", "are you there?");
+    const asked = gateway.say("dm-alice", "alice", "are you there?");
     await waitFor(() => gateway.sent().length === 3, { what: "the lines", timeout: 30_000 });
     expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), UNCHECKED_LINE]);
+    // Each line is Pots' own automatic answer to the message Alice waits on, kept with the send; a chat channel posts it in the place.
+    expect(gateway.query<{ answering: string }>("SELECT answering FROM gw_outbox ORDER BY created_at").map((row) => row.answering)).toEqual(Array(3).fill(`test:#dm-alice/${asked}`));
+    expect(gateway.sent().map((line) => line.place)).toEqual(["dm-alice", "dm-alice", "dm-alice"]);
     // From the first failed request, as the journal has its start.
     const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
     expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(2_160);

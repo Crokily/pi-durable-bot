@@ -44,6 +44,11 @@ export interface Mail {
   /** Its Date header, in Unix ms. */
   readonly date?: number;
   readonly from?: Mailbox;
+  /**
+   * Its Return-Path, which the receiving server adds: where the email's sender takes bounces and automatic replies
+   * (RFC 3834). "" when it is null ("<>"), as a bounce's is.
+   */
+  readonly returnPath?: string;
   readonly replyTo?: readonly Mailbox[];
   readonly to: readonly Mailbox[];
   readonly cc: readonly Mailbox[];
@@ -149,6 +154,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
+    ...returnPath(parsed),
     ...(parsed.replyTo ? { replyTo: mailboxes(parsed.replyTo) } : {}),
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
@@ -166,7 +172,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
           : [{ index, ...(file.filename ? { name: file.filename } : {}), ...(file.contentType ? { type: file.contentType } : {}), size: file.size }],
       ),
     ],
-    ...automatic(parsed.headers, parsed.from),
+    ...automatic(parsed.headers, parsed.headerLines, parsed.from),
     signatures,
     ...(["to", "cc"].some((name) => parsed.headerLines.filter((line) => line.key === name).length > 1) ? { repeated: true } : {}),
   };
@@ -206,13 +212,14 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
   return file.content;
 }
 
-/** The head of an email from its header lines alone, such as IMAP gives them: what a reply needs. */
-export async function readHead(headers: Buffer, at: number): Promise<Mail> {
+/** The head of an email from its header lines alone, such as IMAP gives them. */
+async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
   return {
     id: parsed.messageId?.trim() ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
+    ...returnPath(parsed),
     ...(parsed.replyTo ? { replyTo: mailboxes(parsed.replyTo) } : {}),
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
@@ -221,8 +228,17 @@ export async function readHead(headers: Buffer, at: number): Promise<Mail> {
     references: list(parsed.references),
     text: "",
     files: [],
-    ...automatic(parsed.headers, parsed.from),
+    ...automatic(parsed.headers, parsed.headerLines, parsed.from),
   };
+}
+
+/** The Return-Path the last server added: the first one, at the top of the header. */
+function returnPath(parsed: ParsedMail): { returnPath?: string } {
+  const line = parsed.headerLines.find((each) => each.key === "return-path")?.line;
+  if (line === undefined) return {};
+  const value = line.slice(line.indexOf(":") + 1).trim();
+  const address = (/<([^<>]*)>/.exec(value)?.[1] ?? value).trim().toLowerCase();
+  return { returnPath: /^[^@\s]+@[^@\s]+$/.test(address) ? address : "" };
 }
 
 function list(value: string | string[] | undefined): string[] {
@@ -242,7 +258,7 @@ function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[
 }
 
 /** Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's, a bulk sender's, a bounce. */
-function automatic(headers: Map<string, HeaderValue>, from: AddressObject | undefined): { automatic?: string } {
+function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerLines"], from: AddressObject | undefined): { automatic?: string } {
   const text = (name: string) => {
     const value = headers.get(name);
     if (value === undefined) return undefined;
@@ -260,7 +276,8 @@ function automatic(headers: Map<string, HeaderValue>, from: AddressObject | unde
   ] as const) {
     if (text(name) !== undefined) return { automatic: `${written}: ${text(name)}` };
   }
-  const listId = text("list-id");
+  // As written: mailparser gives the List-* headers as one "list", and misreads a List-Id of only "<…>".
+  const listId = lines.find((each) => each.key === "list-id")?.line.replace(/^[^:]*:\s*/, "").trim();
   if (listId) return { automatic: `List-Id: ${listId}` };
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;

@@ -418,6 +418,85 @@ describe("email channel: receiving", () => {
     expect(refusal.hits).toBe(1);
     expect(state().uid).toBe(2);
   });
+  it("reads again after a renumbering only up to where INBOX ended when it was seen, also on a retry, and reads what came later as new email", { timeout: 30_000 }, async () => {
+    const stored: Stored[] = [];
+    const logs: string[] = [];
+    await make().start(sink(stored));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "one", text: "x", messageId: "<one@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
+    await channel!.stop();
+    server.control.resetUidValidity("INBOX", { uids: "renumber" });
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "two", text: "x", messageId: "<two@x>" }, signed));
+    let failed = false;
+    await make().start(
+      sink(stored, {
+        logs,
+        receive: async (id, raw) => {
+          if (id === "message:<two@x>" && !failed) {
+            // While the reading fails, an email with an old date is moved into INBOX, and one whose DKIM key DNS does not give now comes.
+            failed = true;
+            server.deliver(await email({ from: COLIN, to: BOT, subject: "late", text: "x", messageId: "<late@x>" }, signed), new Date(Date.now() - 5 * 24 * 60 * 60_000));
+            failing.add("slow.example");
+            server.deliver(await email({ from: "Ann <ann@slow.example>", to: BOT, subject: "slow", text: "x", messageId: "<slow@x>" }, { domain: "slow.example", privateKey: colinKey.privateKey }));
+            throw new Error("disk full");
+          }
+          stored.push({ id, raw });
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(logs).toContain("email: a DKIM key could not be looked up; the email waits and is read again"), { timeout: 20_000 });
+    expect(stored.map((each) => each.id)).toEqual(["message:<one@x>", "message:<two@x>", "message:<late@x>"]);
+    await vi.waitFor(() => expect(state().uid).toBe(2));
+    expect(state().renumbered).toBeUndefined();
+    failing.clear();
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "three", text: "x", messageId: "<three@x>" }, signed));
+    await vi.waitFor(() => expect(stored.map((each) => each.id)).toEqual(["message:<one@x>", "message:<two@x>", "message:<late@x>", "message:<slow@x>", "message:<three@x>"]), { timeout: 10_000 });
+    expect((await one(stored[3]!.raw)).person!.address).toBe("email:@ann@slow.example");
+  });
+
+  it("keeps the new UIDs of a reading again that failed partway with the new UIDVALIDITY, so an answer finds its email in INBOX meanwhile", { timeout: 30_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    await channel!.stop();
+    for (let n = 1; n <= 12; n++) server.deliver(await email({ from: COLIN, to: BOT, subject: `m${n}`, text: "x", messageId: `<m${n}@x>` }, signed));
+    const before = state().uidValidity;
+    server.control.resetUidValidity("INBOX", { uids: "renumber" });
+    let blocked = true;
+    await make().start(
+      sink(stored, {
+        receive: async (id, raw) => {
+          if (id === "message:<m11@x>" && blocked) throw new Error("disk full");
+          stored.push({ id, raw });
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(stored).toHaveLength(10), { timeout: 10_000 });
+    const kept = state();
+    expect(kept.uidValidity).toBe(before);
+    expect(kept.renumbered.uidValidity).not.toBe(before);
+    expect(kept.renumbered.uid).toBe(12);
+    expect(kept.ids["<m1@x>"]).toEqual([expect.any(String), 1]);
+    // The log keeps no text of it: its header comes from INBOX, by the new UID.
+    await channel!.send((await one(stored[0]!.raw)).message!, "about m1", "s-m1");
+    expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<m1@x>");
+    blocked = false;
+    await vi.waitFor(() => expect(stored).toHaveLength(12), { timeout: 20_000 });
+    expect(new Set(stored.map((each) => each.id)).size).toBe(12);
+    await vi.waitFor(() => expect(state()).toMatchObject({ uidValidity: kept.renumbered.uidValidity, uid: 12 }));
+    expect(state().renumbered).toBeUndefined();
+  });
+
+  it("waits longer after each search the server refuses, until a read works", { timeout: 30_000 }, async () => {
+    await make().start(sink());
+    await channel!.stop();
+    const [refusal] = server.imap.script.add([{ on: "command", command: "UID SEARCH", times: 3, send: "$TAG NO [UNAVAILABLE] Try again later\r\n" }]);
+    const failures: number[] = [];
+    await make().start({ ...sink(), log: (message) => void (message === "email: reading INBOX failed; trying again" && failures.push(Date.now())) });
+    await vi.waitFor(() => expect(failures).toHaveLength(3), { timeout: 25_000 });
+    expect(refusal.hits).toBe(3);
+    // 4 seconds after the first, 8 after the second.
+    expect(failures[2]! - failures[1]!).toBeGreaterThan(7_000);
+  });
 });
 
 describe("email channel: sending", () => {

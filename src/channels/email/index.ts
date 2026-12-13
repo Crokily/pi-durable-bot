@@ -38,6 +38,11 @@ interface State {
   uid?: number;
   /** When the newest stored email came, for a read after INBOX was renumbered. */
   at?: number;
+  /**
+   * INBOX was renumbered and the email of the last day is being read again: the new UIDVALIDITY, which the UIDs in
+   * `ids` belong to meanwhile, and the last UID INBOX had when the renumbering was seen, where the reading ends.
+   */
+  renumbered?: { uidValidity: number; uid: number };
   /** The conversation of each Message-ID the channel saw, and its UID in INBOX (none for the bot's own), oldest first. */
   ids: Record<string, [string, number?]>;
   /** The newest Message-ID of each conversation. */
@@ -311,26 +316,29 @@ class EmailChannel implements ChannelAdapter {
    * and the cursor waits before it, until DNS answers or an hour has passed; the ones after it are stored meanwhile.
    */
   async #pull(inbox: Inbox): Promise<void> {
-    const state = this.#kept;
-    if (state.uidValidity === undefined) {
-      this.#write({ ...state, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1), at: Date.now() });
+    if (this.#kept.uidValidity === undefined) {
+      this.#write({ ...this.#kept, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1), at: Date.now() });
       return;
     }
-    if (state.uidValidity !== inbox.uidValidity) {
-      // The old UIDs mean nothing now. The email of the last day is read again, and what the log has is not stored
-      // twice; then the cursor goes to where INBOX ended when the reading began, so the mailbox's history is not read.
-      // The cursor moves only when all of it was read: a reading that fails is done again from the start.
-      this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
-      const end = Math.max(0, inbox.uidNext - 1);
-      const again = await inbox.uidsSince((state.at ?? Date.now()) - 24 * 60 * 60_000);
-      const ids = Object.fromEntries(Object.entries(state.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
-      this.#state = { ...state, ids };
-      this.#done.clear();
+    if (this.#kept.uidValidity !== inbox.uidValidity) {
+      // The old UIDs mean nothing now. The email of the last day, up to where INBOX ended when the renumbering was
+      // seen, is read again, and what the log has is not stored twice; then the cursor goes to that end, so the
+      // mailbox's history is not read, and what came after is read as any new email. The cursor moves only when all
+      // of it was read: a reading that fails is done again, up to the same end, also after a restart.
+      if (this.#kept.renumbered?.uidValidity !== inbox.uidValidity) {
+        this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
+        const ids = Object.fromEntries(Object.entries(this.#kept.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
+        this.#write({ ...this.#kept, ids, renumbered: { uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) } });
+        this.#done.clear();
+      }
+      const end = this.#kept.renumbered!.uid;
+      const again = (await inbox.uidsSince((this.#kept.at ?? Date.now()) - 24 * 60 * 60_000)).filter((uid) => uid <= end);
       for (let i = 0; i < again.length; i += BATCH) {
         for await (const message of inbox.fetch(again.slice(i, i + BATCH))) await this.#take(message, inbox.uidValidity, true);
         this.#write(this.#kept);
       }
-      this.#write({ ...this.#kept, uidValidity: inbox.uidValidity, uid: end });
+      const { renumbered: _, ...rest } = this.#kept;
+      this.#write({ ...rest, uidValidity: inbox.uidValidity, uid: end });
     }
     const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#done.has(uid));
     let held = false;
@@ -573,7 +581,8 @@ class EmailChannel implements ChannelAdapter {
     if (logged) return logged;
     // Not in the log (an email the log keeps no text of): its header, from INBOX by its UID, if it is still that email.
     const entry = this.#kept.ids[id];
-    const uidValidity = this.#kept.uidValidity;
+    // While INBOX is read again after a renumbering, the UIDs kept are the new ones.
+    const uidValidity = this.#kept.renumbered?.uidValidity ?? this.#kept.uidValidity;
     if (entry?.[1] !== undefined && uidValidity !== undefined && this.#imap) {
       const header = await this.#imap.header(uidValidity, entry[1]);
       if (header && messageIdOf(header) === id) return readHead(header, Date.now());
@@ -845,6 +854,7 @@ function readState(file: string): State | undefined {
       ...(typeof value.uidValidity === "number" ? { uidValidity: value.uidValidity } : {}),
       ...(typeof value.uid === "number" ? { uid: value.uid } : {}),
       ...(typeof value.at === "number" ? { at: value.at } : {}),
+      ...(typeof value.renumbered?.uidValidity === "number" && typeof value.renumbered.uid === "number" ? { renumbered: { uidValidity: value.renumbered.uidValidity, uid: value.renumbered.uid } } : {}),
       ids: value.ids && typeof value.ids === "object" ? value.ids : {},
       last: value.last && typeof value.last === "object" ? value.last : {},
     };

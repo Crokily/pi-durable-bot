@@ -35,6 +35,7 @@ import type { Delivered, PlaceWake, WakeEvent, WakeTarget } from "../core/wake.t
 import type { Print, RunCommand } from "../gateway/config.ts";
 import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
+import { LINE_ID, LINE_IDS } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
@@ -160,15 +161,6 @@ const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none f
 const NO_SKILLS = "Skills: none found.";
 /** The judge's "respond" from which people see the bot typing: below it, most wakes got no answer. */
 const WORKING_RESPOND = 0.8;
-/**
- * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
- * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
- * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
- * and one from before that rule rarely ends with its place.
- */
-const LINE_IDS =
-  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
-const LINE_ID = /^(stuck|paused|ended|unchecked):/;
 
 /**
  * The event of a wake that people wait on the bot for, so they see it typing while it works: a DM, a mention, a use of
@@ -708,7 +700,8 @@ export class Bot implements WakeTarget {
       // A run that ended without an answer just before the last process stopped: its line, which went out once, if at all.
       const failure = await agent.runFailure();
       if (failure?.reason === "model_error" && !agent.runInputs && (await agent.owesAnswer())) {
-        bot.#lastError = { at: Date.now(), error: failure.detail ?? "the model request failed" };
+        // When the run ended, not when this process started.
+        bot.#lastError = { at: failure.endedAt ?? Date.now(), error: failure.detail ?? "the model request failed" };
         await bot.#tellEnded(failure.inputs, failure.detail ?? "");
       }
       if (env.availability) {
@@ -1212,8 +1205,11 @@ export class Bot implements WakeTarget {
     return { waiting: { since: failing.since, cause: this.#lines()[failing.cause], ...(until === undefined ? {} : { until }), ...(next === undefined ? {} : { next }), error: failing.error } };
   }
 
-  /** The note for the agent when its model answers again; undefined when the failing was too short to tell. */
-  async #modelBack(failing: Failing, now: number): Promise<string | undefined> {
+  /**
+   * The note for the agent when its model answers again; undefined when the failing was too short to tell. The children
+   * it names count as told while it goes out, so a wake does not tell them too, and as untold again when it is not kept.
+   */
+  async #modelBack(failing: Failing, now: number): Promise<{ text: string; dropped: () => void } | undefined> {
     const posted = await this.#sql.all<PostedLine>(
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
@@ -1225,8 +1221,15 @@ export class Bot implements WakeTarget {
       stoppedChildren(this.#agent.children, this.#definition.model).filter(({ model }) => !heldModel(this.#env.availability, model)),
     );
     if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
-    for (const each of children) this.#toldBack.add(toldKey(each));
-    return renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children);
+    const told = children.map(toldKey);
+    for (const each of told) this.#toldBack.add(each);
+    const dropped = () => told.forEach((each) => this.#toldBack.delete(each));
+    try {
+      return { text: renderModelBack(failing, posted, now, await this.#agent.contextStatus(), children), dropped };
+    } catch (error) {
+      dropped();
+      throw error;
+    }
   }
 
   // ---- Actions, for the agent's tools and the command line ----

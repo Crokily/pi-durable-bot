@@ -67,7 +67,7 @@ import {
 } from "./children.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -153,9 +153,10 @@ export interface AgentOptions {
   availability?: Availability;
   /**
    * The main conversation's model failed and is about to be asked again: the note the agent reads with that request,
-   * and keeps after it when the model answers; undefined for none. now: the time the note says.
+   * and keeps after it when the model answers; undefined for none. now: the time the note says. dropped: the note was
+   * not kept, as the request failed or its run was aborted, so what it told is still untold.
    */
-  modelBack?: (failing: Failing, now: number) => Promise<string | undefined>;
+  modelBack?: (failing: Failing, now: number) => Promise<{ text: string; dropped: () => void } | undefined>;
   /** pi's setting cacheWarming, read at each use: the prompt cache warming of the main agent and its children. Without it, none. */
   cacheWarming?: () => CacheWarmingMode;
   /** "provider/modelId". */
@@ -596,7 +597,13 @@ export class Agent {
     // reads a note about it with the request, and the note is kept in the journal before the answer the model gives.
     const availability = options.availability ?? new Availability();
     if (!options.availability) availability.start();
-    const notes = new WeakMap<AbortSignal, { text: string; at: number }>();
+    const notes = new WeakMap<AbortSignal, { text: string; at: number; dropped: () => void }>();
+    /** A note that is not kept: what it told is untold again. */
+    const drop = (signal: AbortSignal, note: { dropped: () => void }) => {
+      if (notes.get(signal) !== note) return;
+      notes.delete(signal);
+      note.dropped();
+    };
     const requestHooks = hook(GenerationTask, {
       beforeRequest: async (request, api, hookContext) => {
         const signal = (api as { signal?: AbortSignal }).signal;
@@ -611,28 +618,42 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        const failing = await readFailing((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
-        availability.request(signal, failing);
+        const { failing, cut } = await readTries((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
+        availability.request(signal, failing, cut);
         if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
         const now = Date.now();
-        const text = await options.modelBack(failing, now).catch((error: unknown) => {
+        const back = await options.modelBack(failing, now).catch((error: unknown) => {
           options.log("could not write the note about the model's failures", { error: String(error) });
           return undefined;
         });
-        if (text === undefined) return undefined;
-        notes.set(signal, { text, at: now });
-        return { messages: [...request.messages, { role: "user", content: text, timestamp: now }] };
+        if (back === undefined) return undefined;
+        const note = { text: back.text, at: now, dropped: back.dropped };
+        // A note before it, whose request got no response, was not kept.
+        const earlier = notes.get(signal);
+        if (earlier) drop(signal, earlier);
+        notes.set(signal, note);
+        // A run aborted before its response: no afterResponse comes.
+        signal.addEventListener("abort", () => drop(signal, note), { once: true });
+        if (signal.aborted) drop(signal, note);
+        return { messages: [...request.messages, { role: "user", content: back.text, timestamp: now }] };
       },
       afterResponse: async (message, api) => {
         warming?.response(String(api.conversationId), message);
         const signal = (api as { signal?: AbortSignal }).signal;
         const note = signal ? notes.get(signal) : undefined;
         // A deferred response is not the answer yet: its poll gives it.
-        if (!note || message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "deferred") return;
-        notes.delete(signal!);
+        if (!note || message.stopReason === "deferred") return;
+        // A failed request keeps no note: the next try carries one of its own.
+        if (message.stopReason === "error" || message.stopReason === "aborted") return drop(signal!, note);
         // Before pi-durable keeps the answer, so the journal has the note where the model read it. A crash before this
         // commit makes the next try with a note of its own; after it, the next try reads this one in its context.
-        await self().#root.commit((tx) => tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_BACK_ENTRY, model: [{ role: "user", content: note.text, timestamp: note.at }] }), context);
+        notes.delete(signal!);
+        await self()
+          .#root.commit((tx) => tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_BACK_ENTRY, model: [{ role: "user", content: note.text, timestamp: note.at }] }), context)
+          .catch((error: unknown) => {
+            note.dropped();
+            throw error;
+          });
         self().crashTests.afterModelBack?.();
       },
     });
@@ -706,7 +727,7 @@ export class Agent {
     const childrenTools = childrenExtension({
       mainModel: () => self().#model,
       childModel: (model) => childModel(models, model),
-      held: (model) => availability.held(model.provider, model.modelId)?.stop,
+      held: (model) => availability.refusesChild(model.provider, model.modelId),
       max: () => options.children.max(),
       place: () => options.children.place(),
       at: (place) => options.children.at?.(place),
@@ -1268,11 +1289,21 @@ export class Agent {
     return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context), pricedIn(this.#models));
   }
 
-  /** Why the main conversation's last run ended without an answer, until a run starts again. */
-  async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[] } | undefined> {
+  /**
+   * Why the main conversation's last run ended without an answer, until a run starts again. endedAt: when the task that
+   * ended the run ended, in Unix ms, when pi-durable still has it.
+   */
+  async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[]; endedAt?: number } | undefined> {
     const failure = (await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.runFailure;
     if (!failure) return undefined;
-    return { task: String(failure.taskId), reason: failure.reason, ...(failure.detail === undefined ? {} : { detail: failure.detail }), inputs: failure.inputs.map(String) };
+    const endedAt = (await this.#harness.getTask(failure.taskId, context).catch(() => undefined))?.endedAt;
+    return {
+      task: String(failure.taskId),
+      reason: failure.reason,
+      ...(failure.detail === undefined ? {} : { detail: failure.detail }),
+      inputs: failure.inputs.map(String),
+      ...(endedAt === undefined ? {} : { endedAt }),
+    };
   }
 
   /**

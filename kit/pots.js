@@ -682,13 +682,27 @@
 
   /**
    * Where a form keeps its draft and the draft's key (AES-GCM), both made from the page's link, which other pages of
-   * the host do not know, and the form. null when the page is not under a link, or the browser cannot keep or encrypt
-   * a draft (Web Crypto needs HTTPS or this computer): then nothing is kept.
+   * the host do not know, the page's own file under the link (one link serves every HTML file of its folder), and the
+   * form. null when the page is not under a link, or the browser cannot keep or encrypt a draft (Web Crypto needs HTTPS
+   * or this computer): then nothing is kept.
    */
   function draftPlace(form, index) {
     var subtle = window.crypto && crypto.subtle;
     if (!linked || !subtle || !storage()) return Promise.resolve(null);
-    var label = linked + "\n" + (form.getAttribute("id") || form.getAttribute("name") || "#" + index);
+    // One file has one name, however the browser encoded it: each part of the path decoded and encoded the same way.
+    var file = location.pathname
+      .slice(linked.length)
+      .split("/")
+      .map(function (part) {
+        try {
+          return encodeURIComponent(decodeURIComponent(part));
+        } catch (error) {
+          return part;
+        }
+      })
+      .join("/")
+      .replace(/(^|\/)index\.html$/, "$1");
+    var label = linked + "\n" + file + "\n" + (form.getAttribute("id") || form.getAttribute("name") || "#" + index);
     return Promise.all([subtle.digest("SHA-256", utf8("pots-draft-name\n" + label)), subtle.digest("SHA-256", utf8("pots-draft-key\n" + label))])
       .then(function (digests) {
         return subtle.importKey("raw", digests[1], { name: "AES-GCM" }, false, ["encrypt", "decrypt"]).then(function (key) {

@@ -4,7 +4,7 @@ import { type ClientIdentity, type ClientIdentityTarget, mergeClientIdentity } f
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { POTS_HOME } from "../core/home.ts";
-import { localTime } from "../core/time.ts";
+import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
 import { oneOffSessionId } from "./session.ts";
@@ -358,14 +358,14 @@ export async function judgeProblem(models: Models, judge: string, mainModel = ""
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer within 60 seconds")), 60_000)));
   try {
-    const time = localTime(Date.now());
+    const time = localMinute(Date.now());
     const asked = createJudge(judge, models, () => mainModel)?.judge({
       name: "Pots",
       responsibilities: "The team's releases.",
       now: time,
       place: { name: "general", kind: "channel" },
-      conversation: [{ id: "m1", new: true, time, author: "alice", authorIs: "person", in: "channel", text: "Is the build green?" }],
-      events: [{ what: "message", message: "m1", author: "alice", time }],
+      placeView: [{ id: "m1", new: true, time, author: "alice", authorIs: "person", text: "Is the build green?" }],
+      events: [{ what: "message", message: "m1", where: "place view", author: "alice", time }],
     });
     await Promise.race([asked, timeout]);
     return undefined;

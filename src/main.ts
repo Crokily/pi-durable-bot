@@ -200,6 +200,9 @@ export async function runGateway(): Promise<void> {
   }
 
   await rescan();
+  // A screen that the last gateway unlocked and did not lock again, before a crash, is locked once nobody holds it: looked
+  // at once the bots run, so that a person who held the screen through a desktop page holds it again.
+  void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
   const timer = setInterval(() => void rescan(), SCAN_MS);
   // The gateway's own pages: the setup links of pots init, before any bot exists.
   const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address) => running.get(id)?.bot.setupChat(address) }).catch((error: unknown) => {

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -150,7 +150,15 @@ describe("pots init on this computer", { timeout: 120_000 }, () => {
       ["Do not share it", [process.execPath, BROWSER, gateway.home, "fake/coworker", "Bea"]],
       ["Bea is made", null],
     ];
-    const env = { ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "", BROWSER: "true", LC_ALL: "en_US.UTF-8", NO_COLOR: "1" };
+    // The gateway of this test runs, so pots init installs no service. Were it not found, the service commands of this
+    // computer stay out of reach: they would replace the real gateway.
+    const bin = join(gateway.home, "no-service-bin");
+    mkdirSync(bin, { recursive: true });
+    for (const command of ["systemctl", "sudo", "loginctl", "launchctl"]) {
+      writeFileSync(join(bin, command), `#!/bin/sh\necho "${command} is not for this test" >&2\nexit 1\n`);
+      chmodSync(join(bin, command), 0o755);
+    }
+    const env = { ...process.env, HOME: join(gateway.home, "user"), PATH: `${bin}:${process.env.PATH}`, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), DISPLAY: ":0", SSH_CONNECTION: "", SSH_CLIENT: "", SSH_TTY: "", BROWSER: "true", LC_ALL: "en_US.UTF-8", NO_COLOR: "1" };
     // Not spawnSync: the fake model answers from this process, so it must keep running while the page tries the model.
     const driver = spawn("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, "init"], { env, timeout: 100_000 });
     let screen = "";

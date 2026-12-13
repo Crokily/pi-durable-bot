@@ -86,7 +86,7 @@ const status = Command.make("status", {}, () =>
         hold.until !== undefined
           ? `until ${time(hold.until)} as its provider said, one check then`
           : hold.unchecked
-            ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message or pots login makes a try`
+            ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message, a new child or pots login makes a try`
             : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
       const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
       const state = hold.passive ? "checked for the children that stopped for it" : "held";
@@ -122,10 +122,11 @@ const serviceInstall = Command.make(
   (input) =>
     Effect.gen(function* () {
       const service = yield* ServiceLayer.Service;
+      const before = ServiceLayer.beforeRestart();
       yield* service.install(input);
-      yield* Console.log(`Installed and started (${service.kind}).`);
+      yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
     }),
-).pipe(Command.withDescription("Run the gateway in the background, and again at every login. Restarts it when installed."));
+).pipe(Command.withDescription("Run the gateway in the background, and again at every login. Restarts it when installed, and says what runs once it is up."));
 
 const serviceUninstall = Command.make("uninstall", {}, () =>
   Effect.gen(function* () {

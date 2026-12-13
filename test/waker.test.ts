@@ -1,16 +1,19 @@
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { type JudgeAnswer, type JudgeInput, JudgeRefused } from "../src/core/judge.ts";
+import { type JudgeAnswer, type JudgeInput, type JudgeMessage, type JudgeThread, JudgeRefused } from "../src/core/judge.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
-import { FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
+import { Attachments, FILE_WAIT_MS, MAX_FILE_BYTES } from "../src/gateway/files.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { DELIVER_RETRY_MS, Waker } from "../src/gateway/waker.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import type { Happening } from "../src/core/channel.ts";
+import { readDefinition } from "../src/bot/definition.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
-import { localTime } from "../src/core/time.ts";
+import { localMinute } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
 
 // The waker on Effect's TestClock: the debounce and the judge's retries happen at exact times, without waiting.
@@ -577,7 +580,7 @@ describe("the judge", () => {
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
         // The judge sees what the bot is responsible for and the new message.
         assert.strictEqual(judge.asked[0]!.input.responsibilities, "pricing");
-        assert.strictEqual(judge.asked[0]!.input.conversation.find((message) => message.new)?.text, "the pricing page is wrong");
+        assert.strictEqual((judge.asked[0]!.input.placeView.find((item) => "new" in item) as JudgeMessage | undefined)?.text, "the pricing page is wrong");
       }),
     );
   });
@@ -619,13 +622,34 @@ describe("the judge", () => {
     );
   });
 
-  it.effect("is asked again at once with fewer messages when the input is too long for its model", () => {
+  for (const [setting, woken] of [
+    [undefined, true],
+    [0.5, false],
+  ] as const) {
+    it.effect(`answers of 0.4 wake the bot by bot.json's default threshold, not by an explicit 0.5 (judgeThreshold ${setting ?? "unset"})`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "pots-threshold-"));
+      const file = join(dir, "bot.json");
+      writeFileSync(file, JSON.stringify({ name: "coworker", model: "p/m", channels: [], ...(setting !== undefined ? { settings: { judgeThreshold: setting } } : {}) }));
+      const { definition } = readDefinition(file);
+      rmSync(dir, { recursive: true, force: true });
+      return withCore({ settings: { judgeThreshold: definition.settings.judgeThreshold }, judge: { judge: async () => ({ related: 0.4, respond: 0.4 }) } }, (recorder) =>
+        Effect.gen(function* () {
+          (yield* Waker).setTarget(recorder.target());
+          yield* arrive("general", "something");
+          yield* advance(3_000);
+          assert.strictEqual(recorder.wakes.length, woken ? 1 : 0);
+        }),
+      );
+    });
+  }
+
+  it.effect("is asked again at once with half the earlier messages when the input is too long for its model", () => {
     const asked: { at: number; texts: (string | undefined)[] }[] = [];
     let now = () => 0;
     const judge = {
       judge: async (input: JudgeInput): Promise<JudgeAnswer> => {
-        asked.push({ at: now(), texts: input.conversation.map((m) => m.text?.slice(0, 5)) });
-        if (input.conversation.length > 2) throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
+        asked.push({ at: now(), texts: input.placeView.map((m) => (m as JudgeMessage).text?.slice(0, 5)) });
+        if (input.placeView.length > 4) throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
         return { related: 0.9, respond: 0.9 };
       },
     };
@@ -633,24 +657,66 @@ describe("the judge", () => {
       Effect.gen(function* () {
         now = () => recorder.now();
         (yield* Waker).setTarget(recorder.target());
-        // Each earlier message is about a third of the conversation's size.
-        for (const word of ["one", "two", "three"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
-        yield* arrive("general", "four");
+        // Six earlier messages of about the same size.
+        for (const word of ["one", "two", "three", "four", "five", "six"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
+        yield* arrive("general", "seven");
         yield* advance(3_000);
-        // The oldest go first, a quarter of the size or more each time; the new message stays.
+        // The oldest go first: of the 7 items, the last 3 stay; the new message stays.
         assert.deepStrictEqual(
           asked.map((entry) => entry.texts),
           [
-            ["one x", "two x", "three", "four"],
-            ["two x", "three", "four"],
-            ["three", "four"],
+            ["one x", "two x", "three", "four ", "five ", "six x", "seven"],
+            ["five ", "six x", "seven"],
           ],
         );
         assert.deepStrictEqual(
           asked.map((entry) => entry.at),
-          [3_000, 3_000, 3_000],
+          [3_000, 3_000],
         );
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
+      }),
+    );
+  });
+
+  it.effect("is sent at once as much of the place as its model takes, by the judge's estimate", () => {
+    const asked: string[][] = [];
+    const judge = {
+      fits: async (input: JudgeInput) => input.placeView.length <= 3,
+      judge: async (input: JudgeInput): Promise<JudgeAnswer> => {
+        asked.push(input.placeView.map((m) => (m as JudgeMessage).text!.slice(0, 5)));
+        return { related: 0.9, respond: 0.9 };
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        for (const word of ["one", "two", "three", "four", "five", "six"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
+        yield* arrive("general", "seven");
+        yield* advance(3_000);
+        assert.deepStrictEqual(asked, [["five ", "six x", "seven"]]);
+      }),
+    );
+  });
+
+  it.effect("gives the events to the bot at once when not even the new events fit the judge's model", () => {
+    let asked = 0;
+    const judge = {
+      fits: async () => false,
+      judge: async (): Promise<JudgeAnswer> => {
+        asked++;
+        return { related: 0, respond: 0 };
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        yield* logHappening(message("general", "one"));
+        yield* arrive("general", "two");
+        yield* advance(3_000);
+        assert.strictEqual(asked, 0);
+        assert.strictEqual(recorder.wakes[0]!.at, 3_000);
+        assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { error: "the new events alone are longer than the judge's model takes" });
       }),
     );
   });
@@ -669,8 +735,30 @@ describe("the judge", () => {
         yield* logHappening(message("general", "one"));
         yield* arrive("general", "two");
         yield* advance(3_000);
+        // Both messages, then the new one alone; no history would be the same again, so it is not asked.
         assert.strictEqual(asked, 2);
         assert.strictEqual(recorder.wakes[0]!.at, 3_000);
+        assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
+      }),
+    );
+  });
+
+  it.effect("is not asked again with the same input when what is too long is only the new events", () => {
+    let asked = 0;
+    const judge = {
+      judge: async (): Promise<JudgeAnswer> => {
+        asked++;
+        throw new JudgeRefused("System One API error (400): max_tokens_exceeded", true);
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        for (let n = 1; n <= 21; n++) yield* waker.add(yield* logHappening(message("general", `new ${n}`)));
+        yield* advance(3_000);
+        // Every item is a new message, so no history can go: one request, then the bot gets the events.
+        assert.strictEqual(asked, 1);
         assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
       }),
     );
@@ -708,7 +796,7 @@ describe("what the judge sees", () => {
     ...fields,
   });
 
-  it.effect("the place's last messages, an old thread's first and earlier messages, a message a reply answers, reactions, and no deleted message", () => {
+  it.effect("the place as the app shows it: its last messages, the open thread with its first message and replies, the line above a reply, reactions, and no deleted message", () => {
     const asked: JudgeInput[] = [];
     return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
       Effect.gen(function* () {
@@ -729,23 +817,30 @@ describe("what the judge sees", () => {
 
         const input = asked[0]!;
         assert.deepStrictEqual(input.place, { name: "general", kind: "channel", description: "Releases" });
-        assert.strictEqual(input.now, localTime(53_000));
-        const texts = input.conversation.map((m) => `${m.id} ${m.new ? "new " : ""}${m.text}`);
-        // The thread's first message and its earlier reply, the answered message, the place's last messages without the deleted one.
-        assert.deepStrictEqual(texts, [
-          "m1 the release plan",
-          "m2 looks good",
-          "m3 an old question",
-          ...Array.from({ length: 19 }, (_, i) => `m${i + 4} chat ${i}`),
-          "m23 new is it still on?",
-          "m24 new yes",
-        ]);
-        assert.deepStrictEqual(input.conversation[0], { id: "m1", time: localTime(1_000), author: "alice", authorIs: "person", in: "channel", text: "the release plan", reactions: { ":+1:": ["carol"] } });
-        assert.deepStrictEqual(input.conversation[1], { id: "m2", time: localTime(2_000), author: "helper", authorIs: "bot", thread: "m1", text: "looks good" });
-        assert.deepStrictEqual(input.conversation.at(-1), { id: "m24", new: true, time: localTime(51_000), author: "bob", authorIs: "person", in: "channel", replyTo: "m3", text: "yes" });
+        assert.strictEqual(input.now, localMinute(53_000));
+        const texts = input.placeView.map((m) => `${(m as JudgeMessage).id} ${(m as JudgeMessage).new ? "new " : ""}${(m as JudgeMessage).text}`);
+        // The place's last 20 messages without the deleted one; the thread's first message scrolled out of view.
+        assert.deepStrictEqual(texts, [...Array.from({ length: 19 }, (_, i) => `m${i + 1} chat ${i}`), "m20 new yes"]);
+        assert.deepStrictEqual(input.placeView.at(-1), {
+          id: "m20",
+          new: true,
+          time: localMinute(51_000),
+          author: "bob",
+          authorIs: "person",
+          quote: { author: "carol", text: "an old question" },
+          text: "yes",
+        });
+        // The open thread: the newest event's, its first message and all its replies.
+        assert.deepStrictEqual(input.threadPane, {
+          firstMessage: { id: "m21", unread: true, time: localMinute(1_000), author: "alice", authorIs: "person", text: "the release plan", reactions: { ":+1:": ["carol"] } },
+          replies: [
+            { id: "m22", unread: true, time: localMinute(2_000), author: "helper", authorIs: "bot", text: "looks good" },
+            { id: "m23", new: true, time: localMinute(50_000), author: "carol", authorIs: "person", text: "is it still on?" },
+          ],
+        });
         assert.deepStrictEqual(input.events, [
-          { what: "message", message: "m23", author: "carol", time: localTime(50_000) },
-          { what: "message", message: "m24", author: "bob", time: localTime(51_000) },
+          { what: "message", message: "m23", where: "thread pane (thread of m21)", author: "carol", time: localMinute(50_000) },
+          { what: "message", message: "m20", where: "place view", author: "bob", time: localMinute(51_000) },
         ]);
         // The wake gives the thread's first message and the message a reply answers.
         const [inTheThread, reply] = recorder.wakes[0]!.wake.events;
@@ -758,7 +853,265 @@ describe("what the judge sees", () => {
     );
   });
 
-  it.effect("a thread with a name and no first message in the log: the wake names it, and the judge gives it an id of its own", () => {
+  it.effect("unread: what came after the bot last saw the place, by its last wake there or what it did there itself", () => {
+    const asked: JudgeInput[] = [];
+    let answer = { related: 0.9, respond: 0.9 };
+    return withCore({ judge: { judge: async (input) => (asked.push(input), answer) } }, (recorder) =>
+      Effect.gen(function* () {
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        yield* waker.add(yield* logHappening(said("a", 1_000, "alice", "first")));
+        yield* advance(4_000);
+        // The bot was woken for "first": "second" comes after, and the judge says no.
+        answer = { related: 0.1, respond: 0.1 };
+        yield* waker.add(yield* logHappening(said("b", 10_000, "alice", "second")));
+        yield* advance(4_000);
+        answer = { related: 0.9, respond: 0.9 };
+        yield* waker.add(yield* logHappening(said("c", 20_000, "alice", "third")));
+        yield* advance(4_000);
+        const marks = (input: JudgeInput) => input.placeView.map((m) => [(m as JudgeMessage).text, (m as JudgeMessage).new ? "new" : (m as JudgeMessage).unread ? "unread" : ""]);
+        assert.deepStrictEqual(marks(asked[2]!), [
+          ["first", ""],
+          ["second", "unread"],
+          ["third", "new"],
+        ]);
+        // The bot's own message there: what came before it was seen.
+        yield* logHappening(said("d", 30_000, "bot", "on it"));
+        yield* waker.add(yield* logHappening(said("e", 40_000, "alice", "thanks")));
+        yield* advance(4_000);
+        assert.deepStrictEqual(marks(asked[3]!).slice(-2), [
+          ["on it", ""],
+          ["thanks", "new"],
+        ]);
+      }),
+    );
+  });
+
+  it.effect("the images of the new messages, saved when they came", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { takesImages: async () => true, judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        rmSync(FILES_DIR, { recursive: true, force: true });
+        const channel = new MemoryChannel();
+        channel.fetchFile = async (file) => new TextEncoder().encode(`content of ${file.url}`);
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        yield* waker.add(
+          yield* logHappening(
+            said("shot", 1_000, "alice", "see", {
+              files: [
+                { name: "shot.png", type: "image/png", url: "https://files.example/shot.png" },
+                { name: "notes.txt", type: "text/plain", url: "https://files.example/notes.txt" },
+              ],
+            }),
+          ),
+        );
+        yield* advance(4_000);
+        yield* settleUntil(() => asked.length > 0);
+        const input = asked[0]!;
+        const files = (input.placeView[0] as JudgeMessage).files;
+        assert.deepStrictEqual(
+          files?.map((file) => [file.name, file.image]),
+          [
+            ["shot.png", 0],
+            ["notes.txt", undefined],
+          ],
+        );
+        assert.strictEqual(input.images?.length, 1);
+        assert.match(input.images![0]!.path, /shot\.png$/);
+      }),
+    );
+  });
+
+  it.effect("the images as the message is now: none of one deleted since, the new file of an edit, found by which file it is", () => {
+    const asked: JudgeInput[] = [];
+    return withCore({ judge: { takesImages: async () => true, judge: async (input) => (asked.push(input), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        rmSync(FILES_DIR, { recursive: true, force: true });
+        const channel = new MemoryChannel();
+        channel.fetchFile = async (file) => new TextEncoder().encode(`content of ${file.url}`);
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const image = (name: string) => ({ name, type: "image/png", url: `https://files.example/${name}` });
+        const shot = said("shot", 1_000, "alice", "see", { files: [image("a.png"), image("b.png")] });
+        yield* waker.add(yield* logHappening(shot));
+        // An edit takes a.png out and puts c.png in: b.png is now the first file.
+        yield* waker.add(yield* logHappening({ ...shot, kind: "edit", at: 1_500, files: [image("b.png"), image("c.png")] }));
+        const gone = said("gone", 2_000, "alice", "this one", { files: [image("d.png")] });
+        yield* waker.add(yield* logHappening(gone));
+        yield* logHappening({ kind: "delete", at: 2_500, place: gone.place!, message: gone.message!, fromMe: false });
+        yield* advance(4_000);
+        yield* settleUntil(() => asked.length > 0);
+        const input = asked[0]!;
+        assert.deepStrictEqual(input.images?.map((each) => basename(each.path)), ["b.png", "c.png"]);
+        const files = (input.placeView.find((item) => (item as JudgeMessage).text === "see") as JudgeMessage).files;
+        assert.deepStrictEqual(files?.map((file) => [file.name, file.image]), [
+          ["b.png", 0],
+          ["c.png", 1],
+        ]);
+      }),
+    );
+  });
+
+  it.effect("images that do not come hold the judge FILE_WAIT_MS once, all together; the wake gives what they came to without downloading them again", () => {
+    const asked: number[] = [];
+    let fetched = 0;
+    let now = () => 0;
+    return withCore({ judge: { takesImages: async () => true, judge: async () => (asked.push(now()), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        const channel = new MemoryChannel();
+        channel.fetchFile = () => {
+          fetched++;
+          return new Promise(() => {});
+        };
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        for (const name of ["a", "b", "c"]) {
+          yield* waker.add(yield* logHappening(said(name, 1_000, "alice", name, { files: [{ name: `${name}.png`, type: "image/png", url: `https://files.example/${name}.png` }] })));
+        }
+        yield* advance(3_000 + FILE_WAIT_MS, 1_000);
+        yield* settleUntil(() => recorder.wakes.length > 0);
+        assert.deepStrictEqual(asked, [3_000 + FILE_WAIT_MS]);
+        assert.strictEqual(recorder.wakes[0]!.at, 3_000 + FILE_WAIT_MS);
+        assert.strictEqual(fetched, 3);
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.events.map((event) => event.files![0]!.error), Array(3).fill("it was not downloaded in time"));
+      }),
+    );
+  });
+
+  it.effect("a message that gives one image twice, whose download stalls: the judge waits for it once, FILE_WAIT_MS, and decides", () => {
+    const asked: number[] = [];
+    let now = () => 0;
+    return withCore({ judge: { takesImages: async () => true, judge: async () => (asked.push(now()), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        const channel = new MemoryChannel();
+        channel.fetchFile = () => new Promise(() => {});
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const image = { name: "a.png", type: "image/png", url: "https://files.example/a.png" };
+        const event = yield* logHappening(said("a", 1_000, "alice", "a", { files: [image, image] }));
+        yield* waker.add(event);
+        yield* advance(3_000 + FILE_WAIT_MS + 1_000, 1_000);
+        yield* settleUntil(() => asked.length > 0);
+        assert.deepStrictEqual(asked, [3_000 + FILE_WAIT_MS]);
+        assert.deepStrictEqual(yield* decisions([event.id]), ["decided"]);
+      }),
+    );
+  });
+
+  it.effect("no download keeps the judge from deciding: one that fails, one that throws at once, one stopped from outside", () => {
+    const asked: number[] = [];
+    let now = () => 0;
+    return withCore({ judge: { takesImages: async () => true, judge: async () => (asked.push(now()), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        const channel = new MemoryChannel();
+        channel.fetchFile = (file) => {
+          if (file.name === "throws.png") throw new Error("no such file");
+          if (file.name === "fails.png") return Promise.reject(new Error("403"));
+          return new Promise(() => {});
+        };
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const image = (name: string) => ({ name, type: "image/png", url: `https://files.example/${name}` });
+        const event = yield* logHappening(said("a", 1_000, "alice", "a", { files: [image("throws.png"), image("fails.png"), image("stalls.png")] }));
+        yield* waker.add(event);
+        yield* advance(3_000, 1_000);
+        // Another decision of the same event, as after a restart, stops its downloads while this one waits.
+        yield* (yield* Attachments).drop(event);
+        yield* advance(FILE_WAIT_MS + 1_000, 1_000);
+        yield* settleUntil(() => asked.length > 0);
+        assert.strictEqual(asked.length, 1);
+        assert.deepStrictEqual(yield* decisions([event.id]), ["decided"]);
+      }),
+    );
+  });
+
+  for (const change of ["edit", "delete"] as const) {
+    it.effect(`a message ${change === "edit" ? "edited" : "deleted"} while its image downloads: the judge sees it as it is once the image came`, () => {
+      const asked: JudgeInput[] = [];
+      return withCore({ judge: { takesImages: async () => true, judge: async (input) => (asked.push(input), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+        Effect.gen(function* () {
+          rmSync(FILES_DIR, { recursive: true, force: true });
+          let arrive: (() => void) | undefined;
+          const channel = new MemoryChannel();
+          channel.fetchFile = () => new Promise((resolve) => (arrive = () => resolve(new TextEncoder().encode("png"))));
+          yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+          const waker = yield* Waker;
+          waker.setTarget(recorder.target());
+          const shot = said("shot", 1_000, "alice", "see this", { files: [{ name: "a.png", type: "image/png", url: "https://files.example/a.png" }] });
+          yield* waker.add(yield* logHappening(shot));
+          yield* advance(3_000, 1_000);
+          // The judge waits for the image; meanwhile the message changes.
+          if (change === "edit") yield* logHappening({ ...shot, kind: "edit", at: 3_500, text: "never mind", files: [] });
+          else yield* logHappening({ kind: "delete", at: 3_500, place: shot.place!, message: shot.message!, fromMe: false });
+          arrive?.();
+          yield* settleUntil(() => asked.length > 0);
+          const input = asked[0]!;
+          assert.deepStrictEqual(input.images ?? [], []);
+          const item = input.placeView.find((each) => (each as JudgeMessage).id === input.events[0]!.message) as JudgeMessage | undefined;
+          if (change === "edit") assert.strictEqual(item?.text, "never mind");
+          else assert.ok(!JSON.stringify(input).includes("see this"));
+        }),
+      );
+    });
+  }
+
+  it.effect("a judge whose model takes no images does not wait for files", () => {
+    const asked: number[] = [];
+    let now = () => 0;
+    return withCore({ judge: { takesImages: async () => false, judge: async () => (asked.push(now()), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        now = () => recorder.now();
+        const channel = new MemoryChannel();
+        channel.fetchFile = () => new Promise(() => {});
+        yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        yield* waker.add(yield* logHappening(said("a", 1_000, "alice", "a", { files: [{ name: "a.png", type: "image/png", url: "https://files.example/a.png" }] })));
+        yield* advance(4_000, 1_000);
+        assert.deepStrictEqual(asked, [3_000]);
+      }),
+    );
+  });
+
+  for (const first of ["edit", "copy without thread"] as const) {
+    it.effect(`a reply whose first copy is ${first === "edit" ? "an edit" : "one without its thread"} shows in its thread, while a reply in another thread opens the pane`, () => {
+      const asked: JudgeInput[] = [];
+      return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.1, respond: 0.1 }) } }, (recorder) =>
+        Effect.gen(function* () {
+          const waker = yield* Waker;
+          waker.setTarget(recorder.target());
+          const inThread = (root: string) => ({ thread: `mem:#general/${root}`, threadRoot: `mem:#general/${root}` });
+          yield* logHappening(said("A", 1_000, "alice", "topic A"));
+          yield* logHappening(said("B", 2_000, "bob", "topic B"));
+          yield* advance(5_000);
+          const ask = said("r1", 5_000, "carol", "Coworker, please check", inThread("A"));
+          if (first === "edit") yield* waker.add(yield* logHappening({ ...ask, kind: "edit" }));
+          else {
+            const { thread: _, threadRoot: __, ...bare } = ask;
+            yield* waker.add(yield* logHappening(bare));
+            yield* logHappening(ask);
+          }
+          yield* waker.add(yield* logHappening(said("r2", 5_100, "bob", "about B", inThread("B"))));
+          yield* advance(3_000);
+          const [edit] = asked[0]!.events;
+          assert.ok(edit!.message, "the event's message is shown");
+          const shown = JSON.stringify(asked[0]!.placeView);
+          assert.include(shown, "Coworker, please check");
+        }),
+      );
+    });
+  }
+
+  it.effect("a thread with a name and no first message in the log: the wake names it, and the judge shows it as a thread of its own", () => {
     const asked: JudgeInput[] = [];
     return withCore({ judge: { judge: async (input) => (asked.push(input), { related: 0.9, respond: 0.9 }) } }, (recorder) =>
       Effect.gen(function* () {
@@ -769,7 +1122,12 @@ describe("what the judge sees", () => {
         yield* advance(5_000);
         yield* waker.add(yield* logHappening(said("t1", 5_000, "alice", "deploy failed", topic)));
         yield* advance(3_000);
-        assert.deepStrictEqual(asked[0]!.conversation, [{ id: "m1", new: true, time: localTime(5_000), author: "alice", authorIs: "person", thread: "t1", threadName: "Deploys", text: "deploy failed" }]);
+        const thread: JudgeThread = { id: "t1", time: localMinute(5_000), threadName: "Deploys", firstMessage: "not in the log", replies: { count: 1, by: ["alice"], last: localMinute(5_000), open: true } };
+        assert.deepStrictEqual(asked[0]!.placeView, [thread]);
+        assert.deepStrictEqual(asked[0]!.threadPane, {
+          firstMessage: thread,
+          replies: [{ id: "m1", new: true, time: localMinute(5_000), author: "alice", authorIs: "person", text: "deploy failed" }],
+        });
         const [event] = recorder.wakes[0]!.wake.events;
         assert.strictEqual(event!.threadName, "Deploys");
         assert.strictEqual(event!.threadStart, undefined);
@@ -777,7 +1135,7 @@ describe("what the judge sees", () => {
         // A notice in the topic, which is no message: the judge still sees which topic.
         yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
         yield* advance(20_000);
-        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", thread: "t1", threadName: "Deploys", author: "alice", time: localTime(20_000), text: "closed the topic" }]);
+        assert.deepStrictEqual(asked[1]!.events, [{ what: "system", where: "thread pane (thread of t1)", author: "alice", time: localMinute(20_000), text: "closed the topic" }]);
       }),
     );
   });

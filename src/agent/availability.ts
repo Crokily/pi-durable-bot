@@ -34,7 +34,7 @@ const LONGEST_WAIT_MS = 8 * 24 * 60 * 60_000;
 export const PING_MS = 5 * MINUTE;
 /** With no time named, pings ask a held model for this long since it last answered; then a new run's request only. */
 export const CHECKS_MS = 6 * 60 * MINUTE;
-/** While a model is held with no time named, one request goes out at most this often: a new message makes a try. */
+/** While a model is held with no time named, one request goes out at most this often: a new message makes a try, and once Pots no longer checks the model, a new child. */
 const CHECK_GAP_MS = MINUTE;
 /** A ping that gets no answer in this time failed. */
 const PING_TIMEOUT_MS = Math.max(10_000, 2 * MINUTE);
@@ -74,6 +74,8 @@ export interface Failing {
   stopped: boolean;
   /** Then, its error. */
   stopError?: string;
+  /** An answer a restart cut off after it began came after the newest of them: a new run's one try after a stop is used. */
+  cutSince?: true;
 }
 
 /** "(Pots: no request before 2026-12-02T04:00:00.000Z)": in an error, the wait time its response named. */
@@ -141,6 +143,19 @@ export type EntryPages = (cursor: unknown) => Promise<{ items: readonly EntryRec
  * of a request has a price, for the requests that may have cost money.
  */
 export async function readFailing(pages: EntryPages, pricedBy: (message: AssistantMessage) => boolean = () => true, limit = 5_000): Promise<Failing | undefined> {
+  return (await readTries(pages, pricedBy, limit)).failing;
+}
+
+/**
+ * What a conversation's next request knows of the requests since its model last answered: their failures, as
+ * readFailing reads them, and when there are none, the answers a restart cut off after they had begun, which may have
+ * cost money though no request failed (cut: when the first began, and how many).
+ */
+export async function readTries(
+  pages: EntryPages,
+  pricedBy: (message: AssistantMessage) => boolean = () => true,
+  limit = 5_000,
+): Promise<{ failing?: Failing; cut?: { since: number; costly: number } }> {
   let newest: AssistantMessage | undefined;
   let oldest: AssistantMessage | undefined;
   let failures = 0;
@@ -153,6 +168,9 @@ export async function readFailing(pages: EntryPages, pricedBy: (message: Assista
   const ended: Failing["ended"] = [];
   let cursor: unknown;
   let read = 0;
+  let cutSince: number | undefined;
+  // A cut-off answer that may have cost money is newer than every failure.
+  let cutFirst = false;
   search: do {
     const page = await pages(cursor);
     for (const entry of page.items) {
@@ -162,7 +180,11 @@ export async function readFailing(pages: EntryPages, pricedBy: (message: Assista
       if (message?.role !== "assistant" || message.stopReason === "deferred") continue;
       // An answer a restart cut off: the request may have cost money, though the model did not fail.
       if (message.stopReason === "aborted") {
-        if (mayHaveCost(message) && pricedBy(message)) costly++;
+        if (mayHaveCost(message) && pricedBy(message)) {
+          costly++;
+          cutSince = message.timestamp;
+          if (!newest) cutFirst = true;
+        }
         continue;
       }
       if (message.stopReason !== "error") break search;
@@ -182,9 +204,9 @@ export async function readFailing(pages: EntryPages, pricedBy: (message: Assista
     }
     cursor = page.next;
   } while (cursor !== undefined);
-  if (!newest || !oldest) return undefined;
+  if (!newest || !oldest) return cutSince === undefined ? {} : { cut: { since: cutSince, costly } };
   const until = namedWait(newest.errorMessage);
-  return {
+  const failing: Failing = {
     since: oldest.timestamp,
     last: endOf(newest),
     failures,
@@ -197,8 +219,13 @@ export async function readFailing(pages: EntryPages, pricedBy: (message: Assista
     ended: ended.reverse(),
     stopped: !isRetryableAssistantError(newest),
     ...(isRetryableAssistantError(newest) ? {} : { stopError: newest.errorMessage ?? "" }),
+    ...(cutFirst ? { cutSince: true as const } : {}),
   };
+  return { failing };
 }
+
+/** The error of a hold that answers cut off by restarts made, with no failed request. */
+const CUT_OFF = "answers a restart cut off after they began";
 
 /** A wait time a provider named for a model, or for all of its models (all): requests wait for a near one in place. */
 interface Wait {
@@ -478,9 +505,15 @@ export class Availability {
     return () => this.#unchecked.delete(listener);
   }
 
-  /** A conversation's request goes out next, with its task's abort signal, and what it knows of its earlier failures. */
-  request(signal: AbortSignal | undefined, failing: Failing | undefined): void {
-    if (signal) this.#requests.set(signal, failing ?? null);
+  /**
+   * A conversation's request goes out next, with its task's abort signal, and what it knows of its earlier failures;
+   * with none, of the answers a restart cut off after they began, which count as requests that may have cost money.
+   */
+  request(signal: AbortSignal | undefined, failing: Failing | undefined, cut?: { since: number; costly: number }): void {
+    if (!signal) return;
+    const counted: Failing | undefined =
+      failing ?? (cut && { since: cut.since, last: cut.since, failures: 0, sent: 0, costly: cut.costly, unknownSince: cut.since, cause: "slow", error: CUT_OFF, ended: [], stopped: false });
+    this.#requests.set(signal, counted ?? null);
   }
 
   /** Until when no request goes to this model: the wait time its provider named, when it is still ahead. */
@@ -500,6 +533,22 @@ export class Availability {
   held(provider: string, model: string): HoldInfo | undefined {
     const hold = [this.#holds.get(provider), this.#holds.get(`${provider}/${model}`)].find((each) => each !== undefined && !each.passive);
     return hold && this.#info(hold);
+  }
+
+  /**
+   * Pots' stop for a new child on this model while Pots holds it: its first request would get it at once. None once
+   * Pots no longer checks the model and no request went to it in the last minute: then the child's first request makes
+   * the try, as a new message's does.
+   */
+  refusesChild(provider: string, model: string): string | undefined {
+    const now = this.#now();
+    // The account's hold and the model's own, where both are: either one refuses.
+    for (const hold of [this.#holds.get(provider), this.#holds.get(`${provider}/${model}`)]) {
+      if (!hold || hold.passive) continue;
+      if (hold.unchecked && (hold.until === undefined || hold.until <= now) && now - hold.checked >= CHECK_GAP_MS) continue;
+      return this.#info(hold).stop;
+    }
+    return undefined;
   }
 
   /** The models Pots holds now. */
@@ -583,6 +632,8 @@ export class Availability {
     // A new login ends a wait and a hold at once, also before the next look at pi's logins: a person who just signed in tries it.
     if (this.#holdOf(model) || this.#holding(model, now)) this.checkLogins();
     const hold = this.#holdOf(model);
+    // The request goes out as the check of a held model: its failure stops its run, also a new child's.
+    const check = hold !== undefined && !hold.passive;
     if (hold && !hold.passive) {
       // Held: Pots' stop at once, without a request. With no time named, one request goes out at most once a minute, so
       // a new message tries at once; its failure stops its run in turn.
@@ -593,8 +644,8 @@ export class Availability {
       hold.checked = now;
     }
     // A run that had 3 requests that may have cost money, but a new run after a stop, sends no more: such as one a
-    // restart cut off as its answer began.
-    if (announced && !announced.stopped && announced.costly >= COSTLY_TRIES) {
+    // restart cut off as its answer began. A new run whose one try a restart cut off has used it.
+    if (announced && (!announced.stopped || announced.cutSince) && announced.costly >= COSTLY_TRIES) {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }
@@ -624,7 +675,7 @@ export class Availability {
           await options?.onResponse?.(response, responder);
         },
       }) as AssistantMessageEventStream;
-    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose));
+    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose, check));
   }
 
   /** A classifier's judgment, such as Jev's: held as a chat model's request is by a near wait time, and its wait times learned. */
@@ -677,7 +728,7 @@ export class Availability {
    * conversation knew of its earlier failures, null for none; undefined for a request of no conversation, whose earlier
    * failures are counted here.
    */
-  #settle(models: Models, model: Model<Api>, message: AssistantMessage, named: Named | undefined, failing: Failing | null | undefined, loose: string): AssistantMessage {
+  #settle(models: Models, model: Model<Api>, message: AssistantMessage, named: Named | undefined, failing: Failing | null | undefined, loose: string, check = false): AssistantMessage {
     if (message.stopReason !== "error") {
       if (message.stopReason !== "aborted") {
         this.#loose.delete(loose);
@@ -706,6 +757,8 @@ export class Availability {
     else if (named === undefined && noUsageLeft(error)) stop = { cause: "limit" };
     else if (count.costly >= COSTLY_TRIES) stop = { cause: "slow", ...(named === undefined ? {} : { until: named.until }) };
     else if (count.sent >= MAX_TRIES) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };
+    // The check of a held model failed: its run stops too, as a new run's one try after a stop does.
+    else if (check) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };
     if (stop === undefined) return named === undefined ? message : { ...message, errorMessage: `${error} ${waitMark(named.until)}` };
     const kept = failing === undefined ? this.#loose.get(loose) : undefined;
     if (kept) kept.stopped = true;
@@ -758,7 +811,11 @@ export class Availability {
       kept.cause = stop.cause;
       kept.error = stop.error;
       kept.since = Math.min(kept.since, stop.since);
-      if (until !== undefined) kept.until = until;
+      // A time named now: a ping then, and checks again after it, also once Pots had stopped checking.
+      if (until !== undefined) {
+        kept.until = until;
+        kept.unchecked = false;
+      }
     } else {
       this.#holds.set(key, {
         key,

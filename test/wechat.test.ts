@@ -26,8 +26,11 @@ function writeLogin(token = TOKEN, bot = BOT_ID): void {
   writeFileSync(env, `WECHAT_TOKEN=${token}\nWECHAT_BOT_ID=${bot}\nWECHAT_USER_ID=${ALICE}\nWECHAT_BASE_URL=${wechat.url}\n`);
 }
 
+/** The poll's own waits are a twentieth of their length: 2 seconds after a failure are 100 ms. */
+const WAIT_SCALE = 0.05;
+
 function make(): ChannelAdapter {
-  return createChannel({ id: "wechat", type: "wechat", secrets: env }, { botDir: dir, botName: "Pots", log: () => {} }, wechat.cdn);
+  return createChannel({ id: "wechat", type: "wechat", secrets: env }, { botDir: dir, botName: "Pots", log: () => {} }, wechat.cdn, WAIT_SCALE);
 }
 
 beforeEach(async () => {
@@ -283,6 +286,13 @@ describe("WeChat channel: translate", () => {
     expect(await translate({ message_id: "45", item_list: [] })).toEqual([]);
   });
 
+  it("gives a message without a time of its own the time it was received, also when it is translated again after a restart", async () => {
+    await channel.start(sink());
+    const { create_time_ms: _time, ...timeless } = textMessage("46", "hi");
+    const receivedAt = 1796300005000;
+    expect(await channel.translate({ source: "update", message: timeless }, receivedAt)).toEqual([expect.objectContaining({ at: receivedAt })]);
+  });
+
   it("downloads a file from the CDN and decrypts it with the key in its URL, and an image without a key as it is", async () => {
     await channel.start(sink());
     const key = randomBytes(16);
@@ -533,7 +543,8 @@ describe("the wechat-channel skill's login.mjs", () => {
   const login = (...args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
       const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url, ...args], {
-        env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT },
+        // Its waits (a second between polls, seconds between tries of a wake) are a tenth of their length.
+        env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT, POTS_TEST_TIME_SCALE: "0.1" },
       });
       let out = "";
       let err = "";

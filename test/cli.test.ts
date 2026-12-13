@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -330,6 +330,24 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(unknown.stderr.trim()).toBe('ERROR\n  Unknown subcommand "nothing-like-it" for "pots"');
     expect(existsSync(join(gateway.home, "bots", "ada"))).toBe(false);
   });
+
+  it("lists a bot whose bot.json is not valid with the reason the gateway gives, and the others as usual", async () => {
+    const broken = join(gateway.home, "bots", "broken");
+    mkdirSync(broken);
+    try {
+      const errorFile = join(broken, "bot.json.error");
+      // Not JSON, JSON that is not an object, and an object that is not a bot definition.
+      for (const text of ["{", "null", '{"name":"Broken","model":"fake/coworker","channels":"typo"}']) {
+        rmSync(errorFile, { force: true });
+        writeFileSync(join(broken, "bot.json"), text);
+        await waitFor(() => existsSync(errorFile), { timeout: 30_000, what: "bot.json.error" });
+        const reason = readFileSync(errorFile, "utf8").trim().split("\n")[0]!.replace(/\.$/, "");
+        expect(await pots("bot", "list")).toBe(`broken\t\t\tnot running; bot.json is not valid: ${reason} (${errorFile})\ncoworker\tCoworker\tfake/coworker\tidle\n`);
+      }
+    } finally {
+      rmSync(broken, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("pots without a running gateway", { timeout: 120_000 }, () => {
@@ -362,6 +380,29 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect((await pots("status")).trim().split("\n").slice(1)).toEqual(
       expect.arrayContaining(["gateway: not running", "coworker: not running", "second-bot: not running", "second-bot-2: not running"]),
     );
+    // With no gateway to write bot.json.error, the reason is JSON's.
+    const broken = join(gateway.home, "bots", "broken");
+    mkdirSync(broken);
+    writeFileSync(join(broken, "bot.json"), "{");
+    const reason = (() => {
+      try {
+        return JSON.parse("{");
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })() as string;
+    expect((await pots("bot", "list")).split("\n")[0]).toBe(`broken\t\t\tnot running; bot.json is not valid: ${reason} (${join(broken, "bot.json")})`);
+    // The same check as the gateway's: JSON that is not an object, or not a bot definition.
+    for (const [text, why] of [
+      ["null", /^broken\t\t\tnot running; bot.json is not valid: .+ \(.+bot\.json\)$/],
+      ['{"name":"Broken","model":"fake/coworker","channels":"typo"}', /^broken\t\t\tnot running; bot.json is not valid: "channels" must be a list \(.+bot\.json\)$/],
+    ] as const) {
+      writeFileSync(join(broken, "bot.json"), text);
+      const listed = await pots("bot", "list");
+      expect(listed.split("\n")[0]).toMatch(why);
+      expect(listed.split("\n")[1]).toBe("coworker\tCoworker\tfake/coworker\tnot running");
+    }
+    rmSync(broken, { recursive: true, force: true });
     expect(await fails("send", "test:#general", "hi")).toBe("ERROR\n  say which bot with --bot <id> (bots: coworker, second-bot, second-bot-2)");
     expect(await fails("send", "test:#general", "hi", "--bot", "coworker")).toMatch(/^ERROR\n {2}the bot is not running \(.*\); start it with pots service install or pots start$/);
     expect(await pots("send", "test:#general", "hi", "--bot", "coworker", "--help")).toContain("Send a message.");

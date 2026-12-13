@@ -8,8 +8,12 @@ import { Schema } from "effect";
  */
 export type Address = string;
 
-/** A channel, a DM or a group chat. "dm" is a one-to-one direct message; a DM with more people is a "group". */
-export const PlaceKind = Schema.Literals(["channel", "dm", "group"]);
+/**
+ * A channel, a DM or a group chat. "dm" is a one-to-one direct message; a DM with more people is a "group". A "forum" is
+ * a place whose main view is a list of threads (posts or topics), such as a Discord forum, a Telegram group with topics
+ * or a Feishu topic group.
+ */
+export const PlaceKind = Schema.Literals(["channel", "dm", "group", "forum"]);
 export type PlaceKind = typeof PlaceKind.Type;
 
 export const PlaceInfo = Schema.Struct({
@@ -39,6 +43,15 @@ export const FileInfo = Schema.Struct({
 });
 export type FileInfo = typeof FileInfo.Type;
 
+/** A link preview, as the app shows it under a message. */
+export const PreviewInfo = Schema.Struct({
+  site: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  text: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+});
+export type PreviewInfo = typeof PreviewInfo.Type;
+
 /**
  * One thing that happened in a channel, in common words. The adapter makes these from the raw events it stored, and
  * the gateway checks them against this schema before it logs them.
@@ -53,6 +66,11 @@ export const Happening = Schema.Struct({
   /** Unix ms. */
   at: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 8.64e15 })),
   place: Schema.optional(PlaceInfo),
+  /**
+   * The place's name as this message gives it, where the platform names a conversation by its messages (an email's
+   * subject). It is the message's words, so the log keeps it only when it keeps the message's text.
+   */
+  placeName: Schema.optional(Schema.String),
   /** The thread the message is in. */
   thread: Schema.optional(Schema.String),
   /** The thread's name, for a thread that has one of its own (a Discord thread, a Telegram topic). */
@@ -63,8 +81,28 @@ export const Happening = Schema.Struct({
   message: Schema.optional(Schema.String),
   /** The message this one answers, where the platform marks it (a reply that shows what it answers). */
   replyTo: Schema.optional(Schema.String),
+  /**
+   * The line the app draws above a reply, as the reply itself carries it: the answered message's author and text, or
+   * only the part it quotes (part). For a reply whose answered message the log may not have; deleted: the platform says
+   * the answered message is gone.
+   */
+  quote: Schema.optional(
+    Schema.Struct({
+      author: Schema.optional(Schema.String),
+      text: Schema.optional(Schema.String),
+      deleted: Schema.optional(Schema.Boolean),
+      /** The text is the part the reply quotes, which the author chose: it stays as it is when the message is edited. */
+      part: Schema.optional(Schema.Boolean),
+    }),
+  ),
   /** A message in a thread that the place shows too (Slack's "Also send to channel"). */
   alsoInPlace: Schema.optional(Schema.Boolean),
+  /** A forwarded message: where it comes from as the app shows it, or "" when the app shows only that it was forwarded. */
+  forwardedFrom: Schema.optional(Schema.String),
+  /** Link previews the app shows under the message. */
+  previews: Schema.optional(Schema.Array(PreviewInfo)),
+  /** For a delete: the line the platform shows everyone in the message's place, such as Feishu's "Ann recalled a message". */
+  placeholder: Schema.optional(Schema.String),
   /** Who did it. */
   person: Schema.optional(PersonInfo),
   /** Done by this channel account itself. */
@@ -74,6 +112,7 @@ export const Happening = Schema.Struct({
   text: Schema.optional(Schema.String),
   /** People mentioned in the text. */
   mentions: Schema.optional(Schema.Array(Schema.String)),
+  /** The message's files. On an edit or an update: absent when the platform did not say, empty when it has none now. */
   files: Schema.optional(Schema.Array(FileInfo)),
   /** Set on messages this bot sent through the outbox. */
   sendId: Schema.optional(Schema.String),
@@ -133,6 +172,10 @@ export interface ChannelSink {
    * most 10: for what an adapter knew of them before a restart.
    */
   logged(message: Address): Promise<unknown[]>;
+  /** The thread the log has a message in, whichever of its copies said so; undefined when none, or the log lacks it. */
+  threadOf?(message: Address): Promise<Address | undefined>;
+  /** The name the log has for a thread, if any. */
+  threadName?(thread: Address): Promise<string | undefined>;
   /** Threads the log knows in a place. */
   threads(place: Address): Promise<Address[]>;
   /** The places of this channel account that the log knows, for backfill on platforms that cannot list them all (DMs). */

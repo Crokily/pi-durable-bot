@@ -59,6 +59,8 @@ export interface Chrome {
   openUrl(url: string, options?: PageOptions): Promise<Page>;
   /** The address of the web server, for other browsers. */
   serve(html: string): string;
+  /** Another HTML file under a link that serve gave, as a page folder's second file: its address. */
+  serveFile(link: string, file: string, html: string): string;
   /**
    * What pages posted to their __pots/submit, as Pots would take it, in order: the link's path and the body. Each
    * page's __pots/info gives version "v1"; a submission is answered with the status that answerWith set, 200 at first.
@@ -194,6 +196,11 @@ export async function startChrome(path: string): Promise<Chrome> {
     open,
     openUrl,
     serve,
+    serveFile: (link: string, file: string, html: string) => {
+      const url = new URL(file, link);
+      pages.set(url.pathname, html);
+      return url.href;
+    },
     submitted,
     answerWith: (next: number) => {
       status = next;

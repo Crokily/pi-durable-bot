@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Api, Model, Models, Provider } from "@earendil-works/pi-ai";
-import { writeOwnerOnly } from "../core/env-file.ts";
+import { writePrivateFile } from "../core/env-file.ts";
 
 // The AIs Pots offers, the same in pots init, pots login and on the setup page: pi's providers that are ready, the
 // subscriptions most people pay for, the others, the providers that take an API key, and the local servers; and how a
@@ -265,8 +265,7 @@ export async function addLocalModel(
     apiKey: literalKey(server.apiKey || "none"),
     models: [...kept, { id: server.modelId, contextWindow: server.contextWindow }],
   };
-  mkdirSync(dirname(modelsFile), { recursive: true });
-  writeOwnerOnly(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
+  writePrivateFile(modelsFile, `${JSON.stringify({ ...file, providers }, null, 2)}\n`);
   await models.refresh();
   return { provider, model: models.getModel(provider, server.modelId) };
 }

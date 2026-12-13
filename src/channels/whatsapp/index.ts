@@ -1,6 +1,6 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type {
@@ -17,7 +17,7 @@ import type {
   PlaceInfo,
   SentMessage,
 } from "../../core/channel.ts";
-import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 
 // The WhatsApp channel, through Meta's WhatsApp Business Cloud API.
 //
@@ -50,6 +50,8 @@ import { expandHome, readSecrets } from "../../core/env-file.ts";
 
 /** WhatsApp's limit for the body of a text message, in characters. */
 const MAX_TEXT = 4096;
+/** How long one Graph API request may take in all. */
+const REQUEST_MS = 30_000;
 /** How long WhatsApp shows the typing indicator, in ms. */
 const TYPING_MS = 25_000;
 /** The hosts WhatsApp gives media URLs on; the token goes to these, over HTTPS, and the Graph API's own host, nowhere else. */
@@ -175,8 +177,8 @@ export function validateChannel(config: ChannelConfig): void {
 /**
  * apiUrl and apiVersion: the Graph API. Only tests give another URL, a fake server; the shapes of the calls are Meta's.
  */
-export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "https://graph.facebook.com", apiVersion = "v25.0"): ChannelAdapter {
-  return new WhatsAppChannel(config.id, secretsFile(config), apiUrl, apiVersion, env);
+export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl = "https://graph.facebook.com", apiVersion = "v25.0", requestMs = REQUEST_MS): ChannelAdapter {
+  return new WhatsAppChannel(config.id, secretsFile(config), apiUrl, apiVersion, env, requestMs);
 }
 
 class WhatsAppChannel implements ChannelAdapter {
@@ -185,6 +187,9 @@ class WhatsAppChannel implements ChannelAdapter {
   readonly #apiUrl: string;
   readonly #apiVersion: string;
   readonly #http?: ChannelEnv["http"];
+  readonly #requestMs: number;
+  /** Aborted by stop: requests under way end. */
+  #stopping = new AbortController();
   #token?: string;
   #appSecret?: string;
   #phoneNumberId?: string;
@@ -197,8 +202,9 @@ class WhatsAppChannel implements ChannelAdapter {
   /** The other numbers of the same Meta app whose messages came here, told once each in the gateway's output. */
   readonly #others = new Set<string>();
 
-  constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, env: ChannelEnv) {
+  constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, env: ChannelEnv, requestMs = REQUEST_MS) {
     this.id = id;
+    this.#requestMs = requestMs;
     this.#secrets = secrets;
     this.#apiUrl = apiUrl.replace(/\/+$/, "");
     this.#apiVersion = apiVersion;
@@ -221,6 +227,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const http = this.#http;
     if (!http) throw new Error(`channel ${this.id}: the WhatsApp webhook needs Pots' page server`);
     this.#sink = sink;
+    this.#stopping = new AbortController();
     // The number's own profile: it also proves the token, before a webhook is served with a phone ID that may be wrong.
     const profile = await this.#graph<{ id?: string; display_phone_number?: string; verified_name?: string }>(`/${this.#phoneNumberId}?fields=display_phone_number,verified_name`, undefined, "GET").catch((error: unknown) => {
       // Meta's code for a token it does not accept: unknown, expired or revoked.
@@ -244,6 +251,7 @@ class WhatsAppChannel implements ChannelAdapter {
   async stop(): Promise<void> {
     this.#route?.close();
     this.#route = undefined;
+    this.#stopping.abort();
   }
 
   /** WhatsApp keeps no history the bot can read; a delivery that found nobody waiting is sent again by Meta. */
@@ -550,7 +558,17 @@ class WhatsAppChannel implements ChannelAdapter {
     const api = new URL(this.#apiUrl);
     const trusted = (url.protocol === "https:" && MEDIA_HOSTS.some((host) => host.test(url.hostname))) || (url.protocol === api.protocol && url.host === api.host);
     if (!trusted) throw new Error(`WhatsApp gave a file URL on ${url.protocol}//${url.host}, which is not one of its hosts; the token goes nowhere else`);
-    const response = await fetch(url, { headers: { authorization: `Bearer ${this.#token}` }, signal, redirect: "error" });
+    // Stop ends the download too; the file host has REQUEST_MS to begin its answer, and the content then takes as long
+    // as it takes.
+    const begun = new AbortController();
+    const timer = setTimeout(() => begun.abort(new Error(`WhatsApp's file host did not answer within ${Math.ceil(this.#requestMs / 1000)} s`)), this.#requestMs);
+    timer.unref();
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { authorization: `Bearer ${this.#token}` }, signal: AbortSignal.any([signal, this.#stopping.signal, begun.signal]), redirect: "error" });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!response.ok || !response.body) throw new Error(`WhatsApp's file host answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -653,15 +671,29 @@ class WhatsAppChannel implements ChannelAdapter {
   }
 
   /** A Graph API call: JSON in, JSON out, with Meta's error as the message, code and details, never the token. */
+  /**
+   * One Graph API request, with REQUEST_MS in all; stop ends it. A POST that got no answer is not sent again: its error
+   * says it may have gone through.
+   */
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);
-    const response = await fetch(`${this.#apiUrl}/${this.#apiVersion}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${this.#token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal,
-    });
-    const text = await response.text();
+    const timeout = AbortSignal.timeout(this.#requestMs);
+    const stopping = this.#stopping.signal;
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(`${this.#apiUrl}/${this.#apiVersion}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${this.#token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.any([timeout, stopping, ...(signal ? [signal] : [])]),
+      });
+      text = await response.text();
+    } catch (error) {
+      if (signal?.aborted || !(timeout.aborted || stopping.aborted)) throw error;
+      const why = timeout.aborted ? `WhatsApp did not answer within ${Math.ceil(this.#requestMs / 1000)} s` : `channel ${this.id} stopped`;
+      throw new Error(method === "POST" ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
+    }
     let json: unknown;
     try {
       json = text ? JSON.parse(text) : undefined;
@@ -719,15 +751,3 @@ function readState(file: string): State {
   }
 }
 
-/** Written whole, to a part file first, so a crash leaves the old file or the new one. Only this user reads it. */
-function writeState(file: string, state: State): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
-  try {
-    writeFileSync(part, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    renameSync(part, file);
-  } catch (error) {
-    rmSync(part, { force: true });
-    throw error;
-  }
-}

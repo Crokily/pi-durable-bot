@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 /** Expand a leading "~/". */
 export function expandHome(path: string): string {
@@ -51,19 +51,57 @@ export function removeClaim(path: string, claim: string): void {
   if (kept.length < lines.length) writeWhole(file, kept);
 }
 
+/** Lines of KEY=value, written with writePrivateFile. */
 function writeWhole(file: string, lines: readonly string[]): void {
-  writeOwnerOnly(file, `${lines.join("\n")}\n`);
+  writePrivateFile(file, `${lines.join("\n")}\n`);
 }
 
-/** Write a file whole and readable only by this user: to a part file next to it, then renamed. */
-export function writeOwnerOnly(file: string, text: string): void {
-  const part = `${file}.${randomBytes(6).toString("hex")}.part`;
+/**
+ * Write a file whole and readable only by this user, also one that was there, in a folder only this user opens when it
+ * is made: to a part file next to it, then renamed, so a crash leaves the old file or the new one. A symbolic link
+ * stays one: the file it points to is written, also when that is not there yet.
+ */
+export function writePrivateFile(file: string, text: string): void {
+  const target = linkTarget(file);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const part = `${target}.${randomBytes(6).toString("hex")}.part`;
   try {
     writeFileSync(part, text, { mode: 0o600 });
     chmodSync(part, 0o600);
-    renameSync(part, file);
+    renameSync(part, target);
   } catch (error) {
     rmSync(part, { force: true });
     throw error;
   }
+}
+
+/** A folder as the file system finds it, its links followed; as given when it cannot be found. */
+function realFolder(folder: string): string {
+  try {
+    return realpathSync(folder);
+  } catch {
+    return folder;
+  }
+}
+
+/** The file a path names after its symbolic links, as writeFileSync follows them; the path itself when it is no link. */
+function linkTarget(file: string): string {
+  let path = file;
+  for (let links = 0; ; links++) {
+    let link: string;
+    try {
+      if (!lstatSync(path).isSymbolicLink()) return path;
+      link = readlinkSync(path);
+    } catch {
+      return path;
+    }
+    if (links >= 40) throw new Error(`${file}: too many symbolic links`);
+    // From the folder the link is in, as the file system finds it, also when that folder is reached through a link.
+    path = resolve(realFolder(dirname(path)), link);
+  }
+}
+
+/** Write a channel's state file as JSON with writePrivateFile; indent as JSON.stringify takes it. */
+export function writeState(file: string, state: unknown, indent?: number): void {
+  writePrivateFile(file, `${JSON.stringify(state, null, indent)}\n`);
 }

@@ -199,6 +199,7 @@ class TelegramChannel implements ChannelAdapter {
   readonly #people = new Map<string, TelegramUser>();
   readonly #usernames = new Map<string, string>();
   readonly #chats = new Map<string, TgChat>();
+  readonly #onceCleared = new Set<string>();
 
   constructor(id: string, secrets: string, apiUrl: string) {
     this.id = id;
@@ -265,8 +266,16 @@ class TelegramChannel implements ChannelAdapter {
       }
       try {
         for (const update of updates) {
+          const query = update.callback_query;
+          const once = query?.message && query.data?.startsWith("once:") ? `${query.message.chat.id}:${query.message.message_id}` : undefined;
+          if (once && this.#onceCleared.has(once)) {
+            this.#answerCallback(sink, query!.id);
+            offset = update.update_id + 1;
+            continue;
+          }
           await sink.receive(`update:${update.update_id}`, update);
-          if (update.callback_query) this.#answerCallback(sink, update.callback_query.id);
+          if (once) this.#onceCleared.add(once);
+          if (query) this.#answerCallback(sink, query);
           offset = update.update_id + 1;
         }
         failures = 0;
@@ -283,10 +292,21 @@ class TelegramChannel implements ChannelAdapter {
    * (editMessageText, editMessageReplyMarkup or sendMessage). A press given again after a crash is answered again, and
    * Telegram refusing that is only logged.
    */
-  #answerCallback(sink: ChannelSink, id: string): void {
+  #answerCallback(sink: ChannelSink, query: NonNullable<Update["callback_query"]> | string): void {
+    const id = typeof query === "string" ? query : query.id;
     void this.#api("answerCallbackQuery", { callback_query_id: id }).catch((error: unknown) =>
       sink.log("button press not answered", { error: error instanceof Error ? error.message : String(error) }),
     );
+    if (typeof query !== "string" && query.data?.startsWith("once:") && query.message) {
+      const message = query.message;
+      const keyboard = (message as { reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] } }).reply_markup?.inline_keyboard;
+      const label = keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
+      const name = fullName(query.from) || (query.from.username ? `@${query.from.username}` : String(query.from.id));
+      const kept = label === undefined ? [] : [[{ text: `✓ ${label} — ${name}`, style: "primary", disabled: {} }]];
+      void this.#api("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id, reply_markup: { inline_keyboard: kept } }).catch((error: unknown) =>
+        sink.log("one-shot keyboard not cleared", { error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
   }
 
   /** The Bot API cannot read history. What was missed comes with the first polls, from up to 24 hours back. */
@@ -606,7 +626,8 @@ class TelegramChannel implements ChannelAdapter {
     const thread = m ? this.#threadOf(m) : undefined;
     const keyboard = (m as { reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] } } | undefined)?.reply_markup?.inline_keyboard;
     const label = query.data === undefined ? undefined : keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
-    const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${query.data ?? "none"})`;
+    const data = query.data?.startsWith("once:") ? query.data.slice(5) : query.data;
+    const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${data ?? "none"})`;
     return {
       kind: "interaction",
       // A button press carries no time: it gets the time it was received.

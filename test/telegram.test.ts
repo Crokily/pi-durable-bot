@@ -117,6 +117,7 @@ describe("receiving", () => {
     expect(stored.map((event) => event.id)).toEqual(["update:1030"]);
     expect(answersBefore).toBe(0);
     expect(methods("answerCallbackQuery")).toEqual([{ method: "answerCallbackQuery", params: { callback_query_id: "4382bfdwdsb323b2d9" }, files: {} }]);
+    expect(methods("editMessageReplyMarkup")).toEqual([]);
     expect(await channel.translate(stored[0]!.raw)).toEqual([
       expect.objectContaining({
         kind: "interaction",
@@ -130,6 +131,106 @@ describe("receiving", () => {
     // Telegram gives a press no time: it has the time the gateway received it, also when it is replayed later.
     const receivedAt = Date.parse("2026-11-01T09:00:00Z");
     expect((await channel.translate(stored[0]!.raw, receivedAt))[0]!.at).toBe(receivedAt);
+  });
+
+  it("keeps the selected one-shot button and removes the prefix from the click", { timeout: 10_000 }, async () => {
+    const stored: unknown[] = [];
+    const press = {
+      update_id: 1040,
+      callback_query: {
+        id: "once-first",
+        from: { id: 111, is_bot: false, first_name: "Alice" },
+        message: {
+          message_id: 40, from: BOT, chat: { id: -100200, title: "Team", type: "supergroup" }, date: 1793080400, text: "Where to?",
+          reply_markup: { inline_keyboard: [[{ text: "Test", callback_data: "once:deploy:test" }, { text: "Production", callback_data: "once:deploy:prod" }]] },
+        },
+        chat_instance: "1",
+        data: "once:deploy:prod",
+      },
+    };
+    telegram.push(press);
+    await channel.start(sink(async (_id, raw) => { stored.push(raw); }));
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
+    expect(methods("answerCallbackQuery")[0]!.params).toEqual({ callback_query_id: "once-first" });
+    expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({
+      chat_id: -100200,
+      message_id: 40,
+      reply_markup: { inline_keyboard: [[{ text: "✓ Production — Alice", style: "primary", disabled: {} }]] },
+    });
+    expect(stored[0]).toMatchObject({ callback_query: { data: "once:deploy:prod" } });
+    expect(await channel.translate(stored[0])).toEqual([expect.objectContaining({
+      kind: "interaction",
+      text: 'clicked button "Production" (callback_data deploy:prod)',
+      raw: expect.objectContaining({ data: "once:deploy:prod" }),
+    })]);
+  });
+
+  it("clears a one-shot keyboard when the selected label is missing", { timeout: 10_000 }, async () => {
+    const press = {
+      update_id: 1041,
+      callback_query: {
+        id: "once-no-label",
+        from: { id: 111, is_bot: false, first_name: "Alice" },
+        message: { message_id: 41, from: BOT, chat: { id: -100200, title: "Team", type: "supergroup" }, date: 1793080400, text: "Where to?" },
+        chat_instance: "1",
+        data: "once:deploy:test",
+      },
+    };
+    telegram.push(press);
+    await channel.start(sink());
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1), { timeout: 5_000 });
+    expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({ chat_id: -100200, message_id: 41, reply_markup: { inline_keyboard: [] } });
+  });
+
+  it("answers a second one-shot press in flight without storing it", { timeout: 10_000 }, async () => {
+    const stored: string[] = [];
+    const query = {
+      id: "once-first",
+      from: { id: 111, is_bot: false, first_name: "Alice" },
+      message: {
+        message_id: 40, from: BOT, chat: { id: -100200, title: "Team", type: "supergroup" }, date: 1793080400, text: "Where to?",
+        reply_markup: { inline_keyboard: [[{ text: "Test", callback_data: "once:deploy:test" }, { text: "Production", callback_data: "once:deploy:prod" }]] },
+      },
+      chat_instance: "1",
+      data: "once:deploy:test",
+    };
+    const first = { update_id: 1050, callback_query: query };
+    const second = { update_id: 1051, callback_query: { ...query, id: "once-second", data: "once:deploy:prod" } };
+    telegram.push(first, second);
+    await channel.start(sink(async (id) => { stored.push(id); }));
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(2), { timeout: 5_000 });
+    expect(stored).toEqual(["update:1050"]);
+    expect(methods("answerCallbackQuery").map((call) => call.params.callback_query_id)).toEqual(["once-first", "once-second"]);
+    expect(methods("editMessageReplyMarkup")).toHaveLength(1);
+  });
+
+  it("retries a one-shot press when storing it fails", { timeout: 10_000 }, async () => {
+    let attempts = 0;
+    const stored: string[] = [];
+    const press = {
+      update_id: 1060,
+      callback_query: {
+        id: "once-retry",
+        from: { id: 111, is_bot: false, first_name: "Alice" },
+        message: {
+          message_id: 40, from: BOT, chat: { id: -100200, title: "Team", type: "supergroup" }, date: 1793080400, text: "Where to?",
+          reply_markup: { inline_keyboard: [[{ text: "Test", callback_data: "once:deploy:test" }]] },
+        },
+        chat_instance: "1",
+        data: "once:deploy:test",
+      },
+    };
+    telegram.push(press);
+    await channel.start(sink(async (id) => {
+      attempts++;
+      if (attempts === 1) throw new Error("disk full");
+      stored.push(id);
+    }));
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
+    expect(attempts).toBe(2);
+    expect(stored).toEqual(["update:1060"]);
+    expect(methods("editMessageReplyMarkup")).toHaveLength(1);
   });
 
   it("says so when another process polls with the same token", { timeout: 10_000 }, async () => {

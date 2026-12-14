@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createDiffieHellman, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPair, type KeyObject, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { readSecrets } from "../core/env-file.ts";
@@ -105,7 +105,8 @@ export function readVncSecret(file: string): VncSecret {
   } catch (error) {
     throw new VncError(`cannot read the VNC password file ${file}: ${(error as NodeJS.ErrnoException).code ?? String(error)}`);
   }
-  const text = data.toString("latin1");
+  // As readSecrets reads it: UTF-8, where a byte order mark would otherwise hide the first line's key.
+  const text = data.toString("utf8");
   if (/(^|\n)\s*(export\s+)?VNC_PASSWORD\s*=/.test(text)) {
     const withUser = /(^|\n)\s*(export\s+)?VNC_USER\s*=/.test(text);
     let values: Record<string, string>;
@@ -127,19 +128,86 @@ function padded(bytes: Buffer, length: number): Buffer {
   return Buffer.concat([Buffer.alloc(length - bytes.length), bytes]);
 }
 
+// Diffie-Hellman with the server's group, as a public key in DER (SubjectPublicKeyInfo with PKCS #3's dhKeyAgreement),
+// so OpenSSL takes the group as it is: createDiffieHellman would first test that the prime is prime, which takes seconds
+// with the 4096-bit group a Mac offers and stops the whole gateway while it does.
+
+const DH_KEY_AGREEMENT = Buffer.from("06092a864886f70d010301", "hex");
+
+function der(tag: number, ...parts: Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  const length: number[] = [];
+  for (let n = body.length; n > 0; n = Math.floor(n / 256)) length.unshift(n % 256);
+  return Buffer.concat([Buffer.from(body.length < 0x80 ? [tag, body.length] : [tag, 0x80 | length.length, ...length]), body]);
+}
+
+function derInteger(bytes: Buffer): Buffer {
+  let start = 0;
+  while (start < bytes.length - 1 && bytes[start] === 0) start++;
+  const value = bytes.subarray(start);
+  return der(0x02, value[0]! & 0x80 ? Buffer.concat([Buffer.alloc(1), value]) : value);
+}
+
+/** A Diffie-Hellman public key: its group's prime and generator, and its value, each as big-endian bytes. */
+export function dhPublicKey(prime: Buffer, generator: Buffer, value: Buffer): KeyObject {
+  const group = der(0x30, derInteger(prime), derInteger(generator));
+  const key = der(0x30, der(0x30, DH_KEY_AGREEMENT, group), der(0x03, Buffer.alloc(1), derInteger(value)));
+  return createPublicKey({ key, format: "der", type: "spki" });
+}
+
+/** Where the DER element at an offset has its content. */
+function derContent(data: Buffer, at: number): { start: number; end: number } {
+  let length = data[at + 1]!;
+  let start = at + 2;
+  if (length & 0x80) {
+    const count = length & 0x7f;
+    length = 0;
+    for (let index = 0; index < count; index++) length = length * 256 + data[start++]!;
+  }
+  return { start, end: start + length };
+}
+
+/** The value of a Diffie-Hellman public key: the INTEGER in the BIT STRING after the algorithm. */
+export function dhPublicValue(key: KeyObject): Buffer {
+  const spki = key.export({ format: "der", type: "spki" });
+  const algorithm = derContent(spki, derContent(spki, 0).start);
+  const value = derContent(spki, derContent(spki, algorithm.end).start + 1);
+  return spki.subarray(value.start, value.end);
+}
+
+/** A key pair in the group of a prime and generator, made in Node's thread pool. */
+export function dhKeyPair(prime: Buffer, generator: number): Promise<{ publicKey: KeyObject; privateKey: KeyObject }> {
+  return new Promise((resolve, reject) =>
+    generateKeyPair("dh", { prime, generator }, (error, publicKey, privateKey) => (error ? reject(error) : resolve({ publicKey, privateKey }))),
+  );
+}
+
+/** The secret two Diffie-Hellman keys share, computed in Node's thread pool. */
+export function dhSecret(privateKey: KeyObject, publicKey: KeyObject): Promise<Buffer> {
+  return new Promise((resolve, reject) => diffieHellman({ privateKey, publicKey }, (error, secret) => (error ? reject(error) : resolve(secret))));
+}
+
 /**
  * The answer to Apple Remote Desktop's sign-in (type 30), as libvncclient and noVNC give it: a Diffie-Hellman key
  * pair with the server's generator and prime, the MD5 of the shared secret as an AES-128 key, and with it (ECB) 128
  * bytes of the user name at 0 and the password at 64, each ending in a zero byte, random bytes in the rest; then the
- * client's public key.
+ * client's public key. The Diffie-Hellman work runs off the gateway's thread.
  */
-function ardAuthResponse(user: string, password: Buffer, generator: Buffer, prime: Buffer, serverKey: Buffer): Buffer {
+async function ardAuthResponse(user: string, password: Buffer, generator: Buffer, prime: Buffer, serverKey: Buffer): Promise<Buffer> {
   const name = Buffer.from(user, "utf8");
   if (name.length > 63) throw new VncError(`the user name in VNC_USER is ${name.length} bytes; Apple Remote Desktop's sign-in takes at most 63`);
   if (password.length > 63) throw new VncError(`the password in VNC_PASSWORD is ${password.length} bytes; Apple Remote Desktop's sign-in takes at most 63`);
-  const dh = createDiffieHellman(prime, generator);
-  const ours = padded(dh.generateKeys(), prime.length);
-  const key = createHash("md5").update(padded(dh.computeSecret(serverKey), prime.length)).digest();
+  let ours: Buffer;
+  let secret: Buffer;
+  try {
+    const theirs = dhPublicKey(prime, generator, serverKey);
+    const pair = await dhKeyPair(prime, generator.readUInt16BE(0));
+    ours = padded(dhPublicValue(pair.publicKey), prime.length);
+    secret = padded(await dhSecret(pair.privateKey, theirs), prime.length);
+  } catch (error) {
+    throw new VncError(`its Diffie-Hellman group or key for Apple Remote Desktop's sign-in did not work: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const key = createHash("md5").update(secret).digest();
   const credentials = randomBytes(128);
   name.copy(credentials, 0);
   credentials[name.length] = 0;
@@ -310,7 +378,7 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
     const keyLength = head.readUInt16BE(2);
     const prime = await channel.read(keyLength);
     const serverKey = await channel.read(keyLength);
-    channel.write(ardAuthResponse(target.user!, target.password!, head.subarray(0, 2), prime, serverKey));
+    channel.write(await ardAuthResponse(target.user!, target.password!, head.subarray(0, 2), prime, serverKey));
   }
   // 3.3 and 3.7 send no result for None.
   if (ours === 8 || type !== SECURITY_NONE) {

@@ -43,6 +43,9 @@ describe("signing in to a VNC server", () => {
     expect(readVncSecret(join(dir, "vnc.env"))).toEqual({ password: Buffer.from("longer-than-eight") });
     writeFileSync(join(dir, "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
     expect(readVncSecret(join(dir, "mac.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
+    // A byte order mark, as some Windows editors write, does not hide VNC_USER on the first line.
+    writeFileSync(join(dir, "bom.env"), "\uFEFFVNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
+    expect(readVncSecret(join(dir, "bom.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
     writeFileSync(join(dir, "empty-user.env"), "VNC_USER=\nVNC_PASSWORD=pw\n");
     expect(() => readVncSecret(join(dir, "empty-user.env"))).toThrow("missing VNC_USER");
     // TigerVNC 1.16's vncpasswd -f for "testpw12" (16 bytes: the password, then the view-only one).
@@ -94,6 +97,28 @@ describe("signing in to a VNC server", () => {
     const only = await vnc({ security: [30], ...mac });
     await expect(readDesktopLayout(target(only, mac.password))).rejects.toThrow("it asks for a user name and password (Apple Remote Desktop, 30), and vnc.env has no VNC_USER");
     await expect(readDesktopLayout(withUser(only, "x".repeat(64), mac.password))).rejects.toThrow("the user name in VNC_USER is 64 bytes");
+  });
+
+  it("signs in with the 4096-bit group and generator 5 of recent macOS without holding the event loop", async () => {
+    const mac = { user: "Ana Lima", password: "a long Mac password" };
+    const server = await vnc({ version: "003.889", security: [30, 2], ...mac, dhGroup: "modp16-g5" });
+    let last = performance.now();
+    let longest = 0;
+    const beat = setInterval(() => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    }, 5);
+    try {
+      const started = performance.now();
+      await readDesktopLayout({ port: server.port, user: mac.user, password: Buffer.from(mac.password), passwordFile: "vnc.env" });
+      expect(performance.now() - started).toBeLessThan(5_000);
+    } finally {
+      clearInterval(beat);
+    }
+    expect(server.connections.at(-1)).toMatchObject({ type: 30, signedIn: true });
+    // createDiffieHellman with this prime held it for seconds.
+    expect(longest).toBeLessThan(250);
   });
 
   it("says what is wrong, in words for the bot", async () => {
@@ -241,6 +266,16 @@ describe("desktop links", () => {
     const link = await f.desktop.create({ text: "Sign in", input: "password", area: "440,300,400,260", minutes: 5, person: "slack:@U1" });
     expect(link).toEqual({ id: "D1", token: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/), expiresAt: f.now + DESKTOP_UNOPENED_MS });
     expect(await f.desktop.view(link.token)).toMatchObject({ id: "D1", state: "open", input: "password", area: [440, 300, 400, 260], minutes: 5, resizable: true, size: { width: 1280, height: 800 }, mine: false });
+  });
+
+  it("sign in as the VNC_USER of bot.json's password file where the server asks for a user", async () => {
+    const mac = await vnc({ version: "003.889", security: [30], user: "Ana Lima", password: "a long Mac password" });
+    writeFileSync(join(f.dir, "secrets", "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
+    f.vnc = { port: mac.port, passwordFile: "mac.env" };
+    const link = await f.desktop.create({ text: "Sign in" });
+    expect(await f.desktop.view(link.token)).toMatchObject({ state: "open", size: { width: 1280, height: 800 } });
+    expect(mac.connections.length).toBeGreaterThan(0);
+    expect(mac.connections.every((connection) => connection.type === 30 && connection.signedIn)).toBe(true);
   });
 
   it("use Pots' own VNC server where bot.json has none, as on Windows, and keep it running while a link is started", async () => {

@@ -325,6 +325,7 @@ describe("Windows' lock screen", () => {
       keys.close();
       const connection = apple.connections.at(-1)!;
       expect(connection.requests[0]).toEqual({ incremental: false, x: 0, y: 0, width: 5120, height: 2003 });
+      expect(connection.bytesPerPixel).toBe(2);
       await waitFor(() => connection.keys.length === 2);
       expect(connection.keys).toEqual([
         { keysym: KEYSYM.enter, down: true },

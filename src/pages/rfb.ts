@@ -265,7 +265,6 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
 export interface ServerInit {
   readonly width: number;
   readonly height: number;
-  readonly bytesPerPixel: number;
   readonly name: string;
   /** The whole message, to pass on. */
   readonly bytes: Buffer;
@@ -278,7 +277,6 @@ export async function readServerInit(channel: Channel): Promise<ServerInit> {
   return {
     width: head.readUInt16BE(0),
     height: head.readUInt16BE(2),
-    bytesPerPixel: Math.max(1, Math.ceil(head[4]! / 8)),
     name: name.toString("utf8"),
     bytes: Buffer.concat([head, name]),
   };
@@ -380,6 +378,26 @@ function setEncodings(encodings: readonly number[]): Buffer {
 }
 
 /**
+ * The pixel format of Pots' own connections: 16-bit true colour (RGB565), whose pixels it then reads as 2 bytes each.
+ * It does not look at them, and the server's own format can be too large for it: a raw row of a 7680-wide desktop at
+ * 32 bits is 30,720 bytes, more than LibVNCServer's (x11vnc's) 30,000-byte buffer, and it closes the connection.
+ */
+const PROBE_BYTES_PER_PIXEL = 2;
+function setPixelFormat(): Buffer {
+  const message = Buffer.alloc(20);
+  message[4] = 8 * PROBE_BYTES_PER_PIXEL;
+  message[5] = 16;
+  message[7] = 1;
+  message.writeUInt16BE(31, 8);
+  message.writeUInt16BE(63, 10);
+  message.writeUInt16BE(31, 12);
+  message[14] = 11;
+  message[15] = 5;
+  message[16] = 0;
+  return message;
+}
+
+/**
  * A FramebufferUpdateRequest for the whole framebuffer, as a VNC viewer asks. Only that area is sure to hold a
  * screen: where several displays make one framebuffer, a point such as (0,0) can be on none of them, and Apple's
  * Screen Sharing does not answer a request for such an area.
@@ -421,9 +439,10 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
     connection.write(Buffer.from([1]));
     const init = await readServerInit(connection);
     // UltraVNC takes a client's keys only once it asked for the screen and had its answer.
+    connection.write(setPixelFormat());
     connection.write(setEncodings([0]));
     connection.write(updateRequest(false, init));
-    await nextUpdate(connection, init.bytesPerPixel);
+    await nextUpdate(connection);
   } catch (error) {
     connection.socket.destroy();
     throw connectionProblem(error, target.port);
@@ -465,7 +484,7 @@ interface LayoutRect {
  * The ExtendedDesktopSize rectangles of the next framebuffer update, skipping the server's other messages. Only raw
  * pixels and the two size pseudo-encodings can come, since these are all the connection asks for.
  */
-async function nextUpdate(connection: VncConnection, bytesPerPixel: number): Promise<LayoutRect[]> {
+async function nextUpdate(connection: VncConnection): Promise<LayoutRect[]> {
   for (;;) {
     const type = (await connection.read(1))[0]!;
     if (type === 0) {
@@ -477,7 +496,7 @@ async function nextUpdate(connection: VncConnection, bytesPerPixel: number): Pro
         const [x, y, width, height] = [rect.readUInt16BE(0), rect.readUInt16BE(2), rect.readUInt16BE(4), rect.readUInt16BE(6)];
         const encoding = rect.readInt32BE(8);
         // The pixels are not looked at, and the whole framebuffer can be tens of MB: they are let go as they come.
-        if (encoding === 0) await connection.skip(width * height * bytesPerPixel);
+        if (encoding === 0) await connection.skip(width * height * PROBE_BYTES_PER_PIXEL);
         else if (encoding === EXTENDED_DESKTOP_SIZE) {
           const screens = (await connection.read(4))[0]!;
           layouts.push({ reason: x, status: y, width, height, screens: await connection.read(16 * screens) });
@@ -498,7 +517,7 @@ async function nextUpdate(connection: VncConnection, bytesPerPixel: number): Pro
 /** Read updates until one has an ExtendedDesktopSize rectangle that matches; give up after a few updates. */
 async function layoutFrom(connection: VncConnection, init: ServerInit, wanted: (rect: LayoutRect) => boolean, updates: number): Promise<LayoutRect | undefined> {
   for (let index = 0; index < updates; index++) {
-    const found = (await nextUpdate(connection, init.bytesPerPixel)).find(wanted);
+    const found = (await nextUpdate(connection)).find(wanted);
     if (found) return found;
     connection.write(updateRequest(true, init));
   }
@@ -511,6 +530,7 @@ async function layoutFrom(connection: VncConnection, init: ServerInit, wanted: (
  */
 export function readDesktopLayout(target: VncTarget, timeoutMs = 10_000): Promise<DesktopLayout> {
   return withSession(target, timeoutMs, async (connection, init) => {
+    connection.write(setPixelFormat());
     connection.write(setEncodings([EXTENDED_DESKTOP_SIZE]));
     connection.write(updateRequest(false, init));
     const layout = await layoutFrom(connection, init, () => true, 1);
@@ -525,6 +545,7 @@ export function readDesktopLayout(target: VncTarget, timeoutMs = 10_000): Promis
 export function restoreDesktopLayout(target: VncTarget, wanted: DesktopLayout, timeoutMs = 10_000): Promise<string> {
   return withSession(target, timeoutMs, async (connection, init) => {
     if (!wanted.screens) return init.width === wanted.width && init.height === wanted.height ? "same" : "unsupported";
+    connection.write(setPixelFormat());
     connection.write(setEncodings([EXTENDED_DESKTOP_SIZE]));
     connection.write(updateRequest(false, init));
     const now = await layoutFrom(connection, init, () => true, 1);

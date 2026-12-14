@@ -122,10 +122,21 @@ describe("signing in to a VNC server", () => {
     const reader = new Reader();
     const skipped = reader.skip(10);
     reader.push(Buffer.alloc(4, 1));
+    // Nothing is held while the skip still waits for bytes.
+    expect(reader.take()).toHaveLength(0);
     reader.push(Buffer.alloc(4, 2));
     reader.push(Buffer.from([3, 3, 9, 8]));
     await skipped;
     expect(reader.take()).toEqual(Buffer.from([9, 8]));
+  });
+
+  it("reads a desktop too wide for a server that closes the connection on a raw row over 30,000 bytes, as x11vnc does", async () => {
+    // 7680 pixels at the server's 32 bits are 30,720 bytes a row: Pots asks for 16-bit pixels on its own connections.
+    const server = await vnc({ password: "pw", resizable: true, width: 7680, height: 2160, displays: [{ x: 0, y: 0, width: 7680, height: 2160 }], rawRowLimit: 30_000 });
+    const layout = await readDesktopLayout(target(server, "pw"), 5_000);
+    expect(layout).toEqual({ width: 7680, height: 2160, screens: expect.any(String) });
+    expect(server.connections.at(-1)!.bytesPerPixel).toBe(2);
+    expect(await restoreDesktopLayout(target(server, "pw"), layout, 5_000)).toBe("same");
   });
 });
 

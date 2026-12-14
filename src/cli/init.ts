@@ -13,7 +13,7 @@ import { gatewayCall, listBots, userError } from "./control.ts";
 import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
-import { Service } from "./service.ts";
+import { GATEWAY_START_WAIT_MS, Service } from "./service.ts";
 import { words } from "./words.ts";
 
 // pots init: the setup page first, served by the gateway, which pots init starts as a background service: opened at
@@ -125,12 +125,16 @@ const onPage = (input: { system: boolean; link: boolean; interactive: boolean })
     return yield* waitForPage(made.link);
   });
 
-/** The gateway that serves the setup page: the one that runs, else the service, started or installed now. Why not, or "terminal". */
+/**
+ * The gateway that serves the setup page: the one that runs, else the service, started or installed now. Waited for as
+ * long as pots service waits for a gateway it starts, saying once that it is starting. Why not, or "terminal".
+ */
 const pageGateway = (system: boolean, interactive: boolean) =>
   Effect.gen(function* () {
     const w = words();
     const service = yield* Service;
-    if (runningGateway() === undefined) {
+    const startNow = runningGateway() === undefined;
+    if (startNow) {
       yield* Console.log(w.serviceFirst(service.kind));
       // Windows' prompt for pots admin waits: the person has not agreed yet that the bot gets full control.
       const failed = yield* (service.installed() ? service.restart() : service.install({ system, admin: false })).pipe(
@@ -139,8 +143,18 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       );
       if (failed) return { reason: failed, service: true } as NoPage;
     }
+    // Said at once after the start: a gateway that loads may be too busy to answer yet.
+    let told = false;
+    const tell = () =>
+      Effect.gen(function* () {
+        if (told) return;
+        told = true;
+        yield* Console.log(w.serviceStarting);
+      });
+    if (startNow) yield* tell();
+    let since = Date.now();
     let restarted = false;
-    for (let tries = 0; tries < 60; tries++) {
+    for (;;) {
       const answer = yield* gatewayCall("GET", "/setup/address");
       if (answer.ok) return undefined;
       if (answer.why === "refused") return { reason: answer.error };
@@ -152,13 +166,18 @@ const pageGateway = (system: boolean, interactive: boolean) =>
         if (choice === "terminal") return "terminal";
         yield* service.restart();
         restarted = true;
+        since = Date.now();
         continue;
       }
       if (answer.why === "old") return { reason: w.restartOld };
-      if (answer.why === "not-running" && tries > 20) return { reason: "the Pots service did not start (pots service logs shows why)", service: true };
+      const waited = Date.now() - since;
+      if (waited > GATEWAY_START_WAIT_MS) {
+        const seconds = GATEWAY_START_WAIT_MS / 1000;
+        return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
+      }
+      yield* tell();
       yield* Effect.sleep("500 millis");
     }
-    return { reason: "the Pots service does not answer (pots service logs shows why)", service: true };
   });
 
 type Where = "local" | "remote" | "lan" | "terminal";

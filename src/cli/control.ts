@@ -49,16 +49,20 @@ export const control = (bot: string, method: "GET" | "POST", path: string, body?
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
 
-/** How long a gateway that runs may take to open its control endpoint before one without it counts as older. */
+/**
+ * How long a gateway that runs may take to open its control endpoint before one without it counts as older: it opens it
+ * right after it writes its process ID, before it loads the rest.
+ */
 const GATEWAY_START_MS = 15_000;
 
 export type GatewayAnswer = { ok: true; result: unknown } | { ok: false; why: "not-running" | "starting" | "old" } | { ok: false; why: "refused"; error: string; code?: string };
 
 /**
  * Call the running gateway's own control endpoint. not-running: no gateway runs; starting: it runs, and its endpoint
- * does not answer (yet); old: it runs, and has no such route or, on Unix, no endpoint at all a while after it started
- * (a gateway from before it, such as one that was not restarted after an update); refused: the route said why, and
- * code what kind of failure it was, such as "address" when no address for another device could be had.
+ * does not answer yet, or says that the gateway is starting; old: it runs, and has no such route or, on Unix, no
+ * endpoint at all a while after it started (a gateway from before it, such as one that was not restarted after an
+ * update); refused: the route said why, and code what kind of failure it was, such as "address" when no address for
+ * another device could be had.
  */
 export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown) =>
   Effect.promise(async (): Promise<GatewayAnswer> => {
@@ -68,6 +72,7 @@ export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown
     const answer = await rawCall(address, method, path, body).catch(() => undefined);
     if (!answer) return { ok: false, why: process.platform !== "win32" && !existsSync(address) && gatewayAge() > GATEWAY_START_MS ? "old" : "starting" };
     if (answer.status === 404) return { ok: false, why: "old" };
+    if (!answer.body.ok && answer.body.code === "starting") return { ok: false, why: "starting" };
     if (!answer.body.ok) return { ok: false, why: "refused", error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
     return { ok: true, result: answer.body.result };
   });

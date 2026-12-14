@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { openBrowser } from "../src/cli/ai.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { browserCommands, openBrowser, openWithFirst } from "../src/cli/ai.ts";
 import { botPaths } from "../src/bot/definition.ts";
 
 // pots in a real terminal. Some bugs show only there, such as raw mode switched off under a prompt, so these tests
@@ -516,5 +516,50 @@ describe.runIf(process.platform === "darwin")("pots opens a page on macOS", () =
     const url = "https://auth.example.com/authorize?a=1&b=2";
     openBrowser(url);
     await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`browser --new-window ${url}\n`), { timeout: 3_000 });
+  });
+});
+
+describe("the commands that open a page", () => {
+  const url = "https://auth.example.com/authorize?a=1&b=2";
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "pots-browser-"));
+  });
+
+  it("are the system's opener without $BROWSER, and the person's own commands with it", () => {
+    expect(browserCommands(url, {}, "linux")).toEqual({ commands: [{ command: "xdg-open", args: [url] }], own: false });
+    expect(browserCommands(url, { BROWSER: "firefox" }, "linux")).toEqual({ commands: [{ command: "xdg-open", args: [url] }], own: false });
+    expect(browserCommands(url, {}, "win32")).toEqual({ commands: [{ command: "cmd", args: ["/c", "start", "", url] }], own: false });
+    expect(browserCommands(url, { BROWSER: "/missing:browser --new-window" }, "darwin")).toEqual({
+      commands: [
+        { command: "/missing", args: [url] },
+        { command: "browser", args: ["--new-window", url] },
+      ],
+      own: true,
+    });
+    expect(browserCommands(url, { BROWSER: "C:\\Tools\\browser.exe" }, "win32")).toEqual({ commands: [{ command: "C:\\Tools\\browser.exe", args: [url] }], own: true });
+  });
+
+  // Node does not start a .cmd or .bat file itself on Windows: it throws at once.
+  it("run a .cmd or .bat file of $BROWSER on Windows through cmd.exe, with each word quoted for it", () => {
+    expect(browserCommands(url, { BROWSER: "C:\\My Tools\\open.CMD", ComSpec: "C:\\Windows\\system32\\cmd.exe" }, "win32")).toEqual({
+      commands: [{ command: "C:\\Windows\\system32\\cmd.exe", args: ["/d", "/s", "/c", `""C:\\My Tools\\open.CMD" "${url}""`], verbatim: true }],
+      own: true,
+    });
+    expect(browserCommands(url, { BROWSER: "open.bat" }, "win32").commands[0]!.command).toBe("cmd.exe");
+  });
+
+  it.runIf(process.platform !== "win32")("go on to the next when Node refuses one at once, and say why when none starts", async () => {
+    const opened = join(home, "opened");
+    writeFileSync(join(home, "browser"), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 });
+    // A NUL in an argument: spawn throws before it starts anything.
+    const refused = { command: join(home, "browser"), args: ["a\0b"] };
+    const reasons: string[] = [];
+    openWithFirst([refused, { command: join(home, "browser"), args: [url] }], (reason) => reasons.push(reason));
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${url}\n`), { timeout: 3_000 });
+    openWithFirst([refused], (reason) => reasons.push(reason));
+    openWithFirst([{ command: join(home, "missing"), args: [url] }], (reason) => reasons.push(reason));
+    await vi.waitFor(() => expect(reasons).toHaveLength(2), { timeout: 3_000 });
+    expect(reasons[0]).toMatch(/null bytes/);
+    expect(reasons[1]).toMatch(/ENOENT/);
   });
 });

@@ -99,6 +99,10 @@ export interface Words {
   /** The setup page, from pots init. */
   serviceFirst: (kind: string) => string;
   oldGateway: (version: string) => string;
+  /** The gateway does not serve the page yet: it is starting. */
+  serviceStarting: string;
+  serviceDidNotStart: (seconds: number) => string;
+  serviceDoesNotAnswer: (seconds: number) => string;
   /** Without a terminal to ask in: what makes an older service serve the setup page. */
   restartOld: string;
   /** --no-service, and no Pots service runs to serve the setup page. */
@@ -124,6 +128,8 @@ export interface Words {
   openingPage: string;
   openingChat: string;
   ifNotOpened: (url: string) => string;
+  /** The browser that $BROWSER names did not start. */
+  browserFailed: (browser: string, reason: string) => string;
   openOnDevice: string;
   linkFailed: (error: string) => string;
   useLan: string;
@@ -227,6 +233,9 @@ const en: Words = {
   secretsAnswered: (saved, skipped) => [saved && `${saved} saved`, skipped && `skipped ${skipped}`].filter(Boolean).join("; "),
   serviceFirst: (kind) => `First Pots starts its background service (${kind}): it serves the setup page, and it starts again when you log in.`,
   oldGateway: (version) => `The Pots service that runs is older than this pots command (${version}). It has no setup page.`,
+  serviceStarting: "The Pots service is starting. On some computers this takes a minute.",
+  serviceDidNotStart: (seconds) => `the Pots service did not start within ${seconds} seconds (pots service logs shows why)`,
+  serviceDoesNotAnswer: (seconds) => `the Pots service did not answer within ${seconds} seconds (pots service logs shows why)`,
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
@@ -246,6 +255,7 @@ const en: Words = {
   openingPage: "Opening the setup page in your browser.",
   openingChat: "Opening the chat page in your browser.",
   ifNotOpened: (url) => `If it did not open, open this address in a browser on this computer. Do not share it:\n  ${url}`,
+  browserFailed: (browser, reason) => `The browser in BROWSER (${browser}) did not start: ${reason}`,
   openOnDevice: "Open this link on your phone or another computer. It works for an hour. Do not share it:",
   linkFailed: (error) => `Pots cannot make a link for another device: ${error}`,
   useLan: "Use a link on this network instead (plain HTTP: only on a network that you trust)?",
@@ -345,6 +355,9 @@ const zh: Words = {
   secretsAnswered: (saved, skipped) => [saved && `已保存 ${saved}`, skipped && `已跳过 ${skipped}`].filter(Boolean).join("；"),
   serviceFirst: (kind) => `Pots 先启动后台服务（${kind}）：设置页面由它提供。以后你登录电脑，它会自己启动。`,
   oldGateway: (version) => `正在运行的 Pots 服务比这个 pots 命令（${version}）旧，没有设置页面。`,
+  serviceStarting: "Pots 后台服务正在启动，有的电脑上要一分钟左右。",
+  serviceDidNotStart: (seconds) => `Pots 后台服务 ${seconds} 秒内没有启动（pots service logs 里有原因）`,
+  serviceDoesNotAnswer: (seconds) => `Pots 后台服务 ${seconds} 秒内没有应答（pots service logs 里有原因）`,
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
@@ -362,6 +375,7 @@ const zh: Words = {
   openingPage: "正在浏览器里打开设置页面。",
   openingChat: "正在浏览器里打开聊天页面。",
   ifNotOpened: (url) => `如果没打开，在这台电脑的浏览器里打开这个地址。不要分享给别人：\n  ${url}`,
+  browserFailed: (browser, reason) => `BROWSER 里的浏览器（${browser}）没能启动：${reason}`,
   openOnDevice: "在手机或另一台电脑上打开这个链接。1 小时内有效。不要分享给别人：",
   linkFailed: (error) => `Pots 没法生成给其他设备用的链接：${error}`,
   useLan: "改用这个网络里的链接吗？（普通 HTTP，只在你信任的网络里用）",
@@ -463,6 +477,9 @@ const pt: Words = {
   secretsAnswered: (saved, skipped) => [saved && `${saved} — salvo`, skipped && `${skipped} — ignorado`].filter(Boolean).join("; "),
   serviceFirst: (kind) => `Primeiro o Pots inicia o serviço em segundo plano (${kind}): ele serve a página de configuração e inicia de novo quando você entra no computador.`,
   oldGateway: (version) => `O serviço do Pots que está rodando é mais antigo que este comando pots (${version}). Ele não tem a página de configuração.`,
+  serviceStarting: "O serviço do Pots está iniciando. Em alguns computadores isso leva um minuto.",
+  serviceDidNotStart: (seconds) => `o serviço do Pots não iniciou em ${seconds} segundos (pots service logs mostra por quê)`,
+  serviceDoesNotAnswer: (seconds) => `o serviço do Pots não respondeu em ${seconds} segundos (pots service logs mostra por quê)`,
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
@@ -482,6 +499,7 @@ const pt: Words = {
   openingPage: "Abrindo a página de configuração no navegador.",
   openingChat: "Abrindo a página de conversa no navegador.",
   ifNotOpened: (url) => `Se ela não abriu, abra este endereço em um navegador neste computador. Não o compartilhe:\n  ${url}`,
+  browserFailed: (browser, reason) => `O navegador em BROWSER (${browser}) não iniciou: ${reason}`,
   openOnDevice: "Abra este link no celular ou em outro computador. Ele vale por uma hora. Não o compartilhe:",
   linkFailed: (error) => `O Pots não consegue fazer um link para outro dispositivo: ${error}`,
   useLan: "Usar um link nesta rede (HTTP simples: só em uma rede em que você confia)?",

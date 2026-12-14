@@ -318,25 +318,60 @@ function toPrompt(prompt: AuthPrompt): Prompt.Prompt<string> {
 
 /**
  * Open a page. xdg-open reads $BROWSER itself; macOS's open and Windows's start do not, so there pots reads it: on macOS
- * as xdg-open does, a list of commands, which can have arguments, split by ":"; on Windows as one program.
+ * as xdg-open does, a list of commands, which can have arguments, split by ":"; on Windows as one program. When none of
+ * the commands in $BROWSER starts, it says why; the caller prints the link in any case.
  */
 export function openBrowser(url: string): void {
-  const browser = process.env.BROWSER?.trim() ?? "";
-  const listed =
-    process.platform === "darwin"
-      ? browser.split(":").map((entry) => entry.trim().split(/\s+/)).filter(([command]) => command)
-      : process.platform === "win32" && browser ? [[browser]] : [];
-  const system = process.platform === "darwin" ? ["open"] : process.platform === "win32" ? ["cmd", "/c", "start", ""] : ["xdg-open"];
-  openWithFirst(listed.length > 0 ? listed : [system], url);
+  const { commands, own } = browserCommands(url);
+  openWithFirst(commands, own ? (reason) => console.error(words().browserFailed(process.env.BROWSER!.trim(), reason)) : () => {});
 }
 
-/** Run the first of the commands that starts, with the URL as its last argument. */
-function openWithFirst(commands: string[][], url: string): void {
-  const [[command, ...args] = [], ...rest] = commands;
-  if (!command) return;
-  spawn(command, [...args, url], { stdio: "ignore", detached: true })
-    .on("error", () => openWithFirst(rest, url))
-    .unref();
+/** How a command is started: the program, its arguments, and whether Windows gets them as they are. */
+export interface Launch {
+  command: string;
+  args: string[];
+  verbatim?: boolean;
+}
+
+/** The commands that open the URL, the first that starts wins; own: they are the person's, from $BROWSER. */
+export function browserCommands(url: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { commands: Launch[]; own: boolean } {
+  const browser = env.BROWSER?.trim() ?? "";
+  const listed =
+    platform === "darwin"
+      ? browser.split(":").map((entry) => entry.trim().split(/\s+/)).filter(([command]) => command)
+      : platform === "win32" && browser ? [[browser]] : [];
+  if (listed.length === 0) {
+    const [command, ...args] = platform === "darwin" ? ["open"] : platform === "win32" ? ["cmd", "/c", "start", ""] : ["xdg-open"];
+    return { commands: [{ command: command!, args: [...args, url] }], own: false };
+  }
+  return { commands: listed.map(([command, ...args]) => launch(command!, [...args, url], env, platform)), own: true };
+}
+
+/**
+ * Node starts a .cmd or .bat file on Windows only through cmd.exe: it is given one command line, which it reads as it is,
+ * each word in double quotes, inside which cmd.exe takes & and | as they are.
+ */
+function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Launch {
+  if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) return { command, args };
+  const line = [command, ...args].map((word) => `"${word}"`).join(" ");
+  return { command: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
+}
+
+/**
+ * Run the first of the commands that starts. Node refuses some at once, by throwing, and says of others later that they
+ * did not start: both go on to the next one, and failed gets the last reason.
+ */
+export function openWithFirst(commands: readonly Launch[], failed: (reason: string) => void): void {
+  const [first, ...rest] = commands;
+  if (!first) return;
+  const next = (error: unknown) => (rest.length > 0 ? openWithFirst(rest, failed) : failed(error instanceof Error ? error.message : String(error)));
+  try {
+    spawn(first.command, first.args, { stdio: "ignore", detached: true, ...(first.verbatim ? { windowsVerbatimArguments: true } : {}) })
+      .on("error", next)
+      .unref();
+  } catch (error) {
+    next(error);
+  }
 }
 
 /**

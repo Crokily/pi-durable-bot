@@ -341,6 +341,7 @@ export class PageRequests {
         started: view.startedAt,
         resizable: view.resizable,
         size: view.mine ? view.size : null,
+        displays: view.displays,
       });
     }
     if (rest !== "/start" && rest !== "/end") return text(response, 404, "Not found.");
@@ -354,7 +355,7 @@ export class PageRequests {
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
       // No Path: the browser takes the folder of this request's path, /d/<token>, with any path a proxy put in front.
       response.setHeader("set-cookie", `${DESKTOP_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
-      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size });
+      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size, displays: result.view.displays });
     }
     const body = await readBody(request);
     if (!body) return json(response, 400, { ok: false, error: `the body is over ${MAX_BODY / 1024} KB` }, true);

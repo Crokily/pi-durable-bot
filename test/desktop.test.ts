@@ -291,8 +291,12 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(await open.closed).toBe(4000);
   });
 
-  it("tell the bot when the VNC server stops answering, and are not made while it does not answer", async () => {
-    const other = await FakeVnc.start({ password: PASSWORD });
+  it("give only the first browser the displays, and tell the bot when that desktop stops answering", async () => {
+    const displays = [
+      { x: 0, y: 20, width: 100, height: 80 },
+      { x: 100, y: 0, width: 60, height: 90 },
+    ];
+    const other = await FakeVnc.start({ password: PASSWORD, resizable: true, width: 160, height: 100, displays });
     setVnc({ port: other.port, passwordFile: "vnc.env" });
     // bot.json's change applies within seconds.
     let made: { status: number | null; stdout: string } = { status: 1, stdout: "" };
@@ -303,8 +307,29 @@ describe("desktop pages", { timeout: 120_000 }, () => {
       await pause(250);
     }
     const link = JSON.parse(made.stdout) as Link;
-    const started = await fromPage("POST", `${pathOf(link.url)}start`);
+    const path = pathOf(link.url);
+    const state = async (cookie?: string) => JSON.parse((await fromPage("GET", `${path}state`, cookie)).body);
+    expect(await state()).not.toHaveProperty("displays");
+    const started = await fromPage("POST", `${path}start`);
     expect(started.status).toBe(200);
+    expect(JSON.parse(started.body)).toMatchObject({ displays, resizable: false });
+    const own = cookieOf(started);
+    expect((await state(own)).displays).toEqual(displays);
+    expect(await state("pots_desktop=someone-else")).not.toHaveProperty("displays");
+    expect(JSON.parse((await fromPage("POST", `${path}start`, own)).body).displays).toEqual(displays);
+    // A connection with a different framebuffer must not offer the stale rectangles.
+    other.width = 180;
+    const changed = (await openSocket(path, own)) as Browser;
+    expect((await handshake(changed, true)).width).toBe(180);
+    expect(await state(own)).not.toHaveProperty("displays");
+    changed.ws.close();
+    await changed.closed;
+    other.width = 160;
+    const back = (await openSocket(path, own)) as Browser;
+    await handshake(back, true);
+    expect((await state(own)).displays).toEqual(displays);
+    back.ws.close();
+    await back.closed;
     const port = other.port;
     await other.close();
     const lost = (await openSocket(pathOf(link.url), cookieOf(started))) as Browser;

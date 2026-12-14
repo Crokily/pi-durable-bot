@@ -1,10 +1,11 @@
 // The desktop page of Pots: a person sees and controls the bot's screen, does one step, and hands it back. Pots serves
 // this page for a desktop link (/d/<token>/) and carries its WebSocket (ws) to the VNC server of the bot's screen,
 // signed in already; noVNC (novnc.js) draws the picture and sends the mouse and keys. This file adds what a person on a
-// phone needs: the picture fills the screen and takes the phone's shape when the desktop can change size, pinch zooms
-// the picture (not the page under it), a typing field sends each character as it is typed, and a few floating
-// controls. On a computer, the keyboard types straight in. Every request goes relative to the page's address, so a
-// path that a proxy puts in front stays.
+// phone needs: frame the marked control in the available space or reflow a resizable desktop, zoom the picture (not
+// the page around it) and forward typing from the phone's keyboard. On a computer the keyboard types straight in.
+// Requests go relative to the page's address, so a path that a proxy puts in front stays.
+
+import { watchTouch } from "./touch.js";
 
 const facts = JSON.parse(document.getElementById("pots-facts").textContent);
 const W = facts.words;
@@ -25,10 +26,10 @@ const MIN_HEIGHT = 300;
 /** On a computer, the desktop takes the window's size up to this. */
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1200;
-/** A pinch zooms to at least 5 times the fitted picture, and on until one pixel of the desktop is two of the page's, as a
+/** A pinch zooms to at least 5 times the fitted picture, and on until one pixel of the desktop is three of the page's, as a
  * wide desktop of two or three displays needs on a phone. */
 const MAX_ZOOM = 5;
-const MAX_SCALE = 2;
+const MAX_SCALE = 3;
 const maxZoom = (fit) => Math.max(MAX_ZOOM, MAX_SCALE / fit);
 /** In trackpad mode, the pointer moves this much faster than the finger. */
 const PAD_SPEED = 1.5;
@@ -59,7 +60,7 @@ async function api(path, body) {
 
 // ---- The link ----
 
-/** The link's state from Pots: state, mine, now, expires, started, resizable, size. */
+/** The link's state from Pots: state, mine, now, expires, started, resizable, size, displays. */
 let link = null;
 /** Pots' clock minus this device's. */
 let offset = 0;
@@ -111,7 +112,7 @@ async function start() {
     return;
   }
   offset = answer.now - Date.now();
-  link = { ...link, state: "started", mine: true, expires: answer.expires, started: answer.started, resizable: answer.resizable, size: answer.size };
+  link = { ...link, state: "started", mine: true, expires: answer.expires, started: answer.started, resizable: answer.resizable, size: answer.size, displays: answer.displays };
   await openSession();
 }
 
@@ -125,12 +126,13 @@ let reconnectTimer;
 let closeCode = 0;
 let everConnected = false;
 /** match: the desktop takes this screen's shape; whole: its own size, fitted; actual: its own size, 1:1. */
-const view = { mode: "match", zoom: 1, x: 0, y: 0 };
+// A frame is a point in the desktop, not a scroll offset in the phone. A null scale fits the picture.
+const view = { mode: "match", center: null, scale: null, focus: false };
 let resizeRefused = false;
 let resizeTimer;
 let trackpad = false;
 let pointer = null;
-let lastTap = null;
+let cancelTouch = () => {};
 let keyboardOpen = false;
 let warnedMinute = false;
 
@@ -169,34 +171,48 @@ const moreIcon = () => icon([], [["circle", { cx: "5.5", cy: "12", r: "1.2" }], 
 const checkIcon = () => icon(["M5 12.5l4.5 4.5L19 7.5"]);
 const linesIcon = () => icon(["M5 7h14M5 12h14M5 17h9"]);
 const closeIcon = () => icon(["M6.5 6.5l11 11M17.5 6.5l-11 11"]);
-const fitIcon = () => icon(["M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"]);
+const targetIcon = () => icon(["M8 4H4v4M16 4h4v4M4 16v4h4M20 16v4h-4"], [["circle", { cx: 12, cy: 12, r: 3.5 }]]);
+const screensIcon = () => icon(["M8 6V4h13v10h-2M7 20h6m-3-3v3"], [["rect", { x: 3, y: 8, width: 13, height: 9, rx: 2 }]]);
+const fingerIcon = () => icon(["M7 14 6 13c-2-2-4 0-2 2l4 5h9l2-4v-5l-8-2V5a2 2 0 0 0-4 0v9"]);
+const pointerIcon = () => icon(["M4 3l16 12-8 .4L8 22Z"]);
 
 function buildSession() {
-  const session = h("div", { id: "session", class: touch ? "" : "desktop" });
-  // One group of controls that floats on the picture: the task button (the connection's dot and the time left; a tap
-  // shows the bot's words), keyboard, more and Done.
-  const dock = h(
-    "div",
-    { id: "dock", class: "glass" },
-    h(
-      "button",
-      { type: "button", class: "chip", id: "chip", "aria-label": W.task, title: W.task, "aria-expanded": "false", "aria-controls": "hint", onclick: () => toggleHint() },
-      h("i", { class: "dot", id: "dot" }),
-      h("span", { class: "time", id: "time" }),
-      linesIcon(),
-    ),
-    h("button", { type: "button", class: "zoomed", id: "zoom", hidden: true, onclick: () => setMode(view.mode === "actual" ? "whole" : view.mode, true) }),
-    touch ? h("button", { type: "button", class: "ib", id: "keyboard-button", "aria-label": W.keyboard, title: W.keyboard, onclick: () => openKeyboard() }, keyboardIcon()) : null,
-    h("button", { type: "button", class: "ib", id: "more-button", "aria-label": W.more, title: W.more, onclick: () => (touch ? openSheet("more") : toggleMenu()) }, moreIcon()),
-    h("button", { type: "button", class: "done", title: W.done, onclick: () => openSheet("hand-back") }, checkIcon(), h("span", { text: W.done })),
+  const session = h("div", { id: "session", class: touch ? "phone" : "desktop" });
+  const chip = h(
+    "button",
+    { type: "button", class: "chip", id: "chip", "aria-label": W.task, title: W.task, "aria-expanded": "false", "aria-controls": "hint", onclick: toggleHint },
+    h("i", { class: "dot", id: "dot" }),
+    touch ? h("strong", { text: facts.bot }) : null,
+    h("span", { class: "time", id: "time" }),
+    linesIcon(),
   );
-  dragDock(dock);
+  const tool = (id, label, glyph, onclick) => h("button", { type: "button", id, title: label, "aria-label": label, onclick }, glyph, h("span", { text: label }));
+  const moreButton = tool("more-button", W.more, moreIcon(), () => (touch ? openSheet("more") : toggleMenu()));
+  moreButton.className = "ib";
+  const done = tool("done", W.done, checkIcon(), () => openSheet("hand-back"));
+  done.className = "done";
+  const dock = h("div", { id: "dock", class: touch ? "tools" : "glass" });
+  if (touch) {
+    // Reserve room for each control outside the picture. A field near the edge is still reachable.
+    const pad = tool("pad-toggle", W.direct, fingerIcon(), togglePad);
+    pad.setAttribute("aria-pressed", "false");
+    session.append(h("div", { id: "task-bar", class: "tools" }, chip, pad, moreButton));
+    dock.append(
+      tool("screens-button", W.screens, screensIcon(), () => openPicker()),
+      tool("home-button", W.reset, targetIcon(), home),
+      tool("keyboard-button", W.keyboard, keyboardIcon(), openKeyboard),
+      done,
+    );
+  } else {
+    dock.append(chip, moreButton, done);
+    dragDock(dock);
+  }
 
   // The bot's words in full, as the start screen showed them, and how to use the page.
   const words = h("div", { class: "hint-text words", id: "hint-text" });
   for (const node of $("ask").childNodes) words.append(node.cloneNode(true));
   const inputHint = facts.input === "password" ? W.hintPassword : facts.input === "code" ? W.hintCode : facts.input === "text" ? W.hintText : null;
-  const tips = touch ? [W.gestures, inputHint] : [cmdIsCtrl ? W.keysHintMac : W.keysHint];
+  const tips = touch ? [inputHint, W.gestures, W.trackpadNote] : [cmdIsCtrl ? W.keysHintMac : W.keysHint];
   const hint = h(
     "div",
     { id: "hint", class: "glass away", role: "dialog", "aria-label": W.task, hidden: true },
@@ -214,9 +230,9 @@ function buildSession() {
     "div",
     { id: "strip", hidden: true },
     h("button", { type: "button", class: "k", id: "lock", title: W.hideTyped, "aria-label": W.hideTyped, text: "🔒", onpointerdown: keepFocus, onclick: toggleLock }),
-    h("label", {}, h("span", { text: W.typeInto }), typed),
+    h("label", {}, h("span", { text: W.typeInto }), h("span", { id: "turn", text: W.upright }), typed),
     h("button", { type: "button", class: "k", title: W.enter, "aria-label": W.enter, text: "⏎", onpointerdown: keepFocus, onclick: () => (sendKey("Return"), clearTyped()) }),
-    h("button", { type: "button", class: "k", title: W.closeKeyboard, "aria-label": W.closeKeyboard, text: "⌄", onpointerdown: keepFocus, onclick: closeKeyboard }),
+    h("button", { type: "button", class: "k", id: "close-keyboard", title: W.closeKeyboard, "aria-label": W.closeKeyboard, text: "⌄", onpointerdown: keepFocus, onclick: closeKeyboard }),
   );
 
   const tile = (glyph, label, action) =>
@@ -262,20 +278,6 @@ function buildSession() {
     h(
       "div",
       { class: "list" },
-      h(
-        "button",
-        {
-          type: "button",
-          class: "li",
-          onclick: () => {
-            trackpad = !trackpad;
-            $("pad-toggle").classList.toggle("on", trackpad);
-            if (trackpad && rfb) padPointer(rfb), showPointer(rfb);
-          },
-        },
-        h("span", {}, W.trackpad, h("small", { text: W.trackpadNote })),
-        h("span", { class: "tog", id: "pad-toggle" }),
-      ),
       h("div", { class: "li" }, h("span", { text: W.picture }), picture),
       h("button", { type: "button", class: "li red", onclick: () => openSheet("hand-back") }, h("span", { text: W.cannotRow }), h("span", { text: "›" })),
     ),
@@ -315,6 +317,15 @@ function buildSession() {
   );
   session.append(
     h("div", { id: "screen" }),
+    touch ? h("div", { id: "hand-cursor", hidden: true }, pointerIcon()) : null,
+    touch ? h("div", { id: "ring", hidden: true }) : null,
+    touch ? h("section", { id: "picker", hidden: true },
+      h("div", { class: "picker-title" }, h("strong", { id: "picker-title" }),
+        h("button", { type: "button", "aria-label": W.close, onclick: closePicker }, closeIcon())),
+      h("div", { id: "displays" }),
+      h("div", { id: "overview" }, h("button", { type: "button", id: "map", "aria-label": W.pick }, h("canvas"))),
+      h("p", { text: W.pick }),
+    ) : null,
     h("div", { id: "dim", hidden: true, onclick: () => !connected && reconnect(true) }, h("p", { id: "dim-text" })),
     h("div", { id: "safe", "aria-hidden": "true" }),
     dock,
@@ -327,6 +338,7 @@ function buildSession() {
     menu,
   );
   document.body.append(session);
+  if (touch) cancelTouch = watchTouch($("screen"), touchActions);
 
   typed.addEventListener("compositionstart", () => (composing = true));
   typed.addEventListener("compositionend", () => {
@@ -344,7 +356,7 @@ function buildSession() {
     visualViewport.addEventListener("scroll", placeForKeyboard);
   }
   window.addEventListener("resize", () => (placeForKeyboard(), placeDock()));
-  // The dock keeps its edge when it changes size, as when the zoom shows or the time loses a digit.
+  // The dock keeps its edge when it changes size, as when the time loses a digit.
   new ResizeObserver(() => placeDock()).observe(dock);
   // A press anywhere else folds the task panel and the menu; on the picture, the press goes on to the desktop too.
   document.addEventListener("pointerdown", onPressAnywhere, true);
@@ -352,8 +364,9 @@ function buildSession() {
     // Captured before noVNC, which keeps the keyboard's events to itself.
     window.addEventListener("keydown", onDesktopKey, true);
   }
-  dockPlace = loadDockPlace();
+  if (!touch) dockPlace = loadDockPlace();
   tick();
+  placeForKeyboard();
   placeDock();
   setInterval(tick, 1000);
   setInterval(() => {
@@ -380,7 +393,7 @@ function updatePictureControls() {
   }
 }
 
-const canResize = () => !!rfb && rfb._supportsSetDesktopSize && !resizeRefused;
+const canResize = () => !!rfb && rfb._supportsSetDesktopSize && link.resizable && !resizeRefused;
 
 async function openSession() {
   try {
@@ -394,6 +407,7 @@ async function openSession() {
   $("start").hidden = true;
   $("session").hidden = false;
   document.documentElement.style.overflow = "hidden";
+  // Never replace several monitors with noVNC's single-screen resize request.
   view.mode = link.resizable ? "match" : "whole";
   connect();
 }
@@ -417,7 +431,6 @@ function connect() {
   r.scaleViewport = false;
   r.clipViewport = false;
   r.resizeSession = false;
-  r.showDotCursor = touch;
   r.qualityLevel = 6;
   r.compressionLevel = 2;
   r.focusOnClick = !touch;
@@ -425,7 +438,6 @@ function connect() {
   r._screen.style.overflow = "hidden";
   r._sock._websocket?.addEventListener("close", (event) => (closeCode = event.code));
   hookView(r);
-  hookGestures(r);
   hookKeyboard(r);
   r.addEventListener("connect", () => {
     if (rfb !== r) return;
@@ -435,15 +447,16 @@ function connect() {
     setDot("on");
     if (!everConnected) {
       everConnected = true;
-      firstConnect();
+      home();
+      if (touch && !view.focus && view.mode !== "match") openPicker();
+      if (!touch && !view.focus) openHint(true);
     }
     if (!touch) r.focus();
     applyView();
-    // A desktop that keeps its own size starts zoomed in on the area the bot named.
-    if (view.mode !== "match" && view.zoom === 1) focusArea();
   });
   r.addEventListener("disconnect", () => {
     if (rfb !== r) return;
+    cancelTouch();
     rfb = null;
     connected = false;
     dropped();
@@ -455,6 +468,8 @@ function connect() {
 }
 
 function dropConnection() {
+  cancelTouch();
+  closePicker();
   const old = rfb;
   rfb = null;
   connected = false;
@@ -504,11 +519,6 @@ async function dropped() {
   }, wait);
 }
 
-function firstConnect() {
-  // The bot's words and the tips show for a while, then fold into the task button.
-  openHint(true);
-}
-
 // ---- The picture: size, zoom and pan ----
 
 function screenRect() {
@@ -540,7 +550,10 @@ function requestSize() {
   const r = rfb;
   if (!r || r._rfbConnectionState !== "connected" || !r._supportsSetDesktopSize || r._pendingRemoteResize) return;
   // With the keyboard open, the phone's screen looks shorter; the desktop keeps its shape.
-  if (keyboardOpen) return;
+  if (keyboardOpen || !link.resizable) return;
+  // It takes several frames for the system keyboard to go away. Never resize the computer to that temporary strip,
+  // including while writing the note on the hand-back sheet.
+  if (touch && window.visualViewport && visualViewport.height < innerHeight - 1) return;
   const want = wantedSize();
   if (!want || (want.width === r._fbWidth && want.height === r._fbHeight)) return;
   const since = Date.now() - r._lastResize;
@@ -554,66 +567,124 @@ function requestSize() {
   novnc.RFB.messages.setDesktopSize(r._sock, want.width, want.height, r._screenID, r._screenFlags);
 }
 
-/** Lay the picture out: fitted to the screen, times the zoom, scrolled to the pan. */
+/** Use the area only in the coordinate space in which the bot marked it, not after a desktop reflow. */
+function target(r) {
+  if (!facts.area || view.mode === "match" || !originalSize(r)) return null;
+  const [x, y, width, height] = facts.area;
+  if (x + width > r._fbWidth || y + height > r._fbHeight) return null;
+  return { x: x + width / 2, y: y + height / 2, width, height };
+}
+
+function originalSize(r) {
+  return r._fbWidth === link.size?.width && r._fbHeight === link.size?.height;
+}
+
+function fitScale(r, box) {
+  return Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
+}
+
+/** Lay the desktop point at the middle of the space left for it. noVNC centers a short axis with auto margins. */
 function applyView() {
   const r = rfb;
-  if (!r) return;
-  const width = r._fbWidth;
-  const height = r._fbHeight;
-  if (!width || !height) return;
+  if (!r || !r._fbWidth || !r._fbHeight) return;
   const box = screenRect();
-  const fit = Math.min(box.width / width, box.height / height);
-  if (view.mode === "actual") view.zoom = Math.max(1, 1 / fit);
-  // The desktop or the window may have changed size since the zoom was chosen.
-  else view.zoom = clamp(view.zoom, 1, maxZoom(fit));
-  const scale = fit * view.zoom;
+  if (box.width < 1 || box.height < 1) return;
+  const fit = fitScale(r, box);
+  const area = target(r);
+  const spot = view.focus ? area : null;
+  const center = view.center ?? spot ?? { x: r._fbWidth / 2, y: r._fbHeight / 2 };
+  let scale = view.scale ?? fit;
+  if (spot) {
+    // Enlarge a small control to a finger's width. For a larger area, leave some context on all sides.
+    const room = Math.min(box.width / spot.width, box.height / spot.height) * 0.9;
+    scale = touch ? Math.min(room, Math.max(1, 44 / Math.min(spot.width, spot.height))) : room;
+  } else if (view.mode === "actual") scale = 1;
+  scale = clamp(scale, fit, maxZoom(fit) * fit);
   r._display.scale = scale;
-  view.x = clamp(view.x, 0, Math.max(0, width * scale - box.width));
-  view.y = clamp(view.y, 0, Math.max(0, height * scale - box.height));
-  r._screen.scrollLeft = view.x;
-  r._screen.scrollTop = view.y;
-  const zoom = $("zoom");
-  if (zoom) {
-    const n = Math.round(view.zoom * 10) / 10;
-    zoom.hidden = !touch || view.zoom < 1.05 || view.mode === "actual";
-    if (zoom.dataset.n !== String(n)) {
-      zoom.dataset.n = String(n);
-      zoom.replaceChildren(`${n}×`, fitIcon());
-      zoom.title = fill(W.zoom, { n });
-      zoom.setAttribute("aria-label", zoom.title);
+  r._screen.scrollLeft = center.x * scale - box.width / 2;
+  r._screen.scrollTop = center.y * scale - box.height / 2;
+  if (touch) {
+    const label = area ? W.back : W.reset;
+    const button = $("home-button");
+    if (button.title !== label) {
+      button.querySelector("span").textContent = label;
+      button.title = label;
+      button.setAttribute("aria-label", label);
     }
+    if (trackpad) showPointer(r);
   }
-  if (trackpad && pointer) showPointer(r);
   updatePictureControls();
 }
 
 function setMode(mode, chosen) {
   if (mode === "match" && !canResize()) mode = "whole";
   view.mode = mode;
-  if (mode !== "actual") view.zoom = 1;
-  view.x = view.y = 0;
+  view.focus = false;
+  view.scale = view.center = pointer = null;
   applyView();
   requestSize();
   if (chosen) closeSheets(), closeMenu();
 }
 
-/** Zoom to the area the bot named, when the desktop keeps its own size. */
-function focusArea() {
+function home() {
+  cancelTouch();
+  closePicker();
   const r = rfb;
-  if (!r || !facts.area || view.mode === "match") return;
-  const [x, y, w, h] = facts.area;
+  if (!r) return;
+  if (view.mode === "actual") view.mode = "whole";
+  view.focus = !!target(r);
+  view.scale = view.center = pointer = null;
+  applyView();
+}
+
+/** From page coordinates to the desktop, including any margins on a short axis. */
+function desktopPoint(r, point, clip = true) {
+  const rect = r._canvas.getBoundingClientRect();
+  if (!clip && (point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom)) return null;
+  return {
+    x: clamp((point.x - rect.left) / scaleOf(r), 0, r._fbWidth - 1),
+    y: clamp((point.y - rect.top) / scaleOf(r), 0, r._fbHeight - 1),
+  };
+}
+
+function middle(r) {
   const box = screenRect();
-  const fit = Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
-  view.zoom = clamp(Math.min(box.width / (w * fit), box.height / (h * fit)) * 0.9, 1, maxZoom(fit));
-  const scale = fit * view.zoom;
-  view.x = (x + w / 2) * scale - box.width / 2;
-  view.y = (y + h / 2) * scale - box.height / 2;
+  return desktopPoint(r, { x: box.left + box.width / 2, y: box.top + box.height / 2 });
+}
+
+function pagePoint(r, point) {
+  const rect = r._canvas.getBoundingClientRect();
+  return { x: rect.left + point.x * scaleOf(r), y: rect.top + point.y * scaleOf(r) };
+}
+
+/** Move the view only. This never sends a pointer event, even when picking a spot or zooming over a button. */
+function frame(center, scale) {
+  if (view.mode === "actual") view.mode = "whole";
+  view.focus = false;
+  view.scale = scale;
+  view.center = center;
   applyView();
 }
 
 function hookView(r) {
   // noVNC calls these when the window or the desktop changes size; the page decides instead.
-  r._updateScale = () => applyView();
+  let width = 0;
+  let height = 0;
+  r._updateScale = () => {
+    if (r !== rfb) return;
+    if (width !== r._fbWidth || height !== r._fbHeight) {
+      // Desktop reflow invalidates a click and its zoom. A phone turn alone keeps both.
+      if (width || height) {
+        cancelTouch();
+        closePicker();
+        view.scale = view.center = pointer = null;
+        view.focus = !!target(r);
+      }
+      width = r._fbWidth;
+      height = r._fbHeight;
+    }
+    applyView();
+  };
   r._requestRemoteResize = () => requestSize();
   const handle = r._handleExtendedDesktopSize;
   let first = true;
@@ -625,7 +696,7 @@ function hookView(r) {
       // The desktop cannot take this shape; show it whole, zoomed in on the bot's area.
       resizeRefused = true;
       setMode("whole", false);
-      focusArea();
+      home();
       toast(W.noResize, 4000);
     }
     if (done && first) {
@@ -636,128 +707,196 @@ function hookView(r) {
   };
 }
 
-// ---- Touch: pinch zooms the picture, two fingers pan it when zoomed, and the trackpad mode ----
+// ---- Display picker. The previews exist only while the picker is open, on the device holding the desktop. ----
 
-let pinch = null;
-let pan = null;
-let pad = null;
+let previewTimer;
 
-function hookGestures(r) {
-  const canvas = r._canvas;
-  const original = r._eventHandlers.handleGesture;
-  for (const type of ["gesturestart", "gesturemove", "gestureend"]) {
-    canvas.removeEventListener(type, original);
-    canvas.addEventListener(type, (event) => onGesture(r, event));
+function closePicker() {
+  clearInterval(previewTimer);
+  const picker = $("picker");
+  if (!picker || picker.hidden) return;
+  picker.hidden = true;
+  $("displays").replaceChildren();
+  const map = $("map");
+  map.onclick = null;
+  map.firstChild.width = 0;
+  if (trackpad && rfb) showPointer(rfb);
+}
+
+function openPicker(selected) {
+  const r = rfb;
+  if (!connected || !r) return;
+  closeHint();
+  closePicker();
+  cancelTouch();
+  const displays = originalSize(r) ? link.displays : null;
+  const choose = selected === undefined && displays?.length > 1;
+  const desktop = { x: 0, y: 0, width: r._fbWidth, height: r._fbHeight };
+  const previews = [];
+  const add = (canvas, rect, limit) => {
+    const scale = Math.min(limit / Math.max(rect.width, rect.height), 1);
+    canvas.width = Math.max(1, Math.round(rect.width * scale));
+    canvas.height = Math.max(1, Math.round(rect.height * scale));
+    previews.push({ canvas, rect });
+  };
+  const label = (index) => fill(W.screen, { n: index + 1 });
+  $("picker").hidden = false;
+  $("hand-cursor").hidden = true;
+  $("displays").hidden = !choose;
+  $("overview").hidden = !!choose;
+  if (choose) {
+    $("picker-title").textContent = W.chooseScreen;
+    displays.forEach((display, i) => {
+      const canvas = h("canvas");
+      add(canvas, display, 500);
+      $("displays").append(h("button", { type: "button", "data-display": i, onclick: () => openPicker(i) }, canvas, label(i)));
+    });
+  } else {
+    const rect = displays?.[selected] ?? desktop;
+    $("picker-title").textContent = rect === desktop ? W.whole : label(selected);
+    const map = $("map");
+    add(map.firstChild, rect, 1600);
+    map.onclick = (event) => {
+      if (!connected || rfb !== r) return;
+      const box = map.firstChild.getBoundingClientRect();
+      const fx = event.detail ? (event.clientX - box.left) / box.width : 0.5;
+      const fy = event.detail ? (event.clientY - box.top) / box.height : 0.5;
+      if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+      closePicker();
+      pointer = null;
+      frame({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy }, Math.max(1, scaleOf(r)));
+    };
   }
+  // The first screen update often arrives after connect. Keep the previews live without copying the framebuffer
+  // at full resolution or sampling its colours to guess display boundaries.
+  const draw = () => {
+    if (r !== rfb || !connected || desktop.width !== r._fbWidth || desktop.height !== r._fbHeight) return closePicker();
+    for (const { canvas, rect } of previews) {
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(r._canvas, rect.x, rect.y, rect.width, rect.height, 0, 0, canvas.width, canvas.height);
+      const spot = target(r);
+      if (spot && spot.x >= rect.x && spot.y >= rect.y && spot.x < rect.x + rect.width && spot.y < rect.y + rect.height) {
+        const radius = Math.max(7, Math.min(canvas.width, canvas.height) * 0.055);
+        ctx.beginPath();
+        ctx.arc((spot.x - rect.x) * canvas.width / rect.width, (spot.y - rect.y) * canvas.height / rect.height, radius, 0, 2 * Math.PI);
+        ctx.strokeStyle = "#07302a";
+        ctx.lineWidth = radius * 0.28;
+        ctx.stroke();
+        ctx.strokeStyle = "#abffdc";
+        ctx.lineWidth = radius * 0.15;
+        ctx.stroke();
+      }
+    }
+  };
+  draw();
+  previewTimer = setInterval(draw, 500);
 }
 
-function onGesture(r, event) {
-  const detail = event.detail;
-  if (event.type === "gesturestart" && (detail.type === "onetap" || detail.type === "drag" || detail.type === "longpress")) {
-    lastTap = { x: detail.clientX, y: detail.clientY };
-    // A tap on the desktop may go to another field: the typing field starts empty for it.
-    if (keyboardOpen) clearTyped();
-  }
-  if (detail.type === "pinch") return pinchGesture(r, event);
-  if (detail.type === "twodrag" && view.zoom > 1.01) return panGesture(event);
-  if (trackpad && ["onetap", "twotap", "drag", "longpress"].includes(detail.type)) return padGesture(r, event);
-  r._handleGesture(event);
+// ---- Touch: one finger moves the picture or the pointer; two scroll at every scale. ----
+
+function togglePad() {
+  cancelTouch();
+  trackpad = !trackpad;
+  const pad = $("pad-toggle");
+  const label = trackpad ? W.trackpad : W.direct;
+  pad.replaceChildren(trackpad ? pointerIcon() : fingerIcon(), h("span", { text: label }));
+  pad.setAttribute("aria-pressed", String(trackpad));
+  pad.setAttribute("aria-label", label);
+  pad.title = label;
+  pointer = null;
+  if (trackpad && rfb) showPointer(rfb);
+  else $("hand-cursor").hidden = true;
 }
 
-function pinchGesture(r, event) {
-  const detail = event.detail;
-  const distance = Math.hypot(detail.magnitudeX, detail.magnitudeY);
-  if (event.type === "gesturestart") {
-    const rect = r._canvas.getBoundingClientRect();
-    const scale = scaleOf(r);
-    if (view.mode === "actual") view.mode = "whole";
-    pinch = { distance: Math.max(distance, 1), zoom: view.zoom, rx: (detail.clientX - rect.left) / scale, ry: (detail.clientY - rect.top) / scale, cx: detail.clientX, cy: detail.clientY };
-    return;
-  }
-  if (!pinch) return;
-  if (event.type === "gesturemove") {
-    const box = screenRect();
-    const fit = Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
-    view.zoom = clamp((pinch.zoom * distance) / pinch.distance, 1, maxZoom(fit));
-    const scale = fit * view.zoom;
-    view.x = pinch.rx * scale - (pinch.cx - box.left);
-    view.y = pinch.ry * scale - (pinch.cy - box.top);
-    applyView();
-  } else pinch = null;
-}
-
-function panGesture(event) {
-  const detail = event.detail;
-  if (event.type === "gesturestart") pan = { x: view.x, y: view.y };
-  else if (event.type === "gesturemove" && pan) {
-    view.x = pan.x - detail.magnitudeX;
-    view.y = pan.y - detail.magnitudeY;
-    applyView();
-  } else pan = null;
-}
-
-function sendPointer(r, mask) {
-  novnc.RFB.messages.pointerEvent(r._sock, Math.round(pointer.x), Math.round(pointer.y), mask);
-  showPointer(r);
-}
-
-/** The middle of the part of the desktop on the screen now, in the desktop's pixels. */
-function visibleMiddle(r) {
-  const box = screenRect();
-  const rect = r._canvas.getBoundingClientRect();
-  const scale = scaleOf(r);
-  const x = (Math.max(box.left, rect.left) + Math.min(box.right, rect.right)) / 2;
-  const y = (Math.max(box.top, rect.top) + Math.min(box.bottom, rect.bottom)) / 2;
-  return { x: clamp((x - rect.left) / scale, 0, r._fbWidth - 1), y: clamp((y - rect.top) / scale, 0, r._fbHeight - 1) };
-}
-
-/** Keep the trackpad's pointer where they can see it: a new one, or one off the screen, goes to the middle of what they see. True when it moved. */
-function padPointer(r) {
-  if (pointer) {
-    const box = screenRect();
-    const rect = r._canvas.getBoundingClientRect();
-    const scale = scaleOf(r);
-    const x = rect.left + pointer.x * scale;
-    const y = rect.top + pointer.y * scale;
-    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return false;
-  }
-  pointer = visibleMiddle(r);
-  return true;
+function mark(id, point) {
+  const element = $(id);
+  element.hidden = !point;
+  if (!point) return;
+  const session = $("session").getBoundingClientRect();
+  element.style.left = `${point.x - session.left}px`;
+  element.style.top = `${point.y - session.top}px`;
 }
 
 function showPointer(r) {
-  pointer ??= visibleMiddle(r);
-  const rect = r._canvas.getBoundingClientRect();
-  const scale = scaleOf(r);
-  r._cursor.move(rect.left + pointer.x * scale, rect.top + pointer.y * scale);
+  const box = screenRect();
+  let position = pointer && pagePoint(r, pointer);
+  if (!position || position.x < box.left || position.x >= box.right || position.y < box.top || position.y >= box.bottom) {
+    pointer = middle(r);
+    position = pagePoint(r, pointer);
+  }
+  mark("hand-cursor", $("picker").hidden ? position : null);
 }
 
-/** Trackpad mode: a finger moves the pointer; a tap clicks where it is, two fingers right-click, a long press drags. */
-function padGesture(r, event) {
-  const detail = event.detail;
-  // A pointer they could not see comes back into view first; a tap then only shows it, and does not click.
-  const moved = event.type === "gesturestart" && padPointer(r);
-  const click = (mask) => {
-    sendPointer(r, mask);
-    sendPointer(r, 0);
-  };
-  if (detail.type === "onetap" || detail.type === "twotap") {
-    if (event.type === "gesturestart") moved ? showPointer(r) : click(detail.type === "onetap" ? 1 : 4);
-    return;
-  }
-  if (event.type === "gesturestart") {
-    pad = { x: pointer.x, y: pointer.y, cx: detail.clientX, cy: detail.clientY, buttons: detail.type === "longpress" ? 1 : 0 };
-    if (pad.buttons) sendPointer(r, pad.buttons);
-  } else if (event.type === "gesturemove" && pad) {
-    const scale = scaleOf(r);
-    pointer.x = clamp(pad.x + ((detail.clientX - pad.cx) * PAD_SPEED) / scale, 0, r._fbWidth - 1);
-    pointer.y = clamp(pad.y + ((detail.clientY - pad.cy) * PAD_SPEED) / scale, 0, r._fbHeight - 1);
-    sendPointer(r, pad.buttons);
-  } else if (event.type === "gestureend" && pad) {
-    if (pad.buttons) sendPointer(r, 0);
-    pad = null;
-  }
+function sendPointer(point, mask) {
+  if (connected && rfb) novnc.RFB.messages.pointerEvent(rfb._sock, Math.floor(point.x), Math.floor(point.y), mask);
 }
+
+/** Only movement at an edge scrolls the picture beneath the trackpad's pointer. */
+function movePad(r, dx, dy) {
+  const scale = scaleOf(r);
+  pointer.x = clamp(pointer.x + dx * PAD_SPEED / scale, 0, r._fbWidth - 1);
+  pointer.y = clamp(pointer.y + dy * PAD_SPEED / scale, 0, r._fbHeight - 1);
+  const point = pagePoint(r, pointer);
+  const box = screenRect();
+  const x = point.x - clamp(point.x, box.left + 18, box.right - 18);
+  const y = point.y - clamp(point.y, box.top + 18, box.bottom - 18);
+  if (x || y) {
+    const center = middle(r);
+    frame({ x: center.x + x / scale, y: center.y + y / scale }, scale);
+  } else showPointer(r);
+}
+
+let held = null;
+const touchActions = {
+  ready: () => !!rfb && connected && $("picker").hidden && $("scrim").hidden,
+  click(point, mask) {
+    const at = trackpad ? pointer : desktopPoint(rfb, point, false);
+    if (!at) return;
+    if (mask === 1) {
+      // Save a desktop point, not a phone pixel. Do not jump to it until the available space actually changes.
+      view.center = { ...at };
+      view.scale = scaleOf(rfb);
+      view.focus = false;
+      if (keyboardOpen) clearTyped();
+    }
+    sendPointer(at, mask);
+    sendPointer(at, 0);
+  },
+  ring(point) {
+    mark("ring", point && trackpad ? pagePoint(rfb, pointer) : point);
+  },
+  press(point) {
+    held = trackpad ? pointer : desktopPoint(rfb, point, false);
+    if (held) sendPointer(held, 1);
+  },
+  release() {
+    if (held) sendPointer(held, 0);
+    held = null;
+  },
+  slide(point, dx, dy, drag) {
+    const r = rfb;
+    if (drag && !held) return;
+    if (trackpad) movePad(r, dx, dy);
+    if (drag) {
+      held = trackpad ? pointer : desktopPoint(r, point);
+      sendPointer(held, 1);
+      mark("ring", pagePoint(r, held));
+    } else if (trackpad) sendPointer(pointer, 0);
+    else {
+      const center = middle(r);
+      const scale = scaleOf(r);
+      frame({ x: center.x - dx / scale, y: center.y - dy / scale }, scale);
+    }
+  },
+  pinch(from, to) {
+    const r = rfb;
+    const box = screenRect();
+    const fit = fitScale(r, box);
+    const scale = clamp(scaleOf(r) * to.distance / Math.max(from.distance, 1), fit, maxZoom(fit) * fit);
+    const spot = desktopPoint(r, from);
+    frame({ x: spot.x + (box.left + box.width / 2 - to.x) / scale, y: spot.y + (box.top + box.height / 2 - to.y) / scale }, scale);
+  },
+};
 
 // ---- Keys and typing ----
 
@@ -938,24 +1077,21 @@ function onTypedKey(event) {
 }
 
 function openKeyboard() {
+  closePicker();
   closeSheets();
-  const strip = $("strip");
-  strip.hidden = false;
-  $("dock").hidden = true;
-  keyboardOpen = true;
-  $("typed").focus();
   closeHint();
-  if (matchMedia("(orientation: landscape)").matches && !sessionStorage.getItem("pots-upright")) {
-    sessionStorage.setItem("pots-upright", "1");
-    toast(W.upright, 3000);
-  }
+  cancelTouch();
+  keyboardOpen = true;
+  $("strip").hidden = false;
+  $("session").classList.add("typing");
   placeForKeyboard();
+  $("typed").focus({ preventScroll: true });
 }
 
 function closeKeyboard() {
   $("typed").blur();
   $("strip").hidden = true;
-  $("dock").hidden = false;
+  $("session").classList.remove("typing");
   keyboardOpen = false;
   clearTyped();
   placeForKeyboard();
@@ -963,29 +1099,22 @@ function closeKeyboard() {
   requestSize();
 }
 
-/**
- * Keep the typing field and the open sheet above the phone's keyboard, and move the picture up so the point last
- * tapped, as a field on the desktop, stays in sight above them.
- */
+/** The visual viewport leaves out the keyboard. On iOS it can also move without changing height. Lay out the entire
+ * session in that space: the desktop, its typing strip and the note on the hand-back sheet use the same coordinates. */
 function placeForKeyboard() {
+  const session = $("session");
+  if (!session || !touch) return;
   const viewport = window.visualViewport;
-  const top = viewport ? viewport.offsetTop : 0;
-  const height = viewport ? viewport.height : window.innerHeight;
-  const covered = Math.max(0, window.innerHeight - (top + height));
-  const strip = $("strip");
-  if (!strip) return;
-  if (!strip.hidden) {
-    strip.style.top = `${top + height - strip.offsetHeight}px`;
-    strip.style.bottom = "auto";
-  }
-  for (const sheet of document.querySelectorAll(".sheet")) sheet.style.transform = touch && covered > 0 ? `translateY(${-covered}px)` : "";
-  let shift = 0;
-  if (keyboardOpen && lastTap && covered > 40) {
-    const visibleBottom = top + height - strip.offsetHeight - 16;
-    shift = Math.max(0, lastTap.y - visibleBottom);
-  }
-  $("screen").style.transform = shift > 0 ? `translateY(${-shift}px)` : "";
-  placeToast();
+  const width = viewport?.width ?? innerWidth;
+  const height = viewport?.height ?? innerHeight;
+  session.style.top = `${viewport?.offsetTop ?? 0}px`;
+  session.style.left = `${viewport?.offsetLeft ?? 0}px`;
+  session.style.width = `${width}px`;
+  session.style.height = `${height}px`;
+  session.classList.toggle("landscape", innerWidth > innerHeight);
+  session.classList.toggle("short", keyboardOpen && height < 110);
+  placeDock();
+  applyView();
 }
 
 // ---- The floating controls ----
@@ -1034,19 +1163,19 @@ function saveDockPlace() {
   }
 }
 
-/** At the bottom; upright on the right on a phone held sideways, where the screen is short. Until it is moved. */
-function startPlace() {
-  const { width, height } = area();
-  return touch && width > height && height <= 520 ? { edge: "right", at: 0.5 } : { edge: "bottom", at: 0.5 };
-}
-
 const upright = (edge) => edge === "left" || edge === "right";
 
 /** Put the dock on its edge, and what goes with it next to it. */
 function placeDock() {
   const dock = $("dock");
   if (!dock || dragging || dock.hidden) return;
-  const place = dockPlace ?? startPlace();
+  if (touch) {
+    dockBox = $("chip").getBoundingClientRect();
+    placeHint();
+    placeToast();
+    return;
+  }
+  const place = dockPlace ?? { edge: "bottom", at: 0.5 };
   dock.classList.toggle("side", upright(place.edge));
   const { width, height } = area();
   const m = margins();
@@ -1171,7 +1300,8 @@ function placeNear(element, anchor, beside, tallest = Infinity) {
   let top;
   if (beside) {
     const toLeft = anchor.left + anchor.width / 2 > width / 2;
-    element.style.maxWidth = `${Math.max(120, toLeft ? anchor.left - gap - m.left : width - anchor.right - gap - m.right)}px`;
+    const room = toLeft ? anchor.left - gap - m.left : width - anchor.right - gap - m.right;
+    element.style.maxWidth = `${Math.max(120, touch ? Math.min(room, screenRect().width * 0.42) : room)}px`;
     element.style.maxHeight = `${Math.min(tallest, height - m.top - m.bottom)}px`;
     const w = element.offsetWidth;
     const h = element.offsetHeight;
@@ -1190,7 +1320,7 @@ function placeNear(element, anchor, beside, tallest = Infinity) {
   return { left, top, right: left + element.offsetWidth, bottom: top + element.offsetHeight, width: element.offsetWidth, height: element.offsetHeight };
 }
 
-// The task panel: the bot's words in full. It opens by itself at the start for a while, and with the task button.
+// The task button opens the bot's words in full. On a computer with no target it opens briefly at the start too.
 
 let hintTimer;
 let hintBox = null;
@@ -1202,14 +1332,15 @@ const hintMs = () => clamp(3500 + 45 * Array.from(facts.text).length, 5000, 10_0
 function placeHint() {
   const hint = $("hint");
   if (!hint || hint.hidden || !dockBox) return;
-  // Open by itself, it leaves at least half of a phone's screen to the picture; opened with the button, it may be taller.
-  const side = $("dock").classList.contains("side");
-  hintBox = placeNear(hint, dockBox, side, hint.classList.contains("auto") && !side ? Math.max(200, area().height / 2) : Infinity);
+  // On phones even a request for help should leave the middle of the picture visible.
+  const side = touch ? $("session").classList.contains("landscape") : $("dock").classList.contains("side");
+  const limit = touch ? screenRect().height * 0.42 : hint.classList.contains("auto") ? Math.max(200, area().height / 2) : Infinity;
+  hintBox = placeNear(hint, dockBox, side, side ? Infinity : limit);
   markOverflow();
   // It grows out of the task button, and folds back into it.
-  const chip = $("chip");
-  const x = dockBox.left + chip.offsetLeft + chip.offsetWidth / 2 - hintBox.left;
-  const y = dockBox.top + chip.offsetTop + chip.offsetHeight / 2 - hintBox.top;
+  const rect = $("chip").getBoundingClientRect();
+  const x = rect.left + rect.width / 2 - hintBox.left;
+  const y = rect.top + rect.height / 2 - hintBox.top;
   hint.style.setProperty("--from-x", `${Math.round(x)}px`);
   hint.style.setProperty("--from-y", `${Math.round(y)}px`);
 }
@@ -1225,6 +1356,7 @@ function openHint(byItself) {
   const hint = $("hint");
   if (!hint || over) return;
   closeMenu();
+  closePicker();
   clearTimeout(hintTimer);
   clearTimeout(hintFolding);
   hint.hidden = false;
@@ -1309,9 +1441,11 @@ function closeMenu() {
 }
 
 function openSheet(id) {
+  cancelTouch();
+  closePicker();
   closeMenu();
   closeHint();
-  if (id !== "more" && keyboardOpen) closeKeyboard();
+  if (keyboardOpen) closeKeyboard();
   for (const sheet of document.querySelectorAll(".sheet")) sheet.hidden = sheet.id !== id;
   $("scrim").hidden = false;
   if (id === "hand-back") $("hand-back-msg").textContent = "";
@@ -1416,6 +1550,7 @@ function showEnded(state, restored) {
   over = true;
   clearTimeout(reconnectTimer);
   dropConnection();
+  closePicker();
   document.documentElement.style.overflow = "";
   $("session")?.remove();
   $("start").hidden = true;

@@ -86,7 +86,7 @@ const desktop = Command.make(
     ),
     area: Flag.String("area").pipe(
       Flag.optional,
-      Flag.withDescription("x,y,width,height in your screen's pixels, such as the sign-in box: when the desktop cannot take the shape of their screen, their page starts zoomed in there."),
+      Flag.withDescription("x,y,width,height of a button or field, in pixels from the top left of the whole desktop. When the desktop keeps its size, the page starts zoomed in there."),
     ),
     minutes: Flag.Int("minutes").pipe(Flag.optional, Flag.withDescription("How long the link works after they press Start: 1 to 60. Default 15.")),
     person,

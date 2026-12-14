@@ -6,6 +6,7 @@ import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { renderBusy, ScreenLeases } from "../src/agent/screen.ts";
 import { readDefinition, type VncSetting } from "../src/bot/definition.ts";
 import { BotDesktop, DESKTOP_UNOPENED_MS } from "../src/pages/desktop.ts";
+import * as displays from "../src/pages/displays.ts";
 import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
 import { Reader, readDesktopLayout, readVncSecret, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
@@ -199,6 +200,42 @@ describe("signing in to a VNC server", () => {
   });
 });
 
+describe("the displays of a desktop page", () => {
+  it("maps the Mac's points to the pixels of Screen Sharing, including negative origins and different scales", () => {
+    const screens = [
+      { x: 0, y: 0, width: 2560, height: 1440, scale: 1 },
+      { x: -1280, y: 339, width: 1280, height: 832, scale: 2 },
+    ];
+    expect(displays.macDisplays({ width: 5120, height: 2003 }, screens)).toEqual([
+      { x: 0, y: 339, width: 2560, height: 1664 },
+      { x: 2560, y: 0, width: 2560, height: 1440 },
+    ]);
+    expect(displays.macDisplays({ width: 5120, height: 2002 }, screens)).toBeUndefined();
+    const above = { x: 10, y: -832, width: 1280, height: 832, scale: 2 };
+    expect(displays.macDisplays({ width: 2560 + 10, height: 3104 }, [above, screens[0]!])).toEqual([
+      { x: 0, y: 1664, width: 2560, height: 1440 },
+      { x: 10, y: 0, width: 2560, height: 1664 },
+    ]);
+    expect(displays.macDisplays({ width: 5120, height: 1664 }, [above, { ...above, x: 1290 }])).toEqual([
+      { x: 0, y: 0, width: 2560, height: 1664 },
+      { x: 2560, y: 0, width: 2560, height: 1664 },
+    ]);
+  });
+
+  it("omits single, partial, empty, overlapping and out-of-bounds screens", async () => {
+    const screen = (x: number, width: number) => {
+      const bytes = Buffer.alloc(16);
+      bytes.writeUInt16BE(x, 4);
+      bytes.writeUInt16BE(width, 8);
+      bytes.writeUInt16BE(80, 10);
+      return bytes;
+    };
+    for (const parts of [[screen(0, 100)], [screen(0, 50), Buffer.alloc(15)], [screen(0, 100), screen(100, 0)], [screen(0, 51), screen(50, 50)], [screen(0, 50), screen(50, 51)]]) {
+      expect(await displays.desktopDisplays({ width: 100, height: 80, screens: Buffer.concat(parts).toString("base64") })).toBeUndefined();
+    }
+  });
+});
+
 interface Fixture {
   dir: string;
   sql: Database;
@@ -336,6 +373,26 @@ describe("desktop links", () => {
         requestId: "desktop:D1",
       },
     ]);
+  });
+
+  it("looks for displays only for the browser that started the link, once even if the lookup found none", async () => {
+    const lookup = vi.spyOn(displays, "desktopDisplays").mockResolvedValue(undefined);
+    try {
+      const link = await f.desktop.create({ text: "Sign in" });
+      await f.desktop.view(link.token, "another browser");
+      expect(lookup).not.toHaveBeenCalled();
+      const start = await f.desktop.start(link.token, undefined);
+      if (!start.ok) throw new Error(start.error);
+      await f.desktop.view(link.token, "another browser");
+      await f.desktop.view(link.token, start.secret);
+      await f.desktop.start(link.token, start.secret);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      await f.desktop.end(link.token, start.secret, "done", "");
+      expect((await f.desktop.view(link.token, start.secret))?.displays).toBeUndefined();
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it("let only one of two links that are started at the same moment have the screen", async () => {

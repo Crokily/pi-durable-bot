@@ -158,7 +158,7 @@ Some things do not fit in a chat message. For a plan, a report or a dashboard, t
 
 - **Buttons and forms in the chat.** On Slack and Discord the bot sends the platform's own buttons, menus and forms; on Telegram, inline buttons; on Teams, Adaptive Cards; on Feishu and Lark, cards with buttons and forms.
 - **A password page for secrets.** When the bot needs an API key from you, it sends a one-time link to a page of Pots' own. You type the key there. It goes into a file in the secrets folder, never into the chat, the log or a trace.
-- **A desktop page for the steps only you can do.** When a sign-in, a CAPTCHA or an approval needs you, the bot sends a one-time link. On your phone or computer you see its whole screen, do the step, and press Done; the bot is woken with your note and carries on.
+- **A desktop page for the steps only you can do.** When a sign-in, a CAPTCHA or an approval needs you, the bot sends a one-time link. You control the whole desktop. On a phone, start at the field the bot marked or pick a spot on a preview. Press Done to hand it back; the bot is woken with your note and carries on.
 - **A login page for models.** When a model login expires, or you want another model or a judge, the bot sends a one-time link.
 - **No public address needed.** The first link starts a Cloudflare Quick Tunnel, so pages work from a laptop behind a home router.
 

@@ -1,6 +1,6 @@
 /*
- * The desktop page of Pots: a person sees and controls the bot's screen. The picture fills the screen; a few controls
- * float on it. Phone first, also for computers. Pots' own page; bots do not use this file.
+ * The desktop page of Pots. Controls sit outside the picture on a phone and float over it on a computer.
+ * Pots' own page; bots do not use this file.
  */
 
 :root {
@@ -276,7 +276,6 @@ button {
   position: absolute;
   inset: 0;
   touch-action: none;
-  transition: transform 0.25s ease;
 }
 
 #screen canvas {
@@ -313,9 +312,8 @@ button {
 }
 
 /*
- * The dock: one group of floating controls, on an edge of the screen. First the task button (a dot for the
- * connection, the time left), then keyboard, more and Done. It can be dragged to any edge; on the left or right edge it
- * stands upright. The page's script places it.
+ * The dock floats on a computer. Drag it to any edge; on the left or right edge it stands upright.
+ * On a phone the task and action bars have their own space (below).
  */
 #dock {
   position: absolute;
@@ -441,7 +439,6 @@ button {
 
 .ib svg,
 .done svg,
-.zoomed svg,
 .x svg {
   width: 23px;
   height: 23px;
@@ -482,17 +479,12 @@ button {
   display: none;
 }
 
-#dock.tight .chip svg,
-#dock.tight .zoomed svg {
+#dock.tight .chip svg {
   display: none;
 }
 
 #dock.tight .chip {
   padding: 0 12px;
-}
-
-#dock.tight .zoomed {
-  padding: 0 8px;
 }
 
 #dock.tighter .done {
@@ -505,38 +497,8 @@ button {
   display: none;
 }
 
-/* Zoomed in: how far, and a tap shows the whole screen again. */
-.zoomed {
-  height: 46px;
-  border-radius: 23px;
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  color: #fff;
-}
-
-.zoomed svg {
-  width: 16px;
-  height: 16px;
-}
-
-#dock.side .zoomed {
-  width: 46px;
-  padding: 0;
-  justify-content: center;
-}
-
-#dock.side .zoomed svg {
-  display: none;
-}
-
 /*
- * The task panel: the bot's words in full, with tips, next to the dock. Open for a few seconds at the start, then it
- * folds into the task button; a tap on that button opens it again, and a tap anywhere else folds it.
+ * The task panel: the bot's words in full, with tips. The task button opens it; a tap anywhere else folds it.
  */
 #hint {
   position: absolute;
@@ -826,35 +788,6 @@ button {
   color: var(--bad);
 }
 
-.tog {
-  width: 40px;
-  height: 24px;
-  border-radius: 12px;
-  background: #c9c9c9;
-  position: relative;
-  flex: none;
-}
-
-.tog::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #fff;
-  transition: left 0.2s;
-}
-
-.tog.on {
-  background: var(--go);
-}
-
-.tog.on::after {
-  left: 18px;
-}
-
 .seg {
   display: inline-flex;
   border-radius: 8px;
@@ -919,7 +852,354 @@ button {
   margin: 8px 0 0;
 }
 
-/* ---- On a computer: the same dock without the keyboard button, a menu instead of the More sheet; the keyboard types straight in. ---- */
+/* On a phone, the controls have their own space. Rotate them to the sides in landscape; typing takes only one row. */
+#session.phone {
+  --bar: #142d30;
+  --mint: #b9f7dd;
+  display: grid;
+  grid-template: "task" 48px "picture" minmax(0, 1fr) "tools" 66px / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: var(--bar);
+}
+
+#session.phone.landscape {
+  grid-template: "task picture tools" minmax(0, 1fr) / 84px minmax(0, 1fr) 78px;
+}
+
+#session.phone.typing {
+  grid-template: "picture" minmax(0, 1fr) "strip" 50px / minmax(0, 1fr);
+  padding-bottom: 0;
+}
+
+#session.typing #task-bar,
+#session.typing #dock,
+#more-button span {
+  display: none;
+}
+
+.phone #screen,
+#picker {
+  grid-area: picture;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.phone #task-bar,
+.phone #dock {
+  grid-area: task;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  background: var(--bar);
+  cursor: default;
+}
+
+.phone #dock {
+  grid-area: tools;
+  position: static;
+  width: auto;
+  border-radius: 0;
+  padding-block: 6px;
+  border-top: 1px solid #ffffff18;
+}
+
+.phone .tools button,
+.picker-title button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.2;
+}
+
+.phone .tools svg,
+.picker-title svg {
+  flex: none;
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+  fill: none;
+}
+
+.phone .tools .chip {
+  min-width: 0;
+  margin-right: auto;
+  padding: 0 9px;
+  background: none;
+  gap: 9px;
+}
+
+.phone .chip strong {
+  font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.phone .chip svg {
+  width: 16px;
+}
+
+.phone .chip .time:not(.low) {
+  color: #bed1d0;
+}
+
+#pad-toggle {
+  position: relative;
+  padding: 0 10px;
+  flex: none;
+  isolation: isolate;
+}
+
+#pad-toggle::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  border: 1px solid #ffffff14;
+  background: #ffffff14;
+  border-radius: 11px;
+  z-index: -1;
+}
+
+#pad-toggle[aria-pressed="true"] {
+  color: var(--mint);
+}
+
+#pad-toggle[aria-pressed="true"]::before {
+  background: #305c50;
+  border-color: #98debf55;
+}
+
+.phone #dock button {
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+}
+
+.phone #dock .done {
+  color: #10392f;
+  background: var(--mint);
+  max-width: 95px;
+  font-weight: 700;
+}
+
+.phone .tools button:active,
+.phone .tools .chip.on,
+.picker-title button:active {
+  background: #ffffff20;
+}
+
+.phone.landscape #task-bar,
+.phone.landscape #dock {
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 5px 6px;
+  gap: 2px;
+  border: none;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.landscape .tools button,
+.landscape #dock button {
+  flex-direction: column;
+  width: 100%;
+  gap: 3px;
+  font-size: 11px;
+  min-height: 43px;
+  max-height: 65px;
+}
+
+.landscape .tools .chip {
+  margin: 0;
+  padding: 4px 2px;
+  gap: 7px;
+  height: auto;
+}
+
+.landscape .chip svg {
+  display: none;
+}
+
+.landscape #pad-toggle {
+  height: 52px;
+  padding: 0;
+}
+
+.phone #strip {
+  grid-area: strip;
+  position: relative;
+  height: 100%;
+  padding: 0 6px;
+  background: var(--bar);
+}
+
+#strip label span {
+  max-width: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#turn {
+  display: none;
+}
+
+.phone.short #strip label span:first-child {
+  display: none;
+}
+
+.phone.short #strip #turn {
+  display: block;
+  max-width: 50%;
+  color: var(--mint);
+  white-space: normal;
+  line-height: 1.25;
+}
+
+#ring,
+#hand-cursor {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+}
+
+#ring {
+  width: 54px;
+  height: 54px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 3px solid var(--mint);
+  box-shadow: 0 0 0 2px #12372f99, inset 0 0 0 2px #12372f99;
+}
+
+#hand-cursor svg {
+  display: block;
+  width: 26px;
+  height: 26px;
+  transform: translate(-4px, -3px);
+  fill: #143539;
+  stroke: white;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 1px 3px #0009);
+}
+
+#picker {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: #1b383b;
+  padding: 0 12px;
+  z-index: 1;
+  overscroll-behavior: contain;
+}
+
+.picker-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 4px;
+  font-size: 15px;
+}
+
+#picker p {
+  font-size: 13px;
+  text-align: center;
+  margin: 9px 0 12px;
+  color: #c6dfd8;
+}
+
+#displays {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+  overflow: auto;
+  align-content: safe center;
+  overscroll-behavior: contain;
+}
+
+#displays button {
+  text-align: center;
+  font-size: 13px;
+  border-radius: 13px;
+  background: #0f2528;
+  padding: 7px;
+}
+
+#displays canvas {
+  width: 100%;
+  height: clamp(70px, 20vh, 220px);
+  object-fit: contain;
+  margin-bottom: 4px;
+  display: block;
+}
+
+.landscape #displays canvas {
+  height: clamp(50px, 40vh, 260px);
+}
+
+#overview,
+#map {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+}
+
+#map canvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 7px;
+  cursor: zoom-in;
+}
+
+.phone #hint {
+  overflow: auto;
+}
+
+.phone #hint .hint-text {
+  flex: none;
+  overflow: visible;
+}
+
+.phone #hint .x {
+  width: 42px;
+  height: 42px;
+}
+
+.phone .sheet {
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  overscroll-behavior: contain;
+}
+
+.phone.landscape .sheet {
+  max-height: 100%;
+  max-width: min(540px, 90%);
+  margin-inline: auto;
+}
+
+/* ---- On a computer: a floating dock and a menu instead of the More sheet. The keyboard types straight in. ---- */
 
 #session.desktop #strip {
   display: none !important;
@@ -927,8 +1207,7 @@ button {
 
 #session.desktop .ib,
 #session.desktop .chip,
-#session.desktop .done,
-#session.desktop .zoomed {
+#session.desktop .done {
   height: 40px;
 }
 

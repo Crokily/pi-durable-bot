@@ -1,0 +1,106 @@
+import { connect } from "node:net";
+import { pipeline } from "node:stream";
+import { expect, it, vi } from "vitest";
+import { createWebSocketStream, WebSocketServer } from "ws";
+import { renderDesktopPage } from "../src/pages/desktop-page.ts";
+import { chromePath, startChrome } from "./support/chrome.ts";
+import { FakeVnc } from "./support/vnc.ts";
+
+const path = chromePath();
+
+it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async ({ onTestFinished }) => {
+  const chrome = await startChrome(path!);
+  onTestFinished(() => chrome.stop());
+  const size = { width: 5120, height: 2003 };
+  const displays = [{ x: 0, y: 339, width: 2560, height: 1664 }, { x: 2560, y: 0, width: 2560, height: 1440 }];
+  // The real page and noVNC; just forward the bytes to a desktop that needs no password and records its input.
+  const vnc = await FakeVnc.start({ ...size, security: [1] });
+  onTestFinished(() => vnc.close());
+  const ws = new WebSocketServer({ server: chrome.server });
+  onTestFinished(() => ws.close());
+  ws.on("connection", (socket) => {
+    const stream = createWebSocketStream(socket);
+    pipeline(stream, connect(vnc.port, "127.0.0.1"), stream, () => socket.terminate());
+  });
+  const now = Date.now();
+  const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable: false, size: null };
+  const html = renderDesktopPage(
+    { ...link, id: "D1", text: "Enter the code", input: "code", area: [3750, 1305, 180, 26], minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
+    "Ada", { lang: "en", quickTunnel: false, remote: "darwin" },
+  );
+  const url = chrome.serve(html);
+  chrome.serveFile(url, "state", JSON.stringify(link));
+  chrome.serveFile(url, "start", JSON.stringify({ ok: true, now, expires: link.expires, started: now, resizable: false, size, displays }));
+  const page = await chrome.openUrl(url, { width: 390, height: 844, mobile: true });
+  const touch = (type: string, ...points: [number, number][]) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const tap = async (selector: string) => {
+    const point = await page.eval<[number, number]>(`(() => {
+      const r = document.querySelector('${selector}').getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    })()`);
+    await touch("touchStart", point);
+    await touch("touchEnd");
+  };
+  // Project a desktop point through the actual canvas, not the page's idea of its zoom and pan. It must be hittable.
+  const project = (px: number, py: number) => page.eval<{ x: number; y: number; visible: boolean; scale: number }>(`(() => {
+    const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
+    const x = r.left + ${px} * r.width / c.width, y = r.top + ${py} * r.height / c.height;
+    return { x, y, scale: r.width / c.width, visible: y < visualViewport.height && document.elementFromPoint(x, y) === c };
+  })()`);
+  const field = () => project(3840, 1318);
+  const frames = () => page.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
+
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await tap("#start-button");
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
+  expect(await page.eval(`document.querySelector('#hint').hidden`)).toBe(true);
+  expect((await field()).visible).toBe(true);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, mobile: true, deviceScaleFactor: 1 });
+  await frames();
+  const rotated = await field();
+  expect(rotated.visible).toBe(true);
+  expect(rotated.scale * 26).toBeGreaterThanOrEqual(43);
+
+  // Even a short swipe (under noVNC's drag threshold) pans. Two fingers still scroll the remote window when zoomed.
+  await touch("touchStart", [320, 180]);
+  await touch("touchMove", [356, 180]);
+  await touch("touchEnd");
+  expect((await field()).x).toBeGreaterThan(rotated.x + 15);
+  await touch("touchStart", [320, 220], [410, 220]);
+  await touch("touchMove", [320, 120], [410, 120]);
+  await touch("touchEnd");
+  const { pointers, keys } = vnc.connections[0]!;
+  await vi.waitFor(() => expect(pointers.some((p) => p.mask & 24)).toBe(true));
+
+  await tap("#screens-button");
+  expect(await page.eval(`document.querySelectorAll('#displays button[data-display] canvas').length`)).toBe(2);
+  await tap("#displays button[data-display]");
+  expect(await page.eval(`(() => {
+    const canvas = document.querySelector("#map canvas").getBoundingClientRect();
+    const map = document.querySelector("#map").getBoundingClientRect();
+    return canvas.top >= map.top - 1 && canvas.bottom <= map.bottom + 1;
+  })()`)).toBe(true);
+  await tap("#map canvas");
+  expect((await project(1280, 1171)).visible).toBe(true); // middle of the first display
+  expect((await field()).visible).toBe(false);
+  await tap("#home-button");
+  const home = await field();
+  expect(home.visible).toBe(true);
+  expect(home.scale * 26).toBeGreaterThanOrEqual(43);
+  await touch("touchStart", [home.x, home.y]);
+  await touch("touchEnd");
+  await tap("#keyboard-button");
+  expect(await page.eval(`document.activeElement.id`)).toBe("typed");
+  // The on-screen keyboard shortens the visual viewport, not the layout viewport.
+  await page.eval(`Object.defineProperty(visualViewport, 'height', { value: 175 }); visualViewport.dispatchEvent(new Event('resize'))`);
+  await frames();
+  expect((await field()).visible).toBe(true);
+  await page.send("Input.insertText", { text: "7" });
+  await vi.waitFor(() => expect(keys).toContainEqual({ keysym: 55, down: true }));
+  // The key reached the server, so all earlier input is accounted for. Only the tap on the field clicked.
+  const clicks = pointers.filter((p) => p.mask & 7);
+  expect(clicks).toHaveLength(1);
+  expect(clicks[0]!.mask).toBe(1);
+  expect(Math.abs(clicks[0]!.x - 3840)).toBeLessThan(2);
+  expect(Math.abs(clicks[0]!.y - 1318)).toBeLessThan(2);
+});

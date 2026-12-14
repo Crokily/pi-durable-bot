@@ -385,7 +385,7 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp({ moreModels: true });
     await gateway.command("routine", "add", "digest", "--every", "3s", "--child", "wait for go, then answer (fake/helper)", "--model", "fake/helper", "--thinking", "low");
     await waitFor(() => model.requests.some(isChild), { what: "the routine's child" });
-    expect(model.requests.find(isChild)!.model).toBe("helper");
+    expect(model.requests.find(isChild)).toMatchObject({ model: "helper", thinking: "low" });
     expect(await gateway.command("children")).toMatch(/^c1 "digest": working, for \d+ s, model fake\/helper, thinking low$/m);
     await gateway.command("routine", "remove", "digest");
     writeFileSync(join(gateway.botDir, "workspace", "go"), "");

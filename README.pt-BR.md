@@ -76,7 +76,7 @@ Se o processo cair, ele retoma de onde parou. Se um serviço fica fora do ar ou 
 
 Ele também funciona em um PC Windows bloqueado.
 
-<p align="center"><img src="docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na instalação, e você também pode ver a tela dele no seu celular."></p>
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na configuração, e você também pode ver a tela dele no seu celular."></p>
 
 <a id="open-and-yours"></a>
 
@@ -129,7 +129,7 @@ Ele é acionado de três formas, assim como uma pessoa fica sabendo de um trabal
 | | Como um colega que… | Como funciona |
 |---|---|---|
 | **Alguém pede** | recebe uma mensagem direta ou um @ | Uma menção ou mensagem direta aciona o bot na hora |
-| **Ele percebe** | escuta algo que tem a ver com o trabalho dele | O bot também recebe mensagens que não o mencionam e decide se têm a ver com seu trabalho. Você pode configurar um avaliador para ler essas mensagens primeiro e fazer duas perguntas: *isso tem a ver comigo?* e *preciso responder?* Ele vê a lista de responsabilidades do bot. O avaliador pode ser um classificador rápido como o Jev, da TypeSafe, um modelo local ou o próprio modelo do bot |
+| **Ele percebe** | escuta algo que tem a ver com o trabalho dele | O bot também recebe mensagens que não o mencionam e decide se têm a ver com seu trabalho. Você pode configurar um avaliador para ler essas mensagens primeiro e fazer duas perguntas: *isso tem a ver comigo?* e *preciso responder ou agir?* Ele vê a lista de responsabilidades do bot. O avaliador pode ser um classificador rápido como o Jev, da TypeSafe, um modelo local ou o próprio modelo do bot |
 | **Ele vai atrás** | dá uma olhada de vez em quando, sem que peçam, e cumpre o que prometeu | Algumas vezes por dia, um agente auxiliar usa a memória, o registro de mensagens e as ferramentas do bot para procurar algo que você gostaria de saber ou que ele fizesse. Só aciona o bot quando encontra algo. O bot também programa acionamentos e rotinas, como “verificar os preços da Acme toda segunda” ou “retomar o assunto às 17h” |
 
 Ser acionado não significa falar. A cada vez, o agente lê o registro e decide se deve dizer algo, onde e quando. Na maior parte das vezes, faz mais sentido ficar quieto.
@@ -200,7 +200,7 @@ Um bot pode estar em vários apps de conversa ao mesmo tempo, com a mesma memór
 
 **E-mail.** O bot ganha um endereço de e-mail próprio, como um colega novo: um grátis do AgentMail ou um no seu domínio. Encaminhe um e-mail para ele resolver, ou copie o bot quando marcar um horário com alguém, e ele responde a todos. Ele só acorda com e-mails das pessoas que você permitir.
 
-O bot também conversa com você no terminal do computador dele (`pots chat`). QQ é o próximo. Quer outro app? [Abra uma issue](https://github.com/Crokily/pi-durable-bot/issues/new). Cada app tem um adaptador em [`src/channels/`](src/channels); o núcleo não muda.
+O bot também conversa com você no computador dele, num terminal (`pots chat`) ou num navegador (`pots chat --browser`, ou `--link` para outro dispositivo). QQ é o próximo. Quer outro app? [Abra uma issue](https://github.com/Crokily/pi-durable-bot/issues/new). Cada app tem um adaptador em [`src/channels/`](src/channels); o núcleo não muda.
 
 Veja os apps lado a lado, com suas limitações e como conectá-los: [docs/channels.md](docs/channels.md).
 
@@ -223,18 +223,18 @@ No Windows, no PowerShell:
 irm https://pots.sh/install.ps1 | iex
 ```
 
-Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
+Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`, que abre a página de configuração no seu navegador; num servidor, ele mostra um link com QR code para o seu celular. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
 
 Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). Um bot Pots também responde lá.
 
 Já tem o Node.js 24 ou mais recente? Então `npm install -g pi-durable-bot` e `pots init` fazem o mesmo (no Windows, com o [Git for Windows](https://git-scm.com/download/win)).
 
-O `pots init` pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no idioma do seu computador (inglês, chinês ou português do Brasil):
+O `pots init` inicia o gateway como serviço em segundo plano (e ele volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga) e abre a página de configuração no seu navegador. Num computador sem interface gráfica, como um servidor via SSH, ele pergunta onde você quer configurar: um link para o celular ou outro dispositivo (pelo endereço público do computador ou por um Quick Tunnel, com QR code), um link na sua rede local (quando o computador tem um endereço privado nela), ou este terminal. O `pots init --link` já mostra o link; o `pots init --terminal` configura no terminal. A página pede que você aceite que o bot tenha controle total do computador e depois faz duas perguntas, no seu idioma (inglês, chinês ou português do Brasil):
 
 1. **Qual IA ele vai usar?** Entre com a assinatura que você paga: ChatGPT, Claude, Google AI Pro ou Ultra (Gemini, pelo Antigravity), GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API ou um modelo local (Ollama, LM Studio, llama.cpp). Uma IA já conectada neste computador aparece primeiro.
 2. **Qual é o nome do bot?**
 
-Depois, o gateway inicia como serviço em segundo plano (e volta a iniciar sozinho: no macOS e no Windows, quando você entra no sistema; no Linux, quando o computador liga). No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Então o seu bot termina a configuração com você no terminal, em 2 passos. Primeiro, a tela: ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Depois, o seu app de conversa: diga qual, e o bot o configura por conta própria, com o que o computador já tem, como suas contas no navegador e seu gerenciador de senhas. Para os seus grupos, ele também configura um modelo de decisão, como o Jev: ele lê todas as mensagens, mas só é acionado pelas que têm a ver com o trabalho dele. Os cliques no navegador ele faz sozinho, como Permitir e a aprovação do app pelo administrador: escolher o app já é o seu OK. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular. Saia com Ctrl+C e volte com `pots chat`. Quando a configuração termina, ele pergunta o que você quer que ele faça.
+Depois, o bot já roda, e a página vira a sua conversa com ele. Ali o bot termina a configuração com você, em 2 passos. Primeiro, a tela: ele verifica se consegue usar a tela do computador e orienta você sobre as permissões necessárias, como Gravação de Tela e Acessibilidade no Mac. No Windows, o sistema pergunta uma vez se você permite que o Pots faça alterações. Se responder Sim, o bot roda comandos de administrador sem pedir a cada vez, como com sudo sem senha no Linux. Num servidor sem interface gráfica, funciona sem tela e pede autorização antes de configurar uma. Depois, o seu app de conversa: diga qual, e o bot o configura por conta própria, com o que o computador já tem, como suas contas no navegador e seu gerenciador de senhas. Para os seus grupos, ele também configura um modelo de decisão, como o Jev: ele lê todas as mensagens, mas só é acionado pelas que têm a ver com o trabalho dele. Os cliques no navegador ele faz sozinho, como Permitir e a aprovação do app pelo administrador: escolher o app já é o seu OK. Só pede ajuda no que não consegue fazer sozinho, como um código que chega no seu celular; uma chave que você digita num formulário da conversa vai para um arquivo no computador, não para a conversa. Feche a página quando quiser; volte com `pots chat --browser`, `pots chat --link` para outro dispositivo, ou `pots chat` num terminal. Quando a configuração termina, ele pergunta o que você quer que ele faça.
 
 Ele trabalha nos lugares em que está presente, como um colega novo que foi incluído nos canais certos. No Slack, também consegue entrar em canais públicos e criar canais por conta própria. Para entrar em um canal privado, precisa de convite.
 
@@ -242,10 +242,10 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 
 | Comando | O que faz |
 |---|---|
-| `pots init` | Configura seu primeiro bot ou mais um |
+| `pots init` | Configura seu primeiro bot ou mais um, numa página no navegador; `--link` mostra um link com QR code para outro dispositivo, `--terminal` configura neste terminal |
 | `pots login` | Faz login em provedores de modelos e avaliadores ou adiciona chaves de API e servidores locais, um de cada vez, para todos os bots deste computador. `--list` mostra o que dá para usar; `--link` imprime um link para a página de login, que pode ser aberta em qualquer dispositivo |
 | `pots mcp add \| remove \| list \| login \| logout` | Gerencia os [servidores MCP](docs/computer.md#mcp-servers) de todos os bots deste computador e seus logins |
-| `pots chat` | Conversa com um bot neste terminal |
+| `pots chat` | Conversa com um bot neste terminal; `--browser` abre a mesma conversa no navegador deste computador, `--link` mostra um link com QR code para outro dispositivo |
 | `pots status` | Mostra o estado do gateway, do serviço e de cada bot |
 | `pots service install \| uninstall \| restart \| logs` | Gerencia o gateway como serviço em segundo plano: launchd no macOS, systemd no Linux (`--system` para servidor) e Agendador de Tarefas no Windows. `install` e `restart` esperam o novo gateway iniciar e mostram a versão e os bots em execução |
 | `pots start` | Executa o gateway neste terminal em vez de usar o serviço |
@@ -372,7 +372,7 @@ npm install
 npm run pots -- status    # roda pots direto de src/ (o Node 24 executa TypeScript)
 npm run check             # verifica os tipos
 npm test                  # roda os testes, incluindo um gateway real com um modelo simulado
-npm run tla               # roda os modelos TLA+ das caixas de entrada e saída, do acionador e de um modelo que falha (requer Java e tla2tools.jar)
+npm run tla               # roda os modelos TLA+ das caixas de entrada e saída, do acionador, dos temporizadores, das rotinas e de um modelo que falha (requer Java e tla2tools.jar)
 ```
 
 O `npm run build` gera em `dist/` o JavaScript distribuído pelo pacote npm. Defina `POTS_HOME` para experimentar sem mexer em `~/.pots/`. Com `OTEL_EXPORTER_OTLP_ENDPOINT` definido, o gateway também envia os rastros de execução para ferramentas OpenTelemetry como Jaeger, Grafana Tempo e Honeycomb. Veja detalhes dos testes, dos modelos TLA+ e dos rastros em [docs/development.md](docs/development.md). Agentes que vão mexer no código devem ler [AGENTS.md](AGENTS.md) e, para abrir uma issue ou um pull request, também [CONTRIBUTING.md](CONTRIBUTING.md). Agentes que vão configurar o Pots para alguém devem ler [docs/for-agents.md](docs/for-agents.md).

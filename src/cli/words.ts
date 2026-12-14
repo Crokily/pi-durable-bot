@@ -107,6 +107,12 @@ export interface Words {
   noServiceAfter: (reason: string) => string;
   /** While a new Quick Tunnel starts for a link. */
   tunnelStarting: string;
+  /** What a setup link through a Quick Tunnel means for what is typed on the page, and the way around it. */
+  tunnelSetupNote: string;
+  /** The same for a chat link, whose page takes the keys the bot asks for. */
+  tunnelChatNote: string;
+  /** What a link over the local network means: plain HTTP. */
+  lanNote: string;
   /** pots init stops waiting: the gateway cannot say what happens to the link any more. */
   pageLost: (reason: string) => string;
   restartService: string;
@@ -225,6 +231,11 @@ const en: Words = {
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
   tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.",
+  tunnelSetupNote:
+    "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key, and can technically see it. If that matters to you, press Ctrl+C and set up in this terminal instead: pots init --terminal.",
+  tunnelChatNote:
+    "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key the bot asks for, and can technically see it. If that matters to you, answer such requests here with pots chat.",
+  lanNote: "This link is plain HTTP on your local network: use it only on a network that you trust, such as your home's. What is typed on the page, such as an API key, is not encrypted.",
   pageLost: (reason) => `pots init cannot follow the setup page any more (${reason}). The page itself goes on; pots status shows the bot once it is made.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
   inTerminal: "Set up here in the terminal",
@@ -338,6 +349,9 @@ const zh: Words = {
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
   tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。",
+  tunnelSetupNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如密钥），技术上能看到。如果你在意，可以按 Ctrl+C，改在这个终端里设置：pots init --terminal。",
+  tunnelChatNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如 bot 要的密钥），技术上能看到。如果你在意，可以在这里用 pots chat 填写这类请求。",
+  lanNote: "这个链接是你局域网里的普通 HTTP：只在你信任的网络里用，比如家里的网络。页面上输入的内容（比如 API key）不加密。",
   pageLost: (reason) => `pots init 没法再跟进设置页面（${reason}）。页面本身照常；bot 建好后，pots status 会显示它。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
   inTerminal: "在这个终端里设置",
@@ -453,6 +467,11 @@ const pt: Words = {
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
   tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto.",
+  tunnelSetupNote:
+    "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave, e, tecnicamente, pode ver. Se isso importa para você, aperte Ctrl+C e configure neste terminal: pots init --terminal.",
+  tunnelChatNote:
+    "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave que o bot pede, e, tecnicamente, pode ver. Se isso importa para você, responda a esses pedidos aqui com pots chat.",
+  lanNote: "Este link é HTTP simples na sua rede local: use só em uma rede em que você confia, como a de casa. O que é digitado na página, como uma chave de API, não é criptografado.",
   pageLost: (reason) => `O pots init não consegue mais acompanhar a página de configuração (${reason}). A página continua; pots status mostra o bot quando ele for criado.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
   inTerminal: "Configurar aqui no terminal",

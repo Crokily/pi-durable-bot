@@ -6,7 +6,7 @@ import { envApiKeyAuth, fauxAssistantMessage, fauxProvider, type Provider } from
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
-import { LAN_NOTE, lanAddress, lanTimes, PageHost, QUICK_TUNNEL_SETUP_NOTE } from "../src/pages/host.ts";
+import { lanAddress, lanTimes, PageHost } from "../src/pages/host.ts";
 import { qrCode } from "../src/cli/page-link.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
 import { renderChatPage } from "../src/pages/chat-page.ts";
@@ -354,7 +354,6 @@ describe("the setup link", () => {
   it("opens a local link only at this computer's address, with a login link that shows every way of pi's", async () => {
     const made = await f.host.setupLink({ local: true, language: "en", person: "mia" });
     expect(made).toMatchObject({ via: "local", url: `http://127.0.0.1:${f.host.port}/i/${made.url.split("/")[4]}/` });
-    expect(made.note).toBeUndefined();
     const path = new URL(made.url).pathname;
     // Through the public address, by Host or by X-Forwarded-Host, a local link does not work.
     const refused = await http(f, "GET", path, { host: "pages.example.test" });
@@ -367,9 +366,10 @@ describe("the setup link", () => {
   });
 
   it("says how a link for another device would go, before it starts anything", async () => {
-    expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, lan: LAN_IP, lanNote: LAN_NOTE });
+    // The facts only: pots init says what each means, in this computer's language.
+    expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, lan: LAN_IP });
     writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
-    expect(f.host.addresses()).toMatchObject({ via: "quick-tunnel", note: QUICK_TUNNEL_SETUP_NOTE });
+    expect(f.host.addresses()).toEqual({ via: "quick-tunnel", lan: LAN_IP });
   });
 
   it("has a LAN address only on a private network: never a public one, where plain HTTP would cross the internet", () => {
@@ -420,7 +420,7 @@ describe("the setup link", () => {
 
   it.runIf(process.platform === "linux")("serves a link over the local network at the LAN address, and nothing else there, while one lives", async () => {
     const made = await f.host.setupLink({ local: false, lan: true, language: "en", person: "mia" });
-    expect(made).toMatchObject({ via: "lan", url: `http://${LAN_IP}:${f.host.port}/i/${made.url.split("/")[4]}/`, note: LAN_NOTE });
+    expect(made).toMatchObject({ via: "lan", url: `http://${LAN_IP}:${f.host.port}/i/${made.url.split("/")[4]}/` });
     const path = new URL(made.url).pathname;
     const origin = `http://${LAN_IP}:${f.host.port}`;
     const page = await http(f, "GET", path, { at: LAN_IP, origin: null });

@@ -181,7 +181,6 @@ interface MadeLink {
   link: string;
   url: string;
   via: string;
-  note?: string;
 }
 
 /**
@@ -193,8 +192,8 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
     const w = words();
     if (where === "remote") {
       const addresses = yield* gatewayCall("GET", "/setup/address");
-      const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; note?: string; lan?: string }) : {};
-      if (facts.note) yield* Console.log(facts.note);
+      const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; lan?: string }) : {};
+      if (facts.via === "quick-tunnel") yield* Console.log(w.tunnelSetupNote);
       if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
       const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
       if (answer.ok) return answer.result as MadeLink;
@@ -228,7 +227,7 @@ const showLink = (made: MadeLink, local: boolean) =>
     }
     yield* Console.log(`\n${w.openOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
-    if (made.via === "lan" && made.note) yield* Console.log(made.note);
+    if (made.via === "lan") yield* Console.log(w.lanNote);
   });
 
 /** Say what happens on the page until the bot is made or the link ends. The page does not need this terminal. */

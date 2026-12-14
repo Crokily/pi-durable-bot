@@ -1578,6 +1578,7 @@ export class Bot implements WakeTarget {
           ...(optional(body.text) ? { text: optional(body.text)! } : {}),
           ...(optional(body.for) ? { person: optional(body.for)! } : {}),
         }),
+      "GET /page/desktop": async () => this.#pages.desktop.layout(),
       "POST /page/desktop": async (body: Record<string, unknown>) =>
         this.#env.pages.desktop(this.#pages, {
           text: typeof body.text === "string" ? body.text : "",

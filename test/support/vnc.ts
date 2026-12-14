@@ -95,16 +95,22 @@ export class FakeVnc {
   }
 
   #layoutRect(reason: number, status: number): Buffer {
-    const rect = Buffer.alloc(12 + 4 + 16);
+    const screens = this.#options.displays ?? [{ x: 0, y: 0, width: this.width, height: this.height }];
+    const rect = Buffer.alloc(12 + 4 + 16 * screens.length);
     rect.writeUInt16BE(reason, 0);
     rect.writeUInt16BE(status, 2);
     rect.writeUInt16BE(this.width, 4);
     rect.writeUInt16BE(this.height, 6);
     rect.writeInt32BE(-308, 8);
-    rect[12] = 1;
-    rect.writeUInt32BE(this.#screenId, 16);
-    rect.writeUInt16BE(this.width, 24);
-    rect.writeUInt16BE(this.height, 26);
+    rect[12] = screens.length;
+    screens.forEach(({ x, y, width, height }, i) => {
+      const at = 16 + i * 16;
+      rect.writeUInt32BE(this.#screenId + i, at);
+      rect.writeUInt16BE(x, at + 4);
+      rect.writeUInt16BE(y, at + 6);
+      rect.writeUInt16BE(width, at + 8);
+      rect.writeUInt16BE(height, at + 10);
+    });
     return rect;
   }
 

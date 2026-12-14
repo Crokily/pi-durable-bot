@@ -42,7 +42,8 @@ const WORDS = {
     start: "Start",
     continue: "Continue",
     fineResize: "When you start, {bots} desktop takes the shape of your screen if it can, and goes back when you hand it back.",
-    fineWhole: "When you start, you see {bots} whole desktop.",
+    fineWhole: "The link controls the whole desktop. You can zoom in on any part of it.",
+    fineArea: "Start at the spot {bot} marked. You can still use the whole desktop.",
     elsewhere: "This link is open on another device. Only the device that pressed Start first can use it.",
     busy: "Someone is using this desktop through another link right now. Try again when they are done.",
     unreachable: "Pots could not reach {bots} desktop, and has told {bot}. Try again in a moment.",
@@ -53,8 +54,15 @@ const WORDS = {
     task: "What to do",
     fold: "Fold",
     hintMeta: "The link ends at {time} · only this device can use it",
-    zoom: "Zoomed in {n}× · tap for the whole screen",
-    gestures: "Tap = click · drag with two fingers = scroll · pinch = zoom",
+    gestures: "Drag the controls to any edge. Open More to choose a screen or switch to trackpad mode. Tap to click. Slide to move the picture. To drag an item, hold until the ring appears, then move. With two fingers, tap to right-click, slide to scroll or pinch to zoom.",
+    direct: "Touch",
+    screens: "Screens",
+    screen: "Screen {n}",
+    chooseScreen: "Choose a screen",
+    pick: "Tap to zoom here. This won't click the desktop.",
+    back: "Back to step",
+    reset: "Reset view",
+    close: "Close",
     keyboard: "Keyboard",
     more: "More",
     done: "Done",
@@ -62,7 +70,7 @@ const WORDS = {
     hideTyped: "Hide what I type",
     enter: "Enter",
     closeKeyboard: "Close the keyboard",
-    upright: "Typing is easier with the phone upright.",
+    upright: "Turn upright to see more.",
     hintPassword: "Tap the password field on the screen, then the keyboard button.",
     hintCode: "Tap the code field on the screen, then the keyboard button.",
     hintText: "Tap the field on the screen, then the keyboard button.",
@@ -73,7 +81,7 @@ const WORDS = {
     paste: "Paste",
     reconnect: "Reconnect",
     trackpad: "Trackpad",
-    trackpadNote: "A finger moves the mouse, for small targets",
+    trackpadNote: "In trackpad mode, slide to move the pointer and tap to click there.",
     picture: "Picture",
     fitPhone: "Fit phone",
     fitWindow: "Fit window",
@@ -120,7 +128,8 @@ const WORDS = {
     start: "开始",
     continue: "继续",
     fineResize: "开始后，{bot} 的桌面会尽量改成你屏幕的形状，交还时改回来",
-    fineWhole: "开始后会显示 {bot} 的整个桌面",
+    fineWhole: "能操作整个桌面，想看哪里都可以放大。",
+    fineArea: "先看 {bot} 标的地方。仍能操作整个桌面。",
     elsewhere: "这个链接已经在另一台设备上打开了。只有第一个按「开始」的设备能用。",
     busy: "现在有人在用另一个链接操作这台桌面，等他们用完再试。",
     unreachable: "Pots 连不上 {bot} 的桌面，已经告诉 {bot} 了。稍后再试。",
@@ -131,8 +140,15 @@ const WORDS = {
     task: "要做什么",
     fold: "收起",
     hintMeta: "链接 {time} 后失效 · 只有这台设备能用",
-    zoom: "已放大 {n}× · 点一下看整屏",
-    gestures: "点 = 点击 · 双指拖 = 滚动 · 双指捏 = 放大",
+    gestures: "按住悬浮按钮拖到任一边。点「更多」可以选屏幕或切换到触控板。轻点是点击，滑动挪画面。想拖动电脑上的东西，长按到出现圆环再拖。双指轻点是右键，滑动是滚轮，捏合能缩放。",
+    direct: "直点",
+    screens: "屏幕",
+    screen: "屏幕 {n}",
+    chooseScreen: "选一块屏幕",
+    pick: "点哪里就放大哪里，不会点到电脑。",
+    back: "回到这步",
+    reset: "还原画面",
+    close: "关闭",
     keyboard: "键盘",
     more: "更多",
     done: "完成",
@@ -140,7 +156,7 @@ const WORDS = {
     hideTyped: "遮住我打的字",
     enter: "回车",
     closeKeyboard: "收起键盘",
-    upright: "竖着拿更好打字",
+    upright: "转回竖屏看全输入框",
     hintPassword: "先点画面里的密码框，再点键盘按钮。",
     hintCode: "先点画面里的验证码框，再点键盘按钮。",
     hintText: "先点画面里的输入框，再点键盘按钮。",
@@ -150,8 +166,8 @@ const WORDS = {
     selectAll: "全选",
     paste: "粘贴",
     reconnect: "重连",
-    trackpad: "触控板模式",
-    trackpadNote: "手指滑动移动鼠标，适合点很小的东西",
+    trackpad: "触控板",
+    trackpadNote: "触控板模式下，滑动移指针，轻点按下。",
     picture: "画面",
     fitPhone: "匹配手机",
     fitWindow: "匹配窗口",
@@ -263,7 +279,7 @@ function page(lang: Lang, title: string, body: string, head = ""): string {
 <html lang="${lang === "zh" ? "zh-CN" : "en"}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light dark">
@@ -308,7 +324,7 @@ export function renderDesktopPage(view: DesktopView, botName: string, options: {
   <div class="go">
     <p class="msg" id="start-msg" role="alert"></p>
     <button type="button" class="big" id="start-button" disabled>${escape(words.start)}</button>
-    <p class="fine">${escape(view.resizable ? words.fineResize : words.fineWhole)}</p>
+    <p class="fine">${escape(view.resizable ? words.fineResize : view.area ? words.fineArea : words.fineWhole)}</p>
   </div>
 </main>`,
     `<link rel="modulepreload" href="${KIT}novnc.js">\n<script type="module" src="${KIT}desktop.js"></script>\n`,

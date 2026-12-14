@@ -36,6 +36,8 @@ const kitDir = new URL("../../kit/", import.meta.url);
 interface PageOptions {
   width?: number;
   height?: number;
+  /** A phone viewport with a touch screen. */
+  mobile?: boolean;
   /** Media features, such as { "prefers-reduced-motion": "reduce" }. */
   media?: Record<string, string>;
   /** A script that runs in the page before any of its own. */
@@ -43,6 +45,8 @@ interface PageOptions {
 }
 
 interface Page {
+  /** DevTools commands for this tab, e.g. rotating a phone or moving two fingers. */
+  send(method: string, params: object): Promise<unknown>;
   /** Evaluates an expression, awaits it, and returns its value; an exception or a timeout fails. */
   eval<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
   /** Loads the page again, as a person's reload does, and waits until it has loaded. */
@@ -53,6 +57,8 @@ interface Page {
 }
 
 export interface Chrome {
+  /** The test server, for a page that also needs a WebSocket. */
+  readonly server: Server;
   /** Serves the HTML at /p/<n>/ and opens it; the kit is at ../../__pots/kit/. */
   open(html: string, options?: PageOptions): Promise<Page>;
   /** Opens a page served before, by its address: another tab of the same link. */
@@ -87,7 +93,7 @@ export async function startChrome(path: string): Promise<Chrome> {
       });
       return;
     }
-    const kit = url.pathname.match(/^\/__pots\/kit\/([\w.-]+)$/);
+    const kit = url.pathname.match(/^\/__pots\/kit\/((?:desktop\/)?[\w.-]+)$/);
     const body = kit ? readFileSync(new URL(kit[1], kitDir)) : pages.get(url.pathname);
     if (body === undefined) return void res.writeHead(404).end();
     const type = url.pathname.endsWith(".css") ? "text/css" : url.pathname.endsWith(".js") ? "text/javascript" : "text/html; charset=utf-8";
@@ -158,7 +164,8 @@ export async function startChrome(path: string): Promise<Chrome> {
     const s = (method: string, params: object = {}) => send(method, params, sessionId);
     await s("Page.enable");
     await s("Emulation.setFocusEmulationEnabled", { enabled: true });
-    await s("Emulation.setDeviceMetricsOverride", { width: options.width ?? 1024, height: options.height ?? 800, deviceScaleFactor: 1, mobile: false });
+    await s("Emulation.setDeviceMetricsOverride", { width: options.width ?? 1024, height: options.height ?? 800, deviceScaleFactor: 1, mobile: !!options.mobile });
+    if (options.mobile) await s("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     if (options.media) await s("Emulation.setEmulatedMedia", { features: Object.entries(options.media).map(([name, value]) => ({ name, value })) });
     if (options.before) await s("Page.addScriptToEvaluateOnNewDocument", { source: options.before });
     const loaded = () =>
@@ -175,6 +182,7 @@ export async function startChrome(path: string): Promise<Chrome> {
     await s("Page.navigate", { url });
     await first;
     return {
+      send: s,
       async eval<T>(expression: string, timeoutMs = 5000): Promise<T> {
         const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs });
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
@@ -193,6 +201,7 @@ export async function startChrome(path: string): Promise<Chrome> {
   }
 
   return {
+    server,
     open,
     openUrl,
     serve,

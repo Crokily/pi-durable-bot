@@ -7,7 +7,8 @@ import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
-import { ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
+import { canResize, desktopDisplays, desktopGeometry, type DesktopGeometry, type Display } from "./displays.ts";
+import { type Bound, ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
 import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
 // Desktop pages: one-time links with which a person sees and controls the bot's screen in their browser, through the
@@ -94,6 +95,8 @@ export interface DesktopView {
   readonly resizable: boolean;
   /** The desktop's size at Start (before it, when the link was made). */
   readonly size: { width: number; height: number } | null;
+  /** Only for the browser using this desktop, when the displays match its framebuffer. */
+  readonly displays?: Display[];
   /** This browser pressed Start. */
   readonly mine: boolean;
   readonly madeFor: string | null;
@@ -128,6 +131,9 @@ interface Live {
   lease?: { done(): void };
   /** Pots' own VNC server, kept running while the link is started. */
   vnc?: Promise<VncUse | undefined>;
+  /** Share the lookup (also a failed one) across state polls. A new connection may see a different size. */
+  displays?: ReturnType<typeof desktopDisplays>;
+  framebuffer?: { width: number; height: number };
   /** Restores and new connections, one after another. */
   queue: Promise<unknown>;
 }
@@ -204,8 +210,13 @@ export class BotDesktop {
 
   // ---- Links ----
 
+  /** pots page desktop --layout: the same coordinates as a link, without making one or opening a tunnel. */
+  async layout(): Promise<DesktopGeometry> {
+    return desktopGeometry(await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS)));
+  }
+
   /** pots page desktop: check that the VNC server answers, then make a link, written before it is given out. */
-  async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<{ id: string; token: string; expiresAt: number }> {
+  async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<DesktopGeometry & { id: string; token: string; expiresAt: number }> {
     const text = input.text.trim();
     if (!text) throw new Error("--text is required: what the person should do on your screen, and when to press Done");
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
@@ -217,12 +228,19 @@ export class BotDesktop {
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
     // A link to a desktop that Pots cannot reach would only fail in the person's hands.
     const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
+    const geometry = await desktopGeometry(layout);
+    if (area) {
+      const [x, y, w, h] = area;
+      if (x + w > layout.width || y + h > layout.height || geometry.displays?.every((d) => x + w <= d.x || y + h <= d.y || x >= d.x + d.width || y >= d.y + d.height)) {
+        throw new Error(`bad --area ${JSON.stringify(input.area)}: outside the ${sizeText(layout)} desktop. Use pixels from the top left of the whole desktop; pots page desktop --layout shows the coordinates.`);
+      }
+    }
     const made = await this.#links.make(
       { text, input: (input.input as InputKind | undefined) ?? null, area: area ? JSON.stringify(area) : null, minutes, made_for: person, layout: JSON.stringify(layout) },
       this.#clock() + DESKTOP_UNOPENED_MS,
     );
-    this.#options.print("desktop link made", { link: made.link, desktop: sizeText(layout), resizable: layout.screens !== undefined });
-    return { id: made.link, token: made.token, expiresAt: made.expiresAt };
+    this.#options.print("desktop link made", { link: made.link, desktop: sizeText(layout), resizable: canResize(layout) });
+    return { id: made.link, token: made.token, expiresAt: made.expiresAt, ...geometry };
   }
 
   #row(token: string): Promise<DesktopRow | undefined> {
@@ -237,20 +255,31 @@ export class BotDesktop {
     return this.#links.mine(row, secret);
   }
 
-  #view(row: DesktopRow, secret?: string): DesktopView {
+  async #view(row: DesktopRow, secret?: string): Promise<DesktopView> {
     const layout = row.layout ? (JSON.parse(row.layout) as DesktopLayout) : null;
+    const mine = this.#mine(row, secret);
+    const live = mine && this.#state(row) === "started" ? this.#live.get(row.id) : undefined;
+    let displays: Display[] | undefined;
+    if (live && layout) {
+      const found = await (live.displays ??= desktopDisplays(layout));
+      // The link may have ended or reconnected at another size while the lookup was running.
+      const size = live.framebuffer ?? layout;
+      if (this.#live.get(row.id) === live && size.width === layout.width && size.height === layout.height) displays = found;
+    }
+    const state = this.#state(row);
     return {
       id: linkId(row),
-      state: this.#state(row),
+      state,
       text: row.text,
       input: row.input,
       area: row.area ? (JSON.parse(row.area) as [number, number, number, number]) : null,
       minutes: row.minutes,
       expiresAt: row.expires_at,
       startedAt: row.started_at,
-      resizable: layout?.screens !== undefined,
+      resizable: canResize(layout),
       size: layout ? { width: layout.width, height: layout.height } : null,
-      mine: this.#mine(row, secret),
+      displays: state === "started" ? displays : undefined,
+      mine,
       madeFor: row.made_for,
     };
   }
@@ -276,16 +305,18 @@ export class BotDesktop {
       const again = await this.#links.bind(row, secret, () => row.expires_at);
       if (!again.ok) return again;
       this.#hold(row.id);
-      return { ok: true, secret: again.secret, view: this.#view(row, secret) };
+      return { ok: true, secret: again.secret, view: await this.#view(row, secret) };
     }
     if (state !== "open") return ENDED(state);
     const turn = starting.then(() => this.#bind(row, secret));
     starting = turn.catch(() => {});
-    return turn;
+    const bound = await turn;
+    if (!bound.ok) return bound;
+    return { ok: true, secret: bound.secret, view: await this.#view(bound.row, bound.secret) };
   }
 
   /** The rest of a Start, alone among the Starts of this process. */
-  async #bind(row: DesktopRow, secret: string | undefined): Promise<StartResult> {
+  async #bind(row: DesktopRow, secret: string | undefined): Promise<Bound<DesktopRow>> {
     const busy = await this.#busy(row.id);
     if (busy) return refused(409, "busy", `Someone is using this desktop through another link (${busy}).`);
     let layout: DesktopLayout;
@@ -306,7 +337,7 @@ export class BotDesktop {
     if (!bound.ok) return bound;
     this.#hold(row.id);
     if (bound.secret !== secret) this.#options.print("desktop page started", { link: linkId(row), desktop: sizeText(layout) });
-    return { ok: true, secret: bound.secret, view: this.#view(bound.row, bound.secret) };
+    return bound;
   }
 
   /** Another link that a person uses on this screen now, of this bot or another one; undefined when there is none. */
@@ -627,6 +658,7 @@ export class BotDesktop {
       await browser.read(1);
       vnc.write(Buffer.from([1]));
       const init = await readServerInit(vnc);
+      live.framebuffer = { width: init.width, height: init.height };
       browser.write(init.bytes);
       // From here on, bytes go both ways as they come.
       ws.off("message", early);
@@ -738,8 +770,8 @@ function bytesOf(data: RawData): Buffer {
 function parseArea(text: string): [number, number, number, number] {
   const parts = text.split(",").map((part) => part.trim());
   const numbers = parts.map(Number);
-  if (parts.length !== 4 || numbers.some((value) => !Number.isInteger(value) || value < 0 || value > 65_535) || numbers[2] === 0 || numbers[3] === 0) {
-    throw new Error(`bad --area ${JSON.stringify(text)}: x,y,width,height in your screen's pixels, such as 440,300,400,260`);
+  if (parts.length !== 4 || parts.some((part) => !/^\d+$/.test(part)) || numbers.some((value) => value > 65_535) || numbers[2] === 0 || numbers[3] === 0) {
+    throw new Error(`bad --area ${JSON.stringify(text)}: x,y,width,height in pixels from the top left of the whole desktop, such as 440,300,180,26`);
   }
   return numbers as [number, number, number, number];
 }

@@ -25,7 +25,11 @@ const MIN_HEIGHT = 300;
 /** On a computer, the desktop takes the window's size up to this. */
 const MAX_WIDTH = 1920;
 const MAX_HEIGHT = 1200;
+/** A pinch zooms to at least 5 times the fitted picture, and on until one pixel of the desktop is two of the page's, as a
+ * wide desktop of two or three displays needs on a phone. */
 const MAX_ZOOM = 5;
+const MAX_SCALE = 2;
+const maxZoom = (fit) => Math.max(MAX_ZOOM, MAX_SCALE / fit);
 /** In trackpad mode, the pointer moves this much faster than the finger. */
 const PAD_SPEED = 1.5;
 
@@ -598,7 +602,7 @@ function focusArea() {
   const [x, y, w, h] = facts.area;
   const box = screenRect();
   const fit = Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
-  view.zoom = clamp(Math.min(box.width / (w * fit), box.height / (h * fit)) * 0.9, 1, MAX_ZOOM);
+  view.zoom = clamp(Math.min(box.width / (w * fit), box.height / (h * fit)) * 0.9, 1, maxZoom(fit));
   const scale = fit * view.zoom;
   view.x = (x + w / 2) * scale - box.width / 2;
   view.y = (y + h / 2) * scale - box.height / 2;
@@ -672,7 +676,7 @@ function pinchGesture(r, event) {
   if (event.type === "gesturemove") {
     const box = screenRect();
     const fit = Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
-    view.zoom = clamp((pinch.zoom * distance) / pinch.distance, 1, MAX_ZOOM);
+    view.zoom = clamp((pinch.zoom * distance) / pinch.distance, 1, maxZoom(fit));
     const scale = fit * view.zoom;
     view.x = pinch.rx * scale - (pinch.cx - box.left);
     view.y = pinch.ry * scale - (pinch.cy - box.top);

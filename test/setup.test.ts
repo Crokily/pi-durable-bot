@@ -186,88 +186,100 @@ describe("pots init on this computer", { timeout: 120_000 }, () => {
 });
 
 
-// A gateway that takes long to start, as on some Windows computers (more than 20 seconds there): its page server starts
-// only once the test writes this file. A preload holds up that step, which waits without holding up the process.
-const HOST = new URL("../src/pages/host.ts", import.meta.url).href;
-const slowStart = (go: string) =>
-  `data:text/javascript,${encodeURIComponent(
-    `import { existsSync } from "node:fs"; const { PageHost } = await import(${JSON.stringify(HOST)}); const start = PageHost.prototype.start; PageHost.prototype.start = async function (...args) { while (!existsSync(${JSON.stringify(go)})) await new Promise((resolve) => setTimeout(resolve, 100)); return start.apply(this, args); };`,
-  )}`;
-
-describe.runIf(process.platform !== "win32")("a gateway that is still loading", { timeout: 120_000 }, () => {
-  /** A gateway in a home of its own, whose page server starts late. */
-  function slowGateway() {
+// pots init and a gateway that takes long to come up, as on some Windows computers (more than 20 seconds there).
+// systemd played by scripts in a home of the test's own: the service's start runs pots start only after a while.
+describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/pots.service"))("pots init and a gateway that takes long to come up", { timeout: 120_000 }, () => {
+  function setUp(systemctl: (home: string) => string) {
     const home = mkdtempSync(join(tmpdir(), "pots-slow-"));
-    writeFileSync(join(home, "settings.json"), JSON.stringify({ publicUrl: "https://pages.example.test/" }));
-    const env = { ...process.env, POTS_HOME: home, PI_CODING_AGENT_DIR: join(home, "pi"), NO_COLOR: "1", LC_ALL: "en_US.UTF-8" };
-    const go = join(home, "go");
-    const child = spawn(process.execPath, ["--import", slowStart(go), POTS, "start"], { env, stdio: ["ignore", "pipe", "pipe"] });
-    let log = "";
-    child.stdout.on("data", (chunk: Buffer) => (log += chunk.toString("utf8")));
-    child.stderr.on("data", (chunk: Buffer) => (log += chunk.toString("utf8")));
-    const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-    return { home, env, child, exited, load: () => writeFileSync(go, ""), log: () => log, call: (method: string, path: string) => controlOf(join(home, "gateway.sock"), method, path) };
+    const pots = join(home, "pots");
+    mkdirSync(pots);
+    writeFileSync(join(pots, "settings.json"), JSON.stringify({ publicUrl: "https://pages.example.test/" }));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "systemctl"), systemctl(home), { mode: 0o755 });
+    writeFileSync(join(bin, "loginctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "sudo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    mkdirSync(join(home, "runtime"));
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: join(home, "user"),
+      XDG_RUNTIME_DIR: join(home, "runtime"),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(home, "runtime", "bus")}`,
+      POTS_HOME: pots,
+      PI_CODING_AGENT_DIR: join(home, "pi"),
+      NO_COLOR: "1",
+      LC_ALL: "en_US.UTF-8",
+    };
+    /** pots init --link without a terminal: the link for another device, once the gateway runs. */
+    const init = (...flags: string[]) => {
+      const child = spawn(process.execPath, [POTS, "init", "--link", ...flags], { env, stdio: ["ignore", "pipe", "pipe"] });
+      const out = { screen: "", exited: new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code))) };
+      child.stdout.on("data", (chunk: Buffer) => (out.screen += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (out.screen += chunk.toString("utf8")));
+      return Object.assign(out, { child });
+    };
+    /** Stop a process that the test started, and wait until it ended. */
+    const stop = async (pid: number) => {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        return;
+      }
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      }, { timeout: 30_000, what: `process ${pid} to end` });
+    };
+    return { home, pots, env, init, stop };
   }
 
-  it("makes itself known at once, says it is starting, and pots init waits for it and says so", async () => {
-    const gateway = slowGateway();
+  it("waits for the service it starts past the 10 seconds it gave up after before, says at once that it is starting, and prints the link", async () => {
+    // The service's start: pots start, 12 seconds later; its process ID goes to a file of the test, to stop it after.
+    const { home, pots, init, stop } = setUp(
+      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n(sleep 12; exec "${process.execPath}" "${POTS}" start) > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
+    );
+    const run = init();
     try {
-      await waitFor(() => existsSync(join(gateway.home, "gateway.pid")) && existsSync(join(gateway.home, "gateway.sock")), { what: "the process ID and the control endpoint" });
-      expect(gateway.log()).not.toContain('"message":"started"');
-      expect((await gateway.call("GET", "/version")).body).toMatchObject({ ok: true });
-      expect((await gateway.call("GET", "/setup/address")).body).toEqual({ ok: false, error: "Pots is starting", code: "starting" });
-      // --link without a terminal: the link for another device, once the gateway runs.
-      const init = spawn(process.execPath, [POTS, "init", "--link"], { env: gateway.env, stdio: ["ignore", "pipe", "pipe"] });
-      let screen = "";
-      init.stdout.on("data", (chunk: Buffer) => (screen += chunk.toString("utf8")));
-      init.stderr.on("data", (chunk: Buffer) => (screen += chunk.toString("utf8")));
-      try {
-        await waitFor(() => screen.includes("The Pots service is starting. On some computers this takes a minute."), { timeout: 30_000, what: "pots init saying that the service is starting" });
-        // Still waiting, past the 10 seconds after which it gave up before.
-        await sleep(11_000);
-        expect(init.exitCode).toBe(null);
-        expect(screen).not.toContain("pages.example.test");
-        gateway.load();
-        await waitFor(() => screen.includes("https://pages.example.test/i/"), { timeout: 60_000, what: "the setup link" });
-      } finally {
-        init.kill();
-      }
-      expect(screen).not.toContain("First Pots starts its background service");
-      expect(gateway.log()).toContain('"message":"started"');
+      await waitFor(() => run.screen.includes("First Pots starts its background service (systemd --user)"), { timeout: 30_000, what: "pots init starting the service" });
+      const launched = Date.now();
+      await waitFor(() => run.screen.includes("The Pots service is starting. On some computers this takes a minute."), { timeout: 3_000, what: "pots init saying that the service is starting" });
+      expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
+      // Still waiting after 11 seconds, with no gateway yet: pots init used to give up after 10.
+      await sleep(Math.max(0, 11_000 - (Date.now() - launched)));
+      expect(run.child.exitCode).toBe(null);
+      expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
+      await waitFor(() => run.screen.includes("https://pages.example.test/i/"), { timeout: 60_000, what: "the setup link" });
+      expect(run.screen).not.toContain("did not start");
     } finally {
-      gateway.child.kill();
-      await gateway.exited;
-      rmSync(gateway.home, { recursive: true, force: true });
+      run.child.kill();
+      await run.exited;
+      if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("stops when it is asked to while it starts", async () => {
-    const gateway = slowGateway();
+  it("does not wait long for a gateway that ran and is gone, when it did not start the service", async () => {
+    const { home, pots, init, stop } = setUp(() => "#!/bin/sh\nexit 1\n");
+    // A gateway started by hand that does not answer yet, and ends: nothing starts it again.
+    const gateway = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });
+    writeFileSync(join(pots, "gateway.pid"), `${gateway.pid}\n`);
+    const run = init("--no-service");
     try {
-      await waitFor(() => existsSync(join(gateway.home, "gateway.sock")), { what: "the control endpoint" });
-      // Its page server would start after the stop: the stop ends the start where it is.
-      setTimeout(gateway.load, 2_000);
-      expect((await gateway.call("POST", "/stop")).body).toEqual({ ok: true, result: "stopping" });
-      expect(await gateway.exited).toBe(0);
-      expect(gateway.log()).toContain('"signal":"stop request"');
-      expect(gateway.log()).not.toContain('"message":"started"');
-      expect(existsSync(join(gateway.home, "gateway.pid"))).toBe(false);
+      await sleep(2_000);
+      await stop(gateway.pid!);
+      const gone = Date.now();
+      await run.exited;
+      expect(Date.now() - gone).toBeLessThan(20_000);
+      expect(run.screen).toContain("the Pots gateway that ran has stopped");
     } finally {
-      gateway.child.kill();
-      rmSync(gateway.home, { recursive: true, force: true });
+      run.child.kill();
+      gateway.kill();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });
-
-/** A request to a gateway's control endpoint at this socket. */
-function controlOf(socket: string, method: string, path: string): Promise<{ status: number; body: any }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ socketPath: socket, method, path }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}

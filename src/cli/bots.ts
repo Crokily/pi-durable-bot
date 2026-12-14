@@ -14,10 +14,14 @@ import { GATEWAY_START_WAIT_MS } from "./service.ts";
 export const createBot = (bot: NewBot) =>
   Effect.try({ try: () => writeBot(bot), catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
 
-/** Wait until the new bot answers on its control endpoint, as long as a gateway the service starts may take. */
+/**
+ * Wait until the new bot answers on its control endpoint, as long as a gateway the service starts may take: a request
+ * that is under way then ends too.
+ */
 export const waitForBot = (id: string) =>
   control(id, "GET", "/status").pipe(
-    Effect.retry({ schedule: Schedule.spaced("1 second").pipe(Schedule.upTo({ duration: GATEWAY_START_WAIT_MS })) }),
+    Effect.retry({ schedule: Schedule.spaced("1 second") }),
+    Effect.timeout(GATEWAY_START_WAIT_MS),
     Effect.mapError(() => userError(`${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
   );
 

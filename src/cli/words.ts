@@ -103,6 +103,8 @@ export interface Words {
   serviceStarting: string;
   serviceDidNotStart: (seconds: number) => string;
   serviceDoesNotAnswer: (seconds: number) => string;
+  /** The gateway that ran when pots init began has stopped, and pots init did not start the service. */
+  gatewayGone: string;
   /** Without a terminal to ask in: what makes an older service serve the setup page. */
   restartOld: string;
   /** --no-service, and no Pots service runs to serve the setup page. */
@@ -236,6 +238,7 @@ const en: Words = {
   serviceStarting: "The Pots service is starting. On some computers this takes a minute.",
   serviceDidNotStart: (seconds) => `the Pots service did not start within ${seconds} seconds (pots service logs shows why)`,
   serviceDoesNotAnswer: (seconds) => `the Pots service did not answer within ${seconds} seconds (pots service logs shows why)`,
+  gatewayGone: "the Pots gateway that ran has stopped (its log shows why: pots service logs, or the terminal where it ran)",
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
@@ -358,6 +361,7 @@ const zh: Words = {
   serviceStarting: "Pots 后台服务正在启动，有的电脑上要一分钟左右。",
   serviceDidNotStart: (seconds) => `Pots 后台服务 ${seconds} 秒内没有启动（pots service logs 里有原因）`,
   serviceDoesNotAnswer: (seconds) => `Pots 后台服务 ${seconds} 秒内没有应答（pots service logs 里有原因）`,
+  gatewayGone: "刚才在运行的 Pots 网关停了（它的日志里有原因：pots service logs，或它运行的那个终端）",
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
@@ -480,6 +484,7 @@ const pt: Words = {
   serviceStarting: "O serviço do Pots está iniciando. Em alguns computadores isso leva um minuto.",
   serviceDidNotStart: (seconds) => `o serviço do Pots não iniciou em ${seconds} segundos (pots service logs mostra por quê)`,
   serviceDoesNotAnswer: (seconds) => `o serviço do Pots não respondeu em ${seconds} segundos (pots service logs mostra por quê)`,
+  gatewayGone: "o gateway do Pots que estava rodando parou (o log dele mostra por quê: pots service logs, ou o terminal onde ele rodava)",
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,

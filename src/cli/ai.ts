@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, AuthEvent, AuthInteraction, AuthPrompt, AuthType, Model, Models } from "@earendil-works/pi-ai";
 import { type Context, Console, Effect, Redacted, Terminal } from "effect";
@@ -326,11 +327,15 @@ export function openBrowser(url: string): void {
   openWithFirst(commands, own ? (reason) => console.error(words().browserFailed(process.env.BROWSER!.trim(), reason)) : () => {});
 }
 
-/** How a command is started: the program, its arguments, and whether Windows gets them as they are. */
+/**
+ * How a command is started: the program, its arguments, and whether Windows gets them as they are. missing: the program
+ * that was looked for and not found, so nothing is started.
+ */
 export interface Launch {
   command: string;
   args: string[];
   verbatim?: boolean;
+  missing?: string;
 }
 
 /** The commands that open the URL, the first that starts wins; own: they are the person's, from $BROWSER. */
@@ -340,31 +345,48 @@ export function browserCommands(url: string, env: NodeJS.ProcessEnv = process.en
     platform === "darwin"
       ? browser.split(":").map((entry) => entry.trim().split(/\s+/)).filter(([command]) => command)
       : platform === "win32" && browser ? [[browser]] : [];
-  if (listed.length === 0) {
-    const [command, ...args] = platform === "darwin" ? ["open"] : platform === "win32" ? ["cmd", "/c", "start", ""] : ["xdg-open"];
-    return { commands: [{ command: command!, args: [...args, url] }], own: false };
-  }
-  return { commands: listed.map(([command, ...args]) => launch(command!, [...args, url], env, platform)), own: true };
+  if (listed.length > 0) return { commands: listed.map(([command, ...args]) => launch(command!, [...args, url], env, platform)), own: true };
+  if (platform === "win32") return { commands: [throughCmd(`start "" ${quoted(url)}`, env)], own: false };
+  return { commands: [{ command: platform === "darwin" ? "open" : "xdg-open", args: [url] }], own: false };
 }
 
 /**
- * Node starts a .cmd or .bat file on Windows only through cmd.exe: it is given one command line, which it reads as it is,
- * each word in double quotes, inside which cmd.exe takes & and | as they are.
+ * Node starts a .cmd or .bat file on Windows only through cmd.exe, which starts even when the file is not there and says
+ * so only on its own screen: so the file is looked for first, where cmd.exe looks for it.
  */
 function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Launch {
   if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) return { command, args };
-  const line = [command, ...args].map((word) => `"${word}"`).join(" ");
+  const found = findProgram(command, env);
+  if (found === undefined) return { command, args, missing: command };
+  return throughCmd([found, ...args].map(quoted).join(" "), env);
+}
+
+/**
+ * A command line for cmd.exe, given to it as it is: with /s it takes off only the outer quotes, and & and | inside a
+ * word in double quotes stay part of the word.
+ */
+function throughCmd(line: string, env: NodeJS.ProcessEnv): Launch {
   return { command: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
+}
+
+const quoted = (word: string) => `"${word}"`;
+
+/** A program as cmd.exe finds it: a path as it is, a bare name in the current folder and then in PATH. */
+function findProgram(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (/[\\/]/.test(command)) return existsSync(command) ? command : undefined;
+  const folders = [process.cwd(), ...(env.PATH ?? env.Path ?? "").split(";").filter(Boolean)];
+  return folders.map((folder) => join(folder, command)).find((path) => existsSync(path));
 }
 
 /**
  * Run the first of the commands that starts. Node refuses some at once, by throwing, and says of others later that they
- * did not start: both go on to the next one, and failed gets the last reason.
+ * did not start: both go on to the next one, as one whose program is missing does, and failed gets the last reason.
  */
 export function openWithFirst(commands: readonly Launch[], failed: (reason: string) => void): void {
   const [first, ...rest] = commands;
   if (!first) return;
   const next = (error: unknown) => (rest.length > 0 ? openWithFirst(rest, failed) : failed(error instanceof Error ? error.message : String(error)));
+  if (first.missing !== undefined) return next(new Error(`${first.missing} was not found`));
   try {
     spawn(first.command, first.args, { stdio: "ignore", detached: true, ...(first.verbatim ? { windowsVerbatimArguments: true } : {}) })
       .on("error", next)

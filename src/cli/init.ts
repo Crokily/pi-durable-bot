@@ -9,7 +9,7 @@ import { checkJudge, checkModel, confirmWords, setUpModel } from "./ai.ts";
 import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
-import { gatewayCall, listBots, userError } from "./control.ts";
+import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
 import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
@@ -126,15 +126,17 @@ const onPage = (input: { system: boolean; link: boolean; interactive: boolean })
   });
 
 /**
- * The gateway that serves the setup page: the one that runs, else the service, started or installed now. Waited for as
- * long as pots service waits for a gateway it starts, saying once that it is starting. Why not, or "terminal".
+ * The gateway that serves the setup page: the one that runs, else the service, started or installed now. One that this
+ * command starts is waited for as long as pots service waits for it, saying at once that it is starting; one that ran
+ * and is gone, with no start of this command to wait for, fails soon. Why not, or "terminal".
  */
 const pageGateway = (system: boolean, interactive: boolean) =>
   Effect.gen(function* () {
     const w = words();
     const service = yield* Service;
-    const startNow = runningGateway() === undefined;
-    if (startNow) {
+    /** This command started the service: until it runs, no gateway runs for a while, then one that does not answer yet. */
+    let launched = runningGateway() === undefined;
+    if (launched) {
       yield* Console.log(w.serviceFirst(service.kind));
       // Windows' prompt for pots admin waits: the person has not agreed yet that the bot gets full control.
       const failed = yield* (service.installed() ? service.restart() : service.install({ system, admin: false })).pipe(
@@ -143,19 +145,19 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       );
       if (failed) return { reason: failed, service: true } as NoPage;
     }
-    // Said at once after the start: a gateway that loads may be too busy to answer yet.
     let told = false;
-    const tell = () =>
-      Effect.gen(function* () {
-        if (told) return;
-        told = true;
-        yield* Console.log(w.serviceStarting);
-      });
-    if (startNow) yield* tell();
+    const tell = Effect.suspend(() => {
+      if (told) return Effect.void;
+      told = true;
+      return Console.log(w.serviceStarting);
+    });
+    if (launched) yield* tell;
     let since = Date.now();
     let restarted = false;
     for (;;) {
-      const answer = yield* gatewayCall("GET", "/setup/address");
+      // Each request ends by the deadline too: a gateway that takes it and does not answer is not waited for longer.
+      const left = Math.max(0, since + GATEWAY_START_WAIT_MS - Date.now());
+      const answer = Option.getOrElse(yield* gatewayCall("GET", "/setup/address").pipe(Effect.timeoutOption(left)), (): GatewayAnswer => ({ ok: false, why: "starting" }));
       if (answer.ok) return undefined;
       if (answer.why === "refused") return { reason: answer.error };
       if (answer.why === "old" && !restarted) {
@@ -166,19 +168,27 @@ const pageGateway = (system: boolean, interactive: boolean) =>
         if (choice === "terminal") return "terminal";
         yield* service.restart();
         restarted = true;
+        launched = true;
         since = Date.now();
+        yield* tell;
         continue;
       }
       if (answer.why === "old") return { reason: w.restartOld };
       const waited = Date.now() - since;
-      if (waited > GATEWAY_START_WAIT_MS) {
+      // A gateway that ran when this command began, such as one started in a terminal, and is gone: nothing of this
+      // command starts it again, so only a short while for a service that does.
+      if (answer.why === "not-running" && !launched && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
+      if (waited >= GATEWAY_START_WAIT_MS) {
         const seconds = GATEWAY_START_WAIT_MS / 1000;
         return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;
       }
-      yield* tell();
+      if (answer.why === "starting") yield* tell;
       yield* Effect.sleep("500 millis");
     }
   });
+
+/** How long pots init waits for a gateway that ran and is gone, when it did not start the service itself. */
+const GONE_WAIT_MS = 10_000;
 
 type Where = "local" | "remote" | "lan" | "terminal";
 

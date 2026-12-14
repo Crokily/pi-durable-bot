@@ -6,6 +6,7 @@ import { createBot as writeBot, firstWake, idFor, makerOf, type NewBot } from ".
 import { runningGateway } from "../core/home.ts";
 import { language } from "../core/language.ts";
 import { botDir, botError, control, listBots, userError } from "./control.ts";
+import { GATEWAY_START_WAIT_MS } from "./service.ts";
 
 // Bot folders: create one, list them. The running gateway starts a new folder within a few seconds.
 
@@ -13,11 +14,15 @@ import { botDir, botError, control, listBots, userError } from "./control.ts";
 export const createBot = (bot: NewBot) =>
   Effect.try({ try: () => writeBot(bot), catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
 
-/** Wait until the new bot answers on its control endpoint. */
+/**
+ * Wait until the new bot answers on its control endpoint, as long as a gateway the service starts may take: a request
+ * that is under way then ends too.
+ */
 export const waitForBot = (id: string) =>
   control(id, "GET", "/status").pipe(
-    Effect.retry({ times: 90, schedule: Schedule.spaced("1 second") }),
-    Effect.mapError(() => userError(`${id} did not start within 90 seconds; see pots service logs`)),
+    Effect.retry({ schedule: Schedule.spaced("1 second") }),
+    Effect.timeout(GATEWAY_START_WAIT_MS),
+    Effect.mapError(() => userError(`${id} did not start within ${GATEWAY_START_WAIT_MS / 1000} seconds; see pots service logs`)),
   );
 
 const create = Command.make(

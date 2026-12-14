@@ -42,10 +42,10 @@ export const otherCaller = (bot: string) => {
  */
 export const commandChild = (bot: string) => (process.env.POTS_BOT === bot ? process.env.POTS_CHILD || undefined : undefined);
 
-/** Call a running bot's control endpoint. */
+/** Call a running bot's control endpoint. A request that is interrupted, as by a timeout, ends. */
 export const control = (bot: string, method: "GET" | "POST", path: string, body?: unknown) =>
   Effect.tryPromise({
-    try: () => callEndpoint(botPaths(botDir(bot)).socket, method, path, body),
+    try: (signal) => callEndpoint(botPaths(botDir(bot)).socket, method, path, body, signal),
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
 
@@ -61,11 +61,11 @@ export type GatewayAnswer = { ok: true; result: unknown } | { ok: false; why: "n
  * code what kind of failure it was, such as "address" when no address for another device could be had.
  */
 export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown) =>
-  Effect.promise(async (): Promise<GatewayAnswer> => {
+  Effect.promise(async (signal): Promise<GatewayAnswer> => {
     const pid = runningGateway();
     if (pid === undefined) return { ok: false, why: "not-running" };
     const address = gatewayControl(pid);
-    const answer = await rawCall(address, method, path, body).catch(() => undefined);
+    const answer = await rawCall(address, method, path, body, signal).catch(() => undefined);
     if (!answer) return { ok: false, why: process.platform !== "win32" && !existsSync(address) && gatewayAge() > GATEWAY_START_MS ? "old" : "starting" };
     if (answer.status === 404) return { ok: false, why: "old" };
     if (!answer.body.ok) return { ok: false, why: "refused", error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
@@ -96,8 +96,8 @@ export const controlAnswer = (bot: string, method: "GET" | "POST", path: string,
 /** Print a command's result: text as it is, anything else as JSON. */
 export const printResult = (result: unknown) => Console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
 
-async function callEndpoint(socketPath: string, method: string, path: string, body: unknown): Promise<unknown> {
-  const answer = await rawCall(socketPath, method, path, body).catch((error: unknown) => {
+async function callEndpoint(socketPath: string, method: string, path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  const answer = await rawCall(socketPath, method, path, body, signal).catch((error: unknown) => {
     throw new Error(`the bot is not running (${error instanceof Error ? error.message : String(error)}); start it with pots service install or pots start`);
   });
   if (!answer.body.ok) throw new Error(answer.body.error ?? "failed");
@@ -107,11 +107,14 @@ async function callEndpoint(socketPath: string, method: string, path: string, bo
 /** How long one control request may take; a link for another device may wait for a Quick Tunnel, about a minute. */
 const CONTROL_TIMEOUT_MS = 120_000;
 
-/** One request to a control endpoint: its HTTP status and its answer. Rejects when it cannot connect or takes too long. */
-function rawCall(socketPath: string, method: string, path: string, body: unknown): Promise<{ status: number; body: { ok: boolean; result?: unknown; error?: string; code?: string } }> {
+/**
+ * One request to a control endpoint: its HTTP status and its answer. Rejects when it cannot connect, takes too long or
+ * is aborted.
+ */
+function rawCall(socketPath: string, method: string, path: string, body: unknown, signal?: AbortSignal): Promise<{ status: number; body: { ok: boolean; result?: unknown; error?: string; code?: string } }> {
   const payload = body === undefined ? undefined : JSON.stringify(body);
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method, path, timeout: CONTROL_TIMEOUT_MS, headers: payload ? { "content-type": "application/json" } : {} }, (res) => {
+    const req = request({ socketPath, method, path, timeout: CONTROL_TIMEOUT_MS, ...(signal ? { signal } : {}), headers: payload ? { "content-type": "application/json" } : {} }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {

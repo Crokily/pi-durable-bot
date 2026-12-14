@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -183,3 +185,101 @@ describe("pots init on this computer", { timeout: 120_000 }, () => {
   });
 });
 
+
+// pots init and a gateway that takes long to come up, as on some Windows computers (more than 20 seconds there).
+// systemd played by scripts in a home of the test's own: the service's start runs pots start only after a while.
+describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/pots.service"))("pots init and a gateway that takes long to come up", { timeout: 120_000 }, () => {
+  function setUp(systemctl: (home: string) => string) {
+    const home = mkdtempSync(join(tmpdir(), "pots-slow-"));
+    const pots = join(home, "pots");
+    mkdirSync(pots);
+    writeFileSync(join(pots, "settings.json"), JSON.stringify({ publicUrl: "https://pages.example.test/" }));
+    const bin = join(home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "systemctl"), systemctl(home), { mode: 0o755 });
+    writeFileSync(join(bin, "loginctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "sudo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    mkdirSync(join(home, "runtime"));
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: join(home, "user"),
+      XDG_RUNTIME_DIR: join(home, "runtime"),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(home, "runtime", "bus")}`,
+      POTS_HOME: pots,
+      PI_CODING_AGENT_DIR: join(home, "pi"),
+      NO_COLOR: "1",
+      LC_ALL: "en_US.UTF-8",
+    };
+    /** pots init --link without a terminal: the link for another device, once the gateway runs. */
+    const init = (...flags: string[]) => {
+      const child = spawn(process.execPath, [POTS, "init", "--link", ...flags], { env, stdio: ["ignore", "pipe", "pipe"] });
+      const out = { screen: "", exited: new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code))) };
+      child.stdout.on("data", (chunk: Buffer) => (out.screen += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (out.screen += chunk.toString("utf8")));
+      return Object.assign(out, { child });
+    };
+    /** Stop a process that the test started, and wait until it ended. */
+    const stop = async (pid: number) => {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        return;
+      }
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      }, { timeout: 30_000, what: `process ${pid} to end` });
+    };
+    return { home, pots, env, init, stop };
+  }
+
+  it("waits for the service it starts past the 10 seconds it gave up after before, says at once that it is starting, and prints the link", async () => {
+    // The service's start: pots start, 12 seconds later; its process ID goes to a file of the test, to stop it after.
+    const { home, pots, init, stop } = setUp(
+      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n(sleep 12; exec "${process.execPath}" "${POTS}" start) > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
+    );
+    const run = init();
+    try {
+      await waitFor(() => run.screen.includes("First Pots starts its background service (systemd --user)"), { timeout: 30_000, what: "pots init starting the service" });
+      const launched = Date.now();
+      await waitFor(() => run.screen.includes("The Pots service is starting. On some computers this takes a minute."), { timeout: 3_000, what: "pots init saying that the service is starting" });
+      expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
+      // Still waiting after 11 seconds, with no gateway yet: pots init used to give up after 10.
+      await sleep(Math.max(0, 11_000 - (Date.now() - launched)));
+      expect(run.child.exitCode).toBe(null);
+      expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
+      await waitFor(() => run.screen.includes("https://pages.example.test/i/"), { timeout: 60_000, what: "the setup link" });
+      expect(run.screen).not.toContain("did not start");
+    } finally {
+      run.child.kill();
+      await run.exited;
+      if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not wait long for a gateway that ran and is gone, when it did not start the service", async () => {
+    const { home, pots, init, stop } = setUp(() => "#!/bin/sh\nexit 1\n");
+    // A gateway started by hand that does not answer yet, and ends: nothing starts it again.
+    const gateway = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });
+    writeFileSync(join(pots, "gateway.pid"), `${gateway.pid}\n`);
+    const run = init("--no-service");
+    try {
+      await sleep(2_000);
+      await stop(gateway.pid!);
+      const gone = Date.now();
+      await run.exited;
+      expect(Date.now() - gone).toBeLessThan(20_000);
+      expect(run.screen).toContain("the Pots gateway that ran has stopped");
+    } finally {
+      run.child.kill();
+      gateway.kill();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

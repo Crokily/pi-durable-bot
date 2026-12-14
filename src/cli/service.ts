@@ -443,8 +443,11 @@ const windows: ServiceManager = {
   logs: (options) => tailFile(LOG_FILE, options),
 };
 
-/** How long pots service restart and install wait for the new gateway and its bots. */
-const RESTART_WAIT_MS = 90_000;
+/**
+ * How long a gateway that the service starts may take to come up with its bots, for every command that waits for it:
+ * pots service install and restart, and pots init. Some computers take half a minute to load the gateway.
+ */
+export const GATEWAY_START_WAIT_MS = 90_000;
 
 /** The gateway before a restart, to tell the new one from it: its process ID, and each bot's bot.json.error as it was. */
 export interface BeforeRestart {
@@ -463,9 +466,9 @@ export function beforeRestart(): BeforeRestart {
 
 /**
  * After a restart or an install: wait until a gateway other than the one before runs and each bot answers or fails to
- * start, at most RESTART_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
+ * start, at most GATEWAY_START_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
  */
-export const restarted = (before: BeforeRestart, done = "Restarted", wait = RESTART_WAIT_MS) =>
+export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATEWAY_START_WAIT_MS) =>
   Effect.gen(function* () {
     const deadline = Date.now() + wait;
     const logs = "pots service logs";

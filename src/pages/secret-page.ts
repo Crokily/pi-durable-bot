@@ -5,21 +5,21 @@ import type { SecretView } from "./store.ts";
 // The password page: Pots' own HTML, never the bot's. A plain form; its one script, pinned by its hash, only shows or
 // hides what was typed in a field. Without it the form works the same, with the values masked.
 
-/** Shows the eye buttons, and turns a field to plain text and back; every field is masked again before the form is sent. */
-const SCRIPT = `for (const button of document.querySelectorAll("button.reveal")) {
-  const input = document.getElementById(button.getAttribute("aria-controls"));
+/** Shows the eye buttons, and turns a field to plain text and back; every field is masked again when the form is sent. */
+const SCRIPT = `const show = (button, shown) => {
+  document.getElementById(button.getAttribute("aria-controls")).type = shown ? "text" : "password";
+  button.setAttribute("aria-pressed", String(shown));
+};
+for (const button of document.querySelectorAll("button.reveal")) {
   button.hidden = false;
-  button.addEventListener("click", () => {
-    const show = input.type === "password";
-    input.type = show ? "text" : "password";
-    button.setAttribute("aria-pressed", String(show));
-    button.setAttribute("aria-label", show ? "Hide the value" : "Show the value");
-    button.title = show ? "Hide" : "Show";
-    input.focus();
+  button.addEventListener("click", (event) => {
+    show(button, button.getAttribute("aria-pressed") !== "true");
+    // After a tap or a click, typing goes on in the field; from the keyboard, the focus stays, so Enter cannot send the form.
+    if (event.detail > 0) document.getElementById(button.getAttribute("aria-controls")).focus();
   });
 }
 document.querySelector("form").addEventListener("submit", () => {
-  for (const input of document.querySelectorAll("input")) input.type = "password";
+  for (const button of document.querySelectorAll("button.reveal")) show(button, false);
 });`;
 const SCRIPT_HASH = createHash("sha256").update(SCRIPT).digest("base64");
 
@@ -88,7 +88,7 @@ export function renderSecretForm(link: SecretView, botName: string, options: { q
   const fields = link.keys
     .map(
       (key, index) =>
-        `<label for="k${index}">${escape(key)}</label><div class="field"><input id="k${index}" name="${escape(key)}" type="password" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="reveal" aria-controls="k${index}" aria-pressed="false" aria-label="Show the value" title="Show" hidden>${EYE}</button></div>`,
+        `<label for="k${index}">${escape(key)}</label><div class="field"><input id="k${index}" name="${escape(key)}" type="password" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="reveal" aria-controls="k${index}" aria-pressed="false" aria-label="Show ${escape(key)}" title="Show or hide what you typed" hidden>${EYE}</button></div>`,
     )
     .join("\n");
   const warn = options.quickTunnel

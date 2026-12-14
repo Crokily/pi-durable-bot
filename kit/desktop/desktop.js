@@ -270,7 +270,7 @@ function buildSession() {
           onclick: () => {
             trackpad = !trackpad;
             $("pad-toggle").classList.toggle("on", trackpad);
-            if (trackpad && rfb) showPointer(rfb);
+            if (trackpad && rfb) padPointer(rfb), showPointer(rfb);
           },
         },
         h("span", {}, W.trackpad, h("small", { text: W.trackpadNote })),
@@ -564,6 +564,8 @@ function applyView() {
   const box = screenRect();
   const fit = Math.min(box.width / width, box.height / height);
   if (view.mode === "actual") view.zoom = Math.max(1, 1 / fit);
+  // The desktop or the window may have changed size since the zoom was chosen.
+  else view.zoom = clamp(view.zoom, 1, maxZoom(fit));
   const scale = fit * view.zoom;
   r._display.scale = scale;
   view.x = clamp(view.x, 0, Math.max(0, width * scale - box.width));
@@ -699,8 +701,32 @@ function sendPointer(r, mask) {
   showPointer(r);
 }
 
+/** The middle of the part of the desktop on the screen now, in the desktop's pixels. */
+function visibleMiddle(r) {
+  const box = screenRect();
+  const rect = r._canvas.getBoundingClientRect();
+  const scale = scaleOf(r);
+  const x = (Math.max(box.left, rect.left) + Math.min(box.right, rect.right)) / 2;
+  const y = (Math.max(box.top, rect.top) + Math.min(box.bottom, rect.bottom)) / 2;
+  return { x: clamp((x - rect.left) / scale, 0, r._fbWidth - 1), y: clamp((y - rect.top) / scale, 0, r._fbHeight - 1) };
+}
+
+/** Keep the trackpad's pointer where they can see it: a new one, or one off the screen, goes to the middle of what they see. True when it moved. */
+function padPointer(r) {
+  if (pointer) {
+    const box = screenRect();
+    const rect = r._canvas.getBoundingClientRect();
+    const scale = scaleOf(r);
+    const x = rect.left + pointer.x * scale;
+    const y = rect.top + pointer.y * scale;
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return false;
+  }
+  pointer = visibleMiddle(r);
+  return true;
+}
+
 function showPointer(r) {
-  pointer ??= { x: r._fbWidth / 2, y: r._fbHeight / 2 };
+  pointer ??= visibleMiddle(r);
   const rect = r._canvas.getBoundingClientRect();
   const scale = scaleOf(r);
   r._cursor.move(rect.left + pointer.x * scale, rect.top + pointer.y * scale);
@@ -709,13 +735,14 @@ function showPointer(r) {
 /** Trackpad mode: a finger moves the pointer; a tap clicks where it is, two fingers right-click, a long press drags. */
 function padGesture(r, event) {
   const detail = event.detail;
-  pointer ??= { x: r._fbWidth / 2, y: r._fbHeight / 2 };
+  // A pointer they could not see comes back into view first; a tap then only shows it, and does not click.
+  const moved = event.type === "gesturestart" && padPointer(r);
   const click = (mask) => {
     sendPointer(r, mask);
     sendPointer(r, 0);
   };
   if (detail.type === "onetap" || detail.type === "twotap") {
-    if (event.type === "gesturestart") click(detail.type === "onetap" ? 1 : 4);
+    if (event.type === "gesturestart") moved ? showPointer(r) : click(detail.type === "onetap" ? 1 : 4);
     return;
   }
   if (event.type === "gesturestart") {

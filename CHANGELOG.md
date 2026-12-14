@@ -2,7 +2,7 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## 0.9.6 (unreleased)
+## 0.9.6 (2026-12-15)
 
 Set up Pots in your browser, or scan a QR code to do it on your phone. The same page becomes your chat with the bot. In a group, the judge now sees the open thread and, if its model takes images, the new pictures. It looks for a reason to act as well as a reason to reply.
 

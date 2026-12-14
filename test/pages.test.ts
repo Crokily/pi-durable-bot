@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, type Server } from "node:net";
@@ -290,15 +291,19 @@ describe("pages", { timeout: 120_000 }, () => {
       const page = await http("GET", pathOf(secret.url));
       expect(page.status).toBe(200);
       const csp = String(page.headers["content-security-policy"]);
-      expect(csp).toBe("sandbox allow-forms; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
-      expect(csp).not.toMatch(/allow-same-origin|allow-scripts/);
+      // Its one script, which shows or hides a value, runs because its hash is in the CSP; nothing else can run or load.
+      const scripts = [...page.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
+      expect(scripts).toHaveLength(1);
+      const hash = createHash("sha256").update(scripts[0]!).digest("base64");
+      expect(csp).toBe(`sandbox allow-forms allow-scripts; default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`);
+      expect(csp).not.toContain("allow-same-origin");
       expect(page.headers["x-frame-options"]).toBe("DENY");
       expect(page.headers["referrer-policy"]).toBe("no-referrer");
       expect(page.headers["x-content-type-options"]).toBe("nosniff");
       expect(page.body.match(/type="password"/g)).toHaveLength(2);
       expect(page.body).toContain('name="API_KEY"');
       expect(page.body).toContain("Paste the two keys\nfrom the dashboard");
-      expect(page.body).not.toContain("<script");
+      expect(page.body.match(/<button type="button" class="reveal" aria-controls="k\d" aria-pressed="false"[^>]* hidden>/g)).toHaveLength(2);
       // Not a Quick Tunnel here: no word about Cloudflare.
       expect(page.body).not.toContain("Cloudflare");
     }

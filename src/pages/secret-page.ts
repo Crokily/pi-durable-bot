@@ -1,15 +1,35 @@
+import { createHash } from "node:crypto";
 import { possessive } from "./desktop-page.ts";
 import type { SecretView } from "./store.ts";
 
-// The password page: Pots' own HTML, never the bot's. A plain form and no script, so it works in the strictest sandbox.
+// The password page: Pots' own HTML, never the bot's. A plain form; its one script, pinned by its hash, only shows or
+// hides what was typed in a field. Without it the form works the same, with the values masked.
+
+/** Shows the eye buttons, and turns a field to plain text and back; every field is masked again when the form is sent. */
+const SCRIPT = `const show = (button, shown) => {
+  document.getElementById(button.getAttribute("aria-controls")).type = shown ? "text" : "password";
+  button.setAttribute("aria-pressed", String(shown));
+};
+for (const button of document.querySelectorAll("button.reveal")) {
+  button.hidden = false;
+  button.addEventListener("click", (event) => {
+    show(button, button.getAttribute("aria-pressed") !== "true");
+    // After a tap or a click, typing goes on in the field; from the keyboard, the focus stays, so Enter cannot send the form.
+    if (event.detail > 0) document.getElementById(button.getAttribute("aria-controls")).focus();
+  });
+}
+document.querySelector("form").addEventListener("submit", () => {
+  for (const button of document.querySelectorAll("button.reveal")) show(button, false);
+});`;
+const SCRIPT_HASH = createHash("sha256").update(SCRIPT).digest("base64");
 
 /**
  * The headers that keep the password page apart from the bot's pages, which share its address: the browser gives it an
  * origin of its own (sandbox without allow-same-origin), so a bot page's script cannot read what is typed; nothing loads
- * from anywhere, no script runs, and no page can frame it.
+ * from anywhere, no script runs but the page's own, and no page can frame it.
  */
 export const SECRET_PAGE_HEADERS = {
-  "content-security-policy": "sandbox allow-forms; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+  "content-security-policy": `sandbox allow-forms allow-scripts; default-src 'none'; script-src 'sha256-${SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`,
   "x-frame-options": "DENY",
   "cross-origin-opener-policy": "same-origin",
   "cache-control": "no-store",
@@ -27,15 +47,26 @@ h1 { font-size: 1.3rem; line-height: 1.3; margin: 0 0 1rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; }
 .text { white-space: pre-wrap; margin: 0 0 1rem; }
 label { display: block; font-weight: 600; margin: 1rem 0 0.35rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95rem; word-break: break-all; }
-input { width: 100%; font: inherit; padding: 0.7rem 0.8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.field { position: relative; }
+input { width: 100%; font: inherit; padding: 0.7rem 3rem 0.7rem 0.8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+input::-ms-reveal { display: none; }
 button { margin-top: 1.25rem; width: 100%; font: inherit; font-weight: 600; padding: 0.8rem; border: 0; border-radius: 8px; background: var(--accent); color: #fff; }
+button.reveal { position: absolute; top: 0; right: 0; bottom: 0; width: 2.75rem; margin: 0; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent; color: var(--muted); border-radius: 0 8px 8px 0; cursor: pointer; }
+button.reveal[hidden] { display: none; }
+button.reveal:hover, button.reveal:focus-visible { color: var(--fg); }
+button.reveal svg { width: 1.25rem; height: 1.25rem; }
+button.reveal .shown, button.reveal[aria-pressed="true"] .masked { display: none; }
+button.reveal[aria-pressed="true"] .shown { display: inline; }
 .facts { color: var(--muted); font-size: 0.9rem; margin: 1rem 0 0; }
 .warn { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 0.75rem 0.9rem; font-size: 0.9rem; margin: 1rem 0 0; }
 .problem { color: #b3261e; font-weight: 600; margin: 0 0 0.5rem; }
 `;
 
-function page(title: string, body: string): string {
+// The eye: open while the value is masked (press to show), struck through while it shows (press to hide).
+const EYE = `<svg class="masked" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><svg class="shown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>`;
+
+function page(title: string, body: string, script = ""): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -46,7 +77,7 @@ function page(title: string, body: string): string {
 <title>${escape(title)}</title>
 <style>${STYLE}</style>
 </head>
-<body><main>${body}</main></body>
+<body><main>${body}</main>${script ? `<script>${script}</script>` : ""}</body>
 </html>
 `;
 }
@@ -57,7 +88,7 @@ export function renderSecretForm(link: SecretView, botName: string, options: { q
   const fields = link.keys
     .map(
       (key, index) =>
-        `<label for="k${index}">${escape(key)}</label><input id="k${index}" name="${escape(key)}" type="password" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">`,
+        `<label for="k${index}">${escape(key)}</label><div class="field"><input id="k${index}" name="${escape(key)}" type="password" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="reveal" aria-controls="k${index}" aria-pressed="false" aria-label="Show ${escape(key)}" title="Show or hide what you typed" hidden>${EYE}</button></div>`,
     )
     .join("\n");
   const warn = options.quickTunnel
@@ -75,6 +106,7 @@ ${fields}
 <p class="facts">What you type goes only to the file ${escape(link.file)} in the secrets folder on ${escape(possessive(botName))} computer. It does not go into the chat. ${escape(botName)} is told which keys came, not their values. This link expires in about ${minutes} minute${minutes === 1 ? "" : "s"}.</p>
 ${warn}
 </div>`,
+    SCRIPT,
   );
 }
 

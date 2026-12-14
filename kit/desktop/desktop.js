@@ -130,6 +130,7 @@ let everConnected = false;
 const view = { mode: "match", center: null, scale: null, focus: false };
 let resizeRefused = false;
 let resizeTimer;
+let viewportTimer;
 let trackpad = false;
 let pointer = null;
 let cancelTouch = () => {};
@@ -549,11 +550,8 @@ function wantedSize() {
 function requestSize() {
   const r = rfb;
   if (!r || r._rfbConnectionState !== "connected" || !r._supportsSetDesktopSize || r._pendingRemoteResize) return;
-  // With the keyboard open, the phone's screen looks shorter; the desktop keeps its shape.
-  if (keyboardOpen || !link.resizable) return;
-  // It takes several frames for the system keyboard to go away. Never resize the computer to that temporary strip,
-  // including while writing the note on the hand-back sheet.
-  if (touch && window.visualViewport && visualViewport.height < innerHeight - 1) return;
+  // The desktop keeps its shape while someone types, also in the note on the hand-back sheet.
+  if (!link.resizable || keyboardOpen || viewportTimer || (touch && document.activeElement === $("note"))) return;
   const want = wantedSize();
   if (!want || (want.width === r._fbWidth && want.height === r._fbHeight)) return;
   const since = Date.now() - r._lastResize;
@@ -597,7 +595,9 @@ function applyView() {
   if (spot) {
     // Enlarge a small control to a finger's width. For a larger area, leave some context on all sides.
     const room = Math.min(box.width / spot.width, box.height / spot.height) * 0.9;
-    scale = touch ? Math.min(room, Math.max(1, 44 / Math.min(spot.width, spot.height))) : room;
+    // A mouse needs no enlarged touch target and has no pan gesture. Keep at least the context of a 1:1 view.
+    const desired = touch ? Math.max(1, 44 / Math.min(spot.width, spot.height)) : 1;
+    scale = Math.min(room, desired);
   } else if (view.mode === "actual") scale = 1;
   scale = clamp(scale, fit, maxZoom(fit) * fit);
   r._display.scale = scale;
@@ -1096,7 +1096,6 @@ function closeKeyboard() {
   clearTyped();
   placeForKeyboard();
   placeDock();
-  requestSize();
 }
 
 /** The visual viewport leaves out the keyboard. On iOS it can also move without changing height. Lay out the entire
@@ -1104,6 +1103,13 @@ function closeKeyboard() {
 function placeForKeyboard() {
   const session = $("session");
   if (!session || !touch) return;
+  // Follow the keyboard animation here, but resize the computer only after it settles. Safari's visual viewport
+  // may stay shorter than innerHeight even with the keyboard closed, so never wait for the two heights to match.
+  clearTimeout(viewportTimer);
+  viewportTimer = setTimeout(() => {
+    viewportTimer = null;
+    requestSize();
+  }, 250);
   const viewport = window.visualViewport;
   const width = viewport?.width ?? innerWidth;
   const height = viewport?.height ?? innerHeight;

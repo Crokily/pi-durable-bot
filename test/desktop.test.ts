@@ -151,8 +151,10 @@ describe("desktop pages", { timeout: 120_000 }, () => {
   let browser: Browser;
 
   it("are made once the VNC server of bot.json answers, and show nothing before Start", async () => {
+    const size = { width: 1280, height: 800 };
+    expect(await potsJson("page", "desktop", "--layout")).toEqual({ desktop: size });
     first = await potsJson<Link>("page", "desktop", "--text", "Solve the CAPTCHA, then press Done", "--for", "test:@alice", "--input", "code");
-    expect(first).toEqual({ link: "D1", url: expect.stringMatching(/^https:\/\/pages\.example\.test\/d\/[A-Za-z0-9_-]{24}\/$/), expires: expect.any(String), via: "public-url" });
+    expect(first).toEqual({ link: "D1", desktop: size, url: expect.stringMatching(/^https:\/\/pages\.example\.test\/d\/[A-Za-z0-9_-]{24}\/$/), expires: expect.any(String), via: "public-url" });
     expect(Math.abs(new Date(first.expires).getTime() - (Date.now() + 3_600_000))).toBeLessThan(60_000);
     // Pots checked the desktop, as a viewer that shares it with the others.
     expect(desktop.connections.at(-1)).toMatchObject({ signedIn: true, shared: true });
@@ -168,7 +170,7 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(page.body).toContain('<script type="module" src="../../__pots/kit/desktop/desktop.js"></script>');
     expect(page.body).not.toContain("Cloudflare");
     // The page's files are in the kit.
-    for (const file of ["desktop.js", "desktop.css", "novnc.js", "novnc/LICENSE.MPL-2.0"]) expect((await http("GET", `/__pots/kit/desktop/${file}`)).status).toBe(200);
+    for (const file of ["desktop.js", "desktop.css", "touch.js", "novnc.js", "novnc/LICENSE.MPL-2.0"]) expect((await http("GET", `/__pots/kit/desktop/${file}`)).status).toBe(200);
     expect(JSON.parse((await http("GET", `${pathOf(first.url)}state`)).body)).toMatchObject({ state: "open", mine: false, resizable: true, size: null });
     expect(await openSocket(pathOf(first.url))).toBe(410);
     expect((await http("POST", pathOf(first.url))).status).toBe(405);
@@ -307,6 +309,9 @@ describe("desktop pages", { timeout: 120_000 }, () => {
       await pause(250);
     }
     const link = JSON.parse(made.stdout) as Link;
+    const geometry = { desktop: { width: 160, height: 100 }, displays };
+    expect(link).toMatchObject(geometry);
+    expect(await potsJson("page", "desktop", "--layout")).toEqual(geometry);
     const path = pathOf(link.url);
     const state = async (cookie?: string) => JSON.parse((await fromPage("GET", `${path}state`, cookie)).body);
     expect(await state()).not.toHaveProperty("displays");

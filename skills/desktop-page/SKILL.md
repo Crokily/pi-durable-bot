@@ -17,6 +17,8 @@ description: "The desktop page, a one-time link with which a person sees and con
 
 ## Make a link
 
+`pots page desktop --layout` gives the coordinates **without making a link**. It prints `desktop` (width and height in pixels) and, when known, `displays` (each display's x, y, width and height in that picture). Making a link gives the same fields. To use a screenshot of one display for `--area`, match its size to that display, then add the display's x and y to the control's x and y. For example, a field at `40,30,180,26` on a display at `1920,0` is `--area 1960,30,180,26`. If you cannot place it, leave out `--area`. A mark outside the desktop makes the command fail without making a link.
+
 ```sh
 pots page desktop --text "Sign in to LinkedIn with your password. If a check comes, solve it. Then press Done." --for slack:@U123 --input password
 ```
@@ -31,7 +33,7 @@ pots page desktop --text "Sign in to LinkedIn with your password. If a check com
 
 Make the link for the person where they will open it, and send it there. When their request reached you through another bot or the terminal, but they work in Slack, that is their Slack address, and a DM to it.
 
-It prints JSON: `{"link": "D1", "url": "https://…/d/<token>/", "expires": "<time>", "via": …, "note": …}`. `expires` is when the link stops working if nobody presses Start: one hour after you made it. Pots checks first that it reaches the VNC server of bot.json; when it does not, the command fails with the reason, and no link is made. `note` comes with a Quick Tunnel.
+It prints JSON: `{"link": "D1", "url": "https://…/d/<token>/", "expires": "<time>", "desktop": …, "displays": …, "via": …, "note": …}`. `expires` is when the link stops working if nobody presses Start: one hour after you made it. Pots checks first that it reaches the VNC server of bot.json; when it does not, the command fails with the reason, and no link is made. `note` comes with a Quick Tunnel.
 
 ## What the person sees
 

@@ -7,7 +7,7 @@ import type { Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
-import { canResize, desktopDisplays, type Display } from "./displays.ts";
+import { canResize, desktopDisplays, desktopGeometry, type DesktopGeometry, type Display } from "./displays.ts";
 import { type Bound, ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
 import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
@@ -210,8 +210,13 @@ export class BotDesktop {
 
   // ---- Links ----
 
+  /** pots page desktop --layout: the same coordinates as a link, without making one or opening a tunnel. */
+  async layout(): Promise<DesktopGeometry> {
+    return desktopGeometry(await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS)));
+  }
+
   /** pots page desktop: check that the VNC server answers, then make a link, written before it is given out. */
-  async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<{ id: string; token: string; expiresAt: number }> {
+  async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<DesktopGeometry & { id: string; token: string; expiresAt: number }> {
     const text = input.text.trim();
     if (!text) throw new Error("--text is required: what the person should do on your screen, and when to press Done");
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
@@ -223,12 +228,19 @@ export class BotDesktop {
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
     // A link to a desktop that Pots cannot reach would only fail in the person's hands.
     const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
+    const geometry = await desktopGeometry(layout);
+    if (area) {
+      const [x, y, w, h] = area;
+      if (x + w > layout.width || y + h > layout.height || geometry.displays?.every((d) => x + w <= d.x || y + h <= d.y || x >= d.x + d.width || y >= d.y + d.height)) {
+        throw new Error(`bad --area ${JSON.stringify(input.area)}: outside the ${sizeText(layout)} desktop. Use pixels from the top left of the whole desktop; pots page desktop --layout shows the coordinates.`);
+      }
+    }
     const made = await this.#links.make(
       { text, input: (input.input as InputKind | undefined) ?? null, area: area ? JSON.stringify(area) : null, minutes, made_for: person, layout: JSON.stringify(layout) },
       this.#clock() + DESKTOP_UNOPENED_MS,
     );
     this.#options.print("desktop link made", { link: made.link, desktop: sizeText(layout), resizable: canResize(layout) });
-    return { id: made.link, token: made.token, expiresAt: made.expiresAt };
+    return { id: made.link, token: made.token, expiresAt: made.expiresAt, ...geometry };
   }
 
   #row(token: string): Promise<DesktopRow | undefined> {
@@ -758,8 +770,8 @@ function bytesOf(data: RawData): Buffer {
 function parseArea(text: string): [number, number, number, number] {
   const parts = text.split(",").map((part) => part.trim());
   const numbers = parts.map(Number);
-  if (parts.length !== 4 || numbers.some((value) => !Number.isInteger(value) || value < 0 || value > 65_535) || numbers[2] === 0 || numbers[3] === 0) {
-    throw new Error(`bad --area ${JSON.stringify(text)}: x,y,width,height in your screen's pixels, such as 440,300,400,260`);
+  if (parts.length !== 4 || parts.some((part) => !/^\d+$/.test(part)) || numbers.some((value) => value > 65_535) || numbers[2] === 0 || numbers[3] === 0) {
+    throw new Error(`bad --area ${JSON.stringify(text)}: x,y,width,height in pixels from the top left of the whole desktop, such as 440,300,180,26`);
   }
   return numbers as [number, number, number, number];
 }

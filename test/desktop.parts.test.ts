@@ -298,10 +298,13 @@ describe("desktop links", () => {
     f.vnc = { port: server.port, passwordFile: "vnc.env" };
     await expect(f.desktop.create({ text: "  " })).rejects.toThrow("--text is required");
     await expect(f.desktop.create({ text: "x", input: "pin" })).rejects.toThrow('bad --input "pin": password, code or text');
-    await expect(f.desktop.create({ text: "x", area: "1,2,3" })).rejects.toThrow('bad --area "1,2,3"');
+    await expect(f.desktop.create({ text: "x", area: "1,2,3" })).rejects.toThrow("in pixels from the top left of the whole desktop");
+    await expect(f.desktop.create({ text: "x", area: ",10,12,16" })).rejects.toThrow("bad --area");
+    await expect(f.desktop.create({ text: "x", area: "1200,773,81,26" })).rejects.toThrow("outside the 1280×800 desktop");
+    await expect(f.desktop.create({ text: "x", area: "1200,775,80,26" })).rejects.toThrow("outside the 1280×800 desktop");
     await expect(f.desktop.create({ text: "x", minutes: 61 })).rejects.toThrow("bad --minutes: a whole number from 1 to 60");
     const link = await f.desktop.create({ text: "Sign in", input: "password", area: "440,300,400,260", minutes: 5, person: "slack:@U1" });
-    expect(link).toEqual({ id: "D1", token: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/), expiresAt: f.now + DESKTOP_UNOPENED_MS });
+    expect(link).toEqual({ id: "D1", token: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/), expiresAt: f.now + DESKTOP_UNOPENED_MS, desktop: { width: 1280, height: 800 } });
     expect(await f.desktop.view(link.token)).toMatchObject({ id: "D1", state: "open", input: "password", area: [440, 300, 400, 260], minutes: 5, resizable: true, size: { width: 1280, height: 800 }, mine: false });
   });
 
@@ -375,10 +378,21 @@ describe("desktop links", () => {
     ]);
   });
 
-  it("looks for displays only for the browser that started the link, once even if the lookup found none", async () => {
+  it("reports display offsets before a link, rejects a mark in a gap and accepts it at the edge", async () => {
+    const displays = [{ x: 0, y: 20, width: 100, height: 80 }, { x: 100, y: 0, width: 60, height: 90 }];
+    const other = await vnc({ password: "pw", resizable: true, width: 160, height: 100, displays });
+    f.vnc = { port: other.port, passwordFile: "vnc.env" };
+    const geometry = { desktop: { width: 160, height: 100 }, displays };
+    expect(await f.desktop.layout()).toEqual(geometry);
+    await expect(f.desktop.create({ text: "Sign in", area: "20,0,80,20" })).rejects.toThrow("outside the 160×100 desktop");
+    expect(await f.desktop.create({ text: "Sign in", area: "100,0,60,90" })).toMatchObject({ id: "D1", ...geometry });
+  });
+
+  it("refreshes the layout for the browser that started the link, once even if the lookup found none", async () => {
     const lookup = vi.spyOn(displays, "desktopDisplays").mockResolvedValue(undefined);
     try {
       const link = await f.desktop.create({ text: "Sign in" });
+      lookup.mockClear();
       await f.desktop.view(link.token, "another browser");
       expect(lookup).not.toHaveBeenCalled();
       const start = await f.desktop.start(link.token, undefined);

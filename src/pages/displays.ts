@@ -10,6 +10,17 @@ export interface Display {
   height: number;
 }
 
+/** What the bot needs to mark a control in the whole picture, without the VNC screen IDs or flags. */
+export interface DesktopGeometry {
+  desktop: { width: number; height: number };
+  displays?: Display[];
+}
+
+export async function desktopGeometry(layout: DesktopLayout): Promise<DesktopGeometry> {
+  const { width, height } = layout;
+  return { desktop: { width, height }, displays: await desktopDisplays(layout) };
+}
+
 /** noVNC can request a new size for one screen. Even an unrecognised multi-screen layout must not become one. */
 export function canResize(layout: DesktopLayout | null): boolean {
   return !!layout?.screens && Buffer.byteLength(layout.screens, "base64") === 16;
@@ -76,6 +87,7 @@ export async function desktopDisplays(layout: DesktopLayout): Promise<Display[] 
     }
     return checked(layout, screens);
   }
+  // connectVnc in rfb.ts only connects to 127.0.0.1; bot.json cannot name a different host.
   if (process.platform !== "darwin") return;
   try {
     const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", MAC_SCREENS], { timeout: 1_500, maxBuffer: 16_384, killSignal: "SIGKILL" });

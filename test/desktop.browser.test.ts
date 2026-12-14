@@ -1,6 +1,6 @@
 import { connect } from "node:net";
 import { pipeline } from "node:stream";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { renderDesktopPage } from "../src/pages/desktop-page.ts";
 import { chromePath, startChrome } from "./support/chrome.ts";
@@ -8,13 +8,13 @@ import { FakeVnc } from "./support/vnc.ts";
 
 const path = chromePath();
 
-it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async ({ onTestFinished }) => {
+async function serveDesktop(resizable = false) {
   const chrome = await startChrome(path!);
   onTestFinished(() => chrome.stop());
-  const size = { width: 5120, height: 2003 };
-  const displays = [{ x: 0, y: 339, width: 2560, height: 1664 }, { x: 2560, y: 0, width: 2560, height: 1440 }];
+  const size = resizable ? { width: 1280, height: 800 } : { width: 5120, height: 2003 };
+  const displays = resizable ? undefined : [{ x: 0, y: 339, width: 2560, height: 1664 }, { x: 2560, y: 0, width: 2560, height: 1440 }];
   // The real page and noVNC; just forward the bytes to a desktop that needs no password and records its input.
-  const vnc = await FakeVnc.start({ ...size, security: [1] });
+  const vnc = await FakeVnc.start({ ...size, resizable, security: [1] });
   onTestFinished(() => vnc.close());
   const ws = new WebSocketServer({ server: chrome.server });
   onTestFinished(() => ws.close());
@@ -23,14 +23,19 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
     pipeline(stream, connect(vnc.port, "127.0.0.1"), stream, () => socket.terminate());
   });
   const now = Date.now();
-  const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable: false, size: null };
+  const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable, size: null };
   const html = renderDesktopPage(
     { ...link, id: "D1", text: "Enter the code", input: "code", area: [3750, 1305, 180, 26], minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
     "Ada", { lang: "en", quickTunnel: false, remote: "darwin" },
   );
   const url = chrome.serve(html);
   chrome.serveFile(url, "state", JSON.stringify(link));
-  chrome.serveFile(url, "start", JSON.stringify({ ok: true, now, expires: link.expires, started: now, resizable: false, size, displays }));
+  chrome.serveFile(url, "start", JSON.stringify({ ok: true, now, expires: link.expires, started: now, resizable, size, displays }));
+  return { chrome, url, size, vnc };
+}
+
+it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async () => {
+  const { chrome, url, size, vnc } = await serveDesktop();
   const page = await chrome.openUrl(url, { width: 390, height: 844, mobile: true });
   const touch = (type: string, ...points: [number, number][]) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
   const tap = async (selector: string) => {
@@ -72,6 +77,10 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   const { pointers, keys } = vnc.connections[0]!;
   await vi.waitFor(() => expect(pointers.some((p) => p.mask & 24)).toBe(true));
 
+  await touch("touchStart", [320, 180], [410, 180]);
+  await touch("touchEnd");
+  await vi.waitFor(() => expect(pointers.some((p) => p.mask === 4)).toBe(true));
+
   await tap("#screens-button");
   expect(await page.eval(`document.querySelectorAll('#displays button[data-display] canvas').length`)).toBe(2);
   await tap("#displays button[data-display]");
@@ -97,10 +106,36 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect((await field()).visible).toBe(true);
   await page.send("Input.insertText", { text: "7" });
   await vi.waitFor(() => expect(keys).toContainEqual({ keysym: 55, down: true }));
-  // The key reached the server, so all earlier input is accounted for. Only the tap on the field clicked.
+  // The key reached the server, so all earlier input is accounted for. One right-click, one tap on the field.
   const clicks = pointers.filter((p) => p.mask & 7);
-  expect(clicks).toHaveLength(1);
-  expect(clicks[0]!.mask).toBe(1);
-  expect(Math.abs(clicks[0]!.x - 3840)).toBeLessThan(2);
-  expect(Math.abs(clicks[0]!.y - 1318)).toBeLessThan(2);
+  expect(clicks.map((p) => p.mask)).toEqual([4, 1]);
+  expect(Math.abs(clicks[1]!.x - 3840)).toBeLessThan(2);
+  expect(Math.abs(clicks[1]!.y - 1318)).toBeLessThan(2);
+});
+
+it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer browser", { timeout: 60_000 }, async () => {
+  const { chrome, url, size } = await serveDesktop();
+  const page = await chrome.openUrl(url, { width: 1024, height: 800 });
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await page.eval(`document.querySelector('#start-button').click()`);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
+  expect(await page.eval(`(() => {
+    const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
+    return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c };
+  })()`)).toEqual({ scale: 1, hit: true });
+});
+
+it.skipIf(!path)("a phone can resize the desktop even when browser bars shorten the visual viewport", { timeout: 60_000 }, async () => {
+  const { chrome, url, vnc } = await serveDesktop(true);
+  const page = await chrome.openUrl(url, {
+    width: 390,
+    height: 844,
+    mobile: true,
+    before: `Object.defineProperty(visualViewport, 'height', { value: 790 })`,
+  });
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await page.eval(`document.querySelector('#start-button').click()`);
+  await vi.waitFor(() => expect(vnc.width).toBe(500), 5000);
+  const height = await page.eval<number>(`document.querySelector('#screen').getBoundingClientRect().height`);
+  expect(vnc.height).toBe(Math.round(height * 500 / 390));
 });

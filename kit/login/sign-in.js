@@ -23,9 +23,21 @@ import {
   time,
 } from "../init/ui.js";
 
+// Between Start and /login (including the replacement prompt), the server
+// knows the choices but not yet which one the person picked.
+export function currentSignIn(state) {
+  if (state.login) return state.login;
+  const { provider, way } = history.state?.pending ?? {};
+  const item = state.choices?.[way]?.find((choice) => choice.id === provider);
+  if (item) return { provider, way, name: item.name, icon: item.icon };
+}
+
 // Both pages use the login link's own choices, replacement check and pi interaction.
 // The caller owns the link and decides where Back, expiry and an outcome lead.
 export async function signIn(api, item, way, { step, back, retry, expire, finish, resume }) {
+  const pending = resume?.login ? undefined : { provider: item.id, way };
+  history.replaceState({ panel: "login", pending }, "");
+  api.signal.addEventListener("abort", () => history.replaceState(null, ""));
   const provider = item.name;
   const mascot = h("div.mini");
   const headingText = heading(fill(W.signIn, { provider }));
@@ -95,19 +107,17 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
     meta.replaceChildren(icon("clock"), fill(W.linkUntil, { time: time(state.expires - offset) }));
   }
 
-  if (resume) {
-    active = true;
-    if (receive(resume) !== false) follow(api, resume.version, receive, offline);
-    return;
+  if (!resume) {
+    const start = await api.start();
+    if (!check(start)) return;
   }
-  const start = await api.start();
-  if (!check(start)) return;
-  const state = await api.state();
+  const state = resume ?? await api.state();
   if (!check(state)) return;
   expiry(state);
   if (state.login) {
     // A retry after a lost /login response can find our sign-in already in progress.
     if (state.login.provider === item.id && state.login.way === way) {
+      history.replaceState({ panel: "login" }, "");
       active = true;
       if (receive(state) !== false) follow(api, state.version, receive, offline);
       return;
@@ -121,6 +131,7 @@ export async function signIn(api, item, way, { step, back, retry, expire, finish
   else begin();
 
   async function begin(replace) {
+    history.replaceState({ panel: "login" }, "");
     loading();
     active = true;
     starting = api.begin(item.id, way, replace);

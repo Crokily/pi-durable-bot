@@ -376,8 +376,10 @@
     gap: 10px;
   }
   .identity .language > .quiet {
-    padding-inline: 6px;
-    gap: 5px;
+    width: 44px;
+  }
+  .identity .language > .quiet > :not(:first-child) {
+    display: none;
   }
   .avatar {
     width: 42px;
@@ -412,8 +414,18 @@
   }
 }
 @media (max-height: 500px) {
+  /* A wrapped status must leave the details their own scrollable space. */
   .chat header {
-    max-height: 26dvh;
+    max-height: none;
+  }
+  .details {
+    max-height: 24dvh;
+  }
+  .info > * {
+    margin-top: 6px;
+  }
+  .banner {
+    padding: 8px 12px;
   }
   .chat footer {
     max-height: 38dvh;

@@ -1,3 +1,17 @@
+// A language change waits across screens, including a POST begun by the
+// previous one's caller (create -> chat Start). Long polls never hold it up.
+const posts = new Set();
+export async function waitForPosts() {
+  while (posts.size) await Promise.allSettled(posts);
+}
+
+// A GET can finish between location.reload() and unload. Its answer must
+// not start another action or change the screen the new page will resume.
+let leaving = false;
+export function stopRequests() {
+  leaving = true;
+}
+
 // The only wire adapter. A scope belongs to one screen. Requests with the same key
 // supersede one another, including after fetch resolves but before the body arrives.
 export function requests(prefix = "") {
@@ -10,7 +24,16 @@ export function requests(prefix = "") {
     pending.delete(key);
   }
 
-  async function call(path, body, key = path) {
+  function call(path, body, key = path) {
+    const request = send(path, body, key);
+    if (body === undefined) return request;
+    const post = request.finally(() => posts.delete(post));
+    posts.add(post);
+    return post;
+  }
+
+  async function send(path, body, key) {
+    if (leaving) return;
     cancel(key);
     const action = { id: ++sequence, controller: new AbortController() };
     pending.set(key, action);
@@ -60,7 +83,7 @@ export function requests(prefix = "") {
     } catch {
       result = { ok: false, code: "offline" };
     }
-    if (life.signal.aborted || pending.get(key)?.id !== action.id) return;
+    if (leaving || life.signal.aborted || pending.get(key)?.id !== action.id) return;
     pending.delete(key);
     return result;
   }
@@ -78,7 +101,7 @@ export function requests(prefix = "") {
     models: (provider) => call("models?provider=" + encodeURIComponent(provider)),
     tryModel: (model) => call("try", { model }),
     local: (settings) => call("local", settings),
-    create: (name, model) => call("create", { name, model }),
+    create: (name, model, language) => call("create", { name, model, language }),
     handoff: () => call("handoff", {}),
     begin: (provider, way, replace) => call("login", { provider, way, replace }),
     answer: (question, value) => call("answer", { question, value }, question),

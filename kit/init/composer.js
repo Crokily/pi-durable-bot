@@ -1,4 +1,4 @@
-import { W, alertBox, button, facts, fill, h, icon, reason, say, spinner } from "./ui.js";
+import { W, alertBox, button, facts, fill, h, icon, keepDraft, reason, say, spinner } from "./ui.js";
 
 // crypto.randomUUID isn't available over a plain HTTP LAN connection.
 const makeId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -54,6 +54,12 @@ export function composer(api, stopped, scroll) {
   );
   let previous;
   let sending = false;
+  const message = () => ({ text: text.value.trim(), files: [...queue.values()].map((entry) => entry.id) });
+  // Uploads belong to this chat link. Restore their references, never the bytes.
+  const draft = keepDraft(text, "message", () => ({
+    files: [...queue.values()].filter((entry) => entry.id).map(({ id, name }) => ({ id, name })),
+    retry: previous?.body === JSON.stringify(message()) ? previous.id : undefined,
+  }));
   function update() {
     text.style.height = "auto";
     text.style.height = Math.max(44, text.scrollHeight) + "px";
@@ -88,9 +94,14 @@ export function composer(api, stopped, scroll) {
       remove.setAttribute("aria-label", fill(W.remove, { file: file.name }));
       const box = alertBox();
       const row = h("div.file", {}, status, h("span.grow", {}, file.name), remove, box);
-      const entry = { remove };
+      const entry = { remove, name: file.name };
       queue.set(key, entry);
       files.append(row);
+      if (file.id) {
+        entry.id = file.id;
+        status.append(icon("check"));
+        continue;
+      }
       async function upload() {
         box.replaceChildren();
         status.replaceChildren(spinner());
@@ -113,8 +124,7 @@ export function composer(api, stopped, scroll) {
   async function submit(e) {
     e.preventDefault();
     if (send.disabled) return;
-    const ids = [...queue.values()].map((entry) => entry.id);
-    const value = text.value.trim();
+    const { text: value, files: ids } = message();
     const body = JSON.stringify({ text: value, files: ids });
     if (value.length > limits.text || new Blob([body]).size > 65536 - 64) return (error.textContent = W.tooLarge);
     // A lost POST reply may still have written the message. Reuse its ID on retry.
@@ -146,6 +156,10 @@ export function composer(api, stopped, scroll) {
     }
     update();
   }
-  update();
+  if (draft) {
+    attach(draft.files);
+    if (draft.retry) previous = { id: draft.retry, body: JSON.stringify(message()) };
+    requestAnimationFrame(update);
+  } else update();
   return form;
 }

@@ -1,4 +1,5 @@
-import { W, facts, h, icon } from "./ui.js";
+import { stopRequests, waitForPosts } from "./api.js";
+import { W, facts, h, icon, saveDraft } from "./ui.js";
 
 const languages = [
   { code: "en", lang: "en", name: "English" },
@@ -6,8 +7,9 @@ const languages = [
   { code: "pt", lang: "pt-BR", name: "Português" },
 ];
 
-export function languageMenu() {
+export function languageMenu(shouldReload = () => true) {
   const current = languages.findIndex(({ code }) => code === facts.lang);
+  let selected = current;
   const trigger = h(
     "button.quiet",
     {
@@ -33,11 +35,18 @@ export function languageMenu() {
         lang,
         tabindex: -1,
         "aria-checked": String(i === current),
-        onclick() {
+        async onclick() {
           close();
-          if (i === current) return;
           const secure = location.protocol === "https:" ? "; Secure" : "";
           document.cookie = `pots_lang=${code}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+          selected = i;
+          if (i === current || trigger.hasAttribute("aria-busy")) return;
+          trigger.setAttribute("aria-busy", "true");
+          await waitForPosts();
+          trigger.removeAttribute("aria-busy");
+          if (selected === current || !shouldReload()) return;
+          saveDraft();
+          stopRequests();
           location.reload();
         },
       },

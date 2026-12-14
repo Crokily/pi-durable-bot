@@ -1,6 +1,6 @@
 import { requests, chatPath, loginPath } from "./api.js";
 import { mount, position } from "./creature.js";
-import { signIn } from "../login/sign-in.js";
+import { currentSignIn, signIn } from "../login/sign-in.js";
 import { languageMenu } from "./language.js";
 import { localServer } from "./local.js";
 import {
@@ -10,11 +10,13 @@ import {
   button,
   end,
   ended,
+  facts,
   field,
   fill,
   h,
   heading,
   icon,
+  keepDraft,
   logo,
   navigation,
   plain,
@@ -26,7 +28,9 @@ import {
   spinner,
 } from "./ui.js";
 
-const language = languageMenu();
+// Once chat Start succeeds, the bridge's navigation loads the chosen language.
+let goingToChat = false;
+const language = languageMenu(() => !goingToChat);
 app.before(language);
 let scope = requests();
 let login;
@@ -44,8 +48,7 @@ function enter(prefix) {
   return scope;
 }
 
-// The server knows the step and any sign-in in progress. Within the AI picker,
-// keep just the open panel in this history entry, never the contents of a field.
+// Back can reopen the picker even though the server still has a working model.
 function rememberPanel(panel) {
   history.replaceState({ panel }, "");
   scope.signal.addEventListener("abort", () => history.replaceState(null, ""));
@@ -121,22 +124,27 @@ async function boot() {
   if (state.state === "made" && state.bot) return bridge(state.bot);
   if (state.state === "started" && state.mine) {
     const panel = history.state?.panel;
-    if (panel) history.replaceState(null, "");
     login = state.login;
     reserved = state.reserved || null;
-    if (reserved) return nameStep();
-    if (state.choice?.ok) {
+    if (reserved) {
+      history.replaceState(null, "");
+      return nameStep();
+    }
+    if (panel && panel !== "login") return grid(panel);
+    if (state.choice?.ok && !panel) {
       choice = { model: state.choice.model, name: state.choice.name };
       return nameStep();
     }
     if (login) {
       const active = await enter(loginPath(login)).state();
-      if (active?.mine && active.login) {
-        const { provider, name, icon, way } = active.login;
+      if (!active) return;
+      const current = active.mine && currentSignIn(active);
+      if (current) {
+        const { provider, name, icon, way } = current;
         return connect({ id: provider, name, icon }, way, false, active);
       }
     }
-    return grid(panel);
+    return grid();
   }
   go.disabled = cancel.disabled = false;
 }
@@ -144,6 +152,7 @@ async function boot() {
 async function grid(panel) {
   const origin = firstGrid && welcome.isConnected ? position(welcome) : null;
   const api = enter();
+  rememberPanel("grid");
   const mascot = h("div.mini");
   const pet = mount(mascot, { signal: api.signal });
   const content = h("div.busy", {}, spinner(), W.loading);
@@ -220,6 +229,7 @@ async function connect(item, way, fresh = false, resume) {
   const retry = () => connect(item, way, true);
   if (!login || fresh || item.id === "+pi-agy") {
     const api = enter();
+    rememberPanel("login");
     step(fill(W.signIn, { provider: item.name }), grid, h("p.busy", {}, spinner(), W.loading));
     if (!login || fresh) {
       const result = await api.fresh();
@@ -369,6 +379,7 @@ function nameStep() {
   if (reserved) name = reserved.name;
   const model = reserved ? { model: reserved.model, name: reserved.modelName } : choice;
   const input = field({ value: name, "aria-label": W.name, readOnly: !!reserved });
+  if (!reserved) keepDraft(input, "name");
   const slot = h("div.crouch");
   const error = alertBox();
   const go = h("button.btn.primary", { type: "submit" }, icon("spark"), W.bring);
@@ -404,7 +415,7 @@ function nameStep() {
     go.disabled = input.disabled = nav.querySelector("button").disabled = true;
     go.replaceChildren(spinner(), fill(W.waking, { name }));
     pet.eyes("narrow");
-    const result = await api.create(name, model?.model);
+    const result = await api.create(name, model?.model, facts.lang);
     if (result?.code === "no-model") return grid();
     if (result?.code === "offline" || result?.http === 410) {
       // Creation may have succeeded just before the connection dropped.
@@ -452,10 +463,9 @@ async function bridge(bot, fresh = false) {
   show(h("section.scene.center", {}, slot, title, error));
   const pet = mount(slot, { signal: api.signal, pose: "spin" });
   pet.eyes("happy");
-  let ready = false;
   let complete = false;
   function advance() {
-    if (ready && complete) location.replace(path + "#welcome");
+    if (goingToChat && complete) location.replace(path + "#welcome");
   }
   function shine() {
     pet.flag("logo", true);
@@ -476,13 +486,16 @@ async function bridge(bot, fresh = false) {
   if (!result.ok) {
     // The hand-off was used, and its answer lost: a fresh one, once.
     if (result.code === "elsewhere" && !fresh) return handOff(bot, error);
-    if (ended(result) || result.code === "elsewhere") return location.replace(path);
+    if (ended(result) || result.code === "elsewhere") {
+      goingToChat = true;
+      return location.replace(path);
+    }
     error.replaceChildren(
       reason(result),
       button(W.retry, () => bridge(bot), "quiet"),
     );
     return;
   }
-  ready = true;
+  goingToChat = true;
   advance();
 }

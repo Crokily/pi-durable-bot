@@ -2,7 +2,7 @@ import { follow, requests } from "../init/api.js";
 import { languageMenu } from "../init/language.js";
 import { mount } from "../init/creature.js";
 import { W, app, alertBox, button, ended, end, facts, fill, h, heading, icon, navigation, plain, providerList, reason, show, time } from "../init/ui.js";
-import { signIn } from "./sign-in.js";
+import { currentSignIn, signIn } from "./sign-in.js";
 
 app.before(languageMenu());
 let api = requests();
@@ -58,8 +58,9 @@ async function start(pressed) {
       api.dispose();
       return end(W.elsewhere, W.otherBrowser);
     }
-    if (state.login) return begin({ id: state.login.provider, name: state.login.name, icon: state.login.icon }, state.login.way, state);
-    if (state.outcomes?.length) return outcome(state.outcomes.at(-1));
+    const login = currentSignIn(state);
+    if (login) return begin({ id: login.provider, name: login.name, icon: login.icon }, login.way, state);
+    if (history.state?.panel !== "choose" && state.outcomes?.length) return outcome(state.outcomes.at(-1));
     return choose(state);
   }
   app.querySelector("#expires").prepend(fill(W.linkUntil, { time: time(state.expires - state.now + Date.now()) }) + " · ");
@@ -73,7 +74,9 @@ function begin(item, way, resume) {
 }
 
 async function refresh() {
-  const state = await reset().state();
+  const scope = reset();
+  history.replaceState({ panel: "choose" }, "");
+  const state = await scope.state();
   if (!state) return;
   if (ended(state)) return expire(state);
   if (!state.ok) return end(fill(W.loginTitle, facts), reason(state), button(W.retry, refresh));
@@ -98,7 +101,7 @@ function choose(state) {
     const tab = button(
       way === "oauth" ? W.subscription : W.apiKey,
       () => {
-        history.replaceState({ way }, "");
+        history.replaceState({ panel: "choose", way }, "");
         for (const other of tabs.children) other.setAttribute("aria-pressed", String(other === tab));
         list.replaceChildren(providerList(items, (item) => begin(item, way)));
       },

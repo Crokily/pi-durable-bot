@@ -1,11 +1,13 @@
-import { W, alertBox, button, field, fill, h, icon, logo, notice, reason, say, spinner } from "./ui.js";
+import { W, alertBox, button, field, fill, h, icon, keepDraft, logo, notice, reason, say, spinner } from "./ui.js";
 
 export function localServer(api, servers, stopped, power) {
-  let server = servers[0];
-  const url = field({ type: "url", value: server.baseUrl });
+  const url = field({ type: "url", value: servers[0].baseUrl });
   const key = field({ type: "password" });
   const optional = h("small", {}, W.optional);
   const result = h("div.stack");
+  let models;
+  const draft = keepDraft(url, "local", () => ({ server: server.id, models, model: result.querySelector("input")?.value }));
+  let server = servers.find((item) => item.id === draft?.server) || servers[0];
   const error = alertBox();
   const find = h("button.btn.primary", { type: "submit" }, W.find, icon("search"));
   const group = h(
@@ -51,11 +53,13 @@ export function localServer(api, servers, stopped, power) {
   key.addEventListener("input", () => reset(false));
   api.signal.addEventListener("abort", () => (key.value = ""));
   reset();
+  if (draft?.models) showModels(draft.models, draft.model);
 
   function reset(clearKey = true) {
     api.cancel("local");
     if (clearKey) key.value = "";
     optional.hidden = !server.keyOptional;
+    models = undefined;
     result.replaceChildren();
     error.replaceChildren();
     find.disabled = find.hidden = false;
@@ -109,9 +113,13 @@ export function localServer(api, servers, stopped, power) {
       action.scrollIntoView({ block: "nearest" });
       return;
     }
+    showModels(data.models || []);
+  }
+
+  function showModels(items, restored) {
     find.hidden = true;
-    const items = data.models || [];
-    const id = field({ value: items.length === 1 ? items[0].id : "" });
+    models = items;
+    const id = field({ value: restored ?? (items.length === 1 ? items[0].id : "") });
     const chips = h(
       "div.chips",
       {},
@@ -133,6 +141,7 @@ export function localServer(api, servers, stopped, power) {
     select();
     const add = h("button.btn.primary", { type: "submit" }, W.addTry, icon("arrow"));
     result.replaceChildren(items.length ? chips : h("p.note", {}, W.noList), h("label", {}, W.modelId, id), alertBox(), add);
+    if (restored !== undefined) return;
     add.scrollIntoView({ block: "nearest" });
     (items.length ? chips.firstChild : id).focus({ preventScroll: true });
   }

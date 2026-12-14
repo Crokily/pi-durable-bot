@@ -85,13 +85,13 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 | | pi-durable-bot | Grok Bot (SpaceXSI) | dots (OpenAI) | Claude Duet (Anthropic) | Claude Tag (Anthropic) | Muse (Meta) |
 |---|---|---|---|---|---|---|
 | **Source code** | Open, MIT | Closed | Closed | Closed | Closed | Closed |
-| **Where it runs** | Your server, your VM, your office box | SpaceXSI's cloud | OpenAI's cloud | Anthropic's cloud | Anthropic's cloud | Meta's cloud |
-| **Model** | Any: your subscription login, 40+ providers, or a local model | Grok | OpenAI's | Claude | Claude | Meta's |
-| **Where you talk to it** | Slack, Discord, Telegram, Feishu and Lark, personal WeChat, email (its own address), Microsoft Teams and WhatsApp (previews); QQ next ([Channels](#channels)) | Desktop and mobile apps, X; Slack and Teams for team bots | ChatGPT, Slack, Teams | Its own app | Slack | Web, mobile app, WhatsApp |
+| **Where it runs** | Your server, your VM, your office box | SpaceXSI's cloud; your desktop if you allow | OpenAI's cloud; your computer optional | Anthropic's cloud; the Mac app can use apps you allow | Anthropic's cloud; optional self-hosted runners, the service stays hosted | Meta's cloud; the Mac app can use what you allow |
+| **Model** | Any: your subscription login, 40+ providers, or a local model | SpaceXSI picks per task; no model picker | OpenAI's | Claude | Claude | Meta's |
+| **Where you talk to it** | Slack, Discord, Telegram, Feishu and Lark, personal WeChat, email (its own address), Microsoft Teams and WhatsApp (previews); QQ next ([Channels](#channels)) | Desktop and mobile apps, Apple Watch, X; Slack and Teams for team bots | ChatGPT, Slack, email; texting in beta | Its own app (iOS, Android, Mac) and the web | Slack | Muse app, WhatsApp, Instagram, Messenger, Facebook |
 | **Your data** | Stays on your machine, in each bot's folder | Sent to SpaceXSI | Sent to OpenAI | Sent to Anthropic | Sent to Anthropic | Sent to Meta |
 | **Custom work** | Anything. Change the code, add tools, connect your own systems | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows |
 
-<sub>The other products as their makers described them in public, November 2026 (Grok Bot's maker and where you talk to it, December 2026); they may have changed since. Grok Bot, dots, Claude Duet, Claude Tag and Muse are products of SpaceXSI (formerly xAI), OpenAI, Anthropic and Meta. pi-durable-bot is not affiliated with any of them.</sub>
+<sub>The other products as their makers described them on their own public pages, checked 14 December 2026; they may have changed since. Your data: with a local model for the agent and the judge, nothing leaves your machine; with a hosted model, requests go to the provider you chose. Grok Bot, dots, Claude Duet, Claude Tag and Muse are products of SpaceXSI (formerly xAI), OpenAI, Anthropic and Meta. pi-durable-bot is not affiliated with any of them.</sub>
 
 **Any model.** Log in once with a subscription you already pay for, use an API key from any of the 40+ providers [pi](https://github.com/earendil-works/pi) supports, point it at any OpenAI-compatible endpoint (vLLM, SGLang, a proxy), or run a local model with Ollama, LM Studio or llama.cpp. The bot uses pi's own model layer, so every model pi can use, the bot can use. With a local model for the agent and the judge, nothing leaves your machine. You are not locked to one model vendor.
 

@@ -91,13 +91,13 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | | pi-durable-bot | Grok Bot（SpaceXSI） | dots（OpenAI） | Claude Duet（Anthropic） | Claude Tag（Anthropic） | Muse（Meta） |
 |---|---|---|---|---|---|---|
 | **源代码** | 开源，MIT | 闭源 | 闭源 | 闭源 | 闭源 | 闭源 |
-| **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云 | OpenAI 的云 | Anthropic 的云 | Anthropic 的云 | Meta 的云 |
-| **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | Grok | OpenAI 的 | Claude | Claude | Meta 的 |
-| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams 和 WhatsApp（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、Teams | 自己的 app | Slack | 网页、手机 app、WhatsApp |
+| **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云；你允许时也用你的电脑 | OpenAI 的云；可选用你的电脑 | Anthropic 的云；Mac app 能用你允许的 app | Anthropic 的云；可选自托管 runner，服务本身仍在云上 | Meta 的云；Mac app 能用你允许的内容 |
+| **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | SpaceXSI 按任务选，不能自己选 | OpenAI 的 | Claude | Claude | Meta 的 |
+| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams 和 WhatsApp（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、邮件；iMessage 和 RCS 消息测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
-<sub>其他产品的情况按各厂商 2026 年 11 月的公开说法（Grok Bot 的厂商和在哪跟它说话，按 2026 年 12 月），之后可能有变化。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
+<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对，之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
 
 **任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，什么都不会离开你的机器。你不会被绑在一家模型厂商上。
 

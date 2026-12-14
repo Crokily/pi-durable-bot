@@ -34,9 +34,9 @@ async function serveDesktop(resizable = false, area: [number, number, number, nu
   return { chrome, url, size, vnc };
 }
 
-async function openPhone(area?: [number, number, number, number]) {
+async function openPhone(area?: [number, number, number, number], viewport = { width: 360, height: 700 }) {
   const { chrome, url, size, vnc } = await serveDesktop(false, area);
-  const page = await chrome.openUrl(url, { width: 360, height: 700, mobile: true });
+  const page = await chrome.openUrl(url, { ...viewport, mobile: true });
   const touch = (type: string, ...points: [number, number][]) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
   const center = (selector: string) => page.eval<[number, number]>(`(() => {
     const r = document.querySelector('${selector}').getBoundingClientRect();
@@ -69,11 +69,19 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   })()`);
   const frames = () => page.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
 
+  const dock = () => page.eval(`(() => {
+    const d = document.querySelector('#dock');
+    return { buttons: [...d.children].map(b => b.id), side: d.classList.contains('side'),
+      done: d.querySelector('#done').innerText, height: d.querySelector('#keyboard-button').offsetHeight };
+  })()`);
+  const controls = { buttons: ["chip", "home-button", "keyboard-button", "more-button", "done"], side: false, done: "Done", height: 46 };
+  expect(await dock()).toEqual(controls);
   expect(await page.eval(`document.querySelector('#hint').hidden`)).toBe(true);
   expect((await field()).visible).toBe(true);
   expect(await borderless()).toBe(true);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, mobile: true, deviceScaleFactor: 1 });
   await frames();
+  expect(await dock()).toEqual({ ...controls, side: true });
   expect(await borderless()).toBe(true);
   const rotated = await field();
   expect(rotated.visible).toBe(true);
@@ -94,6 +102,13 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   await touch("touchEnd");
   await vi.waitFor(() => expect(pointers.some((p) => p.mask === 4)).toBe(true));
 
+  await tap("#more-button");
+  await tap("#pad-toggle");
+  expect(await page.eval(`document.querySelector('#hand-cursor').hidden`)).toBe(false);
+  await tap("#more-button");
+  await tap("#direct-button");
+  expect(await page.eval(`document.querySelector('#hand-cursor').hidden`)).toBe(true);
+  await tap("#more-button");
   await tap("#screens-button");
   expect(await page.eval(`document.querySelectorAll('#displays button[data-display] canvas').length`)).toBe(2);
   await tap("#displays button[data-display]");
@@ -105,6 +120,21 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   await tap("#map canvas");
   expect((await project(1280, 1171)).visible).toBe(true); // middle of the first display
   expect((await field()).visible).toBe(false);
+  // Move the picture away from both the mark and the centre of the first display. 1:1 must not jump to either.
+  await touch("touchStart", [300, 160]);
+  await touch("touchMove", [360, 200]);
+  await touch("touchEnd");
+  const middle = () => page.eval<number[]>(`(() => {
+    const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
+    return [(innerWidth / 2 - r.x) * c.width / r.width, (innerHeight / 2 - r.y) * c.height / r.height];
+  })()`);
+  const before = await middle();
+  await tap("#more-button");
+  await tap("#sheet-picture [data-mode=actual]");
+  const after = await middle();
+  expect((await project(1280, 1171)).scale).toBe(1);
+  expect(Math.abs(before[0]! - after[0]!)).toBeLessThan(1);
+  expect(Math.abs(before[1]! - after[1]!)).toBeLessThan(1);
   await tap("#home-button");
   const home = await field();
   expect(home.visible).toBe(true);
@@ -126,7 +156,22 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect(Math.abs(clicks[1]!.y - 1318)).toBeLessThan(2);
 });
 
-it.skipIf(!path)("the floating controls leave even the last row in reach and fold buttons into More on a short edge", { timeout: 60_000 }, async () => {
+it.skipIf(!path)("the instructions open only when there is room next to the controls, even on the same touch screen", { timeout: 60_000 }, async () => {
+  const { page, project, tap } = await openPhone(undefined, { width: 1024, height: 768 });
+  const instructions = () => page.eval(`document.querySelector('#hint').hidden === false`);
+  expect(await page.eval(`document.querySelector('#dock').classList.contains('side')`)).toBe(true);
+  expect(await instructions()).toBe(true);
+  // A narrower window would place the panel over the mark. Fold it, but let the person open it themselves.
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 700, mobile: true, deviceScaleFactor: 1 });
+  await vi.waitFor(async () => expect(await instructions()).toBe(false));
+  await tap("#chip");
+  expect(await instructions()).toBe(true);
+  // The panel grows out of the time button. Check the field once it reaches its position above the mark.
+  await page.eval(`Promise.all(document.querySelector('#hint').getAnimations().map(a => a.finished)).then(() => true)`);
+  for (const x of [3751, 3929]) for (const y of [1306, 1330]) expect((await project(x, y)).visible).toBe(true);
+});
+
+it.skipIf(!path)("the floating controls leave even the last row in reach on a short edge", { timeout: 60_000 }, async () => {
   const { page, touch, tap, center, project, vnc } = await openPhone([450, 1977, 180, 26]);
   const checkCorners = async () => {
     for (const x of [451, 629]) for (const y of [1978, 2002]) expect((await project(x, y)).visible).toBe(true);
@@ -142,7 +187,11 @@ it.skipIf(!path)("the floating controls leave even the last row in reach and fol
   expect(await page.eval(`document.querySelector('#dock').getBoundingClientRect().left`)).toBeGreaterThan(280);
   await checkCorners();
   await page.send("Emulation.setDeviceMetricsOverride", { width: 804, height: 256, mobile: true, deviceScaleFactor: 1 });
-  await vi.waitFor(async () => expect(await page.eval(`!!document.querySelector('#overflow #screens-button')`)).toBe(true));
+  await vi.waitFor(async () => expect(await page.eval(`(() => {
+    const dock = document.querySelector('#dock');
+    return dock.classList.contains('side') && dock.getBoundingClientRect().bottom < 256 &&
+      dock.querySelector('#done span').offsetWidth > 0 && !!document.querySelector('#more #screens-button');
+  })()`)).toBe(true));
   await checkCorners();
   await tap("#more-button");
   expect(await page.eval(`document.querySelector('#screens-button').offsetWidth`)).toBeGreaterThan(0);
@@ -159,8 +208,15 @@ it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer bro
   await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
   expect(await page.eval(`(() => {
     const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
-    return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c };
-  })()`)).toEqual({ scale: 1, hit: true });
+    return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c,
+      hint: !document.querySelector('#hint').hidden };
+  })()`)).toEqual({ scale: 1, hit: true, hint: true });
+  expect(await page.eval(`(() => {
+    document.querySelector('#more-button').click();
+    document.querySelector('#menu [data-mode=actual]').click();
+    const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
+    return [r.x + 3840, r.y + 1318];
+  })()`)).toEqual([512, 400]);
 });
 
 it.skipIf(!path)("a phone can resize the desktop even when browser bars shorten the visual viewport", { timeout: 60_000 }, async () => {

@@ -187,29 +187,17 @@ function buildSession() {
     h("span", { class: "time", id: "time" }),
     linesIcon(),
   );
-  const tool = (id, label, glyph, onclick) => h("button", { type: "button", id, title: label, "aria-label": label, onclick }, glyph, h("span", { text: label }));
-  const moreButton = tool("more-button", W.more, moreIcon(), () => (touch ? openSheet("more") : toggleMenu()));
-  moreButton.className = "ib";
-  const done = tool("done", W.done, checkIcon(), () => openSheet("hand-back"));
-  done.className = "done";
-  const dock = h("div", { id: "dock", class: "glass" }, chip);
-  if (touch) {
-    // The same buttons work in More on an edge too short to hold all of them.
-    const action = (id, label, glyph, run) => {
-      const button = tool(id, label, glyph, () => {
-        if (button.parentElement !== dock) closeSheets();
-        run();
-      });
-      button.className = "ib";
-      dock.append(button);
-      return button;
-    };
-    action("pad-toggle", W.direct, fingerIcon(), togglePad).setAttribute("aria-pressed", "false");
-    action("screens-button", W.screens, screensIcon(), openPicker);
-    action("home-button", W.reset, targetIcon(), home);
-    action("keyboard-button", W.keyboard, keyboardIcon(), openKeyboard);
-  }
-  dock.append(moreButton, done);
+  const tool = (id, label, glyph, onclick, cls = "ib") =>
+    h("button", { type: "button", class: cls, id, title: label, "aria-label": label, onclick }, glyph, h("span", { text: label }));
+  const dock = h(
+    "div",
+    { id: "dock", class: "glass" },
+    chip,
+    touch ? tool("home-button", W.reset, targetIcon(), home) : null,
+    touch ? tool("keyboard-button", W.keyboard, keyboardIcon(), openKeyboard) : null,
+    tool("more-button", W.more, moreIcon(), () => (touch ? openSheet("more") : toggleMenu())),
+    tool("done", W.done, checkIcon(), () => openSheet("hand-back"), "done"),
+  );
   dragDock(dock);
 
   // The bot's words in full, as the start screen showed them, and how to use the page.
@@ -266,7 +254,13 @@ function buildSession() {
     "div",
     { id: "more", class: "sheet", hidden: true },
     h("div", { class: "grab" }),
-    h("div", { id: "overflow" }),
+    touch ? h(
+      "div",
+      { id: "touch-tools" },
+      tool("screens-button", W.screens, screensIcon(), () => (closeSheets(), openPicker())),
+      tool("direct-button", W.direct, fingerIcon(), () => setPad(false)),
+      tool("pad-toggle", W.trackpad, pointerIcon(), () => setPad(true)),
+    ) : null,
     h(
       "div",
       { class: "tiles" },
@@ -343,7 +337,11 @@ function buildSession() {
     menu,
   );
   document.body.append(session);
-  if (touch) cancelTouch = watchTouch($("screen"), touchActions);
+  if (touch) {
+    cancelTouch = watchTouch($("screen"), touchActions);
+    $("direct-button").setAttribute("aria-pressed", "true");
+    $("pad-toggle").setAttribute("aria-pressed", "false");
+  }
 
   typed.addEventListener("compositionstart", () => (composing = true));
   typed.addEventListener("compositionend", () => {
@@ -454,7 +452,7 @@ function connect() {
       everConnected = true;
       home();
       if (touch && !view.focus && view.mode !== "match") openPicker();
-      if (!touch && !view.focus) openHint(true);
+      else openHint(true);
     }
     if (!touch) r.focus();
     applyView();
@@ -645,16 +643,18 @@ function applyView() {
       button.setAttribute("aria-label", label);
     }
     if (trackpad) showPointer(r);
-    if (!$("hint").hidden) placeHint();
   }
+  if (!$("hint").hidden) placeHint();
   updatePictureControls();
 }
 
 function setMode(mode, chosen) {
   if (mode === "match" && !canResize()) mode = "whole";
+  // 1:1 changes only the scale. Keep looking at the same desktop point, even after a pan.
+  view.center = mode === "actual" && rfb ? middle(rfb) : null;
   view.mode = mode;
   view.focus = false;
-  view.scale = view.center = pointer = null;
+  view.scale = pointer = null;
   applyView();
   requestSize();
   if (chosen) closeSheets(), closeMenu();
@@ -828,15 +828,12 @@ function openPicker(selected) {
 
 // ---- Touch: one finger moves the picture or the pointer; two scroll at every scale. ----
 
-function togglePad() {
+function setPad(on) {
+  closeSheets();
   cancelTouch();
-  trackpad = !trackpad;
-  const pad = $("pad-toggle");
-  const label = trackpad ? W.trackpad : W.direct;
-  pad.replaceChildren(trackpad ? pointerIcon() : fingerIcon(), h("span", { text: label }));
-  pad.setAttribute("aria-pressed", String(trackpad));
-  pad.setAttribute("aria-label", label);
-  pad.title = label;
+  trackpad = on;
+  $("direct-button").setAttribute("aria-pressed", String(!on));
+  $("pad-toggle").setAttribute("aria-pressed", String(on));
   pointer = null;
   if (trackpad && rfb) showPointer(rfb);
   else $("hand-cursor").hidden = true;
@@ -1215,21 +1212,20 @@ function placeDock() {
   const { width, height } = area();
   const m = margins();
   const place = dockPlace ?? { edge: touch && width > height ? "right" : "bottom", at: 0.5 };
-  // On a very short screen use the longer edge even for the task button, More and Done.
-  const edge = touch && upright(place.edge) && height - m.top - m.bottom < 150 ? "bottom" : place.edge;
-  dock.classList.toggle("side", upright(edge));
-  const room = upright(edge) ? height - m.top - m.bottom : width - m.left - m.right;
-  const length = () => (upright(edge) ? dock.offsetHeight : dock.offsetWidth);
-  const actions = touch ? [$("pad-toggle"), $("screens-button"), $("home-button"), $("keyboard-button")] : [];
-  if (touch && $("overflow").childElementCount) {
-    for (const button of actions) dock.insertBefore(button, $("more-button"));
-  }
-  dock.classList.remove("tight", "tighter");
-  if (length() > room) dock.classList.add("tight");
-  if (length() > room) dock.classList.add("tighter");
-  for (const button of actions) {
-    if (length() <= room) break;
-    $("overflow").append(button);
+  const fit = (edge) => {
+    dock.classList.toggle("side", upright(edge));
+    const room = upright(edge) ? height - m.top - m.bottom : width - m.left - m.right;
+    const length = () => (upright(edge) ? dock.offsetHeight : dock.offsetWidth);
+    dock.classList.remove("tight", "tighter");
+    if (length() > room) dock.classList.add("tight");
+    if (length() > room) dock.classList.add("tighter");
+    return length() <= room;
+  };
+  let edge = place.edge;
+  if (!fit(edge) && touch) {
+    // A very short edge cannot hold five touch targets. Use the longer edge rather than hiding Done.
+    edge = width > height ? "bottom" : "right";
+    fit(edge);
   }
   const w = dock.offsetWidth;
   const h = dock.offsetHeight;
@@ -1369,7 +1365,7 @@ function placeNear(element, anchor, beside, tallest = Infinity, m = margins()) {
   return { left, top, right: left + element.offsetWidth, bottom: top + element.offsetHeight, width: element.offsetWidth, height: element.offsetHeight };
 }
 
-// The task button opens the bot's words in full. On a computer with no target it opens briefly at the start too.
+// The task button opens the bot's words in full. Show them briefly on entry if they fit next to the dock.
 
 let hintTimer;
 let hintBox = null;
@@ -1381,32 +1377,42 @@ const hintMs = () => clamp(3500 + 45 * Array.from(facts.text).length, 5000, 10_0
 function placeHint() {
   const hint = $("hint");
   if (!hint || hint.hidden || !dockBox) return;
-  // Beside the marked field if there is one, without moving the picture. For a very large mark leave room
-  // to read the instructions and keep at least its centre visible.
-  const spot = touch && rfb && (view.focus ? target(rfb) : view.center?.aim && view.center);
-  if (spot) {
-    const point = pagePoint(rfb, spot);
-    const screen = screenRect();
-    const x = point.x - screen.left;
-    const y = point.y - screen.top;
+  const auto = hint.classList.contains("auto");
+  const spot = rfb && (view.focus ? target(rfb) : view.center?.aim && view.center);
+  const screen = screenRect();
+  const point = spot && pagePoint(rfb, spot);
+  const x = point && point.x - screen.left;
+  const y = point && point.y - screen.top;
+  const halfWidth = spot && (spot.width ?? 0) * scaleOf(rfb) / 2;
+  const halfHeight = spot && (spot.height ?? 0) * scaleOf(rfb) / 2;
+  if (!auto && touch && spot) {
+    // On request, make room for the words next to the mark without moving the picture.
     const m = aimInsets(12);
     const beside = screen.width > screen.height;
-    const dx = Math.min((spot.width ?? 0) * scaleOf(rfb) / 2, Math.max(0, x - m.left - 160, screen.width - m.right - x - 160));
-    const dy = Math.min((spot.height ?? 0) * scaleOf(rfb) / 2, Math.max(0, y - m.top - 90, screen.height - m.bottom - y - 90));
+    const dx = Math.min(halfWidth, Math.max(0, x - m.left - 160, screen.width - m.right - x - 160));
+    const dy = Math.min(halfHeight, Math.max(0, y - m.top - 90, screen.height - m.bottom - y - 90));
     const anchor = { left: x - dx, top: y - dy, right: x + dx, bottom: y + dy, width: 2 * dx, height: 2 * dy };
     hintBox = placeNear(hint, anchor, beside, beside ? Infinity : screen.height * 0.42, m);
   } else {
     const side = $("dock").classList.contains("side");
-    const limit = touch ? screenRect().height * 0.42 : hint.classList.contains("auto") ? Math.max(200, area().height / 2) : Infinity;
+    const limit = touch ? screen.height * 0.42 : auto ? Math.max(200, screen.height / 2) : Infinity;
     hintBox = placeNear(hint, dockBox, side, side ? Infinity : limit);
+    // Check the actual panel against the whole mark, not just its centre. Measure before it fades in,
+    // and again if the page changes shape while it is open.
+    const overlaps = spot && x + halfWidth > hintBox.left && x - halfWidth < hintBox.right &&
+      y + halfHeight > hintBox.top && y - halfHeight < hintBox.bottom;
+    if (auto && (hint.scrollHeight > hint.clientHeight || overlaps)) {
+      closeHint(false, true);
+      return;
+    }
   }
   markOverflow();
   // It grows out of the task button, and folds back into it.
   const rect = $("chip").getBoundingClientRect();
-  const x = rect.left + rect.width / 2 - hintBox.left;
-  const y = rect.top + rect.height / 2 - hintBox.top;
-  hint.style.setProperty("--from-x", `${Math.round(x)}px`);
-  hint.style.setProperty("--from-y", `${Math.round(y)}px`);
+  const fromX = rect.left + rect.width / 2 - hintBox.left;
+  const fromY = rect.top + rect.height / 2 - hintBox.top;
+  hint.style.setProperty("--from-x", `${Math.round(fromX)}px`);
+  hint.style.setProperty("--from-y", `${Math.round(fromY)}px`);
 }
 
 /** Long words fade at the edge where there is more to scroll to. */
@@ -1429,6 +1435,7 @@ function openHint(byItself) {
   $("chip").classList.remove("pulse");
   $("chip").setAttribute("aria-expanded", "true");
   placeHint();
+  if (hint.hidden) return;
   hint.getBoundingClientRect();
   hint.classList.remove("away");
   placeToast();
@@ -1437,9 +1444,9 @@ function openHint(byItself) {
 }
 
 /** Fold the panel into the task button. byItself: its time at the start is up, unless the person is reading it. */
-function closeHint(byItself) {
+function closeHint(byItself, immediately = false) {
   const hint = $("hint");
-  if (!hint || hint.hidden || hint.classList.contains("away")) return;
+  if (!hint || hint.hidden || (!immediately && hint.classList.contains("away"))) return;
   clearTimeout(hintTimer);
   if (byItself && !touch && hint.matches(":hover")) {
     hintTimer = setTimeout(() => closeHint(true), 2000);
@@ -1455,11 +1462,13 @@ function closeHint(byItself) {
     chip.getBoundingClientRect();
     chip.classList.add("pulse");
   }
-  hintFolding = setTimeout(() => {
+  const hide = () => {
     hint.hidden = true;
     hintBox = null;
     placeToast();
-  }, 230);
+  };
+  if (immediately) hide();
+  else hintFolding = setTimeout(hide, 230);
   if (rfb && !touch) rfb.focus();
 }
 

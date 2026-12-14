@@ -850,33 +850,53 @@ button {
   margin: 8px 0 0;
 }
 
-/* On a phone the dock is one draggable row (or column). The same buttons gain labels when folded into More. */
+/* The same five buttons along any edge. Keep the word Done even in a column. */
 #session.phone {
   --mint: #b9f7dd;
 }
 
 #session.typing #dock,
-#dock .ib span,
-#overflow:empty {
+#dock .ib span {
   display: none;
 }
 
 .phone #dock {
-  gap: 0;
-  padding: 4px;
   transition: none;
 }
 
-.phone #dock .ib,
-.phone #dock .done,
-.phone #dock .chip {
+.phone #dock.tight {
+  gap: 0;
+  padding: 4px;
+}
+
+.phone #dock.tight:not(.side) .done {
+  padding-inline: 10px;
+}
+
+.phone #dock.tighter .ib,
+.phone #dock.tighter .done,
+.phone #dock.tighter .chip,
+.phone #dock.side.tighter .chip {
   height: 44px;
 }
 
-.phone #dock .ib,
+.phone #dock.tighter .ib,
+.phone #dock.tighter .done,
+.phone #dock.tighter.side .chip {
+  width: 44px;
+}
+
 .phone #dock.side .done,
 .phone #dock.tighter .done {
-  width: 44px;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.phone #dock .done span {
+  display: block;
 }
 
 .phone #dock .chip {
@@ -904,7 +924,7 @@ button {
 
 .phone #dock.side .chip {
   padding: 0 2px;
-  width: 44px;
+  height: 46px;
   gap: 2px 3px;
   grid-template-columns: 5px minmax(0, 1fr);
   font-size: 10px;
@@ -919,27 +939,13 @@ button {
   height: 5px;
 }
 
-.phone #dock .done {
-  padding-inline: 14px;
-}
-
-.phone #dock.side .done,
-.phone #dock.tighter .done {
-  padding: 0;
-}
-
-.phone #dock #pad-toggle[aria-pressed="true"] {
-  color: var(--mint);
-  background: #508c7a66;
-}
-
-#overflow {
+#touch-tools {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
 }
 
-#overflow .ib {
+#touch-tools .ib {
   flex: 1;
   gap: 4px;
   height: auto;
@@ -952,7 +958,7 @@ button {
   color: var(--text);
 }
 
-#overflow #pad-toggle[aria-pressed="true"] {
+#touch-tools .ib[aria-pressed="true"] {
   color: #10392f;
   background: var(--mint);
 }

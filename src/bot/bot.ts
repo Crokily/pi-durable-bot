@@ -428,9 +428,9 @@ export class Bot implements WakeTarget {
       wakeFrom: (channel) => (bot ? bot.#wakeFrom : (startLists ??= wakeFromSets(definition))).get(channel),
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
       runCommand: commandRunner(paths.workspace, shellEnv, scopes),
-      // A routine's child: no place, the main agent's model and the default thinking level.
-      startChild: async (routine, brief, due) => {
-        const started = await self().#agent.startChild(routine, routineBrief(brief, due));
+      // A routine's child: no place, and the model and thinking level the routine chose, or the defaults.
+      startChild: async (routine, brief, choice, due) => {
+        const started = await self().#agent.startChild(routine, routineBrief(brief, due), choice);
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
       },
       childWorks: (routine) => self().#workingChildren().some((each) => each.routine === routine),
@@ -1478,7 +1478,15 @@ export class Bot implements WakeTarget {
         if (typeof body.note === "string") input.note = body.note;
         if (typeof body.run === "string") input.run = body.run;
         if (typeof body.child === "string") input.child = body.child;
+        if (typeof body.model === "string") input.model = body.model;
+        if (typeof body.thinking === "string") input.thinking = body.thinking;
         if (typeof body.timeout === "number") input.timeout = body.timeout;
+        // A child's model and thinking level are checked as the task tool checks them, so the routine never starts a
+        // child with ones it cannot use.
+        if (input.child !== undefined) {
+          const problem = await this.#agent.childChoiceProblem({ model: input.model?.trim() || null, thinking: input.thinking?.trim() || null });
+          if (problem) throw new Error(problem);
+        }
         const { routine, replaced } = await this.#timers.addRoutine(input);
         return `${replaced ? "Replaced" : "Added"} routine ${routine.name}: ${describeSchedule(routine)}, ${describeWork(routine)}\n  next: ${formatTime(routine.next_at)}`;
       },

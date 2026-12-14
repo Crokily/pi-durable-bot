@@ -148,6 +148,11 @@ const routineAdd = Command.make(
       Flag.optional,
       Flag.withDescription("Start a child with this brief, without waking the bot. The child decides itself whether to wake the bot."),
     ),
+    model: Flag.String("model").pipe(Flag.optional, Flag.withDescription('For --child: the child\'s model, "provider/modelId". Default: the bot\'s model.')),
+    thinking: Flag.String("thinking").pipe(
+      Flag.optional,
+      Flag.withDescription("For --child: the child's thinking level: off, minimal, low, medium, high, xhigh or max. Default: xhigh."),
+    ),
     timeout: Flag.String("timeout").pipe(Flag.optional, Flag.withDescription("For --run: stop the command and what it started after this long. Default: 10m.")),
     bot,
   },
@@ -160,6 +165,8 @@ const routineAdd = Command.make(
       if (Option.isSome(input.note)) body.note = input.note.value;
       if (Option.isSome(input.run)) body.run = input.run.value;
       if (Option.isSome(input.child)) body.child = input.child.value;
+      if (Option.isSome(input.model)) body.model = input.model.value;
+      if (Option.isSome(input.thinking)) body.thinking = input.thinking.value;
       if (Option.isSome(input.timeout)) body.timeout = yield* duration(input.timeout.value);
       yield* printResult(yield* control(id, "POST", "/routines/add", body));
     }),

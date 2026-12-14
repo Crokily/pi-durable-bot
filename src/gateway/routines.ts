@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS bot_routines (
   note TEXT,
   run TEXT,
   child TEXT,
+  model TEXT,
+  thinking TEXT,
   timeout_ms INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   next_at INTEGER NOT NULL,
@@ -35,7 +37,11 @@ CREATE INDEX IF NOT EXISTS bot_routine_runs_started ON bot_routine_runs (started
 `;
 
 /** Columns of bot_routines that came after the table, added to a bot.sqlite from before them. */
-export const ROUTINE_ADDED_COLUMNS = [["child", "TEXT"]] as const;
+export const ROUTINE_ADDED_COLUMNS = [
+  ["child", "TEXT"],
+  ["model", "TEXT"],
+  ["thinking", "TEXT"],
+] as const;
 /** Columns of bot_routine_runs that came after the table. */
 export const RUN_ADDED_COLUMNS = [
   ["due_at", "INTEGER"],
@@ -66,6 +72,10 @@ export interface Routine {
   run: string | null;
   /** --child: the brief of the child it starts. Null for the others. */
   child: string | null;
+  /** --model: the child's model, "provider/modelId". Null: the main agent's model. */
+  model: string | null;
+  /** --thinking: the child's thinking level. Null: the default level. */
+  thinking: string | null;
   timeout_ms: number;
   /** When it was added or last replaced. --every counts from here. */
   created_at: number;
@@ -131,6 +141,8 @@ export interface RoutineInput {
   note?: string;
   run?: string;
   child?: string;
+  model?: string;
+  thinking?: string;
   timeout?: number;
 }
 
@@ -154,6 +166,11 @@ export function routineProblem(input: RoutineInput, now: number): string | undef
   if (input.every !== undefined && !(Number.isFinite(input.every) && input.every > 0)) return "--every must be more than 0";
   if (input.run !== undefined && !input.run.trim()) return "--run is empty";
   if (input.child !== undefined && !input.child.trim()) return "--child is empty";
+  for (const [flag, value] of [["--model", input.model], ["--thinking", input.thinking]] as const) {
+    if (value === undefined) continue;
+    if (input.child === undefined) return `${flag} is for --child`;
+    if (!value.trim()) return `${flag} is empty`;
+  }
   if (input.timeout !== undefined) {
     if (input.run === undefined) return "--timeout is for --run";
     if (!(Number.isFinite(input.timeout) && input.timeout > 0)) return "--timeout must be more than 0";
@@ -244,9 +261,12 @@ export function describeSchedule(routine: Pick<Routine, "every_ms" | "cron">): s
 }
 
 /** What the routine does, in one line. */
-export function describeWork(routine: Pick<Routine, "note" | "run" | "child" | "timeout_ms">): string {
+export function describeWork(routine: Pick<Routine, "note" | "run" | "child" | "model" | "thinking" | "timeout_ms">): string {
   if (routine.run !== null) return `runs ${JSON.stringify(routine.run)} (timeout ${formatDuration(routine.timeout_ms)})`;
-  if (routine.child) return `starts a child with the brief ${JSON.stringify(routine.child)}`;
+  if (routine.child) {
+    const chosen = [routine.model && `model ${routine.model}`, routine.thinking && `thinking ${routine.thinking}`].filter(Boolean);
+    return `starts a child with the brief ${JSON.stringify(routine.child)}${chosen.length ? ` (${chosen.join(", ")})` : ""}`;
+  }
   return `wakes the bot with the note ${JSON.stringify(routine.note ?? "")}`;
 }
 

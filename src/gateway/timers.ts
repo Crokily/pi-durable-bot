@@ -339,7 +339,7 @@ export class Timers extends Context.Service<
         const startChild = (routine: Routine & { child: string }, runId: number, due: RoutineDue) =>
           Effect.promise(async () => {
             if (!config.startChild) return { error: "this gateway cannot start children" };
-            return config.startChild(routine.name, routine.child, due).catch((cause: unknown) => ({ error: message(cause) }));
+            return config.startChild(routine.name, routine.child, { model: routine.model, thinking: routine.thinking }, due).catch((cause: unknown) => ({ error: message(cause) }));
           }).pipe(
             Effect.flatMap((started) =>
               "child" in started
@@ -520,6 +520,8 @@ export class Timers extends Context.Service<
                 note: input.note ?? null,
                 run: input.run ?? null,
                 child: input.child ?? null,
+                model: input.model?.trim() || null,
+                thinking: input.thinking?.trim() || null,
                 timeout_ms: input.timeout ?? DEFAULT_TIMEOUT_MS,
                 next_at: nextAfter(schedule, now) ?? NEVER,
                 failing: 0,
@@ -534,13 +536,15 @@ export class Timers extends Context.Service<
                     routine.next_at = nextAfter({ ...schedule, created_at: routine.created_at }, now) ?? NEVER;
                   }
                   await tx.run(
-                    "INSERT OR REPLACE INTO bot_routines (name, every_ms, cron, note, run, child, timeout_ms, created_at, next_at, failing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT OR REPLACE INTO bot_routines (name, every_ms, cron, note, run, child, model, thinking, timeout_ms, created_at, next_at, failing) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     routine.name,
                     routine.every_ms,
                     routine.cron,
                     routine.note,
                     routine.run,
                     routine.child,
+                    routine.model,
+                    routine.thinking,
                     routine.timeout_ms,
                     routine.created_at,
                     routine.next_at,

@@ -235,10 +235,16 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(plain(await pots("routine", "add", "mail", "--every", "2h", "--child", "look at the new mail"))).toBe(
       'Added routine mail: every 2h, starts a child with the brief "look at the new mail"\n  next: <time>\n',
     );
+    expect(plain(await pots("routine", "add", "digest", "--every", "1d", "--child", "sum up the day", "--model", "fake/coworker", "--thinking", "low"))).toBe(
+      'Added routine digest: every 1d, starts a child with the brief "sum up the day" (model fake/coworker, thinking low)\n  next: <time>\n',
+    );
     expect(plain(await pots("routine", "list"))).toBe(
       [
-        "Routines (3):",
+        "Routines (4):",
         '- backup: every 2h, runs "./backup.sh" (timeout 10m)',
+        "  next: <time>",
+        "  last: none in the last 7 days",
+        '- digest: every 1d, starts a child with the brief "sum up the day" (model fake/coworker, thinking low)',
         "  next: <time>",
         "  last: none in the last 7 days",
         '- mail: every 2h, starts a child with the brief "look at the new mail"',
@@ -257,10 +263,17 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(await fails("routine", "add", "x", "--cron", "every morning", "--note", "hi")).toBe('ERROR\n  bad cron expression "every morning": Invalid number of segments in cron expression');
     expect(await fails("routine", "add", "x", "--every", "3q", "--note", "hi")).toBe('ERROR\n  bad duration "3q"; use for example 90s, 30m, 2h or 1d');
     expect(await fails("routine", "add", "no/slash", "--every", "1h", "--note", "hi")).toBe('ERROR\n  bad routine name "no/slash": use letters, digits, "-" and "_", at most 64 characters');
+    // A child's model and thinking level are checked as the task tool checks them.
+    const list = 'a codemode script lists the models you can use with models.getAvailableOfType("chat").';
+    expect(await fails("routine", "add", "x", "--every", "1h", "--child", "hi", "--model", "fake/nope")).toBe(`ERROR\n  unknown model fake/nope; ${list}`);
+    expect(await fails("routine", "add", "x", "--every", "1h", "--child", "hi", "--model", "nope")).toBe('ERROR\n  the model must be "provider/modelId", not "nope".');
+    expect(await fails("routine", "add", "x", "--every", "1h", "--child", "hi", "--thinking", "huge")).toBe('ERROR\n  unknown thinking level "huge"; use one of off, minimal, low, medium, high, xhigh, max.');
+    expect(await fails("routine", "add", "x", "--every", "1h", "--note", "hi", "--model", "fake/coworker")).toBe("ERROR\n  --model is for --child");
     expect(await fails("routine", "remove", "nope")).toBe('ERROR\n  there is no routine "nope"');
 
     expect(await pots("routine", "remove", "backup")).toBe("Removed routine backup.\n");
     expect(await pots("routine", "remove", "mail")).toBe("Removed routine mail.\n");
+    expect(await pots("routine", "remove", "digest")).toBe("Removed routine digest.\n");
     expect(await pots("routine", "remove", "standup")).toBe("Removed routine standup.\n");
     expect(await pots("routine", "list")).toBe("No routines added.\n");
   });

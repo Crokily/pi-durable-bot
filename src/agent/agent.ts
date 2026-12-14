@@ -55,6 +55,7 @@ import {
   type ChildrenTools,
   Children,
   DEFAULT_CHILD_THINKING,
+  THINKING_LEVELS,
   childActivity,
   childInfo,
   childrenExtension,
@@ -125,6 +126,12 @@ interface AgentActions {
 
 /** pi's levels. A level the model does not have becomes the nearest one it has, at each request (pi-ai). */
 export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** The model ("provider/modelId") and thinking level a routine chose for its child; null or absent: the defaults. */
+export interface RoutineChildChoice {
+  model?: string | null;
+  thinking?: string | null;
+}
 
 export interface Compaction {
   reserveTokens?: number;
@@ -319,6 +326,8 @@ export class Agent {
   #childExtensions: { add: readonly Extension[]; remove: readonly Extension[] } = { add: [], remove: [] };
   /** The task extension's start, for children that routines start. */
   #startChild?: ChildrenTools["start"];
+  /** The task tool's check of a child's model. */
+  #childModel?: (model: string) => Promise<{ model: ModelRef } | { refused: string }>;
   #closing = false;
   /** Stops the last process did not finish; resume() finishes them. */
   #unfinishedStops: Stop[] = [];
@@ -833,6 +842,7 @@ export class Agent {
     agent.#warming = warming;
     agent.#childExtensions = childExtensions;
     agent.#startChild = childrenTools.start;
+    agent.#childModel = (model) => childModel(models, model);
     if (memory) {
       memory.attach(harness, root);
       memory.beforePass = () => agent?.crashTests.beforeMemoryPass?.();
@@ -1158,14 +1168,37 @@ export class Agent {
   }
 
   /**
-   * Start a child for a routine, with the main agent's model and the default thinking level, for no place. The child
-   * keeps the routine's name, in the same commit, so the routine knows while it works. Returns its ID; why it did not
-   * start at the cap; or the routine's earlier child, which works again.
+   * Why a routine's child cannot have this model ("provider/modelId") or thinking level, with the task tool's check and
+   * words, or undefined.
    */
-  async startChild(routine: string, brief: string): Promise<{ id: string } | { refused: string } | { working: string }> {
+  async childChoiceProblem(choice: RoutineChildChoice): Promise<string | undefined> {
+    if (choice.thinking != null && !(THINKING_LEVELS as readonly string[]).includes(choice.thinking))
+      return `unknown thinking level "${choice.thinking}"; use one of ${THINKING_LEVELS.join(", ")}.`;
+    if (choice.model == null) return undefined;
+    const check = this.#childModel;
+    if (!check) throw new Error("the agent is still starting");
+    const found = await check(choice.model);
+    return "refused" in found ? found.refused : undefined;
+  }
+
+  /**
+   * Start a child for a routine, for no place, with the model and thinking level the routine chose; without them, the
+   * main agent's model, also after it changes, and the default thinking level. The model is checked again, as it may be
+   * signed out since. The child keeps the routine's name, in the same commit, so the routine knows while it works.
+   * Returns its ID; why it did not start; or the routine's earlier child, which works again.
+   */
+  async startChild(routine: string, brief: string, choice: RoutineChildChoice = {}): Promise<{ id: string } | { refused: string } | { working: string }> {
     const start = this.#startChild;
-    if (!start) throw new Error("the agent is still starting");
-    const started = await this.#root.commit((tx) => start(tx, { title: routine, brief, from: `routine ${routine}`, routine, model: this.#model, thinking: DEFAULT_CHILD_THINKING }, Date.now()), context);
+    const check = this.#childModel;
+    if (!start || !check) throw new Error("the agent is still starting");
+    const chosen = choice.model ?? undefined;
+    const found = chosen === undefined ? { model: this.#model } : await check(chosen);
+    if ("refused" in found) return found;
+    const thinking = (choice.thinking ?? DEFAULT_CHILD_THINKING) as Thinking;
+    const started = await this.#root.commit(
+      (tx) => start(tx, { title: routine, brief, from: `routine ${routine}`, routine, ...(chosen === undefined ? {} : { chosen }), model: found.model, thinking }, Date.now()),
+      context,
+    );
     if ("stopped" in started) throw new Error("a routine's child has no parent");
     if ("held" in started) return { refused: started.held };
     if (!("full" in started)) return started;

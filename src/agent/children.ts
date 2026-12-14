@@ -323,6 +323,9 @@ export interface ChildFailure {
 /** The thinking level of a child the main agent starts without choosing one. */
 export const DEFAULT_CHILD_THINKING = "xhigh" satisfies ModelThinkingLevel;
 
+/** The thinking levels a child can be given. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
+
 export interface ChildrenHost {
   /** The main agent's model now, which a child started without a model of its own has. */
   mainModel(): ModelRef;
@@ -768,7 +771,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         brief: opt(str()),
         place: opt(str()),
         model: opt(str()),
-        thinking: opt(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
+        thinking: opt(StringEnum(THINKING_LEVELS)),
         child: opt(str()),
         children: opt(arr(str())),
         any: opt(bool()),

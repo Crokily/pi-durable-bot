@@ -80,7 +80,7 @@ ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by defa
   pots call <channel> <method> [JSON params, or -]
   pots wake --in 30m | --at "2026-10-28 09:00" [--note <text>] [--from <name>] [--id <ID>]   timed wake; with no time it is now
   pots wake --list | --cancel <id>
-  pots routine add <name> (--every 30m | --cron "0 9 * * 1-5") (--note <text> | --run <command> | --child <brief>) [--timeout 10m]   repeating work; add with a name in use replaces that routine
+  pots routine add <name> (--every 30m | --cron "0 9 * * 1-5") (--note <text> | --run <command> | --child <brief> [--model <provider/modelId>] [--thinking <level>]) [--timeout 10m]   repeating work; add with a name in use replaces that routine
   pots routine list | remove <name>
   pots page link <name> [--for <person address>]   a link to your page pages/<name>/ for people; the pages skill says more
   pots page unlink <link ID or URL> | list
@@ -182,7 +182,7 @@ export function logSection(facts: PromptFacts): string {
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.
 - bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, with its run run_id, or its failed run run_id); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
-- bot_routines(name, every_ms, cron, note, run, child, timeout_ms, created_at, next_at, failing): your routines. failing = 1: a failed run woke you, and the next failures do not until a run succeeds.
+- bot_routines(name, every_ms, cron, note, run, child, model, thinking, timeout_ms, created_at, next_at, failing): your routines. failing = 1: a failed run woke you, and the next failures do not until a run succeeds.
 - bot_routine_runs(id, routine, started_at, ended_at, result, exit_code, output, due_at, due_times): the runs of the last 7 days. result: running, exit (with exit_code), timeout, error (the command or the child could not start), stopped (the gateway stopped it), woke (a --note routine woke you), child (a --child routine started the child whose ID is the output) or skipped (the last run still ran; output: its child, if it worked again). output: the last lines of the command's output. due_at: the time the run is for, the first one when several passed; due_times: how many of its times passed until the run, more than 1 when it made up missed ones.
 - Tables that start with pi_ are your conversation storage (pi-durable).`;
 }

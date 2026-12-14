@@ -58,6 +58,12 @@ export async function runGateway(): Promise<void> {
   const other = runningGateway();
   if (other !== undefined && other !== process.pid) throw new Error(`a gateway is already running for ${POTS_HOME} (process ${other})`);
   writeFileSync(PID_FILE, `${process.pid}\n`);
+  // A stop is taken from the start: one that comes while the gateway starts, when its bots may already run commands,
+  // stops it as a later one does, once what it stops is there. Without a handler, Node would end the process at once.
+  let stopAsked: string | undefined;
+  let onStop = (signal: string): void => void (stopAsked ??= signal);
+  process.on("SIGTERM", () => onStop("SIGTERM"));
+  process.on("SIGINT", () => onStop("SIGINT"));
   const potsCommand = writePotsCommand();
   const log = print(undefined);
   // One watch on every model request of the process: a wait time a provider names, and a model Pots stopped asking,
@@ -86,6 +92,8 @@ export async function runGateway(): Promise<void> {
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
   let control: ControlServer | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let setupStore: Awaited<ReturnType<typeof openSetupStore>> | undefined;
 
   /** The last reason settings.json could not be read for its extensions, so it is printed once. */
   let settingsError: string | undefined;
@@ -128,6 +136,7 @@ export async function runGateway(): Promise<void> {
       await entry.bot.stop().catch((error) => log("bot stop failed", { bot: id, error: String(error) }));
     }
     for (const id of ids) {
+      if (stopping) return;
       const paths = botPaths(join(BOTS_DIR, id));
       let read: ReturnType<typeof readDefinition>;
       try {
@@ -199,21 +208,6 @@ export async function runGateway(): Promise<void> {
     throw new Error(why || (stopping ? "Pots is stopping" : "the bot did not start"));
   }
 
-  await rescan();
-  // A screen that the last gateway unlocked and did not lock again, before a crash, is locked once nobody holds it: looked
-  // at once the bots run, so that a person who held the screen through a desktop page holds it again.
-  void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
-  const timer = setInterval(() => void rescan(), SCAN_MS);
-  // The gateway's own pages: the setup links of pots init, before any bot exists.
-  const setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
-    log("setup pages failed", { error: String(error) });
-    return undefined;
-  });
-  if (setupStore) {
-    pages.register(setupStore.pages);
-    pages.serveSetup(setupStore.setup);
-  }
-
   async function shutdown(signal: string): Promise<void> {
     if (stopping) return;
     stopping = true;
@@ -239,8 +233,26 @@ export async function runGateway(): Promise<void> {
     if (runningGateway() === process.pid) await unlink(PID_FILE).catch(() => {});
     process.exit(0);
   }
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  process.on("SIGINT", () => void shutdown("SIGINT"));
+  onStop = (signal) => void shutdown(signal);
+  if (stopAsked) return void shutdown(stopAsked);
+
+  await rescan();
+  if (stopping) return;
+  // A screen that the last gateway unlocked and did not lock again, before a crash, is locked once nobody holds it: looked
+  // at once the bots run, so that a person who held the screen through a desktop page holds it again.
+  void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
+  timer = setInterval(() => void rescan(), SCAN_MS);
+  // The gateway's own pages: the setup links of pots init, before any bot exists.
+  setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
+    log("setup pages failed", { error: String(error) });
+    return undefined;
+  });
+  if (stopping) return;
+  if (setupStore) {
+    pages.register(setupStore.pages);
+    pages.serveSetup(setupStore.setup);
+  }
+
   process.on("unhandledRejection", (error) => log("unhandled rejection", { error: String(error) }));
   // The gateway's own control endpoint, as the bots have theirs: the pots command asks it for what only this process
   // can do. Windows has no SIGTERM: pots service asks over the named pipe instead, and waits for this process to end.
@@ -265,7 +277,7 @@ export async function runGateway(): Promise<void> {
     log("control endpoint failed", { error: String(error) });
     control = undefined;
   });
-  // From here on the gateway stops cleanly when it is asked to.
+  if (stopping) return;
   log("started", { home: POTS_HOME, bots: [...running.keys()] });
 }
 

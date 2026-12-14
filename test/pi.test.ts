@@ -215,6 +215,83 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
   });
 });
 
+describe("the idle cache wake", { timeout: 120_000 }, () => {
+  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache was to run out at about") === true;
+  /** A gateway on the fake model with a 1M window, an entry of 12 seconds and no warming. */
+  const start = async (promptTokens: number | (() => number)) => {
+    model = await startFakeModel(coworker, { promptTokens });
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
+    writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+    const modelsFile = join(gateway.home, "pi", "models.json");
+    const models = JSON.parse(readFileSync(modelsFile, "utf8")) as { providers: { fake: { models: { contextWindow: number }[] } } };
+    for (const each of models.providers.fake.models) each.contextWindow = 1_000_000;
+    writeFileSync(modelsFile, JSON.stringify(models));
+    await gateway.start();
+  };
+  const idleWakes = () => agentRequests(model).filter(isIdleWake);
+
+  it("wakes the main agent once per idle stretch, before its cache entry ends, when its context is large", async () => {
+    // 250k tokens in a 1M window, and an entry of 12 seconds: the wake comes 10 seconds after the last request.
+    await start(250_000);
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    const last = agentRequests(model).at(-1)!;
+    await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
+    const wake = idleWakes()[0]!;
+    // 10 seconds after the last request: no minute has passed, and the entry ends 2 seconds later.
+    expect(wake.at - last.at).toBeGreaterThanOrEqual(9_500);
+    expect(wake.at - last.at).toBeLessThan(12_000);
+    // Priced as the fake model is: $1 a token in, without a cache write price, and $0.001 a token read from the cache. The
+    // tokens are the last request's prompt and answer: this wake reads the prompt and sends the answer again as input.
+    expect(wake.messages.at(-1)!.content).toContain(
+      "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) would have run out at about",
+    );
+    expect(wake.messages.at(-1)!.content).toContain("and Pots does not wake you for it again. After it runs out, your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache and writes only your last answer after it (about $260.00).");
+    // A timed wake like the others: in bot_timers, fired, and in the gateway's output.
+    const rows = () => gateway.query<{ source: string; state: string; request_id: string }>("SELECT source, state, request_id FROM bot_timers WHERE source = 'prompt-cache'");
+    await waitFor(() => rows()[0]?.state === "fired", { what: "the fired wake" });
+    // Its ID holds when the entry ends: 12 seconds after the last request.
+    expect(Number(rows()[0]!.request_id.slice("prompt-cache:".length)) - last.at).toBeGreaterThan(11_000);
+    expect(gateway.output.some((line) => line.message === "timer fired" && line.source === "prompt-cache")).toBe(true);
+
+    // The agent kept its context: its answer to the wake starts no new stretch, so no second wake comes.
+    await new Promise((resolve) => setTimeout(resolve, 14_000));
+    expect(idleWakes()).toHaveLength(1);
+
+    // A message wakes it, and its requests start a new stretch.
+    gateway.say("general", "alice", `@${ME} and now?`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
+    await waitFor(() => idleWakes().length === 2, { timeout: 20_000, what: "the second idle cache wake" });
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("does not wake after the thinking level changed, which the entry was not written with", async () => {
+    await start(250_000);
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    const file = join(gateway.botDir, "bot.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), thinking: "high" }));
+    await waitFor(() => gateway.output.some((line) => line.message === "definition applied"), { what: "the new definition" });
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+    expect(idleWakes()).toEqual([]);
+  });
+
+  it("does not wake while the context is under 200k tokens, and does once it grew past them", async () => {
+    let tokens = 199_000;
+    await start(() => tokens);
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+    expect(idleWakes()).toEqual([]);
+    // The same gateway: the next run's requests report 200k.
+    tokens = 200_000;
+    gateway.say("general", "alice", `@${ME} more`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
+    await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
+    expect(idleWakes()[0]!.messages.at(-1)!.content).toContain("its context is about 200k tokens");
+  });
+});
+
 describe("pi's request identity", { timeout: 90_000 }, () => {
   it("names Pots, not pi, to OpenRouter", async () => {
     model = await startFakeModel();

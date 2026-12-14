@@ -264,6 +264,20 @@ describe("the judge", { timeout: 60_000 }, () => {
 });
 
 describe("crashes and restarts", { timeout: 90_000 }, () => {
+  // A signal: Windows has none, and its stop request goes to the control endpoint, which comes at the end of the start.
+  it.skipIf(process.platform === "win32")("stops as it does later when it is stopped while it starts", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model });
+    // Before the bots start: Node ends a process at once on a SIGTERM it has no handler for.
+    await gateway.start(["start"], { until: "page server started" });
+    const exited = gateway.exited();
+    await gateway.stop();
+    expect(await exited).toBe(0);
+    const messages = gateway.output.map((line) => line.message);
+    expect(messages).toContain("shutdown");
+    expect(messages).not.toContain("started");
+  });
+
   it("sends a message once when the gateway dies after the platform took it", async () => {
     await setUp();
     gateway.crashAfterNextSend();

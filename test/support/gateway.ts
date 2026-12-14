@@ -148,8 +148,11 @@ export class TestGateway {
     writeFileSync(join(this.home, "pi", "models.json"), JSON.stringify(models, null, 2));
   }
 
-  /** Start the gateway and wait until the bot runs. Args: the words after pots, which may put options before start. */
-  async start(args: readonly string[] = ["start"]): Promise<void> {
+  /**
+   * Start the gateway and wait until the bot runs, or with `until`, until the gateway prints that line. Args: the words
+   * after pots, which may put options before start.
+   */
+  async start(args: readonly string[] = ["start"], options: { until?: string } = {}): Promise<void> {
     if (this.#process) throw new Error("already running");
     const from = this.output.length;
     const env: Record<string, string | undefined> = { ...process.env, POTS_HOME: this.home, PI_CODING_AGENT_DIR: join(this.home, "pi"), NO_COLOR: "1", POTS_TEST_CRASH_FILES: "1", ...this.#env };
@@ -184,7 +187,8 @@ export class TestGateway {
         if (!this.#process) throw new Error(`the gateway exited while starting: ${stderr}`);
         const failed = this.output.slice(from).find((line) => line.message === "bot start failed");
         if (failed) throw new Error(`the bot did not start: ${String(failed.error)}`);
-        // "started" comes after the bot's start, once the gateway can be stopped cleanly.
+        if (options.until !== undefined) return this.output.slice(from).some((line) => line.message === options.until);
+        // "started" comes after the bot's start, once the gateway has started all it starts.
         return this.output.slice(from).some((line) => line.message === "bot started") && this.output.slice(from).some((line) => line.message === "started");
       },
       { timeout: 20_000, what: "the bot to start" },

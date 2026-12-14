@@ -40,7 +40,7 @@ import { LINE_ID, LINE_IDS } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
-import { addWakeIn, type DueTimer } from "../gateway/timers.ts";
+import { addWakeIn, type DueTimer, type Timer } from "../gateway/timers.ts";
 import type { PageHost } from "../pages/host.ts";
 import { BotPages, secretCrashTests } from "../pages/store.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
@@ -50,13 +50,16 @@ import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
 import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
 import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
-import { notedModels } from "./model-notes.ts";
+import { IdleCacheWatch } from "./idle-cache.ts";
+import { notedModels, paidBy } from "./model-notes.ts";
 import {
   childMemorySection,
   childSection,
   contextSection,
   folderSection,
   identitySection,
+  IDLE_CACHE_SOURCE,
+  isIdleCacheWake,
   LOOK,
   logSection,
   memorySection,
@@ -273,6 +276,8 @@ export class Bot implements WakeTarget {
   #typingRun: readonly string[];
   /** Per place, when the bot last began to post there (Unix ms, this computer's). */
   readonly #postedAt = new Map<Address, number>();
+  /** The wake before the main conversation's prompt cache runs out, after it was idle. */
+  readonly #idleCache: IdleCacheWatch;
 
   private constructor(init: {
     id: string;
@@ -315,10 +320,35 @@ export class Bot implements WakeTarget {
       print: (message, data) => this.#print(message, data),
     });
     this.#typingRun = this.#agent.runInputs ?? [];
+    this.#idleCache = new IdleCacheWatch({
+      entry: () => this.#agent.cacheEntry(),
+      busy: () => {
+        if (this.#agent.runInputs !== undefined || this.#agent.retry !== undefined) return "run";
+        const { provider, modelId } = modelRef(this.#definition.model);
+        const held =
+          this.#mayCarryOn || heldModel(this.#env.availability, this.#definition.model) !== undefined || this.#env.availability?.waitFor(provider, modelId) !== undefined;
+        return held ? "held" : undefined;
+      },
+      lastWakeWasOurs: async () => {
+        // The newest wake as it was written, then its timer by its key.
+        const last = await this.#sql.get<{ id: string }>("SELECT id FROM bot_wakes ORDER BY rowid DESC LIMIT 1");
+        const timer = last?.id.startsWith("timer:") ? Number(last.id.slice("timer:".length)) : undefined;
+        if (timer === undefined || !Number.isSafeInteger(timer)) return false;
+        const row = await this.#sql.get<Pick<Timer, "set_by" | "source" | "request_id" | "child">>("SELECT set_by, source, request_id, child FROM bot_timers WHERE id = ?", timer);
+        return row !== undefined && isIdleCacheWake(row);
+      },
+      paidBy: (provider) => paidBy(this.#env.models, provider),
+      wake: async (note, requestId) => {
+        await this.#timers.add(Date.now(), note, { source: IDLE_CACHE_SOURCE, requestId });
+      },
+      print: (message, data) => this.#print(message, data),
+    });
     // The run the last process left unfinished, so its end is seen too.
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
       if (!inputs) this.#touched.clear();
+      // A run ended: its last request starts an idle stretch.
+      if (!inputs) this.#idleCache.look();
       this.#print(inputs ? "agent working" : "agent idle", inputs ? { inputs } : {});
       this.#followRun(inputs);
       // A run grows by the inputs that come while it works, and it ended when its first input changes: pi-durable can
@@ -744,6 +774,7 @@ export class Bot implements WakeTarget {
       pages.startCleanup();
     } catch (error) {
       bot.#working.close();
+      bot.#idleCache.close();
       await timers.stop();
       await gateway.stop();
       throw error;
@@ -762,6 +793,7 @@ export class Bot implements WakeTarget {
     this.#env.pages.unregister(this.id);
     for (const unlisten of this.#unlisten.splice(0)) unlisten();
     clearTimeout(this.#carryOnLater);
+    this.#idleCache.close();
     // Also a wake that is still on its way shows nothing any more.
     this.#working.close();
     // The commands that the routines and the agent interrupt as they stop are those the bot was waiting on.
@@ -827,6 +859,8 @@ export class Bot implements WakeTarget {
     // Also for the children that have no model of their own: they use the main one.
     await this.#agent.configure(definition.model, definition.thinking);
     this.#live.model = next;
+    // Back on the model whose cache entry the main conversation wrote last, it counts again.
+    this.#idleCache.look();
   }
 
   async #configureChannels(definition: BotDefinition, restoring?: unknown[]): Promise<void> {
@@ -1454,6 +1488,9 @@ export class Bot implements WakeTarget {
       "POST /wake": async (body: Record<string, unknown>) => {
         // The page server's wakes say an answer came from a page; nothing else may claim that.
         if (body.from === "pages") throw new Error('--from pages is kept for the answers that come from your pages; choose another name');
+        // Pots' own wakes before a prompt cache entry ends say so; nothing else may claim that.
+        if (body.from === IDLE_CACHE_SOURCE || (typeof body.id === "string" && body.id.startsWith(`${IDLE_CACHE_SOURCE}:`)))
+          throw new Error(`--from ${IDLE_CACHE_SOURCE} and request IDs that start with "${IDLE_CACHE_SOURCE}:" are kept for Pots' own wakes; choose another name`);
         const at = typeof body.at === "number" ? body.at : Date.now();
         const options = {
           ...(typeof body.from === "string" && body.from ? { source: body.from } : {}),
@@ -1473,6 +1510,8 @@ export class Bot implements WakeTarget {
       },
       "POST /routines/add": async (body: Record<string, unknown>) => {
         const input: RoutineInput = { name: text(body.name, "name") };
+        // A routine's name is the source of its wakes.
+        if (input.name === IDLE_CACHE_SOURCE) throw new Error(`the name ${IDLE_CACHE_SOURCE} is kept for Pots' own wakes; choose another name`);
         if (typeof body.every === "number") input.every = body.every;
         if (typeof body.cron === "string") input.cron = body.cron;
         if (typeof body.note === "string") input.note = body.note;

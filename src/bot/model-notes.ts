@@ -95,12 +95,10 @@ export async function notedModels(
         // In an object, so that a provider without a sign-in (undefined) differs from one whose check failed.
         within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined),
       ]);
-      const oauth = models.getProvider(provider)?.auth.oauth;
-      // The subscription's name as pi gives it, such as "Anthropic (Claude Pro/Max)": the same model can come through
-      // several subscriptions, each with limits of its own.
       const paid = (model: Model<Api>): NotedModel["paid"] => {
         if (auth === undefined) return undefined;
-        if (auth.auth?.type === "oauth" && oauth?.isSubscription === true) return { subscription: oauth.name || provider };
+        const subscription = subscriptionName(models, provider, auth.auth);
+        if (subscription !== undefined) return { subscription };
         const { input, output } = model.cost;
         return input > 0 || output > 0 ? { input, output } : undefined;
       };
@@ -113,3 +111,25 @@ export async function notedModels(
     return matching.length > 0 ? [{ note, models: matching }] : [];
   });
 }
+/**
+ * The subscription a provider's models come with on this computer, by name, as pi gives it, such as "Anthropic (Claude
+ * Pro/Max)": the same model can come through several subscriptions, each with limits of its own. auth: pi's check of
+ * the provider's sign-in.
+ */
+function subscriptionName(models: Models, provider: string, auth: Awaited<ReturnType<Models["checkAuth"]>>): string | undefined {
+  const oauth = models.getProvider(provider)?.auth.oauth;
+  return auth?.type === "oauth" && oauth?.isSubscription === true ? oauth.name || provider : undefined;
+}
+
+/**
+ * How a provider's models are paid on this computer: with the subscription it names, or with an API key ("key");
+ * undefined when it has no sign-in, or pi's check of it fails or does not answer in time.
+ */
+export async function paidBy(models: Models, provider: string, wait = SIGN_IN_WAIT_MS): Promise<{ subscription: string } | "key" | undefined> {
+  const signal = AbortSignal.timeout(wait);
+  const checked = await within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined);
+  if (checked?.auth === undefined) return undefined;
+  const subscription = subscriptionName(models, provider, checked.auth);
+  return subscription === undefined ? "key" : { subscription };
+}
+

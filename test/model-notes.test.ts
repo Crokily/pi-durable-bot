@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
-import { MODEL_NOTES, notedModels } from "../src/bot/model-notes.ts";
+import { MODEL_NOTES, notedModels, paidBy } from "../src/bot/model-notes.ts";
 import { childSection, modelNotes, type PromptFacts, workSection } from "../src/bot/prompt.ts";
 import { firstWake } from "../src/bot/new-bot.ts";
 
@@ -170,5 +170,16 @@ describe("Pots' notes on models", () => {
     expect(firstWake({ id: "ada" }, { person: "ada", command: "pots init" }, [])).toContain(
       "If this computer has two or more AI providers signed in, or a coding agent's command line such as Claude Code or Codex, then also ask ada in plain words whether they want particular ones for particular work; they can skip it.",
     );
+  });
+});
+
+describe("how a provider is paid", () => {
+  it("names the subscription, says an API key, and nothing when pi's check fails or does not answer", async () => {
+    const models = fakeModels([], { anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" }, openai: { type: "api_key" } }, { slow: { auth: "hangs" }, broken: { auth: "throws" } });
+    expect(await paidBy(models, "anthropic")).toEqual({ subscription: "Anthropic (Claude Pro/Max)" });
+    expect(await paidBy(models, "openai")).toBe("key");
+    expect(await paidBy(models, "broken")).toBeUndefined();
+    expect(await paidBy(models, "local")).toBeUndefined();
+    expect(await paidBy(models, "slow", 50)).toBeUndefined();
   });
 });

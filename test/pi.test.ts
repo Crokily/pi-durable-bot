@@ -215,6 +215,63 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
   });
 });
 
+describe("the idle cache wake", { timeout: 120_000 }, () => {
+  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache runs out soon") === true;
+  const idleWakes = () => agentRequests(model).filter(isIdleWake);
+
+  it("wakes the main agent once per idle stretch, before its cache entry ends, when its context is large", async () => {
+    // 250k tokens in a 1M window, and an entry of 12 seconds: the wake comes 10 seconds after the last request.
+    model = await startFakeModel(coworker, { promptTokens: 250_000 });
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
+    writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+    const modelsFile = join(gateway.home, "pi", "models.json");
+    const models = JSON.parse(readFileSync(modelsFile, "utf8")) as { providers: { fake: { models: { contextWindow: number }[] } } };
+    for (const each of models.providers.fake.models) each.contextWindow = 1_000_000;
+    writeFileSync(modelsFile, JSON.stringify(models));
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    const last = agentRequests(model).at(-1)!;
+    await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
+    const wake = idleWakes()[0]!;
+    // 10 seconds after the last request: no minute has passed, and the entry ends 2 seconds later.
+    expect(wake.at - last.at).toBeGreaterThanOrEqual(9_500);
+    expect(wake.at - last.at).toBeLessThan(12_000);
+    // Priced as the fake model is: $1 a token in, without a cache write price, and $0.001 a token read from the cache; the
+    // tokens are the last request's prompt and answer.
+    expect(wake.messages.at(-1)!.content).toContain(
+      "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) runs out at about",
+    );
+    expect(wake.messages.at(-1)!.content).toContain("your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache (about $250.01).");
+    // A timed wake like the others: in bot_timers, fired, and in the gateway's output.
+    const rows = () => gateway.query<{ source: string; state: string; request_id: string }>("SELECT source, state, request_id FROM bot_timers WHERE source = 'prompt-cache'");
+    await waitFor(() => rows()[0]?.state === "fired", { what: "the fired wake" });
+    expect(rows()[0]!.request_id).toMatch(/^prompt-cache:\d+$/);
+    expect(gateway.output.some((line) => line.message === "timer fired" && line.source === "prompt-cache")).toBe(true);
+
+    // The agent kept its context: its answer to the wake starts no new stretch, so no second wake comes.
+    await new Promise((resolve) => setTimeout(resolve, 14_000));
+    expect(idleWakes()).toHaveLength(1);
+
+    // A message wakes it, and its requests start a new stretch.
+    gateway.say("general", "alice", `@${ME} and now?`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
+    await waitFor(() => idleWakes().length === 2, { timeout: 20_000, what: "the second idle cache wake" });
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("does not wake for a small context", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
+    writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ cacheWarming: "off" }));
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+    expect(idleWakes()).toEqual([]);
+  });
+});
+
 describe("pi's request identity", { timeout: 90_000 }, () => {
   it("names Pots, not pi, to OpenRouter", async () => {
     model = await startFakeModel();

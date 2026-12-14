@@ -271,6 +271,9 @@ ChildWorksAgain ==
 
 \* Standalone timed wake: pots wake --id <req> at dueAt (timers.ts:461-478).
 \* Repeating the same request_id returns the existing row without inserting a second one.
+\* Pots' own idle cache wake (src/bot/idle-cache.ts) is one too: Timers.add, due now, with the
+\* request ID prompt-cache:<time of the main conversation's last request>, so a look that comes
+\* again in the same idle stretch, also after a restart, sets no second wake.
 AddWake(req, dueAt) ==
     /\ gateway = "up"
     /\ LockFree

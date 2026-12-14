@@ -55,6 +55,15 @@ export class CacheRetentions {
 
 /** Whether pi's model data says the model keeps a long prompt cache entry, and for how long. */
 function hasLongEntry(model: Model<Api>): boolean {
+  return longEntryMs(model) !== undefined;
+}
+
+/**
+ * How long the long prompt cache entry that the main conversation asks for on this model lasts, in ms, by pi's model
+ * data: an hour on Anthropic's models. Undefined where it keeps the provider's default.
+ */
+export function longEntryMs(model: Model<Api>): number | undefined {
   const compat = model.compat as { supportsLongCacheRetention?: boolean } | undefined;
-  return model.promptCache?.long !== undefined && compat?.supportsLongCacheRetention !== false;
+  const seconds = model.promptCache?.long;
+  return seconds === undefined || compat?.supportsLongCacheRetention === false ? undefined : seconds * 1_000;
 }

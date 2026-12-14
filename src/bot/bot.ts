@@ -50,13 +50,15 @@ import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
 import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
 import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
-import { notedModels } from "./model-notes.ts";
+import { IdleCacheWatch } from "./idle-cache.ts";
+import { notedModels, paidBy } from "./model-notes.ts";
 import {
   childMemorySection,
   childSection,
   contextSection,
   folderSection,
   identitySection,
+  IDLE_CACHE_SOURCE,
   LOOK,
   logSection,
   memorySection,
@@ -273,6 +275,8 @@ export class Bot implements WakeTarget {
   #typingRun: readonly string[];
   /** Per place, when the bot last began to post there (Unix ms, this computer's). */
   readonly #postedAt = new Map<Address, number>();
+  /** The wake before the main conversation's prompt cache runs out, after it was idle. */
+  readonly #idleCache: IdleCacheWatch;
 
   private constructor(init: {
     id: string;
@@ -315,10 +319,27 @@ export class Bot implements WakeTarget {
       print: (message, data) => this.#print(message, data),
     });
     this.#typingRun = this.#agent.runInputs ?? [];
+    this.#idleCache = new IdleCacheWatch({
+      entry: () => this.#agent.cacheEntry(),
+      busy: () => this.#agent.runInputs !== undefined || this.#agent.retry !== undefined,
+      lastWakeWasOurs: async () => {
+        const last = await this.#sql.get<{ source: string | null }>(
+          "SELECT t.source FROM bot_wakes w LEFT JOIN bot_timers t ON w.id = 'timer:' || t.id ORDER BY w.at DESC, w.rowid DESC LIMIT 1",
+        );
+        return last?.source === IDLE_CACHE_SOURCE;
+      },
+      paidBy: (provider) => paidBy(this.#env.models, provider),
+      wake: async (note, requestId) => {
+        await this.#timers.add(Date.now(), note, { source: IDLE_CACHE_SOURCE, requestId });
+      },
+      print: (message, data) => this.#print(message, data),
+    });
     // The run the last process left unfinished, so its end is seen too.
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
       if (!inputs) this.#touched.clear();
+      // A run ended: its last request starts an idle stretch.
+      if (!inputs) this.#idleCache.look();
       this.#print(inputs ? "agent working" : "agent idle", inputs ? { inputs } : {});
       this.#followRun(inputs);
       // A run grows by the inputs that come while it works, and it ended when its first input changes: pi-durable can
@@ -738,12 +759,15 @@ export class Bot implements WakeTarget {
         unlinkSync(paths.firstWake);
       }
       statusOf.read = () => bot!.#status();
+      // An idle stretch from before the restart whose cache may still be there.
+      bot.#idleCache.look();
       await pages.resume();
       await bot.#control.start();
       env.pages.register(pages);
       pages.startCleanup();
     } catch (error) {
       bot.#working.close();
+      bot.#idleCache.close();
       await timers.stop();
       await gateway.stop();
       throw error;
@@ -762,6 +786,7 @@ export class Bot implements WakeTarget {
     this.#env.pages.unregister(this.id);
     for (const unlisten of this.#unlisten.splice(0)) unlisten();
     clearTimeout(this.#carryOnLater);
+    this.#idleCache.close();
     // Also a wake that is still on its way shows nothing any more.
     this.#working.close();
     // The commands that the routines and the agent interrupt as they stop are those the bot was waiting on.

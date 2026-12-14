@@ -2,7 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, ImageContent, Message, Models, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Message, Models, TextContent, Usage } from "@earendil-works/pi-ai";
+import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   configure,
@@ -75,7 +76,7 @@ import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, 
 import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
-import { CacheRetentions } from "./retention.ts";
+import { CacheRetentions, longEntryMs } from "./retention.ts";
 import { ToolEnvironments } from "./tool-environment.ts";
 import { CacheWarming, type CacheWarmingMode } from "./warming.ts";
 
@@ -280,6 +281,27 @@ export interface CacheUse {
   /** Requests that read less than half of their input from the cache, and what they cost. */
   missed: number;
   missedCost: number;
+}
+
+/**
+ * The provider's prompt cache entry of the main conversation's context, as its last request that the provider counted
+ * left it, where Pots asks for the long entry on the main agent's model.
+ */
+export interface CacheEntry {
+  /** When that request went out (Unix ms): the entry lasts from then. */
+  at: number;
+  /** How long the entry lasts, by pi's model data. */
+  lifetimeMs: number;
+  /** "provider/modelId". */
+  model: string;
+  /** Tokens the next request sends again: that request's prompt and answer, as the provider counted them. */
+  tokens: number;
+  /**
+   * In USD, as pi prices the model, when it does: the next request reads those tokens from the entry, or, after the
+   * entry ends, sends them again: at the price of a long cache write where the model has a cache write price, else as
+   * input.
+   */
+  cost?: { read: number; again: number; cacheWrite: boolean };
 }
 
 /** Call results longer than this go to a file in the workspace. */
@@ -1394,6 +1416,35 @@ export class Agent {
       }
     }
     return use;
+  }
+
+  /**
+   * The main conversation's prompt cache entry as its last counted request left it; undefined when the context has no
+   * such request yet, or when it went to another model than the main agent's now, or where Pots does not ask for the
+   * long entry. pi's warms are not counted: after a run they stop within 30 minutes, before an hour's entry is warmed.
+   */
+  async cacheEntry(): Promise<CacheEntry | undefined> {
+    const last = (await this.#root.context(context)).messages.findLast(
+      (message): message is AssistantMessage => message.role === "assistant" && message.usage.input + message.usage.cacheRead + message.usage.cacheWrite > 0,
+    );
+    if (!last || last.provider !== this.#model.provider || last.model !== this.#model.modelId) return undefined;
+    const model = this.#models.getModel(last.provider, last.model);
+    const lifetimeMs = model ? longEntryMs(model) : undefined;
+    if (!model || lifetimeMs === undefined) return undefined;
+    const tokens = calculateContextTokens(last.usage);
+    const price = (counts: Partial<Usage>) =>
+      calculateCost(model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...counts }).total;
+    const cacheWrite = model.cost.cacheWrite > 0;
+    const read = price({ cacheRead: tokens });
+    // pi prices a long cache write as Anthropic does, at twice the input price.
+    const again = price(cacheWrite ? { cacheWrite: tokens, cacheWrite1h: tokens } : { input: tokens });
+    return {
+      at: last.timestamp,
+      lifetimeMs,
+      model: `${last.provider}/${last.model}`,
+      tokens,
+      ...(read > 0 || again > 0 ? { cost: { read, again, cacheWrite } } : {}),
+    };
   }
 
   /**

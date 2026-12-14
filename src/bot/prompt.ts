@@ -1,12 +1,12 @@
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CacheUse, ContextStatus } from "../agent/agent.ts";
+import type { CacheEntry, CacheUse, ContextStatus } from "../agent/agent.ts";
 import type { Failing } from "../agent/availability.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
 import type { PersonInfo } from "../core/channel.ts";
-import { formatTime } from "../core/time.ts";
+import { formatClock, formatTime } from "../core/time.ts";
 import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
@@ -533,6 +533,7 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
       why = `routine ${timer.source ?? "?"}${timer.routine ? `, ${describeSchedule(timer.routine)}` : " (removed since)"}: its time came. Its note was given with pots routine add`;
     else if (child) why = `wake from your child ${child.id} "${child.title}"${child.place ? `, which works for ${child.place}` : ""}: it set it with pots wake at ${formatTime(timer.created_at)}. Its note is what it wrote`;
     else if (timer.source === "pages") why = "one of your page links was used or ended: Pots set this wake when it happened. The note says which link and what happened";
+    else if (timer.source === IDLE_CACHE_SOURCE) why = "your main conversation's prompt cache runs out soon: Pots set this wake, once, while it still reads the cache. The note gives the facts";
     else if (timer.source)
       why = `timed wake from ${timer.source}: a command on this computer, not a person in a channel, set it with pots wake at ${formatTime(timer.created_at)}. Its note is what that command wrote`;
     else why = `timed wake, set with pots wake at ${formatTime(timer.created_at)}`;
@@ -548,6 +549,36 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
   lines.push(...renderChildren(children, "Your children working now"));
   lines.push(renderContext(status));
   return lines.join("\n");
+}
+
+/** Where an idle cache wake comes from, as a timed wake names it (pots wake --from): Pots itself, which the wake says. */
+export const IDLE_CACHE_SOURCE = "prompt-cache";
+
+/**
+ * The note of an idle cache wake: how long the main conversation has had no model request, how large its context is,
+ * when its prompt cache entry ends, and what the next wake costs after that, against this one, as far as Pots knows.
+ * paid: how the model's provider is paid here, when Pots can tell.
+ */
+export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { subscription: string } | "key"): string {
+  const hours = entry.lifetimeMs / 3_600_000;
+  const lifetime = Number.isInteger(hours) ? `${hours} hour${hours === 1 ? "" : "s"}` : age(entry.lifetimeMs);
+  const lines = [
+    `Your main conversation has had no model request for ${Math.round((now - entry.at) / 60_000)} min, and its context is about ${Math.round(entry.tokens / 1000)}k tokens.`,
+    `Its prompt cache (${lifetime}) runs out at about ${formatClock(entry.at + entry.lifetimeMs, now)}.`,
+  ];
+  const subscription = typeof paid === "object" ? paid.subscription : undefined;
+  const cost = entry.cost;
+  if (cost) {
+    const usd = (value: number) => `$${value.toFixed(2)}`;
+    // With an API key, the prices are what it pays; on a subscription and when Pots cannot tell, they are API prices.
+    const prices = paid === "key" ? "" : " at API prices";
+    lines.push(
+      `After that, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache (about ${usd(cost.read)}).`,
+    );
+  } else lines.push("After that, your next wake sends all of it again without the cache; this wake reads it from the cache.");
+  if (subscription) lines.push(`On the ${subscription} subscription, both count toward its usage limits, which every bot here shares.`);
+  lines.push("If you won't need this conversation's details word for word, now is a cheap moment to turn the page. Your call.");
+  return lines.join(" ");
 }
 
 /** A run that makes up its routine's time: how late, and for how many of its times. */

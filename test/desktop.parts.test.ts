@@ -1,14 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { renderBusy, ScreenLeases } from "../src/agent/screen.ts";
 import { readDefinition, type VncSetting } from "../src/bot/definition.ts";
 import { BotDesktop, DESKTOP_UNOPENED_MS } from "../src/pages/desktop.ts";
 import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
-import { readDesktopLayout, readVncPassword, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
+import { Reader, readDesktopLayout, readVncPassword, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
 import type { OwnVnc } from "../src/windows/ultravnc.ts";
 import { FakeVnc } from "./support/vnc.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -90,6 +90,42 @@ describe("signing in to a VNC server", () => {
     const plain = await readDesktopLayout(target(fixed, "pw"));
     expect(plain).toEqual({ width: 1280, height: 800 });
     expect(await restoreDesktopLayout(target(fixed, "pw"), plain)).toBe("same");
+  });
+
+  it("asks for the whole framebuffer, also where (0,0) is on no display and a request for it gets no answer", async () => {
+    // Two displays whose top edges are not aligned, as macOS Screen Sharing serves them: one framebuffer, and its
+    // top-left corner on neither display.
+    const displays = [
+      { x: 0, y: 563, width: 2560, height: 1440 },
+      { x: 2560, y: 0, width: 2560, height: 1440 },
+    ];
+    const server = await vnc({ password: "pw", resizable: true, width: 5120, height: 2003, displays });
+    const layout = await readDesktopLayout(target(server, "pw"), 5_000);
+    expect(layout).toEqual({ width: 5120, height: 2003, screens: expect.any(String) });
+    expect(server.connections.at(-1)!.requests[0]).toEqual({ incremental: false, x: 0, y: 0, width: 5120, height: 2003 });
+    expect(await restoreDesktopLayout(target(server, "pw"), layout, 5_000)).toBe("same");
+    // Without ExtendedDesktopSize: one update, and no layout.
+    const fixed = await vnc({ password: "pw", width: 5120, height: 2003, displays });
+    expect(await readDesktopLayout(target(fixed, "pw"), 5_000)).toEqual({ width: 5120, height: 2003 });
+  });
+
+  it("lets the pixels of a large framebuffer go as they come, without holding them whole", async () => {
+    const server = await vnc({ password: "pw", width: 5120, height: 2003, displays: [{ x: 0, y: 0, width: 5120, height: 2003 }] });
+    const read = vi.spyOn(Reader.prototype, "read");
+    try {
+      expect(await readDesktopLayout(target(server, "pw"), 5_000)).toEqual({ width: 5120, height: 2003 });
+      expect(Math.max(...read.mock.calls.map(([n]) => n))).toBeLessThan(1024);
+    } finally {
+      read.mockRestore();
+    }
+    // The reader keeps only what comes after the bytes it lets go.
+    const reader = new Reader();
+    const skipped = reader.skip(10);
+    reader.push(Buffer.alloc(4, 1));
+    reader.push(Buffer.alloc(4, 2));
+    reader.push(Buffer.from([3, 3, 9, 8]));
+    await skipped;
+    expect(reader.take()).toEqual(Buffer.from([9, 8]));
   });
 });
 

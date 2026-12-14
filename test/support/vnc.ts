@@ -18,6 +18,12 @@ export interface FakeVncOptions {
   readonly width?: number;
   readonly height?: number;
   readonly name?: string;
+  /**
+   * The displays that make the framebuffer, where they sit in it. When given, it answers a non-incremental update
+   * request with the raw pixels of each display the request's area meets, and not at all when it meets none, as
+   * Apple's Screen Sharing does. Without, it answers with one pixel.
+   */
+  readonly displays?: readonly { x: number; y: number; width: number; height: number }[];
 }
 
 export interface FakeConnection {
@@ -27,6 +33,7 @@ export interface FakeConnection {
   keys: { keysym: number; down: boolean }[];
   pointers: { x: number; y: number; mask: number }[];
   resizes: { width: number; height: number }[];
+  requests: { incremental: boolean; x: number; y: number; width: number; height: number }[];
   closed: boolean;
 }
 
@@ -84,7 +91,7 @@ export class FakeVnc {
 
   async #serve(socket: Socket): Promise<void> {
     const options = this.#options;
-    const connection: FakeConnection = { signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], closed: false };
+    const connection: FakeConnection = { signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], requests: [], closed: false };
     this.connections.push(connection);
     const client = { socket, connection, pending: [] as Buffer[] };
     const reader = new Reader();
@@ -171,12 +178,32 @@ export class FakeVnc {
         } else if (message === 3) {
           const request = await read(9);
           const incremental = request[0] === 1;
+          const [x, y, width, height] = [request.readUInt16BE(1), request.readUInt16BE(3), request.readUInt16BE(5), request.readUInt16BE(7)];
+          connection.requests.push({ incremental, x, y, width, height });
           const rects: Buffer[] = [];
           if (!incremental) {
-            const pixel = Buffer.alloc(12 + 4);
-            pixel.writeUInt16BE(1, 4);
-            pixel.writeUInt16BE(1, 6);
-            rects.push(pixel);
+            if (options.displays) {
+              for (const display of options.displays) {
+                const left = Math.max(x, display.x);
+                const top = Math.max(y, display.y);
+                const right = Math.min(x + width, display.x + display.width);
+                const bottom = Math.min(y + height, display.y + display.height);
+                if (right <= left || bottom <= top) continue;
+                const rect = Buffer.alloc(12);
+                rect.writeUInt16BE(left, 0);
+                rect.writeUInt16BE(top, 2);
+                rect.writeUInt16BE(right - left, 4);
+                rect.writeUInt16BE(bottom - top, 6);
+                rects.push(Buffer.concat([rect, Buffer.alloc((right - left) * (bottom - top) * 4)]));
+              }
+              // An area on no display: no answer at all.
+              if (rects.length === 0) continue;
+            } else {
+              const pixel = Buffer.alloc(12 + 4);
+              pixel.writeUInt16BE(1, 4);
+              pixel.writeUInt16BE(1, 6);
+              rects.push(pixel);
+            }
             if (options.resizable && connection.encodings.includes(-308)) rects.push(this.#layoutRect(0, 0));
           }
           rects.push(...client.pending.splice(0));

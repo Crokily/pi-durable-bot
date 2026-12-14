@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, getDiffieHellman, randomBytes } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { Reader, vncAuthResponse } from "../../src/pages/rfb.ts";
+import { dhKeyPair, dhPublicKey, dhPublicValue, dhSecret, Reader, vncAuthResponse } from "../../src/pages/rfb.ts";
 
 // A VNC server for tests, on 127.0.0.1: the RFB handshake of a chosen version and sign-in, ServerInit, and the client
 // messages a desktop page and Pots send. It records what each connection did, can change its desktop's size when a
@@ -11,8 +11,15 @@ export interface FakeVncOptions {
   readonly version?: string;
   /** The sign-in types it offers. */
   readonly security?: readonly number[];
-  /** The password for VncAuth. */
+  /** The password for VncAuth, and with user for Apple Remote Desktop's sign-in (30). */
   readonly password?: string;
+  /** The user name for Apple Remote Desktop's sign-in (30). */
+  readonly user?: string;
+  /**
+   * The Diffie-Hellman group of Apple Remote Desktop's sign-in: RFC 2409's 1024-bit group with generator 2 (by default),
+   * or RFC 3526's 4096-bit group with generator 5, as recent macOS offers.
+   */
+  readonly dhGroup?: "modp2" | "modp16-g5";
   /** Whether it tells its layout and takes SetDesktopSize. */
   readonly resizable?: boolean;
   readonly width?: number;
@@ -36,6 +43,8 @@ const ZEROS = Buffer.alloc(64 * 1024);
 
 export interface FakeConnection {
   shared?: boolean;
+  /** The sign-in type the client chose. */
+  type?: number;
   signedIn: boolean;
   encodings: number[];
   keys: { keysym: number; down: boolean }[];
@@ -147,14 +156,53 @@ export class FakeVnc {
         }
         type = (await read(1))[0]!;
       }
+      connection.type = type;
       let ok = true;
+      if (type === 30) {
+        // Apple Remote Desktop: Diffie-Hellman, then the user name and password in AES-128-ECB. The 1024-bit group goes
+        // through Node's older DiffieHellman, apart from the client's code; generator 5 only through KeyObjects, as
+        // createDiffieHellman would spend seconds testing the 4096-bit prime.
+        let prime: Buffer;
+        let generator: number;
+        let ours: Buffer;
+        let secretWith: (theirs: Buffer) => Promise<Buffer>;
+        if (options.dhGroup === "modp16-g5") {
+          prime = getDiffieHellman("modp16").getPrime();
+          generator = 5;
+          const pair = await dhKeyPair(prime, generator);
+          ours = dhPublicValue(pair.publicKey);
+          secretWith = (theirs) => dhSecret(pair.privateKey, dhPublicKey(prime, Buffer.from([0, generator]), theirs));
+        } else {
+          const dh = getDiffieHellman("modp2");
+          prime = dh.getPrime();
+          generator = 2;
+          ours = dh.generateKeys();
+          secretWith = async (theirs) => dh.computeSecret(theirs);
+        }
+        const fixed = (bytes: Buffer) => Buffer.concat([Buffer.alloc(prime.length), bytes]).subarray(-prime.length);
+        const head = Buffer.alloc(4);
+        head.writeUInt16BE(generator, 0);
+        head.writeUInt16BE(prime.length, 2);
+        socket.write(Buffer.concat([head, prime, fixed(ours)]));
+        const answer = await read(128 + prime.length);
+        const key = createHash("md5").update(fixed(await secretWith(answer.subarray(128)))).digest();
+        const decipher = createDecipheriv("aes-128-ecb", key, null);
+        decipher.setAutoPadding(false);
+        const plain = Buffer.concat([decipher.update(answer.subarray(0, 128)), decipher.final()]);
+        // Each field is 64 bytes and must end in a zero byte within them.
+        const field = (at: number) => {
+          const end = plain.subarray(at, at + 64).indexOf(0);
+          return end === -1 ? undefined : plain.subarray(at, at + end).toString("utf8");
+        };
+        ok = field(0) === options.user && field(64) === options.password;
+      }
       if (type === 2) {
         const challenge = randomBytes(16);
         socket.write(challenge);
         const answer = await read(16);
         ok = answer.equals(vncAuthResponse(Buffer.from(options.password ?? "", "utf8"), challenge));
       }
-      if (minor >= 8 || type === 2) {
+      if (minor >= 8 || type !== 1) {
         const result = Buffer.alloc(4);
         result.writeUInt32BE(ok ? 0 : 1);
         socket.write(result);

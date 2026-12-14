@@ -8,7 +8,7 @@ import { formatTime } from "../core/time.ts";
 import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
 import { ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
-import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncPassword, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
+import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
 // Desktop pages: one-time links with which a person sees and controls the bot's screen in their browser, through the
 // VNC server that shows it on this computer. Pots signs in to that server itself and carries the browser's WebSocket to
@@ -186,7 +186,7 @@ export class BotDesktop {
     if (vnc) {
       if (!vnc.passwordFile) return work({ port: vnc.port, password: undefined });
       const file = vncPasswordPath(vnc.passwordFile, this.#options.secretsDir);
-      return work({ port: vnc.port, password: readVncPassword(file), passwordFile: file });
+      return work({ port: vnc.port, ...readVncSecret(file), passwordFile: file });
     }
     const own = this.#options.ownVnc?.();
     if (!own) {

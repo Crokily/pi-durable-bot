@@ -273,7 +273,7 @@ flowchart LR
   F -- no --> X[Only logged:<br/>who, where, when]
   F -- yes --> M{Mention or DM?}
   M -- yes --> W[Wake the agent]
-  M -- no --> J{Judge, if set:<br/>about me?<br/>need to respond?}
+  M -- no --> J{Judge, if set:<br/>about me?<br/>need to respond or act?}
   J -- yes --> W
   J -- no --> Q[Stay quiet, remember it]
   T[Its own timers] --> W

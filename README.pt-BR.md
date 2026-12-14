@@ -283,7 +283,7 @@ flowchart LR
   F -- não --> X["Só registra:<br/>quem, onde e quando"]
   F -- sim --> M{"É menção ou mensagem direta?"}
   M -- sim --> W["Aciona o agente"]
-  M -- não --> J{"Avaliador, se configurado:<br/>tem a ver comigo?<br/>preciso responder?"}
+  M -- não --> J{"Avaliador, se configurado:<br/>tem a ver comigo?<br/>preciso responder ou agir?"}
   J -- sim --> W
   J -- não --> Q["Fica quieto e guarda o contexto"]
   T["Agendamentos do bot"] --> W

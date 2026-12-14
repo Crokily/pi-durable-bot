@@ -49,11 +49,11 @@ export interface FakeModel {
 /**
  * delayMs: wait this long before each answer, like a slow model. memory: the answers to the memory passes and tidies,
  * which may wait; by default a pass answers "Nothing to save." and a tidy "Nothing changed.". promptTokens: the prompt
- * size each answer reports, 100 by default, four fifths of it read from the cache.
+ * size each answer reports, 100 by default, four fifths of it read from the cache; a function is asked at each answer.
  */
 export async function startFakeModel(
   script: (request: FakeRequest) => FakeReply | Promise<FakeReply> = coworker,
-  options: { delayMs?: number; memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; promptTokens?: number } = {},
+  options: { delayMs?: number; memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; promptTokens?: number | (() => number) } = {},
 ): Promise<FakeModel> {
   const requests: FakeRequest[] = [];
   let calls = 0;
@@ -97,7 +97,7 @@ export async function startFakeModel(
           };
       const finish = "text" in reply ? "stop" : "call" in reply ? (reply.finish ?? "tool_calls") : "tool_calls";
       // As a provider whose prompt cache served most of the input.
-      const prompt = options.promptTokens ?? 100;
+      const prompt = (typeof options.promptTokens === "function" ? options.promptTokens() : options.promptTokens) ?? 100;
       const usage = { prompt_tokens: prompt, completion_tokens: 10, total_tokens: prompt + 10, prompt_tokens_details: { cached_tokens: (prompt * 4) / 5 } };
       if (body.stream === false) {
         const { role, ...rest } = delta;

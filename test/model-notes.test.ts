@@ -16,7 +16,7 @@ type Fails = "throws" | "hangs";
  */
 function fakeModels(
   catalog: { provider: string; id: string; cost?: number }[],
-  auth: Record<string, { type: "oauth" | "api_key"; subscription?: string }>,
+  auth: Record<string, { type: "oauth" | "api_key"; subscription?: string; source?: string }>,
   checks: Record<string, { available?: Fails; auth?: Fails }> = {},
 ): Models {
   const models = catalog.map(
@@ -27,7 +27,7 @@ function fakeModels(
   return {
     getModels: () => models,
     getAvailable: (provider: string) => answer(checks[provider]?.available, auth[provider] ? models.filter((model) => model.provider === provider) : []),
-    checkAuth: (provider: string) => answer(checks[provider]?.auth, auth[provider] ? { type: auth[provider].type } : undefined),
+    checkAuth: (provider: string) => answer(checks[provider]?.auth, auth[provider] ? { type: auth[provider].type, ...(auth[provider].source ? { source: auth[provider].source } : {}) } : undefined),
     getProvider: (provider: string) =>
       auth[provider] ? { auth: { oauth: { name: auth[provider].subscription ?? "", isSubscription: auth[provider].subscription !== undefined } } } : undefined,
   } as unknown as Models;
@@ -174,10 +174,20 @@ describe("Pots' notes on models", () => {
 });
 
 describe("how a provider is paid", () => {
-  it("names the subscription, says an API key, and nothing when pi's check fails or does not answer", async () => {
-    const models = fakeModels([], { anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" }, openai: { type: "api_key" } }, { slow: { auth: "hangs" }, broken: { auth: "throws" } });
+  it("names the subscription, says an API key, and nothing when pi's check fails or does not answer, or cannot tell", async () => {
+    const models = fakeModels(
+      [],
+      {
+        anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
+        openai: { type: "api_key", source: "OPENAI_API_KEY" },
+        // pi calls a subscription's token from the environment an API key too.
+        claude: { type: "api_key", source: "ANTHROPIC_OAUTH_TOKEN" },
+      },
+      { slow: { auth: "hangs" }, broken: { auth: "throws" } },
+    );
     expect(await paidBy(models, "anthropic")).toEqual({ subscription: "Anthropic (Claude Pro/Max)" });
     expect(await paidBy(models, "openai")).toBe("key");
+    expect(await paidBy(models, "claude")).toBeUndefined();
     expect(await paidBy(models, "broken")).toBeUndefined();
     expect(await paidBy(models, "local")).toBeUndefined();
     expect(await paidBy(models, "slow", 50)).toBeUndefined();

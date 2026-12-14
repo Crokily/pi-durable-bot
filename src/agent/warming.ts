@@ -24,6 +24,8 @@ interface Warmed {
   warmer: PiCacheWarmer;
   /** Of the conversation's last answer, also a failed one. */
   usage?: Usage;
+  /** When the conversation's last warm went out. */
+  warmAt?: number;
 }
 
 /**
@@ -42,6 +44,8 @@ export class CacheWarming {
   readonly #warmed = new Map<string, Warmed>();
   /** The request of a warmable conversation that is about to go out, by its task's abort signal. */
   readonly #requests = new WeakMap<AbortSignal, string>();
+  /** A conversation's warm worked: it went out at this time. */
+  onWarmed: ((conversation: string, at: number) => void) | undefined;
 
   private constructor(Warmer: CacheWarmerClass, models: Models, mode: () => CacheWarmingMode, warmable: (conversation: string) => boolean) {
     this.#Warmer = Warmer;
@@ -129,10 +133,27 @@ export class CacheWarming {
     if (!warmed) {
       const session: WarmerSession = {
         getBranch: () => (warmed?.usage ? [{ type: "message", message: { role: "assistant", usage: warmed.usage } }] : []),
-        // The warm's model request is a span in `pots trace`, like every request; nothing else keeps it.
-        appendUsage: () => undefined,
+        // pi's warmer appends a warm's usage when the warm worked. Its model request is a span in `pots trace`, like
+        // every request; nothing else keeps it.
+        appendUsage: () => {
+          if (warmed?.warmAt !== undefined) this.onWarmed?.(conversation, warmed.warmAt);
+          return undefined;
+        },
       };
-      warmed = { warmer: new this.#Warmer(this.#models, session, this.#mode) };
+      // The warmer's own requests are the warms: when each went out.
+      const models = this.#models;
+      const streamSimple: Models["streamSimple"] = (model, context, options) => {
+        if (warmed) warmed.warmAt = Date.now();
+        return models.streamSimple(model, context, options);
+      };
+      const warmerModels = new Proxy(models, {
+        get(target, property) {
+          if (property === "streamSimple") return streamSimple;
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      warmed = { warmer: new this.#Warmer(warmerModels, session, this.#mode) };
       this.#warmed.set(conversation, warmed);
     }
     return warmed.warmer;

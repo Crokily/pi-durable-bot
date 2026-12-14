@@ -187,6 +187,9 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(await fails("wake", "--from", "two words")).toBe('ERROR\n  bad --from "two words": use letters, digits, "-" and "_", at most 64 characters');
     // Only the page server's wakes may say that an answer came from a page.
     expect(await fails("wake", "--from", "pages")).toContain("--from pages is kept for the answers that come from your pages");
+    // Nor may anything but Pots say it set a wake before the prompt cache runs out.
+    expect(await fails("wake", "--from", "prompt-cache")).toContain("--from prompt-cache and request IDs that start with \"prompt-cache:\" are kept for Pots' own wakes");
+    expect(await fails("wake", "--id", "prompt-cache:1")).toContain("are kept for Pots' own wakes");
     for (const item of list) await pots("wake", "--cancel", String(item.id));
 
     // $POTS_CHILD, as a child's commands have it, goes only to that child's own bot ($POTS_BOT): another bot's child
@@ -258,6 +261,7 @@ describe("pots", { timeout: 120_000 }, () => {
 
     expect(await fails("routine", "add", "x", "--every", "1h", "--cron", "0 9 * * *", "--note", "")).toBe("ERROR\n  give exactly one of --every and --cron");
     expect(await fails("routine", "add", "x", "--note", "hi")).toBe("ERROR\n  give exactly one of --every and --cron");
+    expect(await fails("routine", "add", "prompt-cache", "--every", "1h", "--note", "hi")).toContain("the name prompt-cache is kept for Pots' own wakes");
     expect(await fails("routine", "add", "x", "--every", "1h")).toBe("ERROR\n  give exactly one of --note, --run and --child");
     expect(await fails("routine", "add", "x", "--every", "1h", "--note", "hi", "--run", "true")).toBe("ERROR\n  give exactly one of --note, --run and --child");
     expect(await fails("routine", "add", "x", "--cron", "every morning", "--note", "hi")).toBe('ERROR\n  bad cron expression "every morning": Invalid number of segments in cron expression');

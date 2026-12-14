@@ -11,7 +11,7 @@ import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
 import { describeSchedule, describeWork, formatDuration, isLate, MAX_DUE_TIMES, type RoutineDue } from "../gateway/routines.ts";
-import type { DueTimer } from "../gateway/timers.ts";
+import type { DueTimer, Timer } from "../gateway/timers.ts";
 import type { BotPaths } from "./definition.ts";
 import type { Machine } from "./machine.ts";
 import { type LoadedIndex, today } from "./memory.ts";
@@ -533,7 +533,7 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
       why = `routine ${timer.source ?? "?"}${timer.routine ? `, ${describeSchedule(timer.routine)}` : " (removed since)"}: its time came. Its note was given with pots routine add`;
     else if (child) why = `wake from your child ${child.id} "${child.title}"${child.place ? `, which works for ${child.place}` : ""}: it set it with pots wake at ${formatTime(timer.created_at)}. Its note is what it wrote`;
     else if (timer.source === "pages") why = "one of your page links was used or ended: Pots set this wake when it happened. The note says which link and what happened";
-    else if (timer.source === IDLE_CACHE_SOURCE) why = "your main conversation's prompt cache runs out soon: Pots set this wake, once, while it still reads the cache. The note gives the facts";
+    else if (isIdleCacheWake(timer)) why = renderIdleCacheWhy(timer, now);
     else if (timer.source)
       why = `timed wake from ${timer.source}: a command on this computer, not a person in a channel, set it with pots wake at ${formatTime(timer.created_at)}. Its note is what that command wrote`;
     else why = `timed wake, set with pots wake at ${formatTime(timer.created_at)}`;
@@ -551,8 +551,30 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
   return lines.join("\n");
 }
 
-/** Where an idle cache wake comes from, as a timed wake names it (pots wake --from): Pots itself, which the wake says. */
+/**
+ * Where an idle cache wake comes from, as a timed wake names it (pots wake --from): Pots itself, which the wake says. Its
+ * request IDs start with it and a colon. Kept for Pots: pots wake and routines may not use either.
+ */
 export const IDLE_CACHE_SOURCE = "prompt-cache";
+
+/** The request ID of the idle cache wake for an entry: one wake per idle stretch. It holds when the entry ends. */
+export function idleCacheRequestId(entry: Pick<CacheEntry, "at" | "lifetimeMs">): string {
+  return `${IDLE_CACHE_SOURCE}:${entry.at + entry.lifetimeMs}`;
+}
+
+/** Whether a timer is an idle cache wake that Pots set: by its source and its request ID, which nothing else may use. */
+export function isIdleCacheWake(timer: Pick<Timer, "set_by" | "source" | "request_id" | "child">): boolean {
+  return timer.set_by === "agent" && timer.child === null && timer.source === IDLE_CACHE_SOURCE && timer.request_id?.startsWith(`${IDLE_CACHE_SOURCE}:`) === true;
+}
+
+/** Why an idle cache wake came, as true when it reaches the agent as when Pots set it: a crash can deliver it later. */
+function renderIdleCacheWhy(timer: Pick<Timer, "request_id" | "created_at">, now: number): string {
+  const ends = Number(timer.request_id!.slice(IDLE_CACHE_SOURCE.length + 1));
+  const set = `Pots set this wake at ${formatTime(timer.created_at)}`;
+  if (!Number.isFinite(ends) || now < ends)
+    return `your main conversation's prompt cache runs out${Number.isFinite(ends) ? ` at about ${formatClock(ends, now)}` : " soon"}: ${set}, once, while a wake still reads the cache. The note gives the facts as of then`;
+  return `${set}, as your main conversation's prompt cache was to run out at about ${formatClock(ends, now)}; it reached you only after that, so the cache is gone and the note's facts are as of then`;
+}
 
 /**
  * The note of an idle cache wake: how long the main conversation has had no model request, how large its context is,
@@ -573,7 +595,7 @@ export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { sub
     // With an API key, the prices are what it pays; on a subscription and when Pots cannot tell, they are API prices.
     const prices = paid === "key" ? "" : " at API prices";
     lines.push(
-      `After that, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache (about ${usd(cost.read)}).`,
+      `After that, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache and writes only your last answer after it (about ${usd(cost.wake)}).`,
     );
   } else lines.push("After that, your next wake sends all of it again without the cache; this wake reads it from the cache.");
   if (subscription) lines.push(`On the ${subscription} subscription, both count toward its usage limits, which every bot here shares.`);

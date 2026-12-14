@@ -76,7 +76,7 @@ import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, 
 import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
-import { CacheRetentions, longEntryMs } from "./retention.ts";
+import { CacheRetentions } from "./retention.ts";
 import { ToolEnvironments } from "./tool-environment.ts";
 import { CacheWarming, type CacheWarmingMode } from "./warming.ts";
 
@@ -284,24 +284,24 @@ export interface CacheUse {
 }
 
 /**
- * The provider's prompt cache entry of the main conversation's context, as its last request that the provider counted
- * left it, where Pots asks for the long entry on the main agent's model.
+ * The provider's prompt cache entry of the main conversation's context, as this process saw its last request that the
+ * provider counted write it, where that request asked for the long entry on the main agent's model.
  */
 export interface CacheEntry {
-  /** When that request went out (Unix ms): the entry lasts from then. */
+  /** When that request, or a later warm of it, went out (Unix ms): the entry lasts from then. */
   at: number;
-  /** How long the entry lasts, by pi's model data. */
+  /** How long the entry lasts, by pi for that request and the retention it asked for. */
   lifetimeMs: number;
   /** "provider/modelId". */
   model: string;
   /** Tokens the next request sends again: that request's prompt and answer, as the provider counted them. */
   tokens: number;
   /**
-   * In USD, as pi prices the model, when it does: the next request reads those tokens from the entry, or, after the
-   * entry ends, sends them again: at the price of a long cache write where the model has a cache write price, else as
-   * input.
+   * In USD, as pi prices the model, when it does. wake: the next request now, which reads the prompt from the entry and
+   * writes the answer after it. again: the next request after the entry ended, which writes all of it again. A write is
+   * at the long cache write price where the model has a cache write price, else at the input price.
    */
-  cost?: { read: number; again: number; cacheWrite: boolean };
+  cost?: { wake: number; again: number; cacheWrite: boolean };
 }
 
 /** Call results longer than this go to a file in the workspace. */
@@ -345,6 +345,7 @@ export class Agent {
   #disposeChildren?: () => void;
   #memory: MemoryPasses | undefined;
   #warming: CacheWarming | undefined;
+  #retentions!: CacheRetentions;
   #childExtensions: { add: readonly Extension[]; remove: readonly Extension[] } = { add: [], remove: [] };
   /** The task extension's start, for children that routines start. */
   #startChild?: ChildrenTools["start"];
@@ -621,6 +622,7 @@ export class Agent {
     // The long prompt cache entry for the main conversation only, where pi's model data has one: it is woken minutes to an
     // hour apart, children rarely pause.
     const retentions = new CacheRetentions((conversation) => conversation === String(ROOT_CONVERSATION_ID));
+    if (warming) warming.onWarmed = (conversation, at) => (conversation === String(ROOT_CONVERSATION_ID) ? retentions.warmed(at) : undefined);
     // pi-durable hands a hook the task's runtime, whose abort signal is the request's: so the request is known as the
     // conversation's when it goes out.
     // Where each conversation's tools run, for a provider that runs tools itself: the bot's folder and command
@@ -643,7 +645,9 @@ export class Agent {
       beforeRequest: async (request, api, hookContext) => {
         const signal = (api as { signal?: AbortSignal }).signal;
         const conversation = String(api.conversationId);
-        retentions.request(conversation, signal);
+        // The main conversation's newest entry: a page turn or a compaction after the request is newer.
+        const after = api.conversationId === ROOT_CONVERSATION_ID ? (await api.entries({}, 1, undefined, hookContext)).items[0]?.id : undefined;
+        retentions.request(conversation, signal, after);
         warming?.request(conversation, signal);
         const child = children.find((each) => each.conversationId === conversation);
         environments.request(signal, {
@@ -675,6 +679,7 @@ export class Agent {
       afterResponse: async (message, api) => {
         warming?.response(String(api.conversationId), message);
         const signal = (api as { signal?: AbortSignal }).signal;
+        retentions.answered(signal, message);
         const note = signal ? notes.get(signal) : undefined;
         // A deferred response is not the answer yet: its poll gives it.
         if (!note || message.stopReason === "deferred") return;
@@ -862,6 +867,7 @@ export class Agent {
     await root.configure({ model, thinkingLevel: options.thinking, cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
     agent.#warming = warming;
+    agent.#retentions = retentions;
     agent.#childExtensions = childExtensions;
     agent.#startChild = childrenTools.start;
     agent.#childModel = (model) => routineChildModel(models, model);
@@ -1419,31 +1425,33 @@ export class Agent {
   }
 
   /**
-   * The main conversation's prompt cache entry as its last counted request left it; undefined when the context has no
-   * such request yet, or when it went to another model than the main agent's now, or where Pots does not ask for the
-   * long entry. pi's warms are not counted: after a run they stop within 30 minutes, before an hour's entry is warmed.
+   * The main conversation's prompt cache entry as this process saw its last counted request (or a warm of it) write it,
+   * where that request asked for the long entry and went to the main agent's model now; undefined when this process saw
+   * none, as after a restart, or when the page turned or pi compacted since, so the next request does not start with it.
    */
   async cacheEntry(): Promise<CacheEntry | undefined> {
-    const last = (await this.#root.context(context)).messages.findLast(
-      (message): message is AssistantMessage => message.role === "assistant" && message.usage.input + message.usage.cacheRead + message.usage.cacheWrite > 0,
-    );
-    if (!last || last.provider !== this.#model.provider || last.model !== this.#model.modelId) return undefined;
-    const model = this.#models.getModel(last.provider, last.model);
-    const lifetimeMs = model ? longEntryMs(model) : undefined;
-    if (!model || lifetimeMs === undefined) return undefined;
-    const tokens = calculateContextTokens(last.usage);
+    const written = this.#retentions.written;
+    if (!written || written.retention !== "long" || written.lifetimeMs === undefined) return undefined;
+    const { model } = written;
+    if (model.provider !== this.#model.provider || model.id !== this.#model.modelId) return undefined;
+    const head = (await this.#root.context(context)).head;
+    if (head && (written.after === undefined || head.id > written.after)) return undefined;
     const price = (counts: Partial<Usage>) =>
       calculateCost(model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...counts }).total;
     const cacheWrite = model.cost.cacheWrite > 0;
-    const read = price({ cacheRead: tokens });
     // pi prices a long cache write as Anthropic does, at twice the input price.
-    const again = price(cacheWrite ? { cacheWrite: tokens, cacheWrite1h: tokens } : { input: tokens });
+    const write = (tokens: number) => (cacheWrite ? { cacheWrite: tokens, cacheWrite1h: tokens } : { input: tokens });
+    const tokens = written.prompt + written.output;
+    // The next request reads the prompt from the entry and writes the answer after it; once the entry ended, it writes
+    // all of it again. The new wake's own few tokens are left out of both.
+    const wake = price({ cacheRead: written.prompt, ...write(written.output) });
+    const again = price(write(tokens));
     return {
-      at: last.timestamp,
-      lifetimeMs,
-      model: `${last.provider}/${last.model}`,
+      at: written.at,
+      lifetimeMs: written.lifetimeMs,
+      model: `${model.provider}/${model.id}`,
       tokens,
-      ...(read > 0 || again > 0 ? { cost: { read, again, cacheWrite } } : {}),
+      ...(wake > 0 || again > 0 ? { cost: { wake, again, cacheWrite } } : {}),
     };
   }
 

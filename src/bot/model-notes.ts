@@ -123,13 +123,15 @@ function subscriptionName(models: Models, provider: string, auth: Awaited<Return
 
 /**
  * How a provider's models are paid on this computer: with the subscription it names, or with an API key ("key");
- * undefined when it has no sign-in, or pi's check of it fails or does not answer in time.
+ * undefined when it has no sign-in, pi's check of it fails or does not answer in time, or pi cannot tell: pi calls a
+ * token from the environment, such as ANTHROPIC_OAUTH_TOKEN, an API key too, and it may come with a subscription.
  */
 export async function paidBy(models: Models, provider: string, wait = SIGN_IN_WAIT_MS): Promise<{ subscription: string } | "key" | undefined> {
   const signal = AbortSignal.timeout(wait);
   const checked = await within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined);
   if (checked?.auth === undefined) return undefined;
   const subscription = subscriptionName(models, provider, checked.auth);
-  return subscription === undefined ? "key" : { subscription };
+  if (subscription !== undefined) return { subscription };
+  return checked.auth.type === "api_key" && !/TOKEN/i.test(checked.auth.source ?? "") ? "key" : undefined;
 }
 

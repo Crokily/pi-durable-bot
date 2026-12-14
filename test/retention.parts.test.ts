@@ -1,4 +1,4 @@
-import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { CacheRetentions } from "../src/agent/retention.ts";
 
@@ -64,5 +64,55 @@ describe("prompt cache retention by conversation", () => {
     expect(seen[1]?.cacheRetention).toBe("long");
     expect(seen[2]).toEqual({ signal, maxTokens: 5, sessionId: "s", cacheRetention: "long" });
     expect(wrapped.getModel("a", "b")).toBeUndefined();
+  });
+});
+
+describe("the main conversation's cache entry, as the process sees it written", () => {
+  const send = (models: Models, options: SimpleStreamOptions, on = anthropic) => models.streamSimple(on, { messages: [] }, options);
+  /** An answer with the provider's counts: prompt tokens split into input and cache read. */
+  const answer = (prompt: number, output: number, stopReason: AssistantMessage["stopReason"] = "stop") =>
+    ({ role: "assistant", stopReason, usage: { input: prompt / 2, cacheRead: prompt / 2, cacheWrite: 0, output } }) as unknown as AssistantMessage;
+
+  it("is the last request the provider counted, also a failed one, with the retention and lifetime it asked for", () => {
+    const retentions = new CacheRetentions((conversation) => conversation === "1");
+    const wrapped = retentions.wrap(recording().models);
+    const [first, second, third, child] = [new AbortController().signal, new AbortController().signal, new AbortController().signal, new AbortController().signal];
+    retentions.request("1", first, 10);
+    send(wrapped, { signal: first });
+    retentions.answered(first, answer(250_000, 300));
+    expect(retentions.written).toMatchObject({ retention: "long", lifetimeMs: 3_600_000, prompt: 250_000, output: 300, after: 10 });
+    const at = retentions.written!.at;
+
+    // A child's request, and a request the provider did not count, change nothing.
+    retentions.request("7", child);
+    send(wrapped, { signal: child });
+    retentions.answered(child, answer(400_000, 1));
+    retentions.request("1", second, 12);
+    send(wrapped, { signal: second });
+    retentions.answered(second, answer(0, 0, "error"));
+    expect(retentions.written).toMatchObject({ at, prompt: 250_000, after: 10 });
+
+    // A counted failure is the newest entry, as the provider read or wrote it; on a model with only the short entry,
+    // it is the provider's default, for 5 minutes.
+    retentions.request("1", third, 14);
+    send(wrapped, { signal: third }, model({ promptCache: { short: 300 } }));
+    retentions.answered(third, answer(260_000, 0, "error"));
+    expect(retentions.written).toMatchObject({ retention: undefined, lifetimeMs: 300_000, prompt: 260_000, after: 14 });
+  });
+
+  it("lasts from a warm that worked, never from one before the request", () => {
+    const retentions = new CacheRetentions((conversation) => conversation === "1");
+    const wrapped = retentions.wrap(recording().models);
+    const signal = new AbortController().signal;
+    retentions.warmed(Date.now());
+    expect(retentions.written).toBeUndefined();
+    retentions.request("1", signal, 3);
+    send(wrapped, { signal });
+    retentions.answered(signal, answer(250_000, 300));
+    const at = retentions.written!.at;
+    retentions.warmed(at - 1_000);
+    expect(retentions.written!.at).toBe(at);
+    retentions.warmed(at + 60_000);
+    expect(retentions.written).toMatchObject({ at: at + 60_000, prompt: 250_000 });
   });
 });

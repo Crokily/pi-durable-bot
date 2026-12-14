@@ -323,14 +323,11 @@ export class Bot implements WakeTarget {
     this.#idleCache = new IdleCacheWatch({
       entry: () => this.#agent.cacheEntry(),
       busy: () => {
+        if (this.#agent.runInputs !== undefined || this.#agent.retry !== undefined) return "run";
         const { provider, modelId } = modelRef(this.#definition.model);
-        return (
-          this.#agent.runInputs !== undefined ||
-          this.#agent.retry !== undefined ||
-          this.#mayCarryOn ||
-          heldModel(this.#env.availability, this.#definition.model) !== undefined ||
-          this.#env.availability?.waitFor(provider, modelId) !== undefined
-        );
+        const held =
+          this.#mayCarryOn || heldModel(this.#env.availability, this.#definition.model) !== undefined || this.#env.availability?.waitFor(provider, modelId) !== undefined;
+        return held ? "held" : undefined;
       },
       lastWakeWasOurs: async () => {
         // The newest wake as it was written, then its timer by its key.

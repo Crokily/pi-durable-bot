@@ -24,8 +24,10 @@ interface Warmed {
   warmer: PiCacheWarmer;
   /** Of the conversation's last answer, also a failed one. */
   usage?: Usage;
-  /** When the conversation's last warm went out. */
-  warmAt?: number;
+  /** The abort signal of the request the warmer repeats now, as `start` gave it. */
+  repeats?: AbortSignal;
+  /** The conversation's last warm: when it went out, and the abort signal of the request it repeats. */
+  warm?: { at: number; of: AbortSignal | undefined };
 }
 
 /**
@@ -44,8 +46,8 @@ export class CacheWarming {
   readonly #warmed = new Map<string, Warmed>();
   /** The request of a warmable conversation that is about to go out, by its task's abort signal. */
   readonly #requests = new WeakMap<AbortSignal, string>();
-  /** A conversation's warm worked: it went out at this time. */
-  onWarmed: ((conversation: string, at: number) => void) | undefined;
+  /** A conversation's warm of the request of this abort signal worked: it went out at this time. */
+  onWarmed: ((conversation: string, request: AbortSignal, at: number) => void) | undefined;
 
   private constructor(Warmer: CacheWarmerClass, models: Models, mode: () => CacheWarmingMode, warmable: (conversation: string) => boolean) {
     this.#Warmer = Warmer;
@@ -91,7 +93,9 @@ export class CacheWarming {
         const propagation = telemetry?.propagation;
         const carrier = propagation?.inject(telemetry!);
         if (propagation && carrier) warm.telemetry = propagation.extract(carrier) as TelemetrySpan;
-        this.#warmer(conversation).start({ model, context, options: warm }, () => this.#warmable(conversation));
+        const warmer = this.#warmer(conversation);
+        this.#warmed.get(conversation)!.repeats = options.signal;
+        warmer.start({ model, context, options: warm }, () => this.#warmable(conversation));
       }
       return models.streamSimple(model, context, options);
     };
@@ -136,14 +140,14 @@ export class CacheWarming {
         // pi's warmer appends a warm's usage when the warm worked. Its model request is a span in `pots trace`, like
         // every request; nothing else keeps it.
         appendUsage: () => {
-          if (warmed?.warmAt !== undefined) this.onWarmed?.(conversation, warmed.warmAt);
+          if (warmed?.warm?.of) this.onWarmed?.(conversation, warmed.warm.of, warmed.warm.at);
           return undefined;
         },
       };
       // The warmer's own requests are the warms: when each went out.
       const models = this.#models;
       const streamSimple: Models["streamSimple"] = (model, context, options) => {
-        if (warmed) warmed.warmAt = Date.now();
+        if (warmed) warmed.warm = { at: Date.now(), of: warmed.repeats };
         return models.streamSimple(model, context, options);
       };
       const warmerModels = new Proxy(models, {

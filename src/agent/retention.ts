@@ -5,16 +5,20 @@ import { type Api, type AssistantMessage, type CacheRetention, getPromptCacheTtl
  * process saw the request go out: nothing is read back afterwards, and a restart starts with none.
  */
 export interface WrittenEntry {
+  /** The request's place among the main conversation's requests, in the order they went out. */
+  seq: number;
   /** When the request, or a later warm of it, went out (Unix ms): the entry lasts from about then. */
   at: number;
   model: Model<Api>;
+  /** The thinking level the request asked for: "off" when it asked for none. */
+  thinking: string;
   /** The retention the request asked for, as pi-ai got it: undefined for the provider's default. */
   retention: CacheRetention | undefined;
   /** How long the entry lasts, by pi for that request and retention; undefined when pi does not know. */
   lifetimeMs: number | undefined;
   /** The prompt's tokens as the provider counted them: what the entry holds. */
   prompt: number;
-  /** The answer's tokens, which the next request sends after the prompt. */
+  /** The answer's tokens, which the next request sends after the prompt: none for a failed or stopped answer, which it leaves out. */
   output: number;
   /** The newest journal entry of the conversation when the request went out: a page turn or a compaction after it is newer. */
   after: number | undefined;
@@ -43,6 +47,8 @@ export class CacheRetentions {
   /** The main conversation's requests that went out, by their task's abort signal, until their answer. */
   readonly #sent = new WeakMap<AbortSignal, Sent>();
   #written: WrittenEntry | undefined;
+  /** The main conversation's requests that went out so far. */
+  #seq = 0;
 
   /** main: whether a conversation is the one that keeps the long entry where the model has it. */
   constructor(main: (conversation: string) => boolean) {
@@ -56,20 +62,33 @@ export class CacheRetentions {
 
   /**
    * A request's answer came, also a failed one. One the provider counted (it reported the prompt's tokens) wrote or read
-   * the main conversation's entry, and the entry lasts from when it went out; one it did not count changed nothing.
+   * the main conversation's entry, and the entry lasts from when it went out, unless a newer request's answer came
+   * first; one it did not count changed nothing. One that another model served wrote that model's entry, not the asked
+   * one's: there is none until a later request writes one.
    */
   answered(signal: AbortSignal | undefined, message: AssistantMessage): void {
     const sent = signal ? this.#sent.get(signal) : undefined;
     if (!sent) return;
     const { input, cacheRead, cacheWrite, output } = message.usage;
     if (input + cacheRead + cacheWrite === 0) return;
-    if (this.#written && this.#written.at > sent.at) return;
-    this.#written = { ...sent, prompt: input + cacheRead + cacheWrite, output };
+    if (this.#written && this.#written.seq > sent.seq) return;
+    if (message.responseModel !== undefined && !sameModel(message.responseModel, sent.model.id)) {
+      this.#written = undefined;
+      return;
+    }
+    const failed = message.stopReason === "error" || message.stopReason === "aborted";
+    this.#written = { ...sent, prompt: input + cacheRead + cacheWrite, output: failed ? 0 : output };
   }
 
-  /** A warm of the main conversation's last request that went out at this time worked: the entry lasts from then. */
-  warmed(at: number): void {
-    if (this.#written && at > this.#written.at) this.#written = { ...this.#written, at };
+  /**
+   * A warm of the main conversation's request of this abort signal worked: that request's entry lasts from when the warm
+   * went out, also when its answer has not come yet.
+   */
+  warmed(signal: AbortSignal, at: number): void {
+    const sent = this.#sent.get(signal);
+    if (!sent || at <= sent.at) return;
+    sent.at = at;
+    if (this.#written?.seq === sent.seq) this.#written = { ...this.#written, at };
   }
 
   /** The main conversation's entry as this process saw its last counted request, or a warm of it, write it. */
@@ -90,7 +109,15 @@ export class CacheRetentions {
       const retention = options?.cacheRetention ?? this.retention(request?.conversation, model);
       const sent = retention === options?.cacheRetention ? options : { ...options, cacheRetention: retention };
       if (request && this.#main(request.conversation))
-        this.#sent.set(options!.signal!, { at: Date.now(), model, retention, lifetimeMs: getPromptCacheTtlMs(model, sent), after: request.after });
+        this.#sent.set(options!.signal!, {
+          seq: ++this.#seq,
+          at: Date.now(),
+          model,
+          thinking: options?.reasoning ?? "off",
+          retention,
+          lifetimeMs: getPromptCacheTtlMs(model, sent),
+          after: request.after,
+        });
       return models.streamSimple(model, context, sent);
     };
     return new Proxy(models, {
@@ -101,6 +128,14 @@ export class CacheRetentions {
       },
     });
   }
+}
+
+/**
+ * Whether the model that served an answer, as the provider named it, is the one asked for, also as a dated snapshot of
+ * it, as OpenAI's API names gpt-4o "gpt-4o-2024-08-06": pi-ai gives any other name it gets as the answer's responseModel.
+ */
+function sameModel(served: string, asked: string): boolean {
+  return served === asked || (served.startsWith(`${asked}-`) && /^\d{4}-?\d{2}-?\d{2}$/.test(served.slice(asked.length + 1)));
 }
 
 /** Whether pi's model data says the model keeps a long prompt cache entry, and for how long. */

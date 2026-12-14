@@ -99,14 +99,15 @@ export async function startFakeModel(
       // As a provider whose prompt cache served most of the input.
       const prompt = (typeof options.promptTokens === "function" ? options.promptTokens() : options.promptTokens) ?? 100;
       const usage = { prompt_tokens: prompt, completion_tokens: 10, total_tokens: prompt + 10, prompt_tokens_details: { cached_tokens: (prompt * 4) / 5 } };
+      // As OpenAI's API, the answer names the model that served it: the asked one.
       if (body.stream === false) {
         const { role, ...rest } = delta;
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ id, object: "chat.completion", created: 0, model: "fake", choices: [{ index: 0, message: { role, content: null, ...rest }, finish_reason: finish }], usage }));
+        res.end(JSON.stringify({ id, object: "chat.completion", created: 0, model: body.model, choices: [{ index: 0, message: { role, content: null, ...rest }, finish_reason: finish }], usage }));
         return;
       }
       const chunk = (choices: unknown[], extra: Record<string, unknown> = {}) =>
-        `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 0, model: "fake", choices, ...extra })}\n\n`;
+        `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 0, model: body.model, choices, ...extra })}\n\n`;
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(chunk([{ index: 0, delta, finish_reason: null }]));
       res.write(chunk([{ index: 0, delta: {}, finish_reason: finish }]));

@@ -572,13 +572,14 @@ function renderIdleCacheWhy(timer: Pick<Timer, "request_id" | "created_at">, now
   const ends = Number(timer.request_id!.slice(IDLE_CACHE_SOURCE.length + 1));
   const set = `Pots set this wake at ${formatTime(timer.created_at)}`;
   if (!Number.isFinite(ends) || now < ends)
-    return `your main conversation's prompt cache runs out${Number.isFinite(ends) ? ` at about ${formatClock(ends, now)}` : " soon"}: ${set}, once, while a wake still reads the cache. The note gives the facts as of then`;
+    return `your main conversation's prompt cache was to run out${Number.isFinite(ends) ? ` at about ${formatClock(ends, now)}` : " soon"}: ${set}, once, while a wake still reads the cache. The note gives the facts as of then`;
   return `${set}, as your main conversation's prompt cache was to run out at about ${formatClock(ends, now)}; it reached you only after that, so the cache is gone and the note's facts are as of then`;
 }
 
 /**
  * The note of an idle cache wake: how long the main conversation has had no model request, how large its context is,
- * when its prompt cache entry ends, and what the next wake costs after that, against this one, as far as Pots knows.
+ * when its prompt cache entry would have ended and how long this wake's request keeps it, and what the next wake costs
+ * after that, against this one, as far as Pots knows.
  * paid: how the model's provider is paid here, when Pots can tell.
  */
 export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { subscription: string } | "key"): string {
@@ -586,7 +587,7 @@ export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { sub
   const lifetime = Number.isInteger(hours) ? `${hours} hour${hours === 1 ? "" : "s"}` : age(entry.lifetimeMs);
   const lines = [
     `Your main conversation has had no model request for ${Math.round((now - entry.at) / 60_000)} min, and its context is about ${Math.round(entry.tokens / 1000)}k tokens.`,
-    `Its prompt cache (${lifetime}) runs out at about ${formatClock(entry.at + entry.lifetimeMs, now)}.`,
+    `Its prompt cache (${lifetime}) would have run out at about ${formatClock(entry.at + entry.lifetimeMs, now)}; this wake's request keeps it until about ${formatClock(now + entry.lifetimeMs, now)}, and Pots does not wake you for it again.`,
   ];
   const subscription = typeof paid === "object" ? paid.subscription : undefined;
   const cost = entry.cost;
@@ -595,9 +596,9 @@ export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { sub
     // With an API key, the prices are what it pays; on a subscription and when Pots cannot tell, they are API prices.
     const prices = paid === "key" ? "" : " at API prices";
     lines.push(
-      `After that, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache and writes only your last answer after it (about ${usd(cost.wake)}).`,
+      `After it runs out, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache and writes only your last answer after it (about ${usd(cost.wake)}).`,
     );
-  } else lines.push("After that, your next wake sends all of it again without the cache; this wake reads it from the cache.");
+  } else lines.push("After it runs out, your next wake sends all of it again without the cache; this wake reads it from the cache.");
   if (subscription) lines.push(`On the ${subscription} subscription, both count toward its usage limits, which every bot here shares.`);
   lines.push("If you won't need this conversation's details word for word, now is a cheap moment to turn the page. Your call.");
   return lines.join(" ");

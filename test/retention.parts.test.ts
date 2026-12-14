@@ -1,5 +1,5 @@
 import type { Api, AssistantMessage, Model, Models, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CacheRetentions } from "../src/agent/retention.ts";
 
 // Which prompt cache retention a request asks for, on its own: the gateway tests in children.test.ts, memory.test.ts and
@@ -100,19 +100,110 @@ describe("the main conversation's cache entry, as the process sees it written", 
     expect(retentions.written).toMatchObject({ retention: undefined, lifetimeMs: 300_000, prompt: 260_000, after: 14 });
   });
 
-  it("lasts from a warm that worked, never from one before the request", () => {
+  it("lasts from a warm of its own request that worked, never from one before the request", () => {
     const retentions = new CacheRetentions((conversation) => conversation === "1");
     const wrapped = retentions.wrap(recording().models);
     const signal = new AbortController().signal;
-    retentions.warmed(Date.now());
+    retentions.warmed(signal, Date.now());
     expect(retentions.written).toBeUndefined();
     retentions.request("1", signal, 3);
     send(wrapped, { signal });
     retentions.answered(signal, answer(250_000, 300));
     const at = retentions.written!.at;
-    retentions.warmed(at - 1_000);
+    retentions.warmed(signal, at - 1_000);
     expect(retentions.written!.at).toBe(at);
-    retentions.warmed(at + 60_000);
+    retentions.warmed(signal, at + 60_000);
     expect(retentions.written).toMatchObject({ at: at + 60_000, prompt: 250_000 });
+  });
+
+  it("is the newest request's by the order they went out: a warm of an older request does not keep the older entry", () => {
+    vi.useFakeTimers();
+    try {
+      const retentions = new CacheRetentions((conversation) => conversation === "1");
+      const wrapped = retentions.wrap(recording().models);
+      const [older, newer] = [new AbortController().signal, new AbortController().signal];
+      vi.setSystemTime(1_000_000);
+      retentions.request("1", older, 1);
+      send(wrapped, { signal: older });
+      retentions.answered(older, answer(190_000, 100));
+      vi.setSystemTime(2_000_000);
+      retentions.request("1", newer, 2);
+      send(wrapped, { signal: newer });
+      // While the newer request streams, a warm of the older one works: the newer answer still replaces its entry.
+      retentions.warmed(older, 3_000_000);
+      expect(retentions.written).toMatchObject({ at: 3_000_000, prompt: 190_000 });
+      retentions.answered(newer, answer(240_000, 200));
+      expect(retentions.written).toMatchObject({ at: 2_000_000, prompt: 240_000, after: 2 });
+      retentions.warmed(newer, 4_000_000);
+      expect(retentions.written).toMatchObject({ at: 4_000_000, prompt: 240_000 });
+      // A late answer of an older request, and a warm of it, leave the newer entry.
+      retentions.answered(older, answer(190_000, 100));
+      retentions.warmed(older, 5_000_000);
+      expect(retentions.written).toMatchObject({ at: 4_000_000, prompt: 240_000 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lasts from a warm of a request that went out before its answer came", () => {
+    vi.useFakeTimers();
+    try {
+      const retentions = new CacheRetentions((conversation) => conversation === "1");
+      const wrapped = retentions.wrap(recording().models);
+      const signal = new AbortController().signal;
+      vi.setSystemTime(1_000_000);
+      retentions.request("1", signal);
+      send(wrapped, { signal });
+      retentions.warmed(signal, 2_000_000);
+      retentions.answered(signal, answer(250_000, 1));
+      expect(retentions.written).toMatchObject({ at: 2_000_000 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed or stopped answer's prompt, without its output, which the next request leaves out", () => {
+    const retentions = new CacheRetentions((conversation) => conversation === "1");
+    const wrapped = retentions.wrap(recording().models);
+    for (const stopReason of ["error", "aborted"] as const) {
+      const signal = new AbortController().signal;
+      retentions.request("1", signal);
+      send(wrapped, { signal });
+      retentions.answered(signal, answer(199_996, 10, stopReason));
+      expect(retentions.written).toMatchObject({ prompt: 199_996, output: 0 });
+    }
+  });
+
+  it("keeps the thinking level the request asked for", () => {
+    const retentions = new CacheRetentions((conversation) => conversation === "1");
+    const wrapped = retentions.wrap(recording().models);
+    const [off, high] = [new AbortController().signal, new AbortController().signal];
+    retentions.request("1", off);
+    send(wrapped, { signal: off });
+    retentions.answered(off, answer(250_000, 1));
+    expect(retentions.written).toMatchObject({ thinking: "off" });
+    retentions.request("1", high);
+    send(wrapped, { signal: high, reasoning: "high" });
+    retentions.answered(high, answer(250_000, 1));
+    expect(retentions.written).toMatchObject({ thinking: "high" });
+  });
+
+  it("is none after an answer that another model served, until a later request writes one", () => {
+    const retentions = new CacheRetentions((conversation) => conversation === "1");
+    const wrapped = retentions.wrap(recording().models);
+    const [first, fallback, next] = [new AbortController().signal, new AbortController().signal, new AbortController().signal];
+    retentions.request("1", first);
+    send(wrapped, { signal: first });
+    // A dated snapshot of the asked model, as OpenAI's API names the model that served it, is the same model.
+    retentions.answered(first, { ...answer(250_000, 1), responseModel: "m-2026-11-01" });
+    expect(retentions.written).toMatchObject({ prompt: 250_000 });
+    retentions.request("1", fallback);
+    send(wrapped, { signal: fallback });
+    retentions.answered(fallback, { ...answer(260_000, 1), responseModel: "other" });
+    expect(retentions.written).toBeUndefined();
+    retentions.request("1", next);
+    send(wrapped, { signal: next });
+    retentions.answered(next, answer(270_000, 1));
+    expect(retentions.written).toMatchObject({ prompt: 270_000 });
   });
 });

@@ -216,7 +216,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
 });
 
 describe("the idle cache wake", { timeout: 120_000 }, () => {
-  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache runs out at about") === true;
+  const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache was to run out at about") === true;
   /** A gateway on the fake model with a 1M window, an entry of 12 seconds and no warming. */
   const start = async (promptTokens: number | (() => number)) => {
     model = await startFakeModel(coworker, { promptTokens });
@@ -244,9 +244,9 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     // Priced as the fake model is: $1 a token in, without a cache write price, and $0.001 a token read from the cache. The
     // tokens are the last request's prompt and answer: this wake reads the prompt and sends the answer again as input.
     expect(wake.messages.at(-1)!.content).toContain(
-      "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) runs out at about",
+      "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) would have run out at about",
     );
-    expect(wake.messages.at(-1)!.content).toContain("your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache and writes only your last answer after it (about $260.00).");
+    expect(wake.messages.at(-1)!.content).toContain("and Pots does not wake you for it again. After it runs out, your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache and writes only your last answer after it (about $260.00).");
     // A timed wake like the others: in bot_timers, fired, and in the gateway's output.
     const rows = () => gateway.query<{ source: string; state: string; request_id: string }>("SELECT source, state, request_id FROM bot_timers WHERE source = 'prompt-cache'");
     await waitFor(() => rows()[0]?.state === "fired", { what: "the fired wake" });
@@ -263,6 +263,17 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
     await waitFor(() => idleWakes().length === 2, { timeout: 20_000, what: "the second idle cache wake" });
     expect(rows()).toHaveLength(2);
+  });
+
+  it("does not wake after the thinking level changed, which the entry was not written with", async () => {
+    await start(250_000);
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    const file = join(gateway.botDir, "bot.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), thinking: "high" }));
+    await waitFor(() => gateway.output.some((line) => line.message === "definition applied"), { what: "the new definition" });
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+    expect(idleWakes()).toEqual([]);
   });
 
   it("does not wake while the context is under 200k tokens, and does once it grew past them", async () => {

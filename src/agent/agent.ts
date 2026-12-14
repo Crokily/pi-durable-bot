@@ -331,6 +331,7 @@ export class Agent {
   readonly #root: Conversation;
   readonly #models: Models;
   #model: ModelRef;
+  #thinking: Thinking;
   #runInputs: readonly string[] | undefined;
   /** When this process saw the current run start; undefined for a run that already ran when it started, or while idle. */
   #runSince: number | undefined;
@@ -380,6 +381,7 @@ export class Agent {
     this.#outputs = outputs;
     this.#models = options.models;
     this.#model = modelRef(options.model);
+    this.#thinking = options.thinking;
   }
 
   static async open(options: AgentOptions): Promise<Agent> {
@@ -622,7 +624,8 @@ export class Agent {
     // The long prompt cache entry for the main conversation only, where pi's model data has one: it is woken minutes to an
     // hour apart, children rarely pause.
     const retentions = new CacheRetentions((conversation) => conversation === String(ROOT_CONVERSATION_ID));
-    if (warming) warming.onWarmed = (conversation, at) => (conversation === String(ROOT_CONVERSATION_ID) ? retentions.warmed(at) : undefined);
+    if (warming)
+      warming.onWarmed = (conversation, request, at) => (conversation === String(ROOT_CONVERSATION_ID) ? retentions.warmed(request, at) : undefined);
     // pi-durable hands a hook the task's runtime, whose abort signal is the request's: so the request is known as the
     // conversation's when it goes out.
     // Where each conversation's tools run, for a provider that runs tools itself: the bot's folder and command
@@ -1426,14 +1429,16 @@ export class Agent {
 
   /**
    * The main conversation's prompt cache entry as this process saw its last counted request (or a warm of it) write it,
-   * where that request asked for the long entry and went to the main agent's model now; undefined when this process saw
-   * none, as after a restart, or when the page turned or pi compacted since, so the next request does not start with it.
+   * where that request asked for the long entry and went to the main agent's model and thinking level now; undefined when
+   * this process saw none, as after a restart, or when the page turned or pi compacted since, so the next request does
+   * not start with it.
    */
   async cacheEntry(): Promise<CacheEntry | undefined> {
     const written = this.#retentions.written;
     if (!written || written.retention !== "long" || written.lifetimeMs === undefined) return undefined;
     const { model } = written;
-    if (model.provider !== this.#model.provider || model.id !== this.#model.modelId) return undefined;
+    // Another model or thinking level does not read this entry.
+    if (model.provider !== this.#model.provider || model.id !== this.#model.modelId || written.thinking !== this.#thinking) return undefined;
     const head = (await this.#root.context(context)).head;
     if (head && (written.after === undefined || head.id > written.after)) return undefined;
     const price = (counts: Partial<Usage>) =>
@@ -1462,6 +1467,7 @@ export class Agent {
   async configure(model: string, thinking: Thinking): Promise<void> {
     await requireChatModel(this.#models, model);
     this.#model = modelRef(model);
+    this.#thinking = thinking;
     // The next requests have another model or thinking level: the last ones are not repeated.
     this.#warming?.cancel();
     await this.#root.configure({ model: this.#model, thinkingLevel: thinking }, context);

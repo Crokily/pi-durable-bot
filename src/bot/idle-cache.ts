@@ -20,10 +20,11 @@ export interface IdleCacheHost {
   /** The main conversation's prompt cache entry now. */
   entry(): Promise<CacheEntry | undefined>;
   /**
-   * True while the main agent works, waits for its model, or Pots holds its model, or a run that stopped waits to go on
-   * by itself: a wake would only wait behind that, or fail.
+   * What is in the way of a wake now, which it would only wait behind, or fail: "run" while the main agent works or waits
+   * for its model; "held" while Pots holds its model, or a run that stopped waits to go on by itself, which clears by
+   * itself without a run's end.
    */
-  busy(): boolean;
+  busy(): "run" | "held" | undefined;
   /** Whether the last wake the main agent got is one of these: it saw the facts already, and nothing came since. */
   lastWakeWasOurs(): Promise<boolean>;
   /** How the model's provider is paid here, when Pots can tell. */
@@ -38,8 +39,9 @@ export interface IdleCacheHost {
  * request, and its context is large, the main agent is woken once, with the facts, before the entry ends. Whether to
  * turn the page is the agent's call; nothing here turns it or compacts.
  *
- * It looks each time the main agent's run ends, after a model change, and then at the time the wake is due. The entry
- * is what this process saw the main conversation's requests write: after a restart there is none until the next one.
+ * It looks each time the main agent's run ends, after a model change, and then at the time the wake is due; while what
+ * holds the model keeps the wake back, again shortly, until the wake is too late. The entry is what this process saw
+ * the main conversation's requests write: after a restart there is none until the next one.
  * One wake per idle stretch: any model request of the main conversation starts a new stretch, except one made for the
  * wake itself, as long as no other wake came since.
  */
@@ -78,13 +80,16 @@ export class IdleCacheWatch {
     const now = Date.now();
     const due = idleCacheDue(entry);
     if (now < due) return this.#lookAt(due);
-    if (!this.#eligible(entry, now)) return;
+    if (!this.#ready(entry, now)) return;
     if (await this.#host.lastWakeWasOurs()) return;
     const paid = await this.#host.paidBy(entry.model.split("/")[0]!);
-    // The same entry, still in time, and nothing in the way, as it is just before the wake is set.
+    // The same entry, due and still in time, and nothing in the way, as it is just before the wake is set.
     const still = this.#closed ? undefined : await this.#host.entry();
     const at = Date.now();
-    if (this.#closed || !still || still.at !== entry.at || still.model !== entry.model || !this.#eligible(still, at)) return;
+    if (this.#closed || !still || still.at !== entry.at || still.model !== entry.model) return;
+    // The clock went back meanwhile.
+    if (at < due) return this.#lookAt(due);
+    if (!this.#ready(still, at)) return;
     await this.#host.wake(renderIdleCacheNote(still, at, paid), idleCacheRequestId(still));
     this.#host.print("idle cache wake", { tokens: still.tokens, idleMs: at - still.at, model: still.model });
   }
@@ -98,8 +103,14 @@ export class IdleCacheWatch {
     this.#timer.unref?.();
   }
 
-  /** Whether the wake still reaches the model before the entry ends, and nothing is in its way. The run's end looks again. */
-  #eligible(entry: CacheEntry, now: number): boolean {
-    return now < entry.at + entry.lifetimeMs * LATE_SHARE && !this.#host.busy();
+  /**
+   * Whether the wake still reaches the model before the entry ends, and nothing is in its way. A run's end looks again;
+   * while only what clears by itself is in the way, look again shortly.
+   */
+  #ready(entry: CacheEntry, now: number): boolean {
+    if (now >= entry.at + entry.lifetimeMs * LATE_SHARE) return false;
+    const busy = this.#host.busy();
+    if (busy === "held") this.#lookAt(now + CHECK_MS);
+    return busy === undefined;
   }
 }

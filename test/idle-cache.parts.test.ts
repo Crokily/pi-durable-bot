@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CacheEntry } from "../src/agent/agent.ts";
 import { type IdleCacheHost, IdleCacheWatch } from "../src/bot/idle-cache.ts";
 import { IDLE_CACHE_SOURCE, isIdleCacheWake, renderIdleCacheNote, renderTimerWake } from "../src/bot/prompt.ts";
+import { formatClock } from "../src/core/time.ts";
 import type { DueTimer } from "../src/gateway/timers.ts";
 
 // The idle cache wake on its own, with a fake clock: when it looks, when it wakes, and what its note says. The gateway
@@ -29,7 +30,7 @@ const idOf = (at = START, lifetimeMs = HOUR) => `${IDLE_CACHE_SOURCE}:${at + lif
 /** A host whose entry, work and last wake the test sets; the wakes it set. */
 function host(state: {
   entry?: CacheEntry;
-  busy?: boolean;
+  busy?: "run" | "held";
   ours?: boolean;
   paid?: { subscription: string } | "key";
   /** Runs while pi's sign-in is checked, as other things may happen then. */
@@ -43,7 +44,7 @@ function host(state: {
       await state.reading?.();
       return state.entry;
     },
-    busy: () => state.busy ?? false,
+    busy: () => state.busy,
     lastWakeWasOurs: async () => state.ours ?? false,
     paidBy: async () => {
       await state.checking?.();
@@ -113,14 +114,14 @@ describe("the idle cache wake", () => {
   });
 
   it("waits for the main agent's run to end, and does not wake again for the run of its own wake", async () => {
-    const state: Parameters<typeof host>[0] = { entry: entry(), busy: true };
+    const state: Parameters<typeof host>[0] = { entry: entry(), busy: "run" };
     const { fake, wakes } = host(state);
     const watch = new IdleCacheWatch(fake);
     watch.look();
     await until(watch, START + 50 * MIN);
     expect(wakes).toEqual([]);
     // The run ends: the bot looks again.
-    state.busy = false;
+    state.busy = undefined;
     watch.look();
     await watch.looked;
     expect(wakes).toHaveLength(1);
@@ -154,9 +155,47 @@ describe("the idle cache wake", () => {
     watch.close();
   });
 
+  it("looks again shortly while only a hold that clears by itself is in the way, until the wake would be late", async () => {
+    // Another bot's provider wait holds the shared model from minute 49 to 51: no run of this bot ends to look again.
+    const state: Parameters<typeof host>[0] = { entry: entry(), busy: "held" };
+    const { fake, wakes } = host(state);
+    const watch = new IdleCacheWatch(fake);
+    watch.look();
+    await until(watch, START + 51 * MIN);
+    expect(wakes).toEqual([]);
+    state.busy = undefined;
+    await until(watch, START + 51 * MIN + 30_000);
+    expect(wakes).toHaveLength(1);
+    watch.close();
+
+    // A hold that lasts past the wake's last minute: no wake, and no timer left.
+    vi.setSystemTime(START + 50 * MIN);
+    const held = host({ entry: entry(), busy: "held" });
+    const heldWatch = new IdleCacheWatch(held.fake);
+    heldWatch.look();
+    await until(heldWatch, START + 60 * MIN);
+    expect(held.wakes).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    heldWatch.close();
+  });
+
+  it("does not wake before the due time when the clock went back while it looked", async () => {
+    vi.setSystemTime(START + 50 * MIN);
+    const state: Parameters<typeof host>[0] = { entry: entry(), checking: () => void vi.setSystemTime(START + 40 * MIN) };
+    const { fake, wakes } = host(state);
+    const watch = new IdleCacheWatch(fake);
+    watch.look();
+    await watch.looked;
+    expect(wakes).toEqual([]);
+    state.checking = undefined;
+    await until(watch, START + 50 * MIN);
+    expect(wakes).toHaveLength(1);
+    watch.close();
+  });
+
   it("looks again just before it sets the wake: not when a run, another request or a hold came meanwhile", async () => {
     for (const change of [
-      (state: Parameters<typeof host>[0]) => (state.busy = true),
+      (state: Parameters<typeof host>[0]) => (state.busy = "run"),
       (state: Parameters<typeof host>[0]) => (state.entry = entry({ at: START + 51 * MIN })),
       (state: Parameters<typeof host>[0]) => (state.entry = undefined),
       (state: Parameters<typeof host>[0]) => (state.entry = entry({ model: "anthropic/claude-sonnet-5-5" })),
@@ -208,9 +247,12 @@ describe("the idle cache wake's note", () => {
 
   it("gives the facts with API prices and the subscription they count toward", () => {
     const note = renderIdleCacheNote(entry(), now, { subscription: "Anthropic (Claude Pro/Max)" });
-    expect(note).toMatch(/^Your main conversation has had no model request for 52 min, and its context is about 312k tokens\. Its prompt cache \(1 hour\) runs out at about \d\d:\d\d \(.+\)\. /);
+    // The wake's own request keeps the entry another hour from now.
     expect(note).toContain(
-      "After that, your next wake sends all of it again at the cache-write price (about $2.50 at API prices); this wake reads it from the cache and writes only your last answer after it (about $0.16). On the Anthropic (Claude Pro/Max) subscription, both count toward its usage limits, which every bot here shares. If you won't need this conversation's details word for word, now is a cheap moment to turn the page. Your call.",
+      `Your main conversation has had no model request for 52 min, and its context is about 312k tokens. Its prompt cache (1 hour) would have run out at about ${formatClock(START + HOUR, now)}; this wake's request keeps it until about ${formatClock(now + HOUR, now)}, and Pots does not wake you for it again. `,
+    );
+    expect(note).toContain(
+      "After it runs out, your next wake sends all of it again at the cache-write price (about $2.50 at API prices); this wake reads it from the cache and writes only your last answer after it (about $0.16). On the Anthropic (Claude Pro/Max) subscription, both count toward its usage limits, which every bot here shares. If you won't need this conversation's details word for word, now is a cheap moment to turn the page. Your call.",
     );
   });
 
@@ -221,7 +263,7 @@ describe("the idle cache wake's note", () => {
 
   it("says only what is known for a model without a price, or without a cache write price", () => {
     const unpriced = renderIdleCacheNote(entry({ cost: undefined }), now, { subscription: "Some Plan" });
-    expect(unpriced).toContain("After that, your next wake sends all of it again without the cache; this wake reads it from the cache. On the Some Plan subscription");
+    expect(unpriced).toContain("After it runs out, your next wake sends all of it again without the cache; this wake reads it from the cache. On the Some Plan subscription");
     expect(unpriced).not.toContain("$");
     expect(renderIdleCacheNote(entry({ cost: { wake: 0.03, again: 0.3, cacheWrite: false } }), now)).toContain("again at the full input price (about $0.30 at API prices)");
     expect(renderIdleCacheNote(entry({ lifetimeMs: 30 * MIN }), now)).toContain("Its prompt cache (30 min)");
@@ -245,7 +287,7 @@ describe("the idle cache wake's note", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const wake = renderTimerWake(timer(), status);
-    expect(wake).toMatch(/^\[wake\] your main conversation's prompt cache runs out at about \d\d:\d\d \(.+\): Pots set this wake at .+, once, while a wake still reads the cache\. The note gives the facts as of then\n/);
+    expect(wake).toMatch(/^\[wake\] your main conversation's prompt cache was to run out at about \d\d:\d\d \(.+\): Pots set this wake at .+, once, while a wake still reads the cache\. The note gives the facts as of then\n/);
     expect(wake).toContain("\nNote: Your main conversation has had no model request for 52 min");
     vi.useRealTimers();
   });

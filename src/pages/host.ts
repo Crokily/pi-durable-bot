@@ -25,8 +25,6 @@ const DAY_MS = 86_400_000;
 
 export type Via = "public-url" | "quick-tunnel" | "local" | "lan";
 
-/** What the terminal says with a link over the local network, which is plain HTTP. */
-export const LAN_NOTE = "This link is plain HTTP on your local network: use it only on a network that you trust, such as your home's. What is typed on the page, such as an API key, is not encrypted.";
 
 /** How often the page server looks whether a link over the local network lives, to listen there or stop. For tests: change it before start(). */
 export const lanTimes = { checkMs: 60_000 };
@@ -70,8 +68,6 @@ export const QUICK_TUNNEL_SECRET_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see what is typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 export const QUICK_TUNNEL_LOGIN_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, and Cloudflare can see what the page shows and what is typed on it. A device code is safe there. A copy code or a pasted address is not: Cloudflare sees it and the sign-in link, which can be enough to finish the sign-in (Anthropic's sign-in link holds its PKCE verifier). An API key typed on the page is seen as on the password page. Cloudflare says Quick Tunnels are for testing and development.";
-export const QUICK_TUNNEL_SETUP_NOTE =
-  "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, and Cloudflare can see what the page shows and what is typed on it, such as an API key. Cloudflare says Quick Tunnels are for testing and development.";
 export const QUICK_TUNNEL_DESKTOP_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see your screen and every key typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 
@@ -372,15 +368,15 @@ export class PageHost {
 
   /**
    * For pots init, before it asks for a link: how a link for another device would go, without starting anything. via:
-   * the publicUrl, or a Quick Tunnel that the link would start (with its note); lan: this computer's LAN address, for a
-   * link over the local network on the person's choice.
+   * the publicUrl, or a Quick Tunnel that the link would start; lan: this computer's LAN address, for a link over the
+   * local network on the person's choice. The command line says what each means, in this computer's language.
    */
-  addresses(): { via: "public-url" | "quick-tunnel"; address?: string; note?: string; lan?: string; lanNote: string } {
+  addresses(): { via: "public-url" | "quick-tunnel"; address?: string; lan?: string } {
     const settings = readSettings(this.#options.settingsFile);
     const lan = this.#lanAddress();
-    const tail = { ...(lan ? { lan } : {}), lanNote: LAN_NOTE };
+    const tail = lan ? { lan } : {};
     if (settings.publicUrl) return { via: "public-url", address: settings.publicUrl, ...tail };
-    return { via: "quick-tunnel", ...(this.#tunnel?.address ? { address: this.#tunnel.address } : {}), note: QUICK_TUNNEL_SETUP_NOTE, ...tail };
+    return { via: "quick-tunnel", ...(this.#tunnel?.address ? { address: this.#tunnel.address } : {}), ...tail };
   }
 
   #lanAddress(): string | undefined {
@@ -481,7 +477,7 @@ export class PageHost {
    * pots init: a setup link. local: for a browser on this computer, at 127.0.0.1 and the page server's port, with no
    * tunnel; else at the public address, as the other links.
    */
-  async setupLink(input: { local: boolean; lan?: boolean; language: Language; person: string }): Promise<{ link: string; url: string; expires: string; via: Via; note?: string }> {
+  async setupLink(input: { local: boolean; lan?: boolean; language: Language; person: string }): Promise<{ link: string; url: string; expires: string; via: Via }> {
     this.#ready();
     const setup = this.#setup;
     if (!setup) throw new Error("this gateway has no setup links");
@@ -498,7 +494,6 @@ export class PageHost {
       url: `${address.base}/i/${made.token}/`,
       expires: new Date(made.expiresAt).toISOString(),
       via: address.via,
-      ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_SETUP_NOTE } : address.via === "lan" ? { note: LAN_NOTE } : {}),
     };
   }
 
@@ -506,7 +501,7 @@ export class PageHost {
    * pots chat --browser or --link: a link to the bot's chat page, its terminal DM in a browser. local: for this
    * computer's browser, at 127.0.0.1.
    */
-  async chat(bot: BotPages, input: { local: boolean; lan?: boolean; person?: string }): Promise<{ link: string; url: string; expires: string; via: Via; note?: string }> {
+  async chat(bot: BotPages, input: { local: boolean; lan?: boolean; person?: string }): Promise<{ link: string; url: string; expires: string; via: Via }> {
     this.#ready();
     const made = await bot.chat.create({ local: input.local, lan: input.lan === true, ...(input.person ? { person: input.person } : {}) });
     let address: { base?: string; via: Via };
@@ -521,7 +516,6 @@ export class PageHost {
       url: `${address.base}/c/${made.token}/`,
       expires: new Date(made.expiresAt).toISOString(),
       via: address.via,
-      ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_SETUP_NOTE } : address.via === "lan" ? { note: LAN_NOTE } : {}),
     };
   }
 

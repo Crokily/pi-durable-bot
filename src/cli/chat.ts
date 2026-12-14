@@ -299,7 +299,7 @@ const chatPage = (id: string, here: boolean) =>
     const facts = addresses.ok ? (addresses.result as { via?: string; address?: string }) : {};
     if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
     const answer = yield* controlAnswer(id, "POST", "/page/chat", { local: false });
-    let made: { url: string; via: string; note?: string };
+    let made: { url: string; via: string };
     if (answer.ok) made = answer.result as typeof made;
     else {
       // Over the local network only when no public address could be had, not when the bot does not run or said no.
@@ -308,8 +308,8 @@ const chatPage = (id: string, here: boolean) =>
       if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(userError(answer.error));
       made = (yield* control(id, "POST", "/page/chat", { lan: true })) as typeof made;
     }
-    if (made.via === "quick-tunnel" && made.note) yield* Console.log(made.note);
+    if (made.via === "quick-tunnel") yield* Console.log(w.tunnelChatNote);
     yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
-    if (made.via === "lan" && made.note) yield* Console.log(made.note);
+    if (made.via === "lan") yield* Console.log(w.lanNote);
   });

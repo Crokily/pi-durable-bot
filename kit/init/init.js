@@ -1,6 +1,7 @@
 import { requests, chatPath, loginPath } from "./api.js";
 import { mount, position } from "./creature.js";
-import { signIn } from "../login/sign-in.js";
+import { currentSignIn, signIn } from "../login/sign-in.js";
+import { languageMenu } from "./language.js";
 import { localServer } from "./local.js";
 import {
   W,
@@ -9,11 +10,13 @@ import {
   button,
   end,
   ended,
+  facts,
   field,
   fill,
   h,
   heading,
   icon,
+  keepDraft,
   logo,
   navigation,
   plain,
@@ -25,6 +28,10 @@ import {
   spinner,
 } from "./ui.js";
 
+// Once chat Start succeeds, the bridge's navigation loads the chosen language.
+let goingToChat = false;
+const language = languageMenu(() => !goingToChat);
+app.before(language);
 let scope = requests();
 let login;
 let firstGrid = true;
@@ -39,6 +46,12 @@ function enter(prefix) {
   scope.dispose();
   scope = requests(prefix);
   return scope;
+}
+
+// Back can reopen the picker even though the server still has a working model.
+function rememberPanel(panel) {
+  history.replaceState({ panel }, "");
+  scope.signal.addEventListener("abort", () => history.replaceState(null, ""));
 }
 
 function stopped(result) {
@@ -110,17 +123,24 @@ async function boot() {
   issue.replaceChildren();
   if (state.state === "made" && state.bot) return bridge(state.bot);
   if (state.state === "started" && state.mine) {
+    const panel = history.state?.panel;
     login = state.login;
     reserved = state.reserved || null;
-    if (reserved) return nameStep();
-    if (state.choice?.ok) {
+    if (reserved) {
+      history.replaceState(null, "");
+      return nameStep();
+    }
+    if (panel && panel !== "login") return grid(panel);
+    if (state.choice?.ok && !panel) {
       choice = { model: state.choice.model, name: state.choice.name };
       return nameStep();
     }
     if (login) {
       const active = await enter(loginPath(login)).state();
-      if (active?.mine && active.login) {
-        const { provider, name, icon, way } = active.login;
+      if (!active) return;
+      const current = active.mine && currentSignIn(active);
+      if (current) {
+        const { provider, name, icon, way } = current;
         return connect({ id: provider, name, icon }, way, false, active);
       }
     }
@@ -129,9 +149,10 @@ async function boot() {
   go.disabled = cancel.disabled = false;
 }
 
-async function grid() {
+async function grid(panel) {
   const origin = firstGrid && welcome.isConnected ? position(welcome) : null;
   const api = enter();
+  rememberPanel("grid");
   const mascot = h("div.mini");
   const pet = mount(mascot, { signal: api.signal });
   const content = h("div.busy", {}, spinner(), W.loading);
@@ -143,6 +164,18 @@ async function grid() {
   if (!ai.ok) {
     content.replaceWith(h("div", { role: "alert" }, reason(ai)), button(W.retry, grid));
     return;
+  }
+  function local() {
+    const api = enter();
+    rememberPanel("local");
+    step(W.serverTitle, grid, localServer(api, ai.local, stopped, power));
+  }
+  if (panel === "local" && ai.local.length) return local();
+  if (panel === "more" && ai.more.length) return list(ai.more, "oauth");
+  if (panel === "apiKey" && ai.apiKey.length) return list(ai.apiKey, "api_key");
+  if (panel?.provider) {
+    const item = ai.ready.find((item) => item.id === panel.provider);
+    if (item) return models(item, item.signedIn ? "oauth" : "api_key");
   }
   const tiles = h("div.tiles");
   function tile(item, choose, ready = false) {
@@ -168,11 +201,7 @@ async function grid() {
       .join(document.documentElement.lang.startsWith("zh") ? "、" : ", ");
   if (ai.more.length) tile({ name: W.more, detail: sample(ai.more), glyph: "more" }, () => list(ai.more, "oauth"));
   if (ai.apiKey.length) tile({ name: W.apiKey, detail: sample(ai.apiKey), glyph: "key" }, () => list(ai.apiKey, "api_key"));
-  if (ai.local.length)
-    tile({ name: W.local, detail: sample(ai.local), glyph: "local" }, () => {
-      const api = enter();
-      step(W.serverTitle, grid, localServer(api, ai.local, stopped, power));
-    });
+  if (ai.local.length) tile({ name: W.local, detail: sample(ai.local), glyph: "local" }, local);
   content.replaceWith(tiles);
   if (firstGrid && !reduced.matches) {
     const entrance = [...tiles.children].map((el, i) =>
@@ -187,6 +216,7 @@ async function grid() {
 function list(items, way) {
   enter();
   const key = way === "api_key";
+  rememberPanel(key ? "apiKey" : "more");
   step(
     key ? W.keyTitle : W.more,
     grid,
@@ -199,6 +229,7 @@ async function connect(item, way, fresh = false, resume) {
   const retry = () => connect(item, way, true);
   if (!login || fresh || item.id === "+pi-agy") {
     const api = enter();
+    rememberPanel("login");
     step(fill(W.signIn, { provider: item.name }), grid, h("p.busy", {}, spinner(), W.loading));
     if (!login || fresh) {
       const result = await api.fresh();
@@ -255,6 +286,7 @@ async function connect(item, way, fresh = false, resume) {
 
 async function models(item, way, outcome) {
   const api = enter();
+  rememberPanel({ provider: item.id });
   const box = h("div.stack", {}, h("p.busy", {}, spinner(), W.loading));
   const pet = step(W.whichModel, grid, h("p", {}, W.modelNote), box);
   const retry = () => connect(item, way);
@@ -323,7 +355,7 @@ function moment(api, duration, next) {
   const timer = setTimeout(go, reduced.matches ? 0 : duration);
   life.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   const skip = (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || language.contains(e.target)) return;
     e.preventDefault();
     go();
   };
@@ -347,6 +379,7 @@ function nameStep() {
   if (reserved) name = reserved.name;
   const model = reserved ? { model: reserved.model, name: reserved.modelName } : choice;
   const input = field({ value: name, "aria-label": W.name, readOnly: !!reserved });
+  if (!reserved) keepDraft(input, "name");
   const slot = h("div.crouch");
   const error = alertBox();
   const go = h("button.btn.primary", { type: "submit" }, icon("spark"), W.bring);
@@ -382,7 +415,7 @@ function nameStep() {
     go.disabled = input.disabled = nav.querySelector("button").disabled = true;
     go.replaceChildren(spinner(), fill(W.waking, { name }));
     pet.eyes("narrow");
-    const result = await api.create(name, model?.model);
+    const result = await api.create(name, model?.model, facts.lang);
     if (result?.code === "no-model") return grid();
     if (result?.code === "offline" || result?.http === 410) {
       // Creation may have succeeded just before the connection dropped.
@@ -430,10 +463,9 @@ async function bridge(bot, fresh = false) {
   show(h("section.scene.center", {}, slot, title, error));
   const pet = mount(slot, { signal: api.signal, pose: "spin" });
   pet.eyes("happy");
-  let ready = false;
   let complete = false;
   function advance() {
-    if (ready && complete) location.replace(path + "#welcome");
+    if (goingToChat && complete) location.replace(path + "#welcome");
   }
   function shine() {
     pet.flag("logo", true);
@@ -454,13 +486,16 @@ async function bridge(bot, fresh = false) {
   if (!result.ok) {
     // The hand-off was used, and its answer lost: a fresh one, once.
     if (result.code === "elsewhere" && !fresh) return handOff(bot, error);
-    if (ended(result) || result.code === "elsewhere") return location.replace(path);
+    if (ended(result) || result.code === "elsewhere") {
+      goingToChat = true;
+      return location.replace(path);
+    }
     error.replaceChildren(
       reason(result),
       button(W.retry, () => bridge(bot), "quiet"),
     );
     return;
   }
-  ready = true;
+  goingToChat = true;
   advance();
 }

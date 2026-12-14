@@ -23,7 +23,7 @@ function askSecret(api, ask, card, stopped, settled) {
     form.append(h("label", {}, h("code", {}, key), input));
   }
   const note = fill(ask.keys.length > 1 ? W.secretNoteMany : W.secretNote, { name: facts.name, path: ask.path || "~/.pots/secrets/" + ask.file });
-  form.append(error, notice() || "", h("div.actions", {}, save, skip), h("p.fine", {}, note));
+  form.append(notice(...fields.values()) || "", error, h("div.actions", {}, save, skip), h("p.fine", {}, note));
   card.replaceChildren(form);
 
   async function answer(skipping) {

@@ -15,7 +15,10 @@ const en = {
   cancel: "Cancel",
   cancelled: "Setup cancelled",
   nothing: "No bot was created. You can close this page.",
-  tunnel: "This page goes through Cloudflare. Cloudflare can see what you enter here, including keys and codes.",
+  tunnel: "This link goes through Cloudflare’s free tunnel, as many websites do. Cloudflare relays what you type and can technically see it.",
+  tunnelInit: "If that matters to you, run pots init again on the computer, and set up there or on the same Wi-Fi.",
+  tunnelLogin: "If that matters to you, run pots login on the computer instead.",
+  tunnelChat: "If that matters to you, run pots chat on the computer and answer there.",
   lan: "This connection is not encrypted. Only use it on a network you trust.",
   noScript: "Turn on JavaScript to use this page.",
   ended: "This link has ended",
@@ -179,6 +182,7 @@ const en = {
   otherChatGPTNoImages: "Doesn’t support images",
   otherServer: "Other server",
   continueChat: "Continue in chat",
+  language: "Language",
 };
 
 const zh: typeof en = {
@@ -195,7 +199,10 @@ const zh: typeof en = {
   cancel: "取消",
   cancelled: "已取消设置",
   nothing: "没有创建新的 bot。可以关掉这个页面了。",
-  tunnel: "这个页面经过 Cloudflare。你输入的内容，包括密钥和验证码，Cloudflare 都能看到。",
+  tunnel: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用。Cloudflare 转发你输入的内容，技术上能看到。",
+  tunnelInit: "如果你在意，可以在 Pots 所在的电脑上重新运行 pots init，改在那台电脑上或同一个 Wi-Fi 里设置。",
+  tunnelLogin: "如果你在意，可以改在 Pots 所在的电脑上运行 pots login 登录。",
+  tunnelChat: "如果你在意，可以在 Pots 所在的电脑上运行 pots chat，在那里填写。",
   lan: "连接未加密。请只在你信任的网络上使用。",
   noScript: "请开启 JavaScript 后再使用这个页面。",
   ended: "链接已失效",
@@ -359,6 +366,7 @@ const zh: typeof en = {
   otherChatGPTNoImages: "不能生成图片",
   otherServer: "其他服务器",
   continueChat: "继续聊天",
+  language: "语言",
 };
 
 const pt: typeof en = {
@@ -375,7 +383,10 @@ const pt: typeof en = {
   cancel: "Cancelar",
   cancelled: "Configuração cancelada",
   nothing: "Nenhum bot foi criado. Pode fechar esta página.",
-  tunnel: "Esta página passa pela Cloudflare. A Cloudflare pode ver o que você digita aqui, inclusive chaves e códigos.",
+  tunnel: "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites. A Cloudflare repassa o que você digita e, tecnicamente, pode ver.",
+  tunnelInit: "Se isso importa para você, rode pots init de novo no computador e configure por lá ou no mesmo Wi-Fi.",
+  tunnelLogin: "Se isso importa para você, rode pots login no computador.",
+  tunnelChat: "Se isso importa para você, rode pots chat no computador e responda por lá.",
   lan: "Esta conexão não é criptografada. Use apenas em uma rede de confiança.",
   noScript: "Ative o JavaScript para usar esta página.",
   ended: "Este link expirou",
@@ -539,6 +550,7 @@ const pt: typeof en = {
   otherChatGPTNoImages: "Não cria imagens",
   otherServer: "Outro servidor",
   continueChat: "Continuar na conversa",
+  language: "Idioma",
 };
 
 type SetupWords = typeof en;

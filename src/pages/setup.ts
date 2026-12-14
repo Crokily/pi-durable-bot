@@ -8,7 +8,7 @@ import type { Language } from "../core/language.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
-import { ENDED, STOPPING, Links, MISSING, refused, type Refused, type StartedRow } from "./links.ts";
+import { ENDED, STOPPING, Links, MISSING, refused, type Refused, scopeOf, type StartedRow } from "./links.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 import type { BotPages } from "./store.ts";
 
@@ -480,7 +480,7 @@ export class SetupLinks {
         } else await this.#sql.run("UPDATE setup_links SET creating = 1 WHERE id = ?", row.id);
         if (!existsSync(join(this.#options.botsDir, id, "bot.json"))) {
           const others = listBots(this.#options.botsDir).filter((each) => each !== id);
-          const maker = { person: row.person, command: "pots init", page: true } as const;
+          const maker = { person: row.person, command: "pots init", page: scopeOf(row) } as const;
           createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language }) }, this.#options.botsDir);
         }
         await this.#options.startBot(id);

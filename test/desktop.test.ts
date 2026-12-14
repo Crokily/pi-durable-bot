@@ -242,6 +242,11 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect((await fromPage("POST", `${path}start`, cookie)).status).toBe(410);
     const page = await http("GET", path, { headers: { "accept-language": "zh-CN" } });
     expect([page.status, page.body.includes("已交还给 Coworker")]).toEqual([410, true]);
+    // The language picked in the setup and chat pages' menu comes first; Portuguese, which this page does not speak, is no pick.
+    const english = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=en" } });
+    expect([english.status, english.body.includes("Handed back to Coworker")]).toEqual([410, true]);
+    const portuguese = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=pt" } });
+    expect([portuguese.status, portuguese.body.includes("已交还给 Coworker")]).toEqual([410, true]);
     expect(await openSocket(path, cookie)).toBe(410);
   });
 

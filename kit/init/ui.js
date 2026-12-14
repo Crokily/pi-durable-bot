@@ -36,8 +36,43 @@ export const button = (label, onclick, style = "btn primary") => h("button", { t
 export const field = (attrs = {}) => h("input.input", { autocomplete: "off", autocapitalize: "off", spellcheck: "false", ...attrs });
 export const alertBox = () => h("div.error", { role: "alert" });
 export const spinner = () => h("span.spinner", { "aria-hidden": "true" });
-export const notice = () => (facts.quickTunnel || facts.lan ? h("p.notice", {}, facts.quickTunnel ? W.tunnel : W.lan) : null);
 export { ended } from "./api.js";
+
+// Only the active screen's explicitly registered plain field crosses a language
+// reload. Remove it from history at boot, before waiting for the screen's data.
+let draft = history.state?.draft;
+if (draft) {
+  const screen = { ...history.state };
+  delete screen.draft;
+  history.replaceState(Object.keys(screen).length ? screen : null, "");
+}
+let collectDraft;
+export function keepDraft(input, field, details) {
+  collectDraft = () => {
+    if (!input.isConnected || input.type === "password") return;
+    // Credentials can also be embedded in an address or its query/fragment.
+    if (input.type === "url" && /[@?#]/.test(input.value)) return;
+    return { field, value: input.value, ...details?.() };
+  };
+  const saved = draft;
+  draft = undefined;
+  if (saved?.field !== field || input.type === "password") return;
+  input.value = saved.value;
+  return saved;
+}
+export function saveDraft() {
+  const current = collectDraft?.() ?? draft;
+  if (current) history.replaceState({ ...history.state, draft: current }, "");
+}
+
+// One description per form, even with several requests for secrets in a thread.
+let noticeId = 0;
+export function notice(...inputs) {
+  if (!facts.note) return null;
+  const id = `connection-${++noticeId}`;
+  for (const input of inputs) input.setAttribute("aria-describedby", id);
+  return h("p.fine.connection", { id }, icon("info"), facts.note);
+}
 
 // A provider may put a complete JSON response in a one-line error.
 export function plain(value, fallback = W.failed) {
@@ -67,6 +102,8 @@ export function reason(result, fallback) {
 }
 
 const paths = {
+  globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-5.5 5-5.5 15 0 20 5.5-5 5.5-15 0-20Z",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.1",
   arrow: "M4 12h16m-7-7 7 7-7 7",
   back: "M20 12H4m7-7-7 7 7 7",
   next: "m9 6 6 6-6 6",
@@ -173,19 +210,14 @@ export function providerList(items, choose) {
       );
     list.replaceChildren(...(rows.length ? rows : [h("p.note", {}, W.noMatch)]));
   }
-  filter("");
-  return h(
-    "div.stack",
-    {},
-    items.length > 8 &&
-      h(
-        "label.search",
-        {},
-        icon("search"),
-        field({ type: "search", "aria-label": W.search, placeholder: W.search, oninput: (e) => filter(e.target.value) }),
-      ),
-    list,
-  );
+  if (items.length <= 8) {
+    filter("");
+    return h("div.stack", {}, list);
+  }
+  const search = field({ type: "search", "aria-label": W.search, placeholder: W.search, oninput: () => filter(search.value) });
+  keepDraft(search, "search");
+  filter(search.value);
+  return h("div.stack", {}, h("label.search", {}, icon("search"), search), list);
 }
 
 export function outLink(url, text, style) {

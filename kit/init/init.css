@@ -176,6 +176,18 @@
     gap: 16px;
   }
 }
+/* Keep Continue in reach on shorter phones with the language row above the creature. */
+@media (max-width: 440px) and (max-height: 740px) {
+  .consent {
+    gap: 12px;
+  }
+  .facts li {
+    padding-block: 9px;
+  }
+  .consent .actions {
+    margin-top: 0;
+  }
+}
 .model b {
   display: block;
 }

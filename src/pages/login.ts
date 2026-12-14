@@ -503,15 +503,21 @@ export class BotLogins {
     const current = this.#live.get(row.id);
     if (!base.mine || base.state !== "started") return { ...base, version: current?.version ?? 0, ...(base.mine && current ? { outcomes: current.outcomes } : {}) };
     const login = current?.login;
+    const choices = await this.#choices(language);
+    // A provider by the name the list gives it in the page's language now, which may not be the one of its sign-in's start.
+    const named = <T extends { provider: string; name: string; way?: string }>(item: T): T => {
+      const found = (item.way === "api_key" ? choices.api_key : choices.oauth).find((each) => each.id === item.provider);
+      return found ? { ...item, name: found.name } : item;
+    };
     return {
       ...base,
       version: current?.version ?? 0,
-      choices: await this.#choices(language),
+      choices,
       ...(login
         ? {
             login: {
               provider: login.provider,
-              name: login.name,
+              name: named(login).name,
               ...(login.icon ? { icon: login.icon } : {}),
               way: login.way,
               replaces: login.replaces,
@@ -520,7 +526,7 @@ export class BotLogins {
             },
           }
         : {}),
-      outcomes: current?.outcomes ?? [],
+      outcomes: (current?.outcomes ?? []).map(named),
     };
   }
 

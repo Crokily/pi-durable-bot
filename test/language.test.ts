@@ -75,11 +75,22 @@ describe("a new bot's first start", () => {
   });
 
   it("knows, when the setup page made it, that the person waits on the page, in the language they chose there", () => {
-    const wake = firstWake({ id: "pots" }, { ...person, page: true }, [], { language: "pt" });
-    expect(wake).toMatch(/mia just created you with pots init on this computer and is waiting on the setup page in their browser, your terminal channel terminal:@\S+ \(pots chat shows the same chat in a terminal\)\./);
+    const wake = firstWake({ id: "pots" }, { ...person, page: "local" }, [], { language: "pt" });
+    expect(wake).toMatch(/mia just created you with pots init on this computer and is waiting on the setup page in this computer's browser, on its screen: your terminal channel terminal:@\S+ \(pots chat shows the same chat in a terminal\)\./);
     expect(wake).toContain("They set you up in Brazilian Portuguese: talk to mia in it until they write in another language.");
     expect(wake).toContain("which step waits on them, and that pots chat --browser (or pots chat) brings them back.");
+    expect(wake).toContain("help them do it now, step by step: they are at the computer now, and may not be later.");
     expect(wake).not.toContain("This computer is set to");
+  });
+
+  it("knows whether the setup page is on this computer's screen or on another device", () => {
+    const phone = firstWake({ id: "pots" }, { ...person, page: "public" }, [], { language: "en" });
+    expect(phone).toMatch(/is waiting on the setup page, which pots init gave them as a link for another device, such as their phone: your terminal channel terminal:@\S+ /);
+    expect(phone).toContain("which step waits on them, and that pots chat --link (or pots chat) brings them back.");
+    // Not known to be at the computer.
+    expect(phone).toContain("help them do it now, step by step. If there is no desktop");
+    const lan = firstWake({ id: "pots" }, { ...person, page: "lan" }, [], { language: "en" });
+    expect(lan).toContain("which pots init gave them as a link for another device, such as their phone, on this local network: your terminal channel");
   });
 
   it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {

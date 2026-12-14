@@ -13,8 +13,18 @@ export interface PageOptions {
   local?: boolean;
 }
 
-/** Respect the browser's language order and fall back to the computer's language. */
-export function pickLanguage(acceptLanguage: string | undefined, fallback: Language): Language {
+/** The page whose script shows the connection's note: each says its own way around Cloudflare. */
+type NotePage = "init" | "login" | "chat";
+
+/** The cookie in which a browser keeps the language picked in the pages' language menu (set by the kit's script). */
+export const LANGUAGE_COOKIE = "pots_lang";
+
+/**
+ * The language picked in this browser's menu; else the browser's language order; else the fallback, such as the
+ * computer's language.
+ */
+export function pickLanguage(acceptLanguage: string | undefined, fallback: Language, chosen?: string): Language {
+  if (chosen === "en" || chosen === "zh" || chosen === "pt") return chosen;
   let result = fallback;
   let best = 0;
   for (const part of (acceptLanguage ?? "").toLowerCase().split(",")) {
@@ -38,11 +48,24 @@ export function setupHeaders(): Record<string, string> {
 
 const kit = "../../__pots/kit/";
 
+/**
+ * What the connection means for what is typed on the page, for the script to show where a key or a code is typed: a
+ * Quick Tunnel's, with this page's way around it, or the local network's.
+ */
+function connectionNote(options: PageOptions, page: NotePage): string | undefined {
+  const words = SETUP_WORDS[options.lang];
+  // Chinese sentences follow each other without a space.
+  if (options.quickTunnel) return [words.tunnel, words[page === "init" ? "tunnelInit" : page === "login" ? "tunnelLogin" : "tunnelChat"]].join(options.lang === "zh" ? "" : " ");
+  return options.lan ? words.lan : undefined;
+}
+
 /** Only the facts needed before Start go in the shell. In particular, no link token or hand-off code. */
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {
   const { lang, quickTunnel, lan, local } = options;
   const words = SETUP_WORDS[lang];
-  const json = JSON.stringify({ lang, words, quickTunnel, lan, local, ...facts }).replace(/</g, "\\u003c");
+  const page: NotePage | undefined = script === "init/init" ? "init" : script === "login/login" ? "login" : script === "init/chat" ? "chat" : undefined;
+  const note = page ? connectionNote(options, page) : undefined;
+  const json = JSON.stringify({ lang, words, quickTunnel, lan, local, note, ...facts }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en"}">
 <head>
@@ -83,12 +106,6 @@ export function endedPage(lang: Language, title: string, note: string, done = fa
   );
 }
 
-export function warning(options: PageOptions) {
-  const words = SETUP_WORDS[options.lang];
-  const note = options.quickTunnel ? words.tunnel : options.lan ? words.lan : "";
-  return note ? `<p class="notice">${note}</p>` : "";
-}
-
 export function renderSetupPage(view: { person: string; local: boolean }, options: PageOptions & { others: readonly string[] }): string {
   const w = SETUP_WORDS[options.lang];
   const account = view.person ? escape(fill(w.accountName, { user: view.person })) : w.account;
@@ -108,7 +125,6 @@ export function renderSetupPage(view: { person: string; local: boolean }, option
     </ul>
     <p class="notice" data-icon="bulb">${w.advice}</p>
     ${options.others?.length ? `<p class="note">${w.others} · ${escape(options.others.join(", "))}</p>` : ""}
-    ${warning(options)}
   </div>
   <div role="alert"></div>
   <div class="actions"><button class="btn primary" id="go" disabled>${w.go}</button><button class="quiet" id="cancel" disabled>${w.cancel}</button></div>

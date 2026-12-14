@@ -228,10 +228,10 @@ describe("the judge's input", () => {
       },
       respond: {
         type: "bool",
-        instructions: "Does Probe need to respond to the new events? A message that replies to another team member is for that team member to answer, unless it also asks Probe.",
+        instructions: "Does Probe need to respond to or act on the new events? A message that replies to another team member is for that team member to answer, unless it also asks Probe.",
         criteria: {
-          true: "Probe should respond: the events are addressed to Probe or reply to Probe, or no one else is the one to answer",
-          false: "Probe does not need to respond: the events reply to someone else, or need no answer",
+          true: "Probe should respond or act: the events are addressed to Probe or reply to Probe, or no one else is the one to answer",
+          false: "Probe does not need to respond or act: the events reply to someone else, or need nothing from Probe",
         },
       },
     });

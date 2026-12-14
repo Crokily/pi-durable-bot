@@ -3,9 +3,9 @@
 How pi-durable-bot is tested and checked, and how to see what a running bot did. For what the bot is and how the layers fit together, read the [README](../README.md) first.
 
 ```sh
-npm run check   # type check and unused code, about 10 seconds
-npm test        # all tests, under a minute
-npm run tla     # the TLA+ models, about 3.5 minutes; needs Java and tla2tools.jar
+npm run check   # type check and unused code
+npm test        # all tests
+npm run tla     # all TLA+ models; needs Java and tla2tools.jar
 ```
 
 `npm run check` runs `tsc --noEmit`, which also fails on unused locals and parameters, and [knip](https://knip.dev), which finds unused files, exports, types and dependencies, and dependencies that are used but not listed. `knip.jsonc` names the entry points that knip cannot find by itself, such as the channels and the scripts loaded by path. When knip reports something that is used in a way it cannot see, say so there, with a short comment.
@@ -131,7 +131,7 @@ TLA2TOOLS=~/opt/tla/tla2tools.jar npm run tla
 npm run tla -- Inbox      # one model
 ```
 
-Each configuration prints `ok` with the number of states, or `FAIL` with TLC's counterexample: the steps that lead to the broken property. When you change the code a model describes, change the model in the same commit.
+A full run took about 25 minutes on a six-core Arm computer. To check one model, give its name as above. Each configuration prints `ok` with the number of states, or `FAIL` with TLC's counterexample: the steps that lead to the broken property. When you change the code a model describes, change the model in the same commit.
 
 ## Traces
 

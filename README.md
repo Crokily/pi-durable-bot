@@ -76,7 +76,7 @@ It picks up where it stopped after a crash, waits out outages and spent usage li
 
 It works on a locked Windows PC too.
 
-<p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, at install, and its screen on your phone works there too."></p>
+<p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, during setup, and its screen on your phone works there too."></p>
 
 ## Open and yours
 
@@ -127,7 +127,7 @@ It is woken in three ways, the same three ways a person notices work:
 | | Like a coworker who... | How |
 |---|---|---|
 | **Someone asks** | gets a message or an @ | A mention or a DM wakes it at once |
-| **It notices** | overhears something that is their job | Every message that does not mention it comes to it too, and it decides itself whether it is about its work. You can also set a judge that reads these messages first and asks two questions: *is this about me?* and *should I respond?* It sees the bot's own list of responsibilities. The judge is a fast classifier such as TypeSafe's Jev, a local model, or the bot's own model |
+| **It notices** | overhears something that is their job | Every message that does not mention it comes to it too, and it decides itself whether it is about its work. You can also set a judge that reads these messages first and asks two questions: *is this about me?* and *should I respond or act?* It sees the bot's own list of responsibilities. The judge is a fast classifier such as TypeSafe's Jev, a local model, or the bot's own model |
 | **It looks around** | looks around now and then, unasked, and keeps promises | A few times a day a helper of its own looks for what you would want to know or have done, with its memory, the message log and its tools, and tells the bot only when it finds something. The bot also sets its own timed wakes and routines: "check Acme's pricing every Monday", "follow up at 5 pm" |
 
 Being woken is not the same as speaking. Each time, the agent reads the log and decides if it should say anything, where, and when. Most of the time the right answer is to stay quiet.
@@ -196,7 +196,7 @@ One bot can be in several chat apps at once, with one memory. Tell it which app 
 
 **Email.** The bot gets an email address of its own, like a new coworker: a free one from AgentMail, or one on your own domain. Forward it an email to work on, or copy it when you set a meeting time with someone, and it answers everyone. It wakes only for the people you allow.
 
-The bot also talks with you in the terminal of its computer (`pots chat`). QQ is next. Want another app? [Open an issue](https://github.com/Crokily/pi-durable-bot/issues/new). Each app is one adapter in [`src/channels/`](src/channels); the core stays the same.
+The bot also talks with you on its computer, in a terminal (`pots chat`) or in a browser (`pots chat --browser`, or `--link` for another device). QQ is next. Want another app? [Open an issue](https://github.com/Crokily/pi-durable-bot/issues/new). Each app is one adapter in [`src/channels/`](src/channels); the core stays the same.
 
 Every app side by side, with what each one cannot do and how it connects: [docs/channels.md](docs/channels.md).
 
@@ -217,18 +217,18 @@ On Windows, in PowerShell:
 irm https://pots.sh/install.ps1 | iex
 ```
 
-The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run the same line again.
+The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`, which opens the setup page in your browser; on a server, it gives a link with a QR code for your phone. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run the same line again.
 
 Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
 
-`pots init` asks you to accept that the bot gets full control of the computer, then two things, in the language of your computer (English, Chinese or Brazilian Portuguese):
+`pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network (when the computer has a private address there), or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
 
 1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
 2. **Its name.**
 
-Then the gateway starts as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux). On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. Your bot then finishes the setup with you in the terminal, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It does the clicks in its browser itself, such as Allow and the admin's approval of its app: that you chose the app is your OK. It asks you only for what it cannot do, like a code that comes to your phone. Leave with Ctrl+C; come back with `pots chat`. When the setup is done, it asks what you want it to do.
+Then the bot runs, and the page becomes your chat with it. Your bot finishes the setup with you there, in two steps. First the screen: it checks that it can use the screen and walks you through any permission it needs, such as Screen Recording and Accessibility on a Mac. On Windows, Windows asks once whether to let Pots make changes: with Yes, the bot runs administrator commands without a prompt each time, as sudo without a password does on Linux. On a server with no desktop, it works without a screen and asks you before it sets one up. Then your chat app: tell it which one, and it sets it up itself, with what the computer has, such as your accounts in its browser and your password manager. For your groups, it also sets up a decision model, such as Jev, so that it reads every message but wakes only for those about its work. It does the clicks in its browser itself, such as Allow and the admin's approval of its app: that you chose the app is your OK. It asks you only for what it cannot do, like a code that comes to your phone; a key you type into a form in the chat goes into a file on the computer, not into the chat. Close the page when you like; come back with `pots chat --browser`, `pots chat --link` for another device, or `pots chat` in a terminal. When the setup is done, it asks what you want it to do.
 
 It works in the places it is in, like a new hire who is added to the right channels. On Slack it can also join public channels and create channels itself; a private channel needs an invite.
 
@@ -236,10 +236,10 @@ To add another bot, ask a bot you have to make one, or run `pots bot new <name> 
 
 | Command | What it does |
 |---|---|
-| `pots init` | Set up your first bot, or another one |
+| `pots init` | Set up your first bot, or another one, on a page in your browser; `--link` prints a link with a QR code for another device, `--terminal` sets up in this terminal |
 | `pots login` | Sign in to models and judges, or add API keys or local servers, one after another, for every bot on this computer; `--list` shows what can be used; `--link` prints a link to a login page instead, for a person on any device |
 | `pots mcp add \| remove \| list \| login \| logout` | The [MCP servers](docs/computer.md#mcp-servers) of every bot on this computer, and sign-ins to them |
-| `pots chat` | Talk to a bot in this terminal |
+| `pots chat` | Talk to a bot in this terminal; `--browser` opens the same chat in this computer's browser, `--link` prints a link to it with a QR code for another device |
 | `pots status` | The gateway, the service and each bot |
 | `pots service install \| uninstall \| restart \| logs` | The gateway as a background service: launchd on macOS, systemd on Linux (`--system` for a server), Task Scheduler on Windows. `install` and `restart` wait until the new gateway runs, then say its version and which bots run |
 | `pots start` | Run the gateway in this terminal instead |

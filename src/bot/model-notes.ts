@@ -1,5 +1,5 @@
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
-import { notOffered } from "../agent/models.ts";
+import { notOffered, within } from "../agent/models.ts";
 
 // Pots' notes on models: what each does well and where it stands next to the other makers' models, from its maker,
 // from independent tests and from its work in Pots, so the agent can choose a child's model itself by the work and by
@@ -112,14 +112,4 @@ export async function notedModels(
     const matching = signedIn.filter(({ model }) => match.test(model.id)).map(({ ref, provider, paid }) => ({ ref, provider, paid }));
     return matching.length > 0 ? [{ note, models: matching }] : [];
   });
-}
-
-/** The promise's value, or undefined once ms have passed. */
-function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), ms);
-    timer.unref?.();
-  });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }

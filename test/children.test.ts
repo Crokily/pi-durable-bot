@@ -381,6 +381,18 @@ describe("children", { timeout: 90_000 }, () => {
     expect(gateway.query("SELECT id FROM bot_wakes")).toHaveLength(0);
   });
 
+  it("starts a routine's child with the model and thinking level the routine chose", async () => {
+    await setUp({ moreModels: true });
+    await gateway.command("routine", "add", "digest", "--every", "3s", "--child", "wait for go, then answer (fake/helper)", "--model", "fake/helper", "--thinking", "low");
+    await waitFor(() => model.requests.some(isChild), { what: "the routine's child" });
+    expect(model.requests.find(isChild)).toMatchObject({ model: "helper", thinking: "low" });
+    expect(await gateway.command("children")).toMatch(/^c1 "digest": working, for \d+ s, model fake\/helper, thinking low$/m);
+    await gateway.command("routine", "remove", "digest");
+    writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+    await waitFor(() => ended("c1"), { what: "the child's end" });
+    expect(mainRequests()).toHaveLength(0);
+  });
+
   it("sees the memory index as it was when it started, for its whole conversation, and keeps the thinking level it was given", async () => {
     await setUp();
     const index = join(gateway.botDir, "memory", "MEMORY.md");

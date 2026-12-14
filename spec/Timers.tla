@@ -12,7 +12,7 @@
 (*   routinesDue run BEFORE pending wakes are delivered                    *)
 (*   (timers.ts:428-449, bug #183).                                        *)
 (* - Claim vs. start as separate steps (timers.ts:272-330,                 *)
-(*   children.ts:697-731): committing the "running" row in SQLite happens  *)
+(*   children.ts:701-737): committing the "running" row in SQLite happens  *)
 (*   before launching a command or committing a child in pi-durable, and   *)
 (*   committing a child in pi-durable happens before Pots marks the run    *)
 (*   row "child", with crash points between every step.                    *)
@@ -178,7 +178,7 @@ FinishRun(outcome) ==
     /\ UNCHANGED <<now, gateway, nextAt, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Separate step after claim: children.start commits in pi-durable (children.ts:697-731)
+\* Separate step after claim: children.start commits in pi-durable (children.ts:701-737)
 \* BEFORE Pots SQLite updates bot_routine_runs! Crash between this and FinishChild leaves
 \* a live child in pi-durable and a "running" row in Pots (settled to "stopped" on restart).
 LaunchChildOk ==
@@ -192,7 +192,8 @@ LaunchChildOk ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* children.start sees an earlier child already live in pi-durable -> returns { working } (children.ts:699-700).
+\* children.start sees an earlier child already live in pi-durable -> returns { working } (children.ts:703-704),
+\* also when the model the routine chose was refused since: that refusal is said after this look.
 LaunchChildBusy ==
     /\ gateway = "up"
     /\ Work = "child"
@@ -203,7 +204,9 @@ LaunchChildBusy ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* children.start fails (cap / held / error) without creating a child (children.ts:702-707, timers.ts:324).
+\* children.start fails (model refused / held / cap / error) without creating a child (children.ts:707-713,
+\* timers.ts:342). The check of the routine's model, before the commit, has a deadline (agent.ts routineChildModel):
+\* a provider that does not answer refuses the model, so this step or LaunchChildBusy always comes (Fairness).
 LaunchChildError ==
     /\ gateway = "up"
     /\ Work = "child"
@@ -256,7 +259,7 @@ EndChild ==
 
 \* A message comes to a routine's child that had ended its work, and it works again
 \* (children.ts:294 isWorking). The routine's next child may already work by then:
-\* children.start checks only for a child that works when it starts one (children.ts:699).
+\* children.start checks only for a child that works when it starts one (children.ts:703).
 ChildWorksAgain ==
     /\ Work = "child"
     /\ \E c \in 1..Len(children) :

@@ -25,7 +25,7 @@ export interface BotOptions {
   /** bot.json "judge". */
   readonly judge?: string;
   readonly settings?: Record<string, unknown>;
-  /** More models for children: fake/helper and fake/other, and locked/model, whose provider has no key. */
+  /** More models for children: fake/helper, which thinks, and fake/other, and locked/model, whose provider has no key. */
   readonly moreModels?: boolean;
   /** Also a terminal channel, for `pots chat`. */
   readonly terminal?: boolean;
@@ -132,7 +132,14 @@ export class TestGateway {
             sessionAffinityFormat: "openai",
             ...(options.laterSystemMessages ? { supportsMidConvoSystemMessages: true } : {}),
           },
-          models: ["coworker", ...(options.moreModels ? ["helper", "other"] : [])].map((id) => ({ id, contextWindow: 128_000, input: ["text", "image"], ...cache })),
+          models: ["coworker", ...(options.moreModels ? ["helper", "other"] : [])].map((id) => ({
+            id,
+            contextWindow: 128_000,
+            input: ["text", "image"],
+            ...cache,
+            // fake/helper thinks: its requests say the thinking level (reasoning_effort).
+            ...(id === "helper" ? { reasoning: true, compat: { supportsReasoningEffort: true } } : {}),
+          })),
         },
         // No key: pi knows its model, but it is not signed in.
         ...(options.moreModels ? { locked: { baseUrl: options.model.url, api: "openai-completions", models: [{ id: "model", contextWindow: 128_000 }] } } : {}),

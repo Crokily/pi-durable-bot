@@ -55,6 +55,7 @@ import {
   type ChildrenTools,
   Children,
   DEFAULT_CHILD_THINKING,
+  THINKING_LEVELS,
   childActivity,
   childInfo,
   childrenExtension,
@@ -71,7 +72,7 @@ import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY,
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
-import { modelRef, notOffered, POTS_IDENTITY, requireModel } from "./models.ts";
+import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
 import { CacheRetentions } from "./retention.ts";
@@ -125,6 +126,12 @@ interface AgentActions {
 
 /** pi's levels. A level the model does not have becomes the nearest one it has, at each request (pi-ai). */
 export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** The model ("provider/modelId") and thinking level a routine chose for its child; null or absent: the defaults. */
+export interface RoutineChildChoice {
+  model?: string | null;
+  thinking?: string | null;
+}
 
 export interface Compaction {
   reserveTokens?: number;
@@ -319,6 +326,8 @@ export class Agent {
   #childExtensions: { add: readonly Extension[]; remove: readonly Extension[] } = { add: [], remove: [] };
   /** The task extension's start, for children that routines start. */
   #startChild?: ChildrenTools["start"];
+  /** The task tool's check of a child's model, for routines: with a deadline. */
+  #childModel?: (model: string) => Promise<{ model: ModelRef } | { refused: string }>;
   #closing = false;
   /** Stops the last process did not finish; resume() finishes them. */
   #unfinishedStops: Stop[] = [];
@@ -833,6 +842,7 @@ export class Agent {
     agent.#warming = warming;
     agent.#childExtensions = childExtensions;
     agent.#startChild = childrenTools.start;
+    agent.#childModel = (model) => routineChildModel(models, model);
     if (memory) {
       memory.attach(harness, root);
       memory.beforePass = () => agent?.crashTests.beforeMemoryPass?.();
@@ -1158,14 +1168,37 @@ export class Agent {
   }
 
   /**
-   * Start a child for a routine, with the main agent's model and the default thinking level, for no place. The child
-   * keeps the routine's name, in the same commit, so the routine knows while it works. Returns its ID; why it did not
-   * start at the cap; or the routine's earlier child, which works again.
+   * Why a routine's child cannot have this model ("provider/modelId") or thinking level, with the task tool's check and
+   * words, or undefined.
    */
-  async startChild(routine: string, brief: string): Promise<{ id: string } | { refused: string } | { working: string }> {
+  async childChoiceProblem(choice: RoutineChildChoice): Promise<string | undefined> {
+    if (choice.thinking != null && !(THINKING_LEVELS as readonly string[]).includes(choice.thinking))
+      return `unknown thinking level "${choice.thinking}"; use one of ${THINKING_LEVELS.join(", ")}.`;
+    if (choice.model == null) return undefined;
+    const check = this.#childModel;
+    if (!check) throw new Error("the agent is still starting");
+    const found = await check(choice.model);
+    return "refused" in found ? found.refused : undefined;
+  }
+
+  /**
+   * Start a child for a routine, for no place, with the model and thinking level the routine chose; without them, the
+   * main agent's model, also after it changes, and the default thinking level. The model is checked again, as it may be
+   * signed out since, with a deadline; while the routine's earlier child works, that comes first. The child keeps the routine's name, in the same commit, so the routine knows while it works.
+   * Returns its ID; why it did not start; or the routine's earlier child, which works again.
+   */
+  async startChild(routine: string, brief: string, choice: RoutineChildChoice = {}): Promise<{ id: string } | { refused: string } | { working: string }> {
     const start = this.#startChild;
-    if (!start) throw new Error("the agent is still starting");
-    const started = await this.#root.commit((tx) => start(tx, { title: routine, brief, from: `routine ${routine}`, routine, model: this.#model, thinking: DEFAULT_CHILD_THINKING }, Date.now()), context);
+    const check = this.#childModel;
+    if (!start || !check) throw new Error("the agent is still starting");
+    const chosen = choice.model ?? undefined;
+    // A model it cannot use is said in the commit, after the look for the routine's earlier child, which may work again.
+    const model = chosen === undefined ? this.#model : await check(chosen).then((found) => ("refused" in found ? found : found.model));
+    const thinking = (choice.thinking ?? DEFAULT_CHILD_THINKING) as Thinking;
+    const started = await this.#root.commit(
+      (tx) => start(tx, { title: routine, brief, from: `routine ${routine}`, routine, ...(chosen === undefined ? {} : { chosen }), model, thinking }, Date.now()),
+      context,
+    );
     if ("stopped" in started) throw new Error("a routine's child has no parent");
     if ("held" in started) return { refused: started.held };
     if (!("full" in started)) return started;
@@ -1434,28 +1467,47 @@ function compactionFor(models: Models, ref: ModelRef, set: Compaction): Required
   };
 }
 
-async function requireChatModel(models: Models, model: string): Promise<void> {
-  await requireModel(models, model, (provider, id) => models.getModel(provider, id));
+async function requireChatModel(models: Models, model: string, signal?: AbortSignal): Promise<void> {
+  await requireModel(models, model, (provider, id) => models.getModel(provider, id), signal);
 }
 
 /**
  * A child's model ("provider/modelId"), or why it cannot be used: an unknown model, or one that is not signed in on this
  * computer, said now rather than as the child's first failed request.
  */
-async function childModel(models: Models, model: string): Promise<{ model: ModelRef } | { refused: string }> {
+async function childModel(models: Models, model: string, signal?: AbortSignal): Promise<{ model: ModelRef } | { refused: string }> {
   const ref = modelRef(model);
   if (!ref.provider || !ref.modelId) return { refused: `the model must be "provider/modelId", not "${model}".` };
   const list = 'a codemode script lists the models you can use with models.getAvailableOfType("chat").';
   try {
-    await requireChatModel(models, model);
+    await requireChatModel(models, model, signal);
   } catch {
+    if (signal?.aborted) throw signal.reason;
     return { refused: `unknown model ${model}; ${list}` };
   }
-  const available = await models.getAvailable(ref.provider);
+  const available = await models.getAvailable(ref.provider, signal ? { signal } : undefined);
   if (available.some((each) => each.id === ref.modelId)) return { model: ref };
   if (available.length === 0) {
     if (notOffered(ref.provider)) return { refused: `${model} is not signed in on this computer, and Pots does not offer the "${ref.provider}" login; ${list}` };
     return { refused: `${model} is not signed in on this computer: pi has no login or key for "${ref.provider}". A person signs in with pots login in their terminal; ${list}` };
   }
   return { refused: `the login for "${ref.provider}" on this computer cannot use ${model}; ${list}` };
+}
+
+/** How long a routine's check of its child's model may take, when it is added and at each run. */
+const ROUTINE_MODEL_CHECK_MS = 20_000;
+
+/**
+ * childModel for a routine, which no one waits on: a provider that does not answer in time, or a check that fails,
+ * refuses the model, so a run never stays running.
+ */
+async function routineChildModel(models: Models, model: string): Promise<{ model: ModelRef } | { refused: string }> {
+  const wait = ROUTINE_MODEL_CHECK_MS * TIME_SCALE;
+  // The time limit also ends pi's own work on a check that does not answer.
+  const signal = AbortSignal.timeout(wait);
+  const late = { refused: `the check of ${model} did not end in ${wait / 1_000} s: its provider did not answer.` };
+  const found = await within(childModel(models, model, signal), wait).catch((cause: unknown) =>
+    signal.aborted ? late : { refused: `the check of ${model} failed: ${cause instanceof Error ? cause.message : String(cause)}` },
+  );
+  return found ?? late;
 }

@@ -287,6 +287,16 @@ async function observeRequests(models: ModelRuntime, log: Log | undefined): Prom
   });
 }
 
+export /** The promise's value, or undefined once ms have passed. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 /** "provider/modelId" → its parts. The model ID may contain slashes. */
 export function modelRef(model: string): { provider: string; modelId: string } {
   const [provider, ...rest] = model.split("/");
@@ -294,11 +304,16 @@ export function modelRef(model: string): { provider: string; modelId: string } {
 }
 
 /** Find a chat or classifier model, refreshing the catalogs once (models.json, dynamic catalogs) when it is not known yet. */
-export async function requireModel<T extends AnyModel>(models: Models, model: string, find: (provider: string, modelId: string) => T | undefined): Promise<T> {
+export async function requireModel<T extends AnyModel>(
+  models: Models,
+  model: string,
+  find: (provider: string, modelId: string) => T | undefined,
+  signal?: AbortSignal,
+): Promise<T> {
   const ref = modelRef(model);
   const found = find(ref.provider, ref.modelId);
   if (found) return found;
-  await models.refresh();
+  await models.refresh(signal ? { signal } : undefined);
   const refreshed = find(ref.provider, ref.modelId);
   if (!refreshed) throw new Error(`unknown model ${model}`);
   return refreshed;

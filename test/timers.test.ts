@@ -3,7 +3,7 @@ import { Clock, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import type { Sql } from "../src/core/sql.ts";
 import { renderTimerWake, routineBrief } from "../src/bot/prompt.ts";
-import type { RoutineRun } from "../src/gateway/routines.ts";
+import { describeWork, type RoutineRun } from "../src/gateway/routines.ts";
 import { type DueTimer, type Timer, Timers } from "../src/gateway/timers.ts";
 import { advance, type Recorder, settle, withCore } from "./support/core.ts";
 
@@ -257,7 +257,9 @@ describe("routines", () => {
         yield* timers.start;
         yield* timers.addRoutine({ name: "mail-watch", every: 10 * MINUTE, child: "look at the new mail" });
         yield* pass(10 * MINUTE);
-        assert.deepStrictEqual(recorder.children, [{ id: "c1", routine: "mail-watch", brief: "look at the new mail", due: { at: 10 * MINUTE, times: 1, started: 10 * MINUTE }, at: 10 * MINUTE }]);
+        assert.deepStrictEqual(recorder.children, [
+          { id: "c1", routine: "mail-watch", brief: "look at the new mail", choice: { model: null, thinking: null }, due: { at: 10 * MINUTE, times: 1, started: 10 * MINUTE }, at: 10 * MINUTE },
+        ]);
         const last = (yield* timers.routines).routines[0]?.last;
         assert.deepStrictEqual([last?.result, last?.output], ["child", "c1"]);
         assert.deepStrictEqual(recorder.timers, []);
@@ -294,6 +296,26 @@ describe("routines", () => {
         const runs = (yield* timers.routines).routines[0];
         assert.deepStrictEqual([runs?.last?.result, runs?.last?.output, runs?.skipped], ["child", "c3", { times: 1, last: 70 * MINUTE }]);
         assert.strictEqual(recorder.timers.length, 1);
+      }),
+    ));
+
+  it.effect("start a --child routine's child with the model and thinking level the routine chose, and list them", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        const timers = yield* Timers;
+        yield* timers.start;
+        yield* timers.addRoutine({ name: "digest", every: 10 * MINUTE, child: "sum up the day", model: " fake/helper ", thinking: "low" });
+        yield* timers.addRoutine({ name: "quick", every: 10 * MINUTE, child: "look quickly", thinking: "minimal" });
+        yield* pass(10 * MINUTE);
+        assert.deepStrictEqual(
+          recorder.children.map((child) => [child.routine, child.choice]),
+          [
+            ["digest", { model: "fake/helper", thinking: "low" }],
+            ["quick", { model: null, thinking: "minimal" }],
+          ],
+        );
+        const listed = (yield* timers.routines).routines.map((routine) => describeWork(routine));
+        assert.deepStrictEqual(listed, ['starts a child with the brief "sum up the day" (model fake/helper, thinking low)', 'starts a child with the brief "look quickly" (thinking minimal)']);
       }),
     ));
 
@@ -619,6 +641,9 @@ describe("routines", () => {
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, run: "x", child: "y" }), "give exactly one of --note, --run and --child");
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, child: " " }), "--child is empty");
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, child: "y", timeout: MINUTE }), "--timeout is for --run");
+        assert.strictEqual(yield* refused({ name: "a", every: MINUTE, run: "x", model: "fake/helper" }), "--model is for --child");
+        assert.strictEqual(yield* refused({ name: "a", every: MINUTE, note: "x", thinking: "low" }), "--thinking is for --child");
+        assert.strictEqual(yield* refused({ name: "a", every: MINUTE, child: "y", model: " " }), "--model is empty");
         assert.strictEqual(yield* refused({ name: "a", every: 0, note: "" }), "--every must be more than 0");
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, run: " " }), "--run is empty");
         assert.strictEqual(yield* refused({ name: "a", every: MINUTE, note: "", timeout: MINUTE }), "--timeout is for --run");

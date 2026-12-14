@@ -323,6 +323,9 @@ export interface ChildFailure {
 /** The thinking level of a child the main agent starts without choosing one. */
 export const DEFAULT_CHILD_THINKING = "xhigh" satisfies ModelThinkingLevel;
 
+/** The thinking levels a child can be given. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
+
 export interface ChildrenHost {
   /** The main agent's model now, which a child started without a model of its own has. */
   mainModel(): ModelRef;
@@ -385,19 +388,20 @@ interface ChildStart {
   routine?: string;
   /** The model chosen for it, "provider/modelId", already checked; absent: the main agent's model. */
   chosen?: string;
-  model: ModelRef;
+  /** Its model; or why the model chosen for it cannot be used, found before the commit: then it does not start. */
+  model: ModelRef | { refused: string };
   thinking: ModelThinkingLevel;
 }
 
-type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string } | { held: string };
+type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string } | { held: string } | { refused: string };
 
 /** The task extension, and how the bot starts a child itself, for a routine. */
 export interface ChildrenTools {
   extension: Extension;
   /**
    * Start a child in a commit of the main conversation: its ID; at the cap, the children that work; for a routine whose
-   * earlier child works again, that child; for a child that starts it and was stopped meanwhile, that child; or, while
-   * Pots holds the requests of its model, why.
+   * earlier child works again, that child; for a child that starts it and was stopped meanwhile, that child; why its
+   * model cannot be used; or, while Pots holds the requests of its model, why.
    */
   start(tx: Tx, start: ChildStart, now: number): Promise<ChildStarted>;
 }
@@ -700,8 +704,10 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     if (earlier) return { working: earlier.id };
     // A stop marks a child and all it started in one commit: a child stopped since it looked starts none.
     if (input.parent !== undefined && state.children[input.parent]?.stoppedAt !== undefined) return { stopped: input.parent };
+    const { model } = input;
+    if ("refused" in model) return model;
     // Its first request would get Pots' stop at once.
-    const held = host.held?.(input.model);
+    const held = host.held?.(model);
     if (held !== undefined) return { held };
     const full = atCap(state);
     if (full !== undefined) return { full };
@@ -709,7 +715,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     const anchor = await tx.createTask(Anchor, null, background);
     const conversation = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
     // The child's tools and prompt, and its model.
-    await configure(tx, conversation.id, { extensions: host.extensions(), model: input.model, thinkingLevel: input.thinking });
+    await configure(tx, conversation.id, { extensions: host.extensions(), model, thinkingLevel: input.thinking });
     const message = `[brief from ${input.from}; you are child ${id}]\n${input.brief}`;
     const reporter = await tx.createTask(Reporter, { child: id, conversationId: conversation.id, message }, background);
     state.children[id] = {
@@ -768,7 +774,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         brief: opt(str()),
         place: opt(str()),
         model: opt(str()),
-        thinking: opt(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
+        thinking: opt(StringEnum(THINKING_LEVELS)),
         child: opt(str()),
         children: opt(arr(str())),
         any: opt(bool()),

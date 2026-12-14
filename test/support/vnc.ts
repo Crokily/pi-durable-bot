@@ -18,7 +18,21 @@ export interface FakeVncOptions {
   readonly width?: number;
   readonly height?: number;
   readonly name?: string;
+  /**
+   * The displays that make the framebuffer, where they sit in it. When given, it answers a non-incremental update
+   * request with the raw pixels of each display the request's area meets, and not at all when it meets none, as
+   * Apple's Screen Sharing does. Without, it answers with one pixel.
+   */
+  readonly displays?: readonly { x: number; y: number; width: number; height: number }[];
+  /**
+   * The most bytes one raw row may have: a longer row closes the connection, as LibVNCServer (x11vnc) does past its
+   * 30,000-byte buffer.
+   */
+  readonly rawRowLimit?: number;
 }
+
+/** Zeros, the pixels of every rectangle it sends, a piece at a time. */
+const ZEROS = Buffer.alloc(64 * 1024);
 
 export interface FakeConnection {
   shared?: boolean;
@@ -27,6 +41,9 @@ export interface FakeConnection {
   keys: { keysym: number; down: boolean }[];
   pointers: { x: number; y: number; mask: number }[];
   resizes: { width: number; height: number }[];
+  requests: { incremental: boolean; x: number; y: number; width: number; height: number }[];
+  /** The bytes per pixel it sends this connection: 4, its own format, until the client sets another. */
+  bytesPerPixel: number;
   closed: boolean;
 }
 
@@ -84,7 +101,7 @@ export class FakeVnc {
 
   async #serve(socket: Socket): Promise<void> {
     const options = this.#options;
-    const connection: FakeConnection = { signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], closed: false };
+    const connection: FakeConnection = { signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], requests: [], bytesPerPixel: 4, closed: false };
     this.connections.push(connection);
     const client = { socket, connection, pending: [] as Buffer[] };
     const reader = new Reader();
@@ -96,6 +113,16 @@ export class FakeVnc {
     });
     socket.on("error", () => {});
     const read = (n: number) => reader.read(n);
+    const send = async (data: Buffer) => {
+      if (socket.write(data) || socket.destroyed) return;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          socket.off("drain", done).off("close", done);
+          resolve();
+        };
+        socket.on("drain", done).on("close", done);
+      });
+    };
     try {
       const version = options.version ?? "003.008";
       socket.write(`RFB ${version}\n`);
@@ -162,7 +189,7 @@ export class FakeVnc {
       this.#live.add(client);
       for (;;) {
         const message = (await read(1))[0]!;
-        if (message === 0) await read(19);
+        if (message === 0) connection.bytesPerPixel = (await read(19))[3]! / 8;
         else if (message === 2) {
           const head = await read(3);
           const count = head.readUInt16BE(1);
@@ -171,19 +198,39 @@ export class FakeVnc {
         } else if (message === 3) {
           const request = await read(9);
           const incremental = request[0] === 1;
-          const rects: Buffer[] = [];
+          const [x, y, width, height] = [request.readUInt16BE(1), request.readUInt16BE(3), request.readUInt16BE(5), request.readUInt16BE(7)];
+          connection.requests.push({ incremental, x, y, width, height });
+          // Each rectangle: its header, and how many bytes of zeros follow as its pixels.
+          const rects: { head: Buffer; pixels: number }[] = [];
           if (!incremental) {
-            const pixel = Buffer.alloc(12 + 4);
-            pixel.writeUInt16BE(1, 4);
-            pixel.writeUInt16BE(1, 6);
-            rects.push(pixel);
-            if (options.resizable && connection.encodings.includes(-308)) rects.push(this.#layoutRect(0, 0));
+            const areas = options.displays ?? [{ x, y, width: 1, height: 1 }];
+            for (const display of areas) {
+              const left = Math.max(x, display.x);
+              const top = Math.max(y, display.y);
+              const right = Math.min(x + width, display.x + display.width);
+              const bottom = Math.min(y + height, display.y + display.height);
+              if (right <= left || bottom <= top) continue;
+              const head = Buffer.alloc(12);
+              head.writeUInt16BE(left, 0);
+              head.writeUInt16BE(top, 2);
+              head.writeUInt16BE(right - left, 4);
+              head.writeUInt16BE(bottom - top, 6);
+              if (options.rawRowLimit !== undefined && (right - left) * connection.bytesPerPixel > options.rawRowLimit) throw new Error("raw row too long");
+              rects.push({ head, pixels: (right - left) * (bottom - top) * connection.bytesPerPixel });
+            }
+            // An area on no display: no answer at all.
+            if (rects.length === 0) continue;
+            if (options.resizable && connection.encodings.includes(-308)) rects.push({ head: this.#layoutRect(0, 0), pixels: 0 });
           }
-          rects.push(...client.pending.splice(0));
+          rects.push(...client.pending.splice(0).map((head) => ({ head, pixels: 0 })));
           if (rects.length > 0) {
             const head = Buffer.alloc(4);
             head.writeUInt16BE(rects.length, 2);
-            socket.write(Buffer.concat([head, ...rects]));
+            await send(head);
+            for (const rect of rects) {
+              await send(rect.head);
+              for (let left = rect.pixels; left > 0; left -= ZEROS.length) await send(ZEROS.subarray(0, Math.min(left, ZEROS.length)));
+            }
           }
         } else if (message === 4) {
           const key = await read(7);

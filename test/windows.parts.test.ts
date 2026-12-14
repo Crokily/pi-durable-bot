@@ -11,6 +11,7 @@ import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from ".
 import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests } from "../src/windows/admin.ts";
 import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
 import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
+import { waitFor } from "./support/gateway.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
 // The Windows parts on their own, on every system: pots admin's requests with the task played by the test, the pinned
@@ -315,6 +316,25 @@ describe("Windows' lock screen", () => {
 
   const holder = { bot: "/bots/ada", name: "Ada", agent: "the main agent", conversation: "1" };
   const keysym = (char: string) => char.codePointAt(0)!;
+
+  it("presses keys through a VNC server that answers only update requests for an area on a display", async () => {
+    const apple = await FakeVnc.start({ password: "pw", width: 5120, height: 2003, displays: [{ x: 2560, y: 0, width: 2560, height: 1440 }] });
+    try {
+      const keys = await openKeyPresser({ port: apple.port, password: Buffer.from("pw") }, 5_000);
+      await keys.press(KEYSYM.enter);
+      keys.close();
+      const connection = apple.connections.at(-1)!;
+      expect(connection.requests[0]).toEqual({ incremental: false, x: 0, y: 0, width: 5120, height: 2003 });
+      expect(connection.bytesPerPixel).toBe(2);
+      await waitFor(() => connection.keys.length === 2);
+      expect(connection.keys).toEqual([
+        { keysym: KEYSYM.enter, down: true },
+        { keysym: KEYSYM.enter, down: false },
+      ]);
+    } finally {
+      await apple.close();
+    }
+  });
 
   it("says that the screen is locked, and how Pots can unlock it, when there is no PIN", async () => {
     const { system } = windows({ pin: "1234" });

@@ -8,7 +8,7 @@ import { readDefinition, type VncSetting } from "../src/bot/definition.ts";
 import { BotDesktop, DESKTOP_UNOPENED_MS } from "../src/pages/desktop.ts";
 import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktopPage, textHtml } from "../src/pages/desktop-page.ts";
 import { renderSecretForm } from "../src/pages/secret-page.ts";
-import { Reader, readDesktopLayout, readVncPassword, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
+import { Reader, readDesktopLayout, readVncSecret, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
 import type { OwnVnc } from "../src/windows/ultravnc.ts";
 import { FakeVnc } from "./support/vnc.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -37,16 +37,20 @@ afterAll(async () => {
 const target = (server: FakeVnc, password?: string): VncTarget => ({ port: server.port, password: password === undefined ? undefined : Buffer.from(password), passwordFile: "vnc.env" });
 
 describe("signing in to a VNC server", () => {
-  it("reads a password from VNC_PASSWORD lines, or from a password file as vncpasswd writes it", () => {
+  it("reads a password from VNC_PASSWORD lines, with VNC_USER when there is one, or from a password file as vncpasswd writes it", () => {
     const dir = temp();
     writeFileSync(join(dir, "vnc.env"), "OTHER=1\nVNC_PASSWORD=longer-than-eight\n");
-    expect(readVncPassword(join(dir, "vnc.env")).toString()).toBe("longer-t");
+    expect(readVncSecret(join(dir, "vnc.env"))).toEqual({ password: Buffer.from("longer-than-eight") });
+    writeFileSync(join(dir, "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
+    expect(readVncSecret(join(dir, "mac.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
+    writeFileSync(join(dir, "empty-user.env"), "VNC_USER=\nVNC_PASSWORD=pw\n");
+    expect(() => readVncSecret(join(dir, "empty-user.env"))).toThrow("missing VNC_USER");
     // TigerVNC 1.16's vncpasswd -f for "testpw12" (16 bytes: the password, then the view-only one).
     writeFileSync(join(dir, "passwd"), Buffer.from("f977efe6a9b36c4ef977efe6a9b36c4e", "hex"));
-    expect(readVncPassword(join(dir, "passwd")).toString()).toBe("testpw12");
+    expect(readVncSecret(join(dir, "passwd"))).toEqual({ password: Buffer.from("testpw12") });
     writeFileSync(join(dir, "bad"), "PASSWORD=x\n");
-    expect(() => readVncPassword(join(dir, "bad"))).toThrow("neither KEY=value lines with VNC_PASSWORD nor a VNC password file");
-    expect(() => readVncPassword(join(dir, "missing"))).toThrow("cannot read the VNC password file");
+    expect(() => readVncSecret(join(dir, "bad"))).toThrow("neither KEY=value lines with VNC_PASSWORD nor a VNC password file");
+    expect(() => readVncSecret(join(dir, "missing"))).toThrow("cannot read the VNC password file");
   });
 
   it("speaks RFB 3.3, 3.7, 3.8 and Apple's 3.889, with VncAuth or None", async () => {
@@ -62,12 +66,42 @@ describe("signing in to a VNC server", () => {
     }
   });
 
+  it("signs in as the user with Apple Remote Desktop's sign-in (30) when it has a user name and the server offers it", async () => {
+    const mac = { user: "Ana Lima", password: "a long Mac password" };
+    const withUser = (server: FakeVnc, user: string, password: string): VncTarget => ({ port: server.port, user, password: Buffer.from(password), passwordFile: "vnc.env" });
+    // Apple's own order: 30 before VncAuth, and the full password, not its first 8 bytes.
+    const server = await vnc({ version: "003.889", security: [30, 33, 36, 2, 35], ...mac, width: 1512, height: 982 });
+    expect(await readDesktopLayout(withUser(server, mac.user, mac.password))).toEqual({ width: 1512, height: 982 });
+    expect(server.connections.at(-1)).toMatchObject({ type: 30, signedIn: true, shared: true });
+    // With a user name, 30 also before None.
+    const open = await vnc({ security: [1, 30], ...mac });
+    await readDesktopLayout(withUser(open, mac.user, mac.password));
+    expect(open.connections.at(-1)?.type).toBe(30);
+    await expect(readDesktopLayout(withUser(server, mac.user, "a wrong password"))).rejects.toThrow(
+      `the VNC server at 127.0.0.1:${server.port}: it refused the user name and password in vnc.env: Authentication failed`,
+    );
+    await expect(readDesktopLayout(withUser(server, "someone else", mac.password))).rejects.toThrow("it refused the user name and password in vnc.env");
+    expect(server.connections.at(-1)?.signedIn).toBe(false);
+    // Without a user name: VncAuth, as before.
+    const vncOnly = await vnc({ security: [30, 2], ...mac, password: "a long M" });
+    await readDesktopLayout(target(vncOnly, "a long Mac password"));
+    expect(vncOnly.connections.at(-1)).toMatchObject({ type: 2, signedIn: true });
+    // A server without 30 gets VncAuth, also with a user name.
+    const tiger = await vnc({ password: "secret" });
+    await readDesktopLayout(withUser(tiger, mac.user, "secret"));
+    expect(tiger.connections.at(-1)).toMatchObject({ type: 2, signedIn: true });
+    // A server that offers only 30 needs the user name.
+    const only = await vnc({ security: [30], ...mac });
+    await expect(readDesktopLayout(target(only, mac.password))).rejects.toThrow("it asks for a user name and password (Apple Remote Desktop, 30), and vnc.env has no VNC_USER");
+    await expect(readDesktopLayout(withUser(only, "x".repeat(64), mac.password))).rejects.toThrow("the user name in VNC_USER is 64 bytes");
+  });
+
   it("says what is wrong, in words for the bot", async () => {
     const server = await vnc({ password: "secret" });
     await expect(readDesktopLayout(target(server, "wrong"))).rejects.toThrow(`the VNC server at 127.0.0.1:${server.port}: it refused the password in vnc.env: Authentication failed`);
     await expect(readDesktopLayout(target(server))).rejects.toThrow(`it asks for a password, and bot.json's "vnc" has no "passwordFile"`);
-    const tls = await vnc({ security: [19, 30] });
-    await expect(readDesktopLayout(target(tls))).rejects.toThrow("it offers only these ways to sign in: 19 (VeNCrypt), 30 (Apple Remote Desktop). Pots signs in with None (1) or VncAuth (2)");
+    const tls = await vnc({ security: [19, 16] });
+    await expect(readDesktopLayout(target(tls))).rejects.toThrow("it offers only these ways to sign in: 19 (VeNCrypt), 16 (Tight). Pots signs in with None (1), VncAuth (2)");
     const closed = await vnc({ security: [] });
     await expect(readDesktopLayout(target(closed))).rejects.toThrow("it refused the connection: no way in");
     const port = server.port;

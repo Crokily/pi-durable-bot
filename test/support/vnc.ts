@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, createHash, getDiffieHellman, randomBytes } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import { Reader, vncAuthResponse } from "../../src/pages/rfb.ts";
 
@@ -11,8 +11,10 @@ export interface FakeVncOptions {
   readonly version?: string;
   /** The sign-in types it offers. */
   readonly security?: readonly number[];
-  /** The password for VncAuth. */
+  /** The password for VncAuth, and with user for Apple Remote Desktop's sign-in (30). */
   readonly password?: string;
+  /** The user name for Apple Remote Desktop's sign-in (30). */
+  readonly user?: string;
   /** Whether it tells its layout and takes SetDesktopSize. */
   readonly resizable?: boolean;
   readonly width?: number;
@@ -36,6 +38,8 @@ const ZEROS = Buffer.alloc(64 * 1024);
 
 export interface FakeConnection {
   shared?: boolean;
+  /** The sign-in type the client chose. */
+  type?: number;
   signedIn: boolean;
   encodings: number[];
   keys: { keysym: number; down: boolean }[];
@@ -147,14 +151,31 @@ export class FakeVnc {
         }
         type = (await read(1))[0]!;
       }
+      connection.type = type;
       let ok = true;
+      if (type === 30) {
+        // Apple Remote Desktop: Diffie-Hellman with a 1024-bit group, then the user name and password in AES-128-ECB.
+        const dh = getDiffieHellman("modp2");
+        const prime = dh.getPrime();
+        const head = Buffer.alloc(4);
+        head.writeUInt16BE(2, 0);
+        head.writeUInt16BE(prime.length, 2);
+        socket.write(Buffer.concat([head, prime, dh.generateKeys()]));
+        const answer = await read(128 + prime.length);
+        const key = createHash("md5").update(dh.computeSecret(answer.subarray(128))).digest();
+        const decipher = createDecipheriv("aes-128-ecb", key, null);
+        decipher.setAutoPadding(false);
+        const plain = Buffer.concat([decipher.update(answer.subarray(0, 128)), decipher.final()]);
+        const field = (at: number) => plain.subarray(at, plain.indexOf(0, at)).toString("utf8");
+        ok = field(0) === options.user && field(64) === options.password;
+      }
       if (type === 2) {
         const challenge = randomBytes(16);
         socket.write(challenge);
         const answer = await read(16);
         ok = answer.equals(vncAuthResponse(Buffer.from(options.password ?? "", "utf8"), challenge));
       }
-      if (minor >= 8 || type === 2) {
+      if (minor >= 8 || type !== 1) {
         const result = Buffer.alloc(4);
         result.writeUInt32BE(ok ? 0 : 1);
         socket.write(result);

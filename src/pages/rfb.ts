@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv, createDiffieHellman, createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { readSecrets } from "../core/env-file.ts";
@@ -6,6 +6,10 @@ import { readSecrets } from "../core/env-file.ts";
 // RFB, the VNC protocol (RFC 6143), as far as Pots speaks it: Pots signs in to a VNC server on this computer itself, so
 // the browser of a desktop page gets a connection that needs no password, and Pots opens short connections of its own
 // to read the desktop's size and screen layout and to set them back. The password stays in this process.
+//
+// It signs in as the server's own clients do. With a user name and a password, a server that offers Apple Remote
+// Desktop's sign-in (type 30) gets that user: macOS Screen Sharing then shows that user's desktop, where with the VNC
+// password alone it shows a login window of its own.
 
 /** Where the VNC server listens: always this computer. */
 export const VNC_HOST = "127.0.0.1";
@@ -13,8 +17,10 @@ export const VNC_HOST = "127.0.0.1";
 /** A VNC server on this computer and how to sign in to it, from bot.json's vnc. */
 export interface VncTarget {
   readonly port: number;
-  /** The password's bytes, at most 8, or undefined when bot.json names no password file. */
+  /** The password's bytes, or undefined when bot.json names no password file. VncAuth uses the first 8. */
   readonly password: Buffer | undefined;
+  /** The user name to sign in as, with the password, where the server offers a sign-in with a user (type 30). */
+  readonly user?: string;
   /** The file the password came from, for messages. */
   readonly passwordFile?: string;
 }
@@ -34,6 +40,7 @@ class VncProblem extends VncError {}
 
 const SECURITY_NONE = 1;
 const SECURITY_VNC = 2;
+const SECURITY_ARD = 30;
 const SECURITY_NAMES: Record<number, string> = {
   1: "None",
   2: "VncAuth",
@@ -80,25 +87,67 @@ export function vncAuthResponse(password: Buffer, challenge: Buffer): Buffer {
 /** The fixed key that vncpasswd files are encrypted with, {23,82,107,6,35,78,88,7}, in DES's own bit order. */
 const PASSWD_FILE_KEY = Buffer.from("e84ad660c4721ae0", "hex");
 
+/** What a VNC secret file holds: the password, and the user name to sign in as when it names one. */
+export interface VncSecret {
+  readonly password: Buffer;
+  readonly user?: string;
+}
+
 /**
- * The VNC password in a file: KEY=value lines with VNC_PASSWORD, as pots page secret writes them, or a password file
- * as vncpasswd, x11vnc -storepasswd and TightVNC write it (8 bytes, encrypted with VNC's fixed key). VNC uses the first
- * 8 bytes of a password.
+ * The VNC secret in a file: KEY=value lines with VNC_PASSWORD, and VNC_USER for a server that signs in a user, as pots
+ * page secret writes them; or a password file as vncpasswd, x11vnc -storepasswd and TightVNC write it (8 bytes,
+ * encrypted with VNC's fixed key).
  */
-export function readVncPassword(file: string): Buffer {
+export function readVncSecret(file: string): VncSecret {
   let data: Buffer;
   try {
     data = readFileSync(file);
   } catch (error) {
     throw new VncError(`cannot read the VNC password file ${file}: ${(error as NodeJS.ErrnoException).code ?? String(error)}`);
   }
-  if (/(^|\n)\s*(export\s+)?VNC_PASSWORD\s*=/.test(data.toString("latin1"))) {
-    const password = readSecrets(file, ["VNC_PASSWORD"]).VNC_PASSWORD!;
-    return Buffer.from(password, "utf8").subarray(0, 8);
+  const text = data.toString("latin1");
+  if (/(^|\n)\s*(export\s+)?VNC_PASSWORD\s*=/.test(text)) {
+    const withUser = /(^|\n)\s*(export\s+)?VNC_USER\s*=/.test(text);
+    let values: Record<string, string>;
+    try {
+      values = readSecrets(file, withUser ? ["VNC_PASSWORD", "VNC_USER"] : ["VNC_PASSWORD"]);
+    } catch (error) {
+      throw new VncError(error instanceof Error ? error.message : String(error));
+    }
+    return { password: Buffer.from(values.VNC_PASSWORD!, "utf8"), ...(withUser ? { user: values.VNC_USER! } : {}) };
   }
   const password = decodeVncPasswordFile(data);
-  if (password) return password;
+  if (password) return { password };
   throw new VncError(`${file} is neither KEY=value lines with VNC_PASSWORD nor a VNC password file as vncpasswd writes it (8 bytes)`);
+}
+
+/** Bytes as a number of a given length, with zeros in front. */
+function padded(bytes: Buffer, length: number): Buffer {
+  if (bytes.length >= length) return bytes.subarray(bytes.length - length);
+  return Buffer.concat([Buffer.alloc(length - bytes.length), bytes]);
+}
+
+/**
+ * The answer to Apple Remote Desktop's sign-in (type 30), as libvncclient and noVNC give it: a Diffie-Hellman key
+ * pair with the server's generator and prime, the MD5 of the shared secret as an AES-128 key, and with it (ECB) 128
+ * bytes of the user name at 0 and the password at 64, each ending in a zero byte, random bytes in the rest; then the
+ * client's public key.
+ */
+function ardAuthResponse(user: string, password: Buffer, generator: Buffer, prime: Buffer, serverKey: Buffer): Buffer {
+  const name = Buffer.from(user, "utf8");
+  if (name.length > 63) throw new VncError(`the user name in VNC_USER is ${name.length} bytes; Apple Remote Desktop's sign-in takes at most 63`);
+  if (password.length > 63) throw new VncError(`the password in VNC_PASSWORD is ${password.length} bytes; Apple Remote Desktop's sign-in takes at most 63`);
+  const dh = createDiffieHellman(prime, generator);
+  const ours = padded(dh.generateKeys(), prime.length);
+  const key = createHash("md5").update(padded(dh.computeSecret(serverKey), prime.length)).digest();
+  const credentials = randomBytes(128);
+  name.copy(credentials, 0);
+  credentials[name.length] = 0;
+  password.copy(credentials, 64);
+  credentials[64 + password.length] = 0;
+  const cipher = createCipheriv("aes-128-ecb", key, null);
+  cipher.setAutoPadding(false);
+  return Buffer.concat([cipher.update(credentials), cipher.final(), ours]);
 }
 
 /** A password as vncpasswd writes it: its first 8 bytes, padded with zeros, encrypted with VNC's fixed key. */
@@ -215,13 +264,14 @@ async function reasonText(channel: Channel): Promise<string> {
 function unsupported(types: readonly number[]): VncError {
   const names = types.map((type) => `${type}${SECURITY_NAMES[type] ? ` (${SECURITY_NAMES[type]})` : ""}`).join(", ");
   return new VncError(
-    `it offers only these ways to sign in: ${names}. Pots signs in with None (1) or VncAuth (2), the VNC password; set the VNC server to offer VncAuth (on this computer only, TLS adds nothing)`,
+    `it offers only these ways to sign in: ${names}. Pots signs in with None (1), VncAuth (2), the VNC password, or Apple Remote Desktop (30), a user name and password; set the VNC server to offer one of them (on this computer only, TLS adds nothing)`,
   );
 }
 
 /**
  * Sign in to a VNC server as its client: the protocol version (3.3, 3.7 or 3.8; newer servers and Apple's speak 3.8),
- * then None when the server offers it, else VncAuth with the password.
+ * then Apple Remote Desktop as the user when there is a user name and the server offers it, else None when the server
+ * offers it, else VncAuth with the password.
  */
 async function signIn(channel: Channel, target: VncTarget): Promise<void> {
   const version = (await channel.read(12)).toString("latin1");
@@ -241,7 +291,13 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
     const count = (await channel.read(1))[0]!;
     if (count === 0) throw new VncError(`it refused the connection: ${await reasonText(channel)}`);
     const types = [...(await channel.read(count))];
-    type = types.includes(SECURITY_NONE) ? SECURITY_NONE : types.includes(SECURITY_VNC) ? SECURITY_VNC : 0;
+    if (target.user !== undefined && target.password && types.includes(SECURITY_ARD)) type = SECURITY_ARD;
+    else type = types.includes(SECURITY_NONE) ? SECURITY_NONE : types.includes(SECURITY_VNC) ? SECURITY_VNC : 0;
+    if (type === 0 && types.includes(SECURITY_ARD)) {
+      throw new VncError(
+        `it asks for a user name and password (Apple Remote Desktop, 30), and ${target.passwordFile ?? 'bot.json\'s "vnc"'} has ${target.password ? "no VNC_USER" : "no password"}`,
+      );
+    }
     if (type === 0) throw unsupported(types);
     channel.write(Buffer.from([type]));
   }
@@ -249,13 +305,20 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
     if (!target.password) throw new VncError('it asks for a password, and bot.json\'s "vnc" has no "passwordFile"');
     const challenge = await channel.read(16);
     channel.write(vncAuthResponse(target.password, challenge));
+  } else if (type === SECURITY_ARD) {
+    const head = await channel.read(4);
+    const keyLength = head.readUInt16BE(2);
+    const prime = await channel.read(keyLength);
+    const serverKey = await channel.read(keyLength);
+    channel.write(ardAuthResponse(target.user!, target.password!, head.subarray(0, 2), prime, serverKey));
   }
   // 3.3 and 3.7 send no result for None.
-  if (ours === 8 || type === SECURITY_VNC) {
+  if (ours === 8 || type !== SECURITY_NONE) {
     const result = (await channel.read(4)).readUInt32BE(0);
     if (result !== 0) {
       const why = ours === 8 ? await reasonText(channel).catch(() => "") : "";
       if (type === SECURITY_VNC) throw new VncError(`it refused the password in ${target.passwordFile ?? "the password file"}${why ? `: ${why}` : ""}`);
+      if (type === SECURITY_ARD) throw new VncError(`it refused the user name and password in ${target.passwordFile ?? "the password file"}${why ? `: ${why}` : ""}`);
       throw new VncError(`it refused the connection${why ? `: ${why}` : ""}`);
     }
   }

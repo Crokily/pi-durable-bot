@@ -39,7 +39,7 @@ export interface BotDefinition {
 export interface VncSetting {
   port: number;
   /**
-   * KEY=value lines with VNC_PASSWORD, or a password file as vncpasswd writes it. A bare file name is in the secrets
+   * KEY=value lines with VNC_PASSWORD, and VNC_USER for a server that signs in a user (macOS), or a password file as vncpasswd writes it. A bare file name is in the secrets
    * folder; a path may start with ~/. Unset: the server asks for no password.
    */
   passwordFile?: string;

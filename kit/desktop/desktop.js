@@ -192,22 +192,25 @@ function buildSession() {
   moreButton.className = "ib";
   const done = tool("done", W.done, checkIcon(), () => openSheet("hand-back"));
   done.className = "done";
-  const dock = h("div", { id: "dock", class: touch ? "tools" : "glass" });
+  const dock = h("div", { id: "dock", class: "glass" }, chip);
   if (touch) {
-    // Reserve room for each control outside the picture. A field near the edge is still reachable.
-    const pad = tool("pad-toggle", W.direct, fingerIcon(), togglePad);
-    pad.setAttribute("aria-pressed", "false");
-    session.append(h("div", { id: "task-bar", class: "tools" }, chip, pad, moreButton));
-    dock.append(
-      tool("screens-button", W.screens, screensIcon(), () => openPicker()),
-      tool("home-button", W.reset, targetIcon(), home),
-      tool("keyboard-button", W.keyboard, keyboardIcon(), openKeyboard),
-      done,
-    );
-  } else {
-    dock.append(chip, moreButton, done);
-    dragDock(dock);
+    // The same buttons work in More on an edge too short to hold all of them.
+    const action = (id, label, glyph, run) => {
+      const button = tool(id, label, glyph, () => {
+        if (button.parentElement !== dock) closeSheets();
+        run();
+      });
+      button.className = "ib";
+      dock.append(button);
+      return button;
+    };
+    action("pad-toggle", W.direct, fingerIcon(), togglePad).setAttribute("aria-pressed", "false");
+    action("screens-button", W.screens, screensIcon(), openPicker);
+    action("home-button", W.reset, targetIcon(), home);
+    action("keyboard-button", W.keyboard, keyboardIcon(), openKeyboard);
   }
+  dock.append(moreButton, done);
+  dragDock(dock);
 
   // The bot's words in full, as the start screen showed them, and how to use the page.
   const words = h("div", { class: "hint-text words", id: "hint-text" });
@@ -229,7 +232,7 @@ function buildSession() {
   const typed = h("input", { id: "typed", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", enterkeyhint: "send", "aria-label": fill(W.typeInto, {}) });
   const strip = h(
     "div",
-    { id: "strip", hidden: true },
+    { id: "strip", class: "glass", hidden: true },
     h("button", { type: "button", class: "k", id: "lock", title: W.hideTyped, "aria-label": W.hideTyped, text: "🔒", onpointerdown: keepFocus, onclick: toggleLock }),
     h("label", {}, h("span", { text: W.typeInto }), h("span", { id: "turn", text: W.upright }), typed),
     h("button", { type: "button", class: "k", title: W.enter, "aria-label": W.enter, text: "⏎", onpointerdown: keepFocus, onclick: () => (sendKey("Return"), clearTyped()) }),
@@ -263,6 +266,7 @@ function buildSession() {
     "div",
     { id: "more", class: "sheet", hidden: true },
     h("div", { class: "grab" }),
+    h("div", { id: "overflow" }),
     h(
       "div",
       { class: "tiles" },
@@ -365,7 +369,7 @@ function buildSession() {
     // Captured before noVNC, which keeps the keyboard's events to itself.
     window.addEventListener("keydown", onDesktopKey, true);
   }
-  if (!touch) dockPlace = loadDockPlace();
+  dockPlace = loadDockPlace();
   tick();
   placeForKeyboard();
   placeDock();
@@ -581,7 +585,20 @@ function fitScale(r, box) {
   return Math.min(box.width / r._fbWidth, box.height / r._fbHeight);
 }
 
-/** Lay the desktop point at the middle of the space left for it. noVNC centers a short axis with auto margins. */
+/** The picture still fills the phone. Leave room to scroll even its last row out from under a floating control. */
+function aimInsets(gap = 0) {
+  const inset = margins(gap);
+  if (keyboardOpen) {
+    inset.bottom = area().height - $("strip").offsetTop;
+  } else if (dockBox) {
+    const { width, height } = area();
+    const { edge, left, top, right, bottom } = dockBox;
+    inset[edge] = { left: right, top: bottom, right: width - left, bottom: height - top }[edge] + 8;
+  }
+  return inset;
+}
+
+/** Lay a marked or tapped desktop point in the clear part of the picture. A manual pan uses the entire canvas. */
 function applyView() {
   const r = rfb;
   if (!r || !r._fbWidth || !r._fbHeight) return;
@@ -591,18 +608,34 @@ function applyView() {
   const area = target(r);
   const spot = view.focus ? area : null;
   const center = view.center ?? spot ?? { x: r._fbWidth / 2, y: r._fbHeight / 2 };
+  const aim = touch && !!(spot || center.aim);
+  const inset = aim ? aimInsets() : { top: 0, right: 0, bottom: 0, left: 0 };
+  const width = Math.max(1, box.width - inset.left - inset.right);
+  const height = Math.max(1, box.height - inset.top - inset.bottom);
   let scale = view.scale ?? fit;
   if (spot) {
     // Enlarge a small control to a finger's width. For a larger area, leave some context on all sides.
-    const room = Math.min(box.width / spot.width, box.height / spot.height) * 0.9;
+    const room = Math.min(width / spot.width, height / spot.height) * 0.9;
     // A mouse needs no enlarged touch target and has no pan gesture. Keep at least the context of a 1:1 view.
     const desired = touch ? Math.max(1, 44 / Math.min(spot.width, spot.height)) : 1;
     scale = Math.min(room, desired);
   } else if (view.mode === "actual") scale = 1;
   scale = clamp(scale, fit, maxZoom(fit) * fit);
   r._display.scale = scale;
-  r._screen.scrollLeft = center.x * scale - box.width / 2;
-  r._screen.scrollTop = center.y * scale - box.height / 2;
+  // Padding extends the scroll range; it is not a border. Avoid the gaps between displays when there is enough
+  // picture to fill the phone, but never trade the field itself for more scenery.
+  if (touch) r._screen.style.padding = aim ? `${inset.top}px ${inset.right}px ${inset.bottom}px ${inset.left}px` : "";
+  const display = aim && originalSize(r) && link.displays?.find((d) =>
+    center.x >= d.x && center.x < d.x + d.width && center.y >= d.y && center.y < d.y + d.height);
+  const offset = (point, room, length, start, origin, span, targetSize) => {
+    const middle = point * scale - room / 2;
+    if (!display || span * scale < length) return middle;
+    const filled = clamp(middle, origin * scale + start, (origin + span) * scale + start - length);
+    const slack = Math.max(0, (room - Math.max(44, targetSize * scale)) / 2);
+    return clamp(filled, middle - slack, middle + slack);
+  };
+  r._screen.scrollLeft = offset(center.x, width, box.width, inset.left, display?.x, display?.width, spot?.width ?? 0);
+  r._screen.scrollTop = offset(center.y, height, box.height, inset.top, display?.y, display?.height, spot?.height ?? 0);
   if (touch) {
     const label = area ? W.back : W.reset;
     const button = $("home-button");
@@ -612,6 +645,7 @@ function applyView() {
       button.setAttribute("aria-label", label);
     }
     if (trackpad) showPointer(r);
+    if (!$("hint").hidden) placeHint();
   }
   updatePictureControls();
 }
@@ -764,7 +798,7 @@ function openPicker(selected) {
       if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
       closePicker();
       pointer = null;
-      frame({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy }, Math.max(1, scaleOf(r)));
+      frame({ x: rect.x + rect.width * fx, y: rect.y + rect.height * fy, aim: true }, Math.max(1, scaleOf(r)));
     };
   }
   // The first screen update often arrives after connect. Keep the previews live without copying the framebuffer
@@ -821,7 +855,7 @@ function showPointer(r) {
   const box = screenRect();
   let position = pointer && pagePoint(r, pointer);
   if (!position || position.x < box.left || position.x >= box.right || position.y < box.top || position.y >= box.bottom) {
-    pointer = middle(r);
+    pointer = view.focus ? target(r) ?? middle(r) : middle(r);
     position = pagePoint(r, pointer);
   }
   mark("hand-cursor", $("picker").hidden ? position : null);
@@ -853,10 +887,14 @@ const touchActions = {
     const at = trackpad ? pointer : desktopPoint(rfb, point, false);
     if (!at) return;
     if (mask === 1) {
-      // Save a desktop point, not a phone pixel. Do not jump to it until the available space actually changes.
-      view.center = { ...at };
-      view.scale = scaleOf(rfb);
-      view.focus = false;
+      // Keep framing the whole marked field if that is what they tapped. Otherwise follow the tapped point
+      // at this scale. Do not jump to it until the available space actually changes.
+      const spot = view.focus && target(rfb);
+      if (!spot || Math.abs(at.x - spot.x) > spot.width / 2 || Math.abs(at.y - spot.y) > spot.height / 2) {
+        view.center = { ...at, aim: true };
+        view.scale = scaleOf(rfb);
+        view.focus = false;
+      }
       if (keyboardOpen) clearTyped();
     }
     sendPointer(at, mask);
@@ -1132,9 +1170,8 @@ function area() {
 }
 
 /** How far the controls keep from each edge: a little, and more where a phone's notch or rounded corners are. */
-function margins() {
+function margins(gap = 12) {
   const safe = getComputedStyle($("safe"));
-  const gap = 12;
   return {
     top: gap + (parseFloat(safe.paddingTop) || 0),
     right: gap + (parseFloat(safe.paddingRight) || 0),
@@ -1174,37 +1211,40 @@ const upright = (edge) => edge === "left" || edge === "right";
 /** Put the dock on its edge, and what goes with it next to it. */
 function placeDock() {
   const dock = $("dock");
-  if (!dock || dragging || dock.hidden) return;
-  if (touch) {
-    dockBox = $("chip").getBoundingClientRect();
-    placeHint();
-    placeToast();
-    return;
-  }
-  const place = dockPlace ?? { edge: "bottom", at: 0.5 };
-  dock.classList.toggle("side", upright(place.edge));
+  if (!dock || dragging || dock.hidden || keyboardOpen) return;
   const { width, height } = area();
   const m = margins();
-  // On a narrow screen the dock leaves out what it can do without, first the small icons, then Done's word.
+  const place = dockPlace ?? { edge: touch && width > height ? "right" : "bottom", at: 0.5 };
+  // On a very short screen use the longer edge even for the task button, More and Done.
+  const edge = touch && upright(place.edge) && height - m.top - m.bottom < 150 ? "bottom" : place.edge;
+  dock.classList.toggle("side", upright(edge));
+  const room = upright(edge) ? height - m.top - m.bottom : width - m.left - m.right;
+  const length = () => (upright(edge) ? dock.offsetHeight : dock.offsetWidth);
+  const actions = touch ? [$("pad-toggle"), $("screens-button"), $("home-button"), $("keyboard-button")] : [];
+  if (touch && $("overflow").childElementCount) {
+    for (const button of actions) dock.insertBefore(button, $("more-button"));
+  }
   dock.classList.remove("tight", "tighter");
-  const room = upright(place.edge) ? height - m.top - m.bottom : width - m.left - m.right;
-  const length = () => (upright(place.edge) ? dock.offsetHeight : dock.offsetWidth);
   if (length() > room) dock.classList.add("tight");
   if (length() > room) dock.classList.add("tighter");
+  for (const button of actions) {
+    if (length() <= room) break;
+    $("overflow").append(button);
+  }
   const w = dock.offsetWidth;
   const h = dock.offsetHeight;
   let left;
   let top;
-  if (upright(place.edge)) {
-    left = place.edge === "left" ? m.left : width - w - m.right;
+  if (upright(edge)) {
+    left = edge === "left" ? m.left : width - w - m.right;
     top = clamp(place.at * height - h / 2, m.top, height - h - m.bottom);
   } else {
-    top = place.edge === "top" ? m.top : height - h - m.bottom;
+    top = edge === "top" ? m.top : height - h - m.bottom;
     left = clamp(place.at * width - w / 2, m.left, width - w - m.right);
   }
   dock.style.left = `${Math.round(left)}px`;
   dock.style.top = `${Math.round(top)}px`;
-  dockBox = { left, top, right: left + w, bottom: top + h, width: w, height: h };
+  dockBox = { edge, left, top, right: left + w, bottom: top + h, width: w, height: h };
   placeHint();
   placeMenu();
   placeToast();
@@ -1261,7 +1301,10 @@ function dragDock(dock) {
     if (start.moved) {
       const swallow = (click) => (click.stopPropagation(), click.preventDefault());
       dock.addEventListener("click", swallow, { capture: true, once: true });
-      setTimeout(() => dock.removeEventListener("click", swallow, true), 300);
+      // Some phones send no click after a drag. Do not eat the next tap, even if it comes at once.
+      const allowTap = () => dock.removeEventListener("click", swallow, true);
+      dock.addEventListener("pointerdown", allowTap, { once: true });
+      setTimeout(allowTap, 300);
       const rect = dock.getBoundingClientRect();
       const { width, height } = area();
       const at = upright(start.edge) ? (rect.top + rect.height / 2) / height : (rect.left + rect.width / 2) / width;
@@ -1270,6 +1313,7 @@ function dragDock(dock) {
       dragging = false;
       dock.classList.remove("dragging");
       placeDock();
+      if (touch && (view.focus || view.center?.aim)) applyView();
     }
     start = null;
   };
@@ -1296,25 +1340,24 @@ function dragDock(dock) {
  * Put a floating element next to the dock: beside it when the dock stands upright on a side, else above it when the
  * dock is in the lower half, below it when in the upper half. It gets no larger than the room there.
  */
-function placeNear(element, anchor, beside, tallest = Infinity) {
+function placeNear(element, anchor, beside, tallest = Infinity, m = margins()) {
   const { width, height } = area();
-  const m = margins();
   const gap = 10;
-  element.style.maxWidth = "";
+  element.style.maxWidth = `${width - m.left - m.right}px`;
   element.style.maxHeight = "";
   let left;
   let top;
   if (beside) {
-    const toLeft = anchor.left + anchor.width / 2 > width / 2;
+    const toLeft = anchor.left - m.left > width - m.right - anchor.right;
     const room = toLeft ? anchor.left - gap - m.left : width - anchor.right - gap - m.right;
-    element.style.maxWidth = `${Math.max(120, touch ? Math.min(room, screenRect().width * 0.42) : room)}px`;
+    element.style.maxWidth = `${Math.max(120, touch ? Math.min(room, width * 0.42) : room)}px`;
     element.style.maxHeight = `${Math.min(tallest, height - m.top - m.bottom)}px`;
     const w = element.offsetWidth;
     const h = element.offsetHeight;
     left = toLeft ? anchor.left - gap - w : anchor.right + gap;
     top = clamp(anchor.top + anchor.height / 2 - h / 2, m.top, height - m.bottom - h);
   } else {
-    const above = anchor.top + anchor.height / 2 > height / 2;
+    const above = anchor.top - m.top > height - m.bottom - anchor.bottom;
     element.style.maxHeight = `${Math.min(tallest, Math.max(80, above ? anchor.top - gap - m.top : height - anchor.bottom - gap - m.bottom))}px`;
     const w = element.offsetWidth;
     const h = element.offsetHeight;
@@ -1338,10 +1381,25 @@ const hintMs = () => clamp(3500 + 45 * Array.from(facts.text).length, 5000, 10_0
 function placeHint() {
   const hint = $("hint");
   if (!hint || hint.hidden || !dockBox) return;
-  // On phones even a request for help should leave the middle of the picture visible.
-  const side = touch ? $("session").classList.contains("landscape") : $("dock").classList.contains("side");
-  const limit = touch ? screenRect().height * 0.42 : hint.classList.contains("auto") ? Math.max(200, area().height / 2) : Infinity;
-  hintBox = placeNear(hint, dockBox, side, side ? Infinity : limit);
+  // Beside the marked field if there is one, without moving the picture. For a very large mark leave room
+  // to read the instructions and keep at least its centre visible.
+  const spot = touch && rfb && (view.focus ? target(rfb) : view.center?.aim && view.center);
+  if (spot) {
+    const point = pagePoint(rfb, spot);
+    const screen = screenRect();
+    const x = point.x - screen.left;
+    const y = point.y - screen.top;
+    const m = aimInsets(12);
+    const beside = screen.width > screen.height;
+    const dx = Math.min((spot.width ?? 0) * scaleOf(rfb) / 2, Math.max(0, x - m.left - 160, screen.width - m.right - x - 160));
+    const dy = Math.min((spot.height ?? 0) * scaleOf(rfb) / 2, Math.max(0, y - m.top - 90, screen.height - m.bottom - y - 90));
+    const anchor = { left: x - dx, top: y - dy, right: x + dx, bottom: y + dy, width: 2 * dx, height: 2 * dy };
+    hintBox = placeNear(hint, anchor, beside, beside ? Infinity : screen.height * 0.42, m);
+  } else {
+    const side = $("dock").classList.contains("side");
+    const limit = touch ? screenRect().height * 0.42 : hint.classList.contains("auto") ? Math.max(200, area().height / 2) : Infinity;
+    hintBox = placeNear(hint, dockBox, side, side ? Infinity : limit);
+  }
   markOverflow();
   // It grows out of the task button, and folds back into it.
   const rect = $("chip").getBoundingClientRect();
@@ -1495,7 +1553,7 @@ function placeToast() {
     const bottom = Math.max(anchor.bottom, hintBox.bottom);
     anchor = { left, top, right, bottom, width: right - left, height: bottom - top };
   }
-  placeNear(element, anchor, false);
+  placeNear(element, anchor, strip.hidden && $("dock").classList.contains("side"));
 }
 
 function dim(text) {

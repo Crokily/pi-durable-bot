@@ -1,5 +1,5 @@
 /*
- * The desktop page of Pots. Controls sit outside the picture on a phone and float over it on a computer.
+ * The desktop page of Pots. The controls float over the picture on both phones and computers.
  * Pots' own page; bots do not use this file.
  */
 
@@ -311,10 +311,7 @@ button {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
-/*
- * The dock floats on a computer. Drag it to any edge; on the left or right edge it stands upright.
- * On a phone the task and action bars have their own space (below).
- */
+/* Drag the floating controls to any edge; on the left or right they stand upright. */
 #dock {
   position: absolute;
   left: 0;
@@ -624,17 +621,18 @@ button {
 
 /* The typing strip, above the phone's keyboard. */
 #strip {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 52px;
+  position: absolute;
+  left: max(6px, env(safe-area-inset-left));
+  right: max(6px, env(safe-area-inset-right));
+  margin-inline: auto;
+  max-width: 580px;
+  bottom: 4px;
+  height: 48px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px env(safe-area-inset-bottom);
-  background: rgba(32, 33, 36, 0.97);
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 0 5px;
+  border-radius: 14px;
   z-index: 7;
 }
 
@@ -852,201 +850,132 @@ button {
   margin: 8px 0 0;
 }
 
-/* On a phone, the controls have their own space. Rotate them to the sides in landscape; typing takes only one row. */
+/* On a phone the dock is one draggable row (or column). The same buttons gain labels when folded into More. */
 #session.phone {
-  --bar: #142d30;
   --mint: #b9f7dd;
-  display: grid;
-  grid-template: "task" 48px "picture" minmax(0, 1fr) "tools" 66px / minmax(0, 1fr);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  background: var(--bar);
 }
 
-#session.phone.landscape {
-  grid-template: "task picture tools" minmax(0, 1fr) / 84px minmax(0, 1fr) 78px;
-}
-
-#session.phone.typing {
-  grid-template: "picture" minmax(0, 1fr) "strip" 50px / minmax(0, 1fr);
-  padding-bottom: 0;
-}
-
-#session.typing #task-bar,
 #session.typing #dock,
-#more-button span {
+#dock .ib span,
+#overflow:empty {
   display: none;
 }
 
-.phone #screen,
-#picker {
-  grid-area: picture;
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.phone #task-bar,
 .phone #dock {
-  grid-area: task;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  background: var(--bar);
-  cursor: default;
+  gap: 0;
+  padding: 4px;
+  transition: none;
 }
 
-.phone #dock {
-  grid-area: tools;
-  position: static;
-  width: auto;
-  border-radius: 0;
-  padding-block: 6px;
-  border-top: 1px solid #ffffff18;
-}
-
-.phone .tools button,
-.picker-title button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
+.phone #dock .ib,
+.phone #dock .done,
+.phone #dock .chip {
   height: 44px;
-  min-width: 44px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1.2;
 }
 
-.phone .tools svg,
-.picker-title svg {
-  flex: none;
-  width: 21px;
-  height: 21px;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.7;
-  fill: none;
+.phone #dock .ib,
+.phone #dock.side .done,
+.phone #dock.tighter .done {
+  width: 44px;
 }
 
-.phone .tools .chip {
-  min-width: 0;
-  margin-right: auto;
+.phone #dock .chip {
   padding: 0 9px;
-  background: none;
-  gap: 9px;
+  display: grid;
+  grid-template-columns: 8px 1fr;
+  align-content: center;
+  gap: 2px 6px;
+  font-size: 12px;
+  line-height: 1.22;
 }
 
 .phone .chip strong {
-  font-size: 14px;
+  grid-area: 1 / 1 / 2 / 3;
+  font-size: 13px;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  min-width: 0;
-  max-width: 100%;
+  max-width: 72px;
 }
 
-.phone .chip svg {
-  width: 16px;
+.phone #dock .chip svg {
+  display: none;
 }
 
-.phone .chip .time:not(.low) {
-  color: #bed1d0;
+.phone #dock.side .chip {
+  padding: 0 2px;
+  width: 44px;
+  gap: 2px 3px;
+  grid-template-columns: 5px minmax(0, 1fr);
+  font-size: 10px;
 }
 
-#pad-toggle {
-  position: relative;
-  padding: 0 10px;
-  flex: none;
-  isolation: isolate;
+.phone #dock.side .time {
+  letter-spacing: -0.3px;
 }
 
-#pad-toggle::before {
-  content: "";
-  position: absolute;
-  inset: 5px 0;
-  border: 1px solid #ffffff14;
-  background: #ffffff14;
-  border-radius: 11px;
-  z-index: -1;
-}
-
-#pad-toggle[aria-pressed="true"] {
-  color: var(--mint);
-}
-
-#pad-toggle[aria-pressed="true"]::before {
-  background: #305c50;
-  border-color: #98debf55;
-}
-
-.phone #dock button {
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
+.phone #dock.side .dot {
+  width: 5px;
+  height: 5px;
 }
 
 .phone #dock .done {
-  color: #10392f;
-  background: var(--mint);
-  max-width: 95px;
-  font-weight: 700;
+  padding-inline: 14px;
 }
 
-.phone .tools button:active,
-.phone .tools .chip.on,
+.phone #dock.side .done,
+.phone #dock.tighter .done {
+  padding: 0;
+}
+
+.phone #dock #pad-toggle[aria-pressed="true"] {
+  color: var(--mint);
+  background: #508c7a66;
+}
+
+#overflow {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+#overflow .ib {
+  flex: 1;
+  gap: 4px;
+  height: auto;
+  min-height: 56px;
+  padding: 7px 4px;
+  font-size: 12px;
+  line-height: 1.2;
+  border-radius: 12px;
+  background: var(--tile);
+  color: var(--text);
+}
+
+#overflow #pad-toggle[aria-pressed="true"] {
+  color: #10392f;
+  background: var(--mint);
+}
+
+.picker-title button {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: 44px;
+  border-radius: 12px;
+}
+
 .picker-title button:active {
   background: #ffffff20;
 }
 
-.phone.landscape #task-bar,
-.phone.landscape #dock {
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 5px 6px;
-  gap: 2px;
-  border: none;
-  overflow-y: auto;
-  touch-action: pan-y;
-}
-
-.landscape .tools button,
-.landscape #dock button {
-  flex-direction: column;
-  width: 100%;
-  gap: 3px;
-  font-size: 11px;
-  min-height: 43px;
-  max-height: 65px;
-}
-
-.landscape .tools .chip {
-  margin: 0;
-  padding: 4px 2px;
-  gap: 7px;
-  height: auto;
-}
-
-.landscape .chip svg {
-  display: none;
-}
-
-.landscape #pad-toggle {
-  height: 52px;
-  padding: 0;
-}
-
-.phone #strip {
-  grid-area: strip;
-  position: relative;
-  height: 100%;
-  padding: 0 6px;
-  background: var(--bar);
+.picker-title svg {
+  width: 21px;
+  height: 21px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.7;
+  fill: none;
 }
 
 #strip label span {
@@ -1100,11 +1029,14 @@ button {
 }
 
 #picker {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   background: #1b383b;
-  padding: 0 12px;
-  z-index: 1;
+  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px, env(safe-area-inset-left));
+  z-index: 6;
   overscroll-behavior: contain;
 }
 

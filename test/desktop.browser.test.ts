@@ -8,7 +8,7 @@ import { FakeVnc } from "./support/vnc.ts";
 
 const path = chromePath();
 
-async function serveDesktop(resizable = false) {
+async function serveDesktop(resizable = false, area: [number, number, number, number] = [3750, 1305, 180, 26]) {
   const chrome = await startChrome(path!);
   onTestFinished(() => chrome.stop());
   const size = resizable ? { width: 1280, height: 800 } : { width: 5120, height: 2003 };
@@ -25,7 +25,7 @@ async function serveDesktop(resizable = false) {
   const now = Date.now();
   const link = { state: "open" as const, mine: false, now, expires: now + 900_000, resizable, size: null };
   const html = renderDesktopPage(
-    { ...link, id: "D1", text: "Enter the code", input: "code", area: [3750, 1305, 180, 26], minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
+    { ...link, id: "D1", text: "Enter the code", input: "code", area, minutes: 15, expiresAt: link.expires, startedAt: null, madeFor: null },
     "Ada", { lang: "en", quickTunnel: false, remote: "darwin" },
   );
   const url = chrome.serve(html);
@@ -34,16 +34,16 @@ async function serveDesktop(resizable = false) {
   return { chrome, url, size, vnc };
 }
 
-it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async () => {
-  const { chrome, url, size, vnc } = await serveDesktop();
-  const page = await chrome.openUrl(url, { width: 390, height: 844, mobile: true });
+async function openPhone(area?: [number, number, number, number]) {
+  const { chrome, url, size, vnc } = await serveDesktop(false, area);
+  const page = await chrome.openUrl(url, { width: 360, height: 700, mobile: true });
   const touch = (type: string, ...points: [number, number][]) => page.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  const center = (selector: string) => page.eval<[number, number]>(`(() => {
+    const r = document.querySelector('${selector}').getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  })()`);
   const tap = async (selector: string) => {
-    const point = await page.eval<[number, number]>(`(() => {
-      const r = document.querySelector('${selector}').getBoundingClientRect();
-      return [r.left + r.width / 2, r.top + r.height / 2];
-    })()`);
-    await touch("touchStart", point);
+    await touch("touchStart", await center(selector));
     await touch("touchEnd");
   };
   // Project a desktop point through the actual canvas, not the page's idea of its zoom and pan. It must be hittable.
@@ -52,16 +52,29 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
     const x = r.left + ${px} * r.width / c.width, y = r.top + ${py} * r.height / c.height;
     return { x, y, scale: r.width / c.width, visible: y < visualViewport.height && document.elementFromPoint(x, y) === c };
   })()`);
-  const field = () => project(3840, 1318);
-  const frames = () => page.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
-
   await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
   await tap("#start-button");
   await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
+  return { page, touch, tap, center, project, vnc };
+}
+
+it.skipIf(!path)("a phone can find and tap a field on the second display without dragging the desktop", { timeout: 60_000 }, async () => {
+  const { page, touch, tap, project, vnc } = await openPhone();
+  const field = () => project(3840, 1318);
+  const borderless = () => page.eval(`(() => {
+    const screen = document.querySelector('#screen').getBoundingClientRect();
+    const dock = document.querySelector('#dock').getBoundingClientRect();
+    return screen.left === 0 && screen.top === 0 && screen.width === visualViewport.width && screen.height === visualViewport.height &&
+      dock.left > 0 && dock.top > 0 && dock.right < screen.right && dock.bottom < screen.bottom;
+  })()`);
+  const frames = () => page.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))");
+
   expect(await page.eval(`document.querySelector('#hint').hidden`)).toBe(true);
   expect((await field()).visible).toBe(true);
+  expect(await borderless()).toBe(true);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, mobile: true, deviceScaleFactor: 1 });
   await frames();
+  expect(await borderless()).toBe(true);
   const rotated = await field();
   expect(rotated.visible).toBe(true);
   expect(rotated.scale * 26).toBeGreaterThanOrEqual(43);
@@ -111,6 +124,31 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect(clicks.map((p) => p.mask)).toEqual([4, 1]);
   expect(Math.abs(clicks[1]!.x - 3840)).toBeLessThan(2);
   expect(Math.abs(clicks[1]!.y - 1318)).toBeLessThan(2);
+});
+
+it.skipIf(!path)("the floating controls leave even the last row in reach and fold buttons into More on a short edge", { timeout: 60_000 }, async () => {
+  const { page, touch, tap, center, project, vnc } = await openPhone([450, 1977, 180, 26]);
+  const checkCorners = async () => {
+    for (const x of [451, 629]) for (const y of [1978, 2002]) expect((await project(x, y)).visible).toBe(true);
+  };
+  await checkCorners();
+  const field = await project(540, 1990);
+  await touch("touchStart", [field.x, field.y]);
+  await touch("touchEnd");
+  // A tap in the marked field should not lose its size, even when the dock moves to a narrower edge.
+  await touch("touchStart", await center("#dock"));
+  await touch("touchMove", [350, 400]);
+  await touch("touchEnd");
+  expect(await page.eval(`document.querySelector('#dock').getBoundingClientRect().left`)).toBeGreaterThan(280);
+  await checkCorners();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 804, height: 256, mobile: true, deviceScaleFactor: 1 });
+  await vi.waitFor(async () => expect(await page.eval(`!!document.querySelector('#overflow #screens-button')`)).toBe(true));
+  await checkCorners();
+  await tap("#more-button");
+  expect(await page.eval(`document.querySelector('#screens-button').offsetWidth`)).toBeGreaterThan(0);
+  await tap("#screens-button");
+  expect(await page.eval(`document.querySelectorAll('#displays [data-display]').length`)).toBe(2);
+  await vi.waitFor(() => expect(vnc.connections[0]!.pointers.filter((p) => p.mask)).toHaveLength(1));
 });
 
 it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer browser", { timeout: 60_000 }, async () => {

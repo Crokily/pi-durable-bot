@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -71,22 +71,30 @@ const writeFiles = (write: () => void) =>
   });
 
 /**
- * Why this user may not write a path in their home folder when another user owns it, or its nearest folder: whose it
- * is and how to make it yours. Outside the home folder, a folder of another user is no mistake to undo.
+ * Why this user may not write a path in their home folder when another user owns it: the path, or the nearest folder
+ * above it that is there, with its owner and the command that makes it yours. Nothing when that is this user's own, as
+ * a read-only file is, or lies outside the home folder, also through a link: a folder there of another user is no
+ * mistake to undo.
  */
-function notYours(path: string): string | undefined {
-  const uid = process.getuid?.();
-  const home = homedir();
-  if (uid === undefined || !path.startsWith(`${home}/`)) return undefined;
-  for (let folder = path; folder.startsWith(`${home}/`); folder = dirname(folder)) {
+export function notYours(path: string, uid = process.getuid?.()): string | undefined {
+  if (uid === undefined) return undefined;
+  let home: string;
+  try {
+    home = realpathSync(homedir());
+  } catch {
+    return undefined;
+  }
+  for (let folder = path; dirname(folder) !== folder; folder = dirname(folder)) {
     let owner: number;
+    let real: string;
     try {
       owner = statSync(folder).uid;
+      real = realpathSync(folder);
     } catch {
-      continue; // not there yet: its folder counts
+      continue; // not there yet: the folder above counts
     }
-    if (owner !== uid) return `${folder} belongs to ${userName(owner)}. To make it yours: sudo chown "$(whoami)" "${folder}"`;
-    if (folder !== path) return undefined;
+    if (owner === uid || !real.startsWith(`${home}/`)) return undefined;
+    return `${real} belongs to ${userName(owner)}. To make it yours: sudo chown "$(whoami)" '${real.replaceAll("'", "'\\''")}'`;
   }
   return undefined;
 }

@@ -203,6 +203,8 @@ describe("children that start children", { timeout: 90_000 }, () => {
     await waitFor(leadAnswer, { what: "the lead's end" });
     expect(await said("c1")).toMatch(/lead got: Not started: 2 children work now, as many as the cap \(settings\.maxChildren in bot\.json\)\. They are:\nc1 "lead": working[^\n]*\n(?: {2}.*\n)*c2 "one": working[^\n]*started by c1/);
     putGo();
+    // Let the grandchild and its polling shell finish before the Windows fixture removes their workspace.
+    await waitFor(async () => /^c2 "one": ended\b/m.test(await gateway.command("children")), { what: "the grandchild to finish" });
   });
 
   it("waits for any one of them", async () => {

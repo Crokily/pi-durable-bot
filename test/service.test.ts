@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 // The systemd service on Linux, with unit files in a folder of the test's own and the commands recorded, not run. These
@@ -13,7 +13,7 @@ import { afterAll, describe, expect, it } from "vitest";
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 // Before service.ts reads it, so an install makes its folder here and never in ~/.pots.
 process.env.POTS_HOME = join(home, "pots");
-const { systemdManager } = await import("../src/cli/service.ts");
+const { notYours, systemdManager } = await import("../src/cli/service.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -190,6 +190,50 @@ describe("the systemd service", () => {
     });
     expect(child.stderr).toBe("");
     expect(JSON.parse(child.stdout)).toEqual({ failed: true, unit: false, installed: false });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says which file it may not write, as an error for people, not a crash", async () => {
+    const { files, manager } = setUp();
+    const folder = join(files.user, "..");
+    mkdirSync(folder);
+    chmodSync(folder, 0o555);
+    try {
+      const exit = await Effect.runPromiseExit(manager.install({ system: false }));
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true);
+      expect(String(Cause.squash((exit as Exit.Failure<unknown, unknown>).cause))).toContain(`EACCES: permission denied, open '${files.user}.`);
+      expect(manager.installed()).toBe(false);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("names a folder of another user in the home folder, and the command that makes it yours", () => {
+    const own = process.getuid!();
+    const other = own + 1;
+    const before = process.env.HOME;
+    const homeFolder = realpathSync(mkdtempSync(join(home, "home-")));
+    process.env.HOME = homeFolder;
+    try {
+      const agents = join(homeFolder, "Library", "LaunchAgents");
+      mkdirSync(agents, { recursive: true });
+      // A file that is not there yet: the folder it goes into.
+      const told = notYours(join(agents, "pots.plist"), other);
+      expect(told).toContain(`${agents} belongs to `);
+      expect(told).toContain(`. To make it yours: sudo chown "$(whoami)" '${agents}'`);
+      // This user's own read-only file: the folder's owner is not why.
+      writeFileSync(join(agents, "mine.plist"), "");
+      expect(notYours(join(agents, "mine.plist"), own)).toBeUndefined();
+      // Through a link to a folder outside the home folder: nothing to make one's own.
+      const outside = mkdtempSync(join(home, "shared-"));
+      symlinkSync(outside, join(homeFolder, "shared"));
+      expect(notYours(join(homeFolder, "shared", "pots.service"), other)).toBeUndefined();
+      // A folder whose name the shell would read: quoted.
+      const odd = join(homeFolder, "it's $HOME");
+      mkdirSync(odd);
+      expect(notYours(join(odd, "x"), other)).toContain(`sudo chown "$(whoami)" '${join(homeFolder, "it'\\''s $HOME")}'`);
+    } finally {
+      process.env.HOME = before;
+    }
   });
 
   it("takes a system service that runs as this user as its own", async () => {

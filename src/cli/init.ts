@@ -142,6 +142,8 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       const failed = yield* (service.installed() ? service.restart() : service.install({ system, admin: false })).pipe(
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(error.message)),
+        // Also an error that the service's code did not expect, such as a folder it may not write in: the setup goes on.
+        Effect.catchDefect((defect) => Effect.succeed(defect instanceof Error ? defect.message : String(defect))),
       );
       if (failed) return { reason: failed, service: true } as NoPage;
     }

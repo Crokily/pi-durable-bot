@@ -90,6 +90,23 @@ describe("receiving", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  it("keeps an unknown update already delivered by the API, without its private body", async () => {
+    const stored: { id: string; raw: unknown }[] = [];
+    const update = {
+      update_id: 1031,
+      future_notice: { chat: { id: -100200, type: "supergroup" }, from: { id: 111 }, date: 1793080400, token: "private extension data" },
+    };
+    telegram.push(update);
+    await channel.start(sink(async (id, raw) => { stored.push({ id, raw }); }));
+    await vi.waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0]!.id).toBe("update:1031");
+    expect(JSON.stringify(stored)).not.toContain("private extension data");
+    expect(await channel.translate(stored[0]!.raw)).toMatchObject([{
+      kind: "other", platformEvent: "future_notice", at: 1793080400000, place: { address: "telegram:#-100200" },
+      person: { address: "telegram:@111" }, fromMe: false,
+    }]);
+  });
+
   it("answers a button press as soon as it is stored, with no text, and names the button", { timeout: 10_000 }, async () => {
     const stored: { id: string; raw: unknown }[] = [];
     /** How many answers Telegram had when the press was stored. */
@@ -262,6 +279,21 @@ describe("translate", () => {
     expect(Buffer.concat(chunks).toString()).toBe("jpeg bytes");
     expect(methods("getFile").map((call) => call.params)).toEqual([{ file_id: "AgAC-large" }]);
   });
+});
+
+it("keeps a membership role change without inventing a join or storing the role payload", async () => {
+  await channel.start(sink());
+  const date = 1793080260;
+  expect(await channel.translate({
+    update_id: 2010,
+    my_chat_member: {
+      chat: { id: -100999, title: "Team", type: "supergroup" },
+      from: { id: 333, is_bot: false, first_name: "Eve" },
+      date,
+      old_chat_member: { user: BOT, status: "member" },
+      new_chat_member: { user: BOT, status: "administrator" },
+    },
+  })).toMatchObject([{ kind: "other", platformEvent: "my_chat_member", at: date * 1000, fromMe: false }]);
 });
 
 describe("wakeFrom in the log", () => {

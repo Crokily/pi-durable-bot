@@ -136,6 +136,16 @@ describe("receiving", () => {
     expect(JSON.stringify(events)).not.toContain(VERIFICATION_TOKEN);
   });
 
+  it("logs unknown event names and routing metadata without retaining their bodies", async () => {
+    const { events, receive } = await connect();
+    const [h] = await receive({ type: "future_event", event_ts: TS, channel: "C0GENERAL", user: ALICE.id, nested: { token: "not retained", text: "not retained" } });
+    expect(h).toMatchObject({
+      kind: "other", platformEvent: "future_event", place: { address: "slack:#C0GENERAL" }, person: { address: `slack:@${ALICE.id}` }, fromMe: false,
+    });
+    expect(h).not.toHaveProperty("raw");
+    expect(JSON.stringify(events)).not.toContain("not retained");
+  });
+
   it("does not ack an event it could not store, so Slack sends it again, and stores it then", async () => {
     let failures = 1;
     const { fake, events, logs } = await connect({ fail: (id) => id === "Ev0TEST0002" && failures-- > 0 });

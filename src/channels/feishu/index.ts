@@ -20,11 +20,13 @@ import { keepLineBreaks } from "../markdown.ts";
 
 /**
  * What the inbox stores for this channel. event: an event as Feishu pushed it over the long connection (its
- * verification token taken out), with the chat of a reaction's message, which the event does not name. history: a
+ * verification token taken out), with the chat of a reaction's message, which the event does not name. notice:
+ * routing metadata for unknown events and read receipts, without the original body. history: a
  * message the backfill read. sent: a message this bot posted or edited, by send (with its send ID) or by call.
  */
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
+  | { source: "notice"; type: string; at?: number; chat?: string; actor?: string; messages?: string[] }
   | { source: "history"; message: ApiMessage }
   | { source: "sent"; sendId?: string; message: ApiMessage };
 
@@ -383,12 +385,13 @@ export class FeishuChannel implements ChannelAdapter {
   /** The event ID and raw event to store for a pushed event, or undefined for one that is not stored. */
   async #toStore(pushed: PushedEvent): Promise<{ id: string; raw: Raw } | undefined> {
     const type = pushed?.header?.event_type;
-    if (!type || !pushed.event) return undefined;
+    if (!type || !pushed.header.event_id) return undefined;
+    if (pushed.event == null) return { id: `${type}:${pushed.header.event_id}`, raw: this.#notice(type, pushed.header.create_time, {}) };
     // Tokens stay out of the log: the verification token, and a card click's token for updating the card (30 minutes).
     const { token: _token, ...header } = pushed.header;
     const { token: _cardToken, ...body } = (pushed.event ?? {}) as Record<string, unknown>;
     const event = { ...pushed, header, event: type === "card.action.trigger" ? body : pushed.event };
-    const e = pushed.event;
+    const e = pushed.event ?? {};
     switch (type) {
       case "im.message.receive_v1": {
         const message = e.message as EventMessage;
@@ -417,8 +420,46 @@ export class FeishuChannel implements ChannelAdapter {
         this.#learnChatEvent(type, e);
         return { id: `${type}:${header.event_id}`, raw: { source: "event", event } };
       default:
-        return undefined;
+        return { id: `${type}:${header.event_id}`, raw: this.#notice(type, header.create_time, e) };
     }
+  }
+
+  /** Unknown events retain routing metadata only, never the pushed body or token. */
+  #notice(type: string, createTime: string | undefined, e: any): Extract<Raw, { source: "notice" }> {
+    const read = type === "im.message.message_read_v1";
+    const at = Number(read ? e.reader?.read_time ?? createTime : createTime);
+    const chat = e.chat_id ?? e.message?.chat_id;
+    const actor = e.operator_id?.open_id ?? e.operator?.open_id ?? e.user_id?.open_id ?? e.user?.open_id ?? e.sender?.sender_id?.open_id ?? e.reader?.reader_id?.open_id;
+    const messages =
+      read && Array.isArray(e.message_id_list) ? [...new Set<string>(e.message_id_list.filter((id: unknown) => typeof id === "string" && /^om_[A-Za-z0-9_]+$/.test(id)))] : [];
+    return {
+      source: "notice",
+      type,
+      ...(Number.isFinite(at) && at > 0 && at <= 8.64e15 ? { at } : {}),
+      ...(typeof chat === "string" && /^oc_[A-Za-z0-9_]+$/.test(chat) ? { chat } : {}),
+      ...(typeof actor === "string" && /^ou_[A-Za-z0-9_]+$/.test(actor) ? { actor } : {}),
+      ...(messages.length ? { messages } : {}),
+    };
+  }
+
+  #translateNotice(raw: Extract<Raw, { source: "notice" }>, receivedAt: number): Happening[] {
+    const read = raw.type === "im.message.message_read_v1";
+    const person = raw.actor ? { address: this.person(raw.actor) } : undefined;
+    return (raw.messages ?? [undefined]).map((messageId) => {
+      const chat = raw.chat ?? (messageId ? this.#state.messages[messageId] : undefined) ?? (read && raw.actor ? this.#state.dms[raw.actor] : undefined);
+      const known = chat ? this.#state.chats[chat] : undefined;
+      const place: PlaceInfo | undefined = chat ? { address: this.place(chat), kind: known?.kind === "p2p" || read ? "dm" : known?.topics ? "forum" : "channel" } : undefined;
+      return {
+        kind: read ? "receipt" : "other",
+        platformEvent: raw.type,
+        ...(read ? { receiptStatus: "read" as const } : {}),
+        at: raw.at ?? receivedAt,
+        ...(place ? { place } : {}),
+        ...(person ? { person } : {}),
+        ...(chat && messageId ? { message: this.message(chat, messageId) } : {}),
+        fromMe: person !== undefined && person.address === this.me?.address,
+      };
+    });
   }
 
   /**
@@ -519,6 +560,7 @@ export class FeishuChannel implements ChannelAdapter {
       const message = fromApi(raw.message, receivedAt);
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message, raw.sendId)];
     }
+    if (raw.source === "notice") return this.#translateNotice(raw, receivedAt);
     const { header, event: e } = raw.event;
     const at = Number(header.create_time) || receivedAt;
     switch (header.event_type) {
@@ -614,7 +656,7 @@ export class FeishuChannel implements ChannelAdapter {
         // A callback's create_time is in microseconds.
         return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || receivedAt)];
       default:
-        return [];
+        return this.#translateNotice(this.#notice(header.event_type, header.create_time, e ?? {}), receivedAt);
     }
   }
 

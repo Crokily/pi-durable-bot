@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -51,6 +51,7 @@ import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, 
  */
 type Raw =
   | { source: "activity"; at: number; activity: Activity }
+  | { source: "metadata"; event: Happening }
   | { source: "history"; conversation: string; message: GraphMessage; since?: number }
   | { source: "sent"; sendId?: string; markdown?: string; activity: Activity };
 
@@ -181,6 +182,7 @@ const PLAYGROUND_PATH = "/api/messages";
 const MAX_PLAYGROUND_BODY = 1024 * 1024;
 /** Activities that are not stored: nobody needs them. */
 const SKIPPED = new Set(["typing"]);
+const TRANSLATED = new Set(["message", "messageUpdate", "messageDelete", "messageReaction", "conversationUpdate", "installationUpdate", "invoke"]);
 /**
  * The reactions Teams lets a bot set, by the emoji and the names people give them. Teams takes other reaction IDs as
  * well (as "<code point>_<name>", for example 1f440_eyes), which pass as they are.
@@ -341,13 +343,17 @@ export class TeamsChannel implements ChannelAdapter {
       if (this.#endpoints.socket) useSocketConnections(app, this.#endpoints.socket);
       // Each region has its own socket, which drops and comes back on its own.
       app.socketMode?.events.on("disconnected", ({ geo, error, terminal }) => {
-        if (!this.#droppedAt.has(geo)) this.#droppedAt.set(geo, Date.now());
+        if (!this.#droppedAt.has(geo)) {
+          this.#droppedAt.set(geo, Date.now());
+          this.#connectionEvent(sink, terminal ? "socket_closed" : "socket_disconnected", geo);
+        }
         sink.log(terminal ? "Teams refused the socket, and it will not reconnect" : "socket dropped", { region: geo, ...(error ? { error: error.message } : {}) });
       });
       app.socketMode?.events.on("reconnected", ({ geo }) => {
         // Teams is not known to keep events while a socket is down: read what came meanwhile, from a minute before the drop.
         const since = (this.#droppedAt.get(geo) ?? Date.now()) - 60_000;
         this.#droppedAt.delete(geo);
+        this.#connectionEvent(sink, "socket_reconnected", geo);
         sink.log("socket reconnected", { region: geo });
         this.#recover(sink, () => since).catch((error) => sink.log("backfill failed", { error: String(error) }));
       });
@@ -479,9 +485,12 @@ export class TeamsChannel implements ChannelAdapter {
    */
   async #receive(sink: ChannelSink, activity: Activity): Promise<InvokeResponse> {
     if (SKIPPED.has(activity.type)) return { status: 200 };
-    this.#learn(activity);
     const eventId = activityEventId(activity);
-    const stored = this.#storing.then(() => sink.receive(eventId, { source: "activity", at: Date.now(), activity } satisfies Raw));
+    const at = Date.now();
+    const known = TRANSLATED.has(activity.type);
+    if (known) this.#learn(activity);
+    const raw: Raw = known ? { source: "activity", at, activity } : { source: "metadata", event: this.#other(activity, at) };
+    const stored = this.#storing.then(() => sink.receive(eventId, raw));
     this.#storing = stored.catch(() => {});
     try {
       await stored;
@@ -493,6 +502,13 @@ export class TeamsChannel implements ChannelAdapter {
       return { status: 200, body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "OK" } };
     }
     return { status: 200 };
+  }
+
+  /** Socket lifecycle is useful history but must not wake the bot or store transport error contents. */
+  #connectionEvent(sink: ChannelSink, platformEvent: string, region: string): void {
+    const event: Happening = { kind: "connection", platformEvent, at: Date.now(), fromMe: false, ...(region ? { text: region } : {}) };
+    const work = this.#storing.then(() => sink.receive(`connection:${randomUUID()}`, { source: "metadata", event } satisfies Raw));
+    this.#storing = work.catch((error: unknown) => sink.log("connection event not stored", { error: String(error) }));
   }
 
   /** What an activity tells about its conversation and its people, kept for sending, names and Graph. */
@@ -613,6 +629,7 @@ export class TeamsChannel implements ChannelAdapter {
 
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
+    if (raw.source === "metadata") return [raw.event];
     if (raw.source === "history") return this.#history(raw.conversation, raw.message, raw.since);
     if (raw.source === "sent") return this.#sent(raw);
     const { activity, at } = raw;
@@ -651,9 +668,25 @@ export class TeamsChannel implements ChannelAdapter {
       case "invoke":
         return [this.#invoke(activity, where, when)];
       default:
-        if (!where) return [];
-        return [{ kind: "system", at: when, place: this.#placeInfo(where.conversation), ...this.#personOf(activity.from), fromMe: false, text: `Teams activity ${activity.type}${activity.name ? ` ${activity.name}` : ""}`, raw: activity }];
+        return [this.#other(activity, at)];
     }
+  }
+
+  /** A new activity type keeps its envelope, not the extension data in its body. */
+  #other(activity: Activity, receivedAt: number): Happening {
+    const where = whereOf(activity);
+    const at = Date.parse(activity.timestamp ?? "");
+    const platformEvent = typeof activity.type === "string" && /^[\w.-]{1,80}$/.test(activity.type) ? activity.type : "activity";
+    const id = typeof activity.from?.id === "string" ? activity.from.id : undefined;
+    const aadObjectId = typeof activity.from?.aadObjectId === "string" ? activity.from.aadObjectId : undefined;
+    return {
+      kind: "other",
+      platformEvent,
+      at: Number.isFinite(at) && at >= 0 ? at : receivedAt,
+      ...(where ? { place: { address: this.place(where.conversation), kind: placeKind(where.conversation, activity.conversation?.conversationType) }, ...this.#thread(where) } : {}),
+      ...(id || aadObjectId ? this.#personOf({ id, aadObjectId }) : {}),
+      fromMe: id !== undefined && id === this.#botId,
+    };
   }
 
   /** A message or an edit, as an activity gives it. */

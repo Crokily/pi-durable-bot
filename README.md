@@ -271,7 +271,9 @@ flowchart LR
   E[New event] --> L[(Message log)]
   E --> F{On its channel's<br/>wakeFrom, if set?}
   F -- no --> X[Only logged:<br/>who, where, when]
-  F -- yes --> M{Mention or DM?}
+  F -- yes --> K{Log-only event?}
+  K -- yes --> Q
+  K -- no --> M{Mention or DM?}
   M -- yes --> W[Wake the agent]
   M -- no --> J{Judge, if set:<br/>about me?<br/>need to respond or act?}
   J -- yes --> W
@@ -282,6 +284,7 @@ flowchart LR
   A --> N[Do nothing]
 ```
 
+- Some events are only logged: for example, opening a form and receiving a delivery receipt do not wake the bot.
 - A mention or a DM wakes it at once, with the messages of that place that were waiting. Other messages that arrive close together are grouped: it waits 3 seconds after the last one (20 seconds at most) before it decides.
 - If it is already working in a place, itself or with a child, new messages there are handed to it as it works, so it can change course.
 

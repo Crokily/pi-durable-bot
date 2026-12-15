@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, Layer } from "effect";
-import type { Address, AutomaticLine, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
+import type { Address, AutomaticLine, Happening, PersonInfo, PlaceInfo, PlaceKind, ReceiptStatus } from "../core/channel.ts";
 import type { Sql, SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS gw_events (
   mentions_me INTEGER NOT NULL DEFAULT 0,
   text TEXT,
   raw TEXT,
+  platform_event TEXT,
+  receipt_status TEXT,
   wake TEXT
 );
 CREATE INDEX IF NOT EXISTS gw_events_place ON gw_events (place, at);
@@ -136,12 +138,14 @@ const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definiti
   ["gw_messages", "forwarded_from", "TEXT"],
   ["gw_messages", "previews", "TEXT"],
   ["gw_messages", "deleted_text", "TEXT"],
+  ["gw_events", "platform_event", "TEXT"],
+  ["gw_events", "receipt_status", "TEXT"],
 ];
 
 /** What the agent is told about these tables. Keep in sync with SCHEMA. */
 export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (place, thread, message, person, to_address) hold the address strings that the pots command takes.
-- gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
-  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), or another word the channel uses.
+- gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, platform_event, receipt_status, wake)
+  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), receipt, connection, or other (the platform name is in platform_event). receipt_status is sent, delivered, or read.
   text: the message text for message and edit, the emoji for reactions, what happened for system, interaction, form and form_opened. from_me = 1: done by you (for update: a change to your own message). raw: the platform's data (JSON), for details and for call.
   wake: how the gateway handled the event: self (yours, no notice), log (only logged), unlisted (neither its person, place nor thread is in its channel's wakeFrom: only who, where, when and the kind are kept, and for join and leave who did it; no text, files or raw, and no gw_messages row), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
 - gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place, quote, forwarded_from, previews, deleted_text)
@@ -161,6 +165,7 @@ export interface UndecidedEvent {
   id: number;
   channel: string;
   kind: string;
+  platform_event: string | null;
   at: number;
   place: string | null;
   place_name: string | null;
@@ -217,6 +222,13 @@ export interface LoggedReaction {
   person: string | null;
   person_name: string | null;
   from_me: number;
+}
+
+/** A receipt attached to the bot's own message, as of the next wake in that place. */
+interface LoggedReceipt {
+  message: Address;
+  text: string;
+  status: ReceiptStatus;
 }
 
 /** A person as the log knows them. */
@@ -322,6 +334,7 @@ export class MessageLog extends Context.Service<
     deletedMessages(addresses: readonly Address[]): Effect.Effect<Address[], LogError>;
     /** The reactions these messages have now, in the order they were added. */
     reactions(messages: readonly Address[]): Effect.Effect<LoggedReaction[], LogError>;
+    receipts(channel: string, place: Address, threads: readonly Address[]): Effect.Effect<LoggedReceipt[], LogError>;
     /** The people with these addresses that the log knows. */
     people(addresses: readonly Address[]): Effect.Effect<LoggedPerson[], LogError>;
     /**
@@ -537,6 +550,29 @@ function makeLog(sql: Sql): MessageLog["Service"] {
             return [...now.values()];
           }),
 
+    receipts: (channel, place, threads) =>
+      db(() =>
+        sql.all<LoggedReceipt>(
+          `WITH recent AS (
+             SELECT address, text, channel, place, at, rowid AS seq FROM gw_messages
+             WHERE channel = ? AND place = ? AND from_me = 1 AND deleted_at IS NULL
+               AND (thread IS NULL OR thread = address OR also_in_place = 1 OR thread IN (SELECT value FROM json_each(?)))
+             ORDER BY at DESC, rowid DESC LIMIT 16
+           )
+           SELECT m.address AS message, substr(m.text, 1, 200) AS text,
+             CASE max(CASE e.receipt_status WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 ELSE 1 END)
+               WHEN 3 THEN 'read' WHEN 2 THEN 'delivered' ELSE 'sent' END AS status
+           FROM recent m JOIN gw_events e ON e.message = m.address AND e.channel = m.channel
+           WHERE e.kind = 'receipt' AND e.receipt_status IN ('sent', 'delivered', 'read')
+             AND (e.place IS NULL OR e.place = m.place) AND e.wake IN ('log', 'self')
+           GROUP BY m.address
+           ORDER BY m.at DESC, m.seq DESC LIMIT 8`,
+          channel,
+          place,
+          JSON.stringify(threads),
+        ),
+      ),
+
     people: (addresses) =>
       addresses.length === 0
         ? Effect.succeed([])
@@ -664,10 +700,13 @@ const endArgs = (end: ViewEnd) => [end.at, end.at, end.seq];
 const decide = (sql: SqlExecutor, ids: readonly number[], wake: string) =>
   sql.run("UPDATE gw_events SET wake = ? WHERE id IN (SELECT value FROM json_each(?))", wake, JSON.stringify(ids));
 
-const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.at, e.place, pl.name AS place_name, pl.kind AS place_kind, e.thread, e.message,
+const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.platform_event, e.at, e.place, pl.name AS place_name, pl.kind AS place_kind, e.thread, e.message,
   e.person, pe.name AS person_name, e.from_me, e.mentions_me, e.text, m.files, pl.description AS place_description
   FROM gw_events e LEFT JOIN gw_places pl ON pl.address = e.place LEFT JOIN gw_people pe ON pe.address = e.person
   LEFT JOIN gw_messages m ON m.address = e.message`;
+
+/** These inbound kinds are useful history, but do not warrant a wake. */
+const LOG_ONLY_KINDS = new Set(["delete", "form_opened", "receipt", "connection"]);
 
 /**
  * Apply one happening. id: the new event row ID, or undefined when it adds nothing (a message already logged, for
@@ -805,10 +844,9 @@ async function applyOne(
   }
 
   // Own events never notify the bot, nor a change to its own message that names no one, such as a link preview. Deletes
-  // are only logged, and so is a click that opened a form: its submission is the event that says something. Everything
-  // else waits for the waker's decision.
+  // and the other log-only kinds never wake. Everything else waits for the waker's decision.
   const own = h.fromMe || (follows && h.kind !== "delete" && !h.person && known?.from_me === 1);
-  const wake = own ? "self" : h.kind === "delete" || h.kind === "form_opened" ? "log" : null;
+  const wake = own ? "self" : LOG_ONLY_KINDS.has(h.kind) ? "log" : null;
   const id = await insertEvent(tx, channel, eventId, h, { thread, raw, text: h.text ?? null, mentionsMe: h.mentionsMe ?? false, wake });
   return { id, dropsRaw: hidesNested };
 }
@@ -841,8 +879,8 @@ async function insertEvent(
   row: { thread: string | null; raw: string | null; text: string | null; mentionsMe: boolean; wake: string | null },
 ): Promise<number> {
   const event = await tx.get<{ id: number }>(
-    `INSERT INTO gw_events (channel, inbox_event, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+    `INSERT INTO gw_events (channel, inbox_event, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, platform_event, receipt_status, wake)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     channel,
     eventId,
     h.kind,
@@ -855,6 +893,8 @@ async function insertEvent(
     row.mentionsMe ? 1 : 0,
     row.text,
     row.raw,
+    h.platformEvent ?? null,
+    h.receiptStatus ?? null,
     row.wake,
   );
   return event!.id;

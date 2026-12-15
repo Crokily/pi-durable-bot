@@ -234,6 +234,16 @@ describe("Teams: receiving", () => {
     expect(events).toHaveLength(1);
   });
 
+  it("stores unknown activities as metadata even when they have no conversation", async () => {
+    const { sockets, events, channel } = await connect();
+    const unknown = activity({ type: "futureActivity", id: "activity-7", conversation: undefined, value: { token: "private extension data" } });
+    expect((await sockets.send(unknown)).status).toBe(200);
+    expect((await sockets.send(unknown)).status).toBe(200);
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain("private extension data");
+    expect(await translated(channel, events)).toMatchObject([{ kind: "other", platformEvent: "futureActivity", person: { address: "teams:@aad-alice" }, fromMe: false }]);
+  });
+
   it("keeps replies with the same ID in two threads of a channel apart, and their edits", async () => {
     // Graph keeps a message ID unique only in its chat, channel or thread.
     const { sockets, events } = await connect();
@@ -1000,12 +1010,14 @@ describe("Teams: backfill", () => {
   });
 
   it("reads again after the socket reconnects, from a minute before it dropped", async () => {
-    const { fake, sockets, events } = await connect({ state, places: [`teams:#${CHAT}`] });
+    const { channel, fake, sockets, events } = await connect({ state, places: [`teams:#${CHAT}`] });
     const dropped = Date.now();
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({ value: [graphMessage(dropped + 1000)] }));
     sockets.sockets[0]!.handlers.onClosed(new Error("connection lost"));
     await until(() => sockets.sockets.length > 3);
-    await until(() => events.length === 1);
+    await until(() => events.some((event) => event.raw.source === "history"));
+    const connections = (await translated(channel, events)).filter((event) => event.kind === "connection");
+    expect(connections.map((event) => event.platformEvent)).toEqual(["socket_disconnected", "socket_reconnected"]);
     const filter = fake.requested("GET", "/graph/v1.0/chats/[^/]+/messages")[0]!.query.get("$filter")!;
     const since = Date.parse(filter.replace("lastModifiedDateTime gt ", ""));
     expect(since).toBeGreaterThanOrEqual(dropped - 61_000);

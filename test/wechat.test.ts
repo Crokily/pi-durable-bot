@@ -227,6 +227,18 @@ describe("WeChat channel: translate", () => {
     expect(JSON.stringify(stored)).not.toContain("ctx-");
   });
 
+  it("logs an unknown iLink message type without its text or credentials", async () => {
+    const stored: { id: string; raw: unknown }[] = [];
+    wechat.push(textMessage("9901", "private extension data", { message_type: 91 }));
+    await channel.start(sink(async (id, raw) => void stored.push({ id, raw })));
+    await vi.waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0]!.id).toBe("message:9901");
+    expect(JSON.stringify(stored)).not.toMatch(/private extension data|ctx-/);
+    expect(await channel.translate(stored[0]!.raw)).toMatchObject([{
+      kind: "other", platformEvent: "message_type_91", place: { address: `wechat:#${ALICE}` }, person: { address: `wechat:@${ALICE}` },
+    }]);
+  });
+
   it("gives a message without a message ID the msg_id of its item, for its address and its event alike", async () => {
     const stored: { id: string; raw: unknown }[] = [];
     // WeChat may write a missing ID as null.
@@ -275,7 +287,7 @@ describe("WeChat channel: translate", () => {
     expect(happening).not.toHaveProperty("replyTo");
   });
 
-  it("gives the bot's own message in the chat with the person, a deleted message as a delete, and nothing without a person", async () => {
+  it("gives the bot's own message in the chat with the person, a deleted message as a delete, and metadata without a known peer", async () => {
     await channel.start(sink());
     const own = { message_id: "43", from_user_id: BOT_ID, to_user_id: ALICE, message_type: 2, create_time_ms: 1796300001000, item_list: [{ type: 1, text_item: { text: "done" } }] };
     expect(await translate(own)).toEqual([expect.objectContaining({ place: { address: `wechat:#${ALICE}`, kind: "dm" }, person: channel.me, fromMe: true, text: "done" })]);
@@ -283,7 +295,7 @@ describe("WeChat channel: translate", () => {
     expect(await translate(textMessage("44", "oops", { delete_time_ms: 1796300002000 }))).toEqual([
       { kind: "delete", at: 1796300002000, place: { address: `wechat:#${ALICE}`, kind: "dm" }, message: `wechat:#${ALICE}/44`, person: { address: `wechat:@${ALICE}`, bot: false }, fromMe: false, raw: expect.anything() },
     ]);
-    expect(await translate({ message_id: "45", item_list: [] })).toEqual([]);
+    expect(await translate({ message_id: "45", item_list: [] })).toEqual([{ kind: "other", platformEvent: "message", at: expect.any(Number), fromMe: false }]);
   });
 
   it("gives a message without a time of its own the time it was received, also when it is translated again after a restart", async () => {

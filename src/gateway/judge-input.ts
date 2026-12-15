@@ -12,6 +12,7 @@ import type { LoggedMessage, LoggedNotice, LoggedPerson, LoggedReaction, Rootles
 export interface NewEvent {
   readonly id?: number;
   readonly kind: string;
+  readonly platformEvent?: string;
   readonly at: number;
   readonly person: string | null;
   readonly personName: string | null;
@@ -286,7 +287,7 @@ export function judgeInput(args: {
     const reaction = event.kind === "reaction_added" || event.kind === "reaction_removed";
     const of = event.thread ? (ids.get(event.thread) ?? threadIds.get(event.thread) ?? "a message not shown") : undefined;
     return {
-      what: event.kind,
+      what: event.platformEvent ? `${event.kind} (${event.platformEvent})` : event.kind,
       ...(id ? { message: id } : {}),
       where: event.thread ? (event.thread === open ? `thread pane (thread of ${of})` : `thread of ${of}`) : "place view",
       author: nameOf(event.person, event.fromMe, event.personName),

@@ -234,10 +234,36 @@ describe("Feishu channel: receiving", () => {
     void Promise.allSettled(acks);
   });
 
-  it("stores nothing for an event it does not handle, and acks it", async () => {
-    const { fake, events } = await connect();
-    expect(await fake.push(pushed("im.message.message_read_v1", { reader: {} }))).toEqual({ code: 200 });
-    expect(events).toEqual([]);
+  it("acks an unrecognized event only after storing its safe metadata, deduplicating a retry", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { fake, channel, events } = await connect({ hold: () => gate });
+    const event = pushed("im.chat.future_v1", { chat_id: GROUP, operator_id: { open_id: ALICE }, token: "secret", message: { content: "not retained" } });
+    const ack = fake.push(event);
+    await sleep(100);
+    expect(fake.acks).toEqual([]);
+    release();
+    expect(await ack).toEqual({ code: 200 });
+    expect(await fake.push(event)).toEqual({ code: 200 });
+    expect(events).toEqual([{ id: `im.chat.future_v1:${event.header.event_id}`, raw: { source: "notice", type: "im.chat.future_v1", at: TIME, chat: GROUP, actor: ALICE } }]);
+    expect(await channel.translate(events[0]!.raw)).toEqual([
+      { kind: "other", platformEvent: "im.chat.future_v1", at: TIME, place: { address: `feishu:#${GROUP}`, kind: "channel" }, person: { address: `feishu:@${ALICE}` }, fromMe: false },
+    ]);
+  });
+
+  it("stores a read receipt without retaining the original body", async () => {
+    const { one, events } = await connect();
+    await one(received({ message_id: "om_origin", chat_id: DM, chat_type: "p2p" }));
+    const receipts = await one(pushed("im.message.message_read_v1", {
+      reader: { reader_id: { open_id: ALICE }, read_time: String(TIME + 5) },
+      message_id_list: ["om_one", "om_two"],
+      secret: "not retained",
+    }));
+    expect(receipts).toEqual(["om_one", "om_two"].map((id) => ({
+      kind: "receipt", platformEvent: "im.message.message_read_v1", receiptStatus: "read", at: TIME + 5, place: { address: `feishu:#${DM}`, kind: "dm" },
+      person: { address: `feishu:@${ALICE}` }, message: `feishu:#${DM}/${id}`, fromMe: false,
+    })));
+    expect(JSON.stringify(events)).not.toContain("not retained");
   });
 
   it("translates a DM that mentions the bot, with the names from the mentions and the contacts API", async () => {

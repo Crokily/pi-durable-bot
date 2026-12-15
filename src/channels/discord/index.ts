@@ -46,6 +46,7 @@ import { linkBareUrls } from "../markdown.ts";
  */
 type Raw =
   | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
+  | { source: "metadata"; event: Happening }
   | { source: "history"; message: ApiMessage; parent?: string }
   | { source: "sent"; sendId: string; message: ApiMessage; parent?: string }
   | { source: "form-failed"; at: number; d: any; parent?: string; form: FormClick; error: string };
@@ -342,7 +343,11 @@ export class DiscordChannel implements ChannelAdapter {
     if (!t) return;
     const previous = this.#lastEventAt;
     this.#lastEventAt = Date.now();
-    if (!(STORED.has(t) || KEPT.has(t))) return;
+    if (!(STORED.has(t) || KEPT.has(t))) {
+      // Typing/presence are transient indicators, not durable conversation events.
+      if (t === "TYPING_START" || t === "PRESENCE_UPDATE" || !this.#session || packet.s === null) return;
+      return this.#storeMetadata(sink, t === "RESUMED" ? "connection" : "other", t, packet.s, packet.d);
+    }
     try {
       // A copy, taken now: discord.js changes the packet's data when it handles it after this.
       const d = structuredClone(packet.d);
@@ -376,7 +381,7 @@ export class DiscordChannel implements ChannelAdapter {
           return;
         case "GUILD_DELETE":
           // Unavailable is an outage; otherwise the bot was removed.
-          if (d.unavailable) return;
+          if (d.unavailable) return this.#storeMetadata(sink, "connection", t, packet.s, d);
           this.#servers.delete(d.id);
           this.#store(sink, `${t}:${this.#session}:${packet.s}`, { source: "gateway", at: Date.now(), t, d });
           return;
@@ -394,7 +399,7 @@ export class DiscordChannel implements ChannelAdapter {
           for (const thread of d.threads ?? []) this.#remember({ ...thread, guild_id: d.guild_id });
           return;
       }
-      if (!STORED.has(t)) return;
+      if (!STORED.has(t)) return this.#storeMetadata(sink, "other", t, packet.s, d);
       // One event per edit: a later update of an edited message (a link preview, for example) has the same edit time.
       const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${d.edited_timestamp}` : `${t}:${this.#session}:${packet.s}`;
       const parent = this.#parentOf(d.channel_id);
@@ -404,6 +409,27 @@ export class DiscordChannel implements ChannelAdapter {
     } catch (error) {
       sink.log("gateway event not handled", { type: t, error: String(error) });
     }
+  }
+
+  /** Keep only the address envelope of dispatches whose bodies we do not understand. */
+  #storeMetadata(sink: ChannelSink, kind: "other" | "connection", t: string, sequence: number | null, data: any): void {
+    if (!this.#session || sequence === null) return;
+    const isChannel = t === "CHANNEL_CREATE" || t === "CHANNEL_UPDATE" || t === "CHANNEL_DELETE";
+    const candidate = isChannel ? data?.id : data?.channel_id;
+    const id = typeof candidate === "string" && /^\d+$/.test(candidate) ? candidate : undefined;
+    const place = id ? (this.#parentOf(id) ?? id) : undefined;
+    const user = typeof data?.user_id === "string" && /^\d+$/.test(data.user_id) ? data.user_id : undefined;
+    const placeKind = data?.guild_id || isChannel && data?.type !== DM && data?.type !== GROUP_DM ? "channel" : data?.type === DM ? "dm" : "group";
+    const event: Happening = {
+      kind,
+      at: Date.now(),
+      platformEvent: t,
+      ...(place ? { place: { address: this.place(place), kind: placeKind } } : {}),
+      ...(place && id && id !== place ? { thread: this.#threadAt({ place, thread: id }) } : {}),
+      ...(user ? { person: { address: this.person(user) } } : {}),
+      fromMe: user !== undefined && user === this.#botUserId,
+    };
+    this.#store(sink, `${t}:${this.#session}:${sequence}`, { source: "metadata", event });
   }
 
   /**
@@ -547,6 +573,7 @@ export class DiscordChannel implements ChannelAdapter {
 
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
+    if (raw.source === "metadata") return [raw.event];
     const parent = raw.parent;
     // A welcome message gives a join only when it comes live: as a join is not a message, the log would not see that
     // the backfill's copy is the same one.

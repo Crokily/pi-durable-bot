@@ -37,6 +37,8 @@ A call that needs a scope the app does not have fails with the scope's name and 
 
 Do not put the secret in a chat message, a log or any other file.
 
+Pots logs events the app is subscribed to, even when it does not recognise the event type. Unrecognised events are recorded as `other` with the platform name and minimal metadata, not the event body. This does not add any subscriptions.
+
 ## Sending
 
 - Send to a place (a group or a DM) to post in it, and to a person to post in a DM with them.

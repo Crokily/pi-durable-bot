@@ -52,6 +52,9 @@ export const PreviewInfo = Schema.Struct({
 });
 export type PreviewInfo = typeof PreviewInfo.Type;
 
+const ReceiptStatus = Schema.Literals(["sent", "delivered", "read"]);
+export type ReceiptStatus = typeof ReceiptStatus.Type;
+
 /**
  * One thing that happened in a channel, in common words. The adapter makes these from the raw events it stored, and
  * the gateway checks them against this schema before it logs them.
@@ -59,10 +62,14 @@ export type PreviewInfo = typeof PreviewInfo.Type;
  * is not its text), "system" (a notice from the platform, such as a pin; its text says what happened), "interaction" (someone
  * used a button or a menu; its text says which), "form" (someone submitted a form of the bot's, or one did not open; its
  * text gives the values or the error), "form_opened" (a button opened a stored form; only logged, as its submission comes
- * as a "form"), or another plain word.
+ * as a "form"), "receipt" (a delivery status), "connection" (a connection change), or "other" (an unknown platform event).
  */
 export const Happening = Schema.Struct({
   kind: Schema.NonEmptyString,
+  /** The platform event name, in particular when kind is "other". */
+  platformEvent: Schema.optional(Schema.NonEmptyString),
+  /** The delivery state on a receipt for a message. */
+  receiptStatus: Schema.optional(ReceiptStatus),
   /** Unix ms. */
   at: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 8.64e15 })),
   place: Schema.optional(PlaceInfo),

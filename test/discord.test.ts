@@ -476,7 +476,16 @@ describe("Discord channel", () => {
     expect(deleted).toMatchObject({ kind: "delete", message: "discord:#20/501", place: { address: "discord:#20" }, fromMe: false });
   });
 
-  it("stores the bot being added to and removed from a server, not a server coming back after an outage", async () => {
+  it("keeps a newly received gateway dispatch as minimal metadata", async () => {
+    const { gateway, translate } = await connect();
+    const [event] = await gateway([["FUTURE_NOTICE", { channel_id: "20", guild_id: "10", user_id: "200", token: "private extension data" }]]);
+    expect(JSON.stringify(event)).not.toContain("private extension data");
+    expect(await translate(event!.raw)).toMatchObject([{
+      kind: "other", platformEvent: "FUTURE_NOTICE", place: { address: "discord:#20", kind: "channel" }, person: { address: "discord:@200" },
+    }]);
+  });
+
+  it("stores server membership changes separately from an outage", async () => {
     const { gateway, translate } = await connect();
     const events = await gateway(
       [
@@ -485,13 +494,14 @@ describe("Discord channel", () => {
         ["GUILD_DELETE", { id: "10", unavailable: true }],
         ["GUILD_DELETE", { id: "11" }],
       ],
-      2,
+      3,
     );
-    expect(events.map((event) => event.raw.t)).toEqual(["GUILD_CREATE", "GUILD_DELETE"]);
+    expect(events.map((event) => event.raw.t ?? event.raw.event?.platformEvent)).toEqual(["GUILD_CREATE", "GUILD_DELETE", "GUILD_DELETE"]);
+    expect(await translate(events[1]!.raw)).toMatchObject([{ kind: "connection", platformEvent: "GUILD_DELETE" }]);
     // Channels, roles and members are not kept with the event.
     expect(events[0]!.raw.d.channels).toBeUndefined();
     expect(await translate(events[0]!.raw)).toMatchObject([{ kind: "join", person: { address: "discord:@100" }, fromMe: false, text: 'added to the server "Shop" (ID 11)' }]);
-    expect(await translate(events[1]!.raw)).toMatchObject([{ kind: "leave", fromMe: false, text: "removed from the server (ID 11)" }]);
+    expect(await translate(events[2]!.raw)).toMatchObject([{ kind: "leave", fromMe: false, text: "removed from the server (ID 11)" }]);
   });
 
   it("stores an interaction, then tells Discord the answer comes later", async () => {

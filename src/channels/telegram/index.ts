@@ -112,7 +112,7 @@ interface Update {
  * What the inbox stores for this channel: an update as Telegram sent it, or a message this bot sent, by send (with its
  * send ID) or by call.
  */
-type Raw = Update | { sent: TgMessage; sendId?: string };
+type Raw = Update | { sent: TgMessage; sendId?: string } | { other: Happening };
 
 /** A file of a message, as Telegram describes it. */
 interface TgFile {
@@ -265,7 +265,8 @@ class TelegramChannel implements ChannelAdapter {
       }
       try {
         for (const update of updates) {
-          await sink.receive(`update:${update.update_id}`, update);
+          const other = this.#other(update, Date.now());
+          await sink.receive(`update:${update.update_id}`, other ? { other } satisfies Raw : update);
           if (update.callback_query) this.#answerCallback(sink, update.callback_query.id);
           offset = update.update_id + 1;
         }
@@ -331,6 +332,7 @@ class TelegramChannel implements ChannelAdapter {
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
     const raw = value as Raw;
+    if ("other" in raw) return [raw.other];
     await this.#knowGeneralName("sent" in raw ? raw.sent : (raw.message ?? raw.channel_post ?? raw.edited_message ?? raw.edited_channel_post));
     if ("sent" in raw) return [this.#message(raw.sent.edit_date ? "edit" : "message", raw.sent, raw.sendId)];
     const posted = raw.message ?? raw.channel_post;
@@ -340,7 +342,32 @@ class TelegramChannel implements ChannelAdapter {
     if (raw.message_reaction) return this.#reactions(raw.message_reaction);
     if (raw.my_chat_member) return this.#membership(raw.my_chat_member);
     if (raw.callback_query) return [this.#interaction(raw.callback_query, receivedAt)];
-    return [];
+    return [this.#other(raw, receivedAt)!];
+  }
+
+  /** An update we only know as metadata, before it reaches the inbox. */
+  #other(update: Update, receivedAt: number): Happening | undefined {
+    if (update.my_chat_member) {
+      const event = update.my_chat_member;
+      if (isMember(event.old_chat_member) === isMember(event.new_chat_member)) return this.#membership(event)[0];
+      return undefined;
+    }
+    if (update.message || update.edited_message || update.channel_post || update.edited_channel_post || update.message_reaction || update.callback_query) return undefined;
+    const platformEvent = Object.keys(update).find((key) => key !== "update_id" && /^[a-z][a-z0-9_]{0,79}$/.test(key)) ?? "update";
+    const event = (update as unknown as Record<string, unknown>)[platformEvent];
+    const data = event && typeof event === "object" ? event as { chat?: TelegramChat; from?: TelegramUser; date?: number } : undefined;
+    const chat = data?.chat;
+    const user = data?.from;
+    const at = typeof data?.date === "number" && Number.isFinite(data.date) && data.date >= 0 && data.date < 8.64e12 ? data.date * 1000 : receivedAt;
+    const hasUser = Number.isSafeInteger(user?.id);
+    return {
+      kind: "other",
+      platformEvent,
+      at,
+      ...(chat && Number.isSafeInteger(chat.id) ? { place: { address: this.place(String(chat.id)), kind: chat.type === "private" ? "dm" : chat.type === "channel" ? "channel" : "group" } } : {}),
+      ...(user && hasUser ? { person: { address: this.person(String(user.id)) } } : {}),
+      fromMe: hasUser && user?.id === this.#bot?.id,
+    };
   }
 
   /**
@@ -572,13 +599,19 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * The bot was added to or removed from a chat, or, in a private chat, unblocked or blocked. Other changes, such as
-   * becoming an admin, give nothing.
+   * The bot joined or left a chat (unblocked or blocked in a DM), or its membership changed without a join or leave.
    */
   #membership(update: NonNullable<Update["my_chat_member"]>): Happening[] {
     const was = isMember(update.old_chat_member);
     const is = isMember(update.new_chat_member);
-    if (was === is) return [];
+    if (was === is) return [{
+      kind: "other",
+      platformEvent: "my_chat_member",
+      at: update.date * 1000,
+      place: this.#place(update.chat),
+      person: this.#person(update.from),
+      fromMe: update.from.id === this.#bot!.id,
+    }];
     return [this.#member(is ? "join" : "leave", update.chat, update.new_chat_member.user, update.from, update.date * 1000, update)];
   }
 

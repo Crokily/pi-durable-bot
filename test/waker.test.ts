@@ -42,6 +42,65 @@ const settleUntil = (done: () => boolean) =>
 const decisions = (ids: readonly number[]) =>
   MessageLog.use((log) => log.undecided).pipe(Effect.map((undecided) => ids.map((id) => (undecided.some((event) => event.id === id) ? null : "decided"))));
 
+describe("silent happenings", () => {
+  it.effect("keeps receipts and connection changes out of wakes and shows the furthest receipt beside a later wake", () =>
+    withCore({}, (recorder, sql) =>
+      Effect.gen(function* () {
+        const log = yield* MessageLog;
+        const waker = yield* Waker;
+        waker.setTarget(recorder.target());
+        const own = message("general", "the report", { fromMe: true, person: "bot" });
+        const receipt = (receiptStatus: "sent" | "delivered" | "read", at: number): Happening => ({
+          kind: "receipt", receiptStatus, at, message: own.message!, place: own.place!, fromMe: false,
+        });
+        // A read receipt can arrive before the sent callback has supplied the bot's own message.
+        assert.deepStrictEqual(yield* log.apply("mem", "read", [receipt("read", 3)]), []);
+        assert.deepStrictEqual(yield* log.apply("mem", "sent", [receipt("sent", 2)]), []);
+        assert.deepStrictEqual(yield* log.apply("mem", "delivered", [receipt("delivered", 4)]), []);
+        yield* logHappening(own);
+        assert.deepStrictEqual(yield* log.apply("mem", "connected", [{ kind: "connection", at: 5, fromMe: false, place: own.place! }]), []);
+        assert.deepStrictEqual(yield* log.undecided, []);
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => sql.all("SELECT receipt_status, wake FROM gw_events WHERE kind = 'receipt' ORDER BY id")),
+          [{ receipt_status: "read", wake: "log" }, { receipt_status: "sent", wake: "log" }, { receipt_status: "delivered", wake: "log" }],
+        );
+
+        const [other] = yield* log.apply("mem", "unknown", [{
+          kind: "other", platformEvent: "example.unfamiliar", at: 6, place: own.place!, fromMe: false,
+        }]);
+        assert.strictEqual(other?.platform_event, "example.unfamiliar");
+        yield* waker.add(other!);
+        yield* advance(3_000);
+        yield* settleUntil(() => recorder.wakes.length > 0);
+        assert.strictEqual(recorder.wakes.length, 1);
+        const wake = recorder.wakes[0]!.wake;
+        assert.deepStrictEqual(wake.events.map(({ kind, platformEvent }) => [kind, platformEvent]), [["other", "example.unfamiliar"]]);
+        assert.deepStrictEqual(wake.receipts, [{ message: own.message!, text: "the report", status: "read" }]);
+        assert.match(renderPlaceWake(wake, { used: 1000, window: 200_000, compactAt: 180_000 }), /Delivery receipts[\s\S]*: read[\s\S]*the report/);
+      }),
+    ));
+
+  it.effect("does not show receipts hidden by wakeFrom or from another place", () =>
+    withCore({}, () =>
+      Effect.gen(function* () {
+        const log = yield* MessageLog;
+        const own = message("general", "private", { fromMe: true, person: "bot" });
+        yield* logHappening(own);
+        const raw = { unrelated: "keep this out of a wake" };
+        assert.deepStrictEqual(yield* log.apply("mem", "unlisted", [{
+          kind: "receipt", receiptStatus: "read", at: 3, message: own.message!, place: own.place!, raw, fromMe: false,
+        }], new Set()), []);
+        assert.deepStrictEqual(yield* log.receipts("mem", own.place!.address, []), []);
+        const unrelated = message("random", "unrelated");
+        assert.deepStrictEqual(yield* log.apply("mem", "wrong-place", [{
+          kind: "receipt", receiptStatus: "read", at: 4, message: own.message!, place: unrelated.place!, fromMe: false,
+        }]), []);
+        assert.deepStrictEqual(yield* log.receipts("mem", own.place!.address, []), []);
+        assert.deepStrictEqual(yield* log.receipts("mem", unrelated.place!.address, []), []);
+      }),
+    ));
+});
+
 describe("files", () => {
   it.effect("a download that has not ended holds the wake FILE_WAIT_MS past its time, then stops, and the place's next group comes after it", () =>
     withCore({}, (recorder) =>

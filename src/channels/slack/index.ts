@@ -97,6 +97,8 @@ type SlackRawEvent = SlackMessage & {
   inviter?: string;
 };
 
+const TRANSLATED_EVENTS = new Set(["message", "app_mention", "reaction_added", "reaction_removed", "member_joined_channel", "member_left_channel"]);
+
 const PLACE_TTL_MS = 60 * 60_000;
 /** Slack's limit for markdown_text, in which the channel posts: https://docs.slack.dev/reference/methods/chat.postMessage */
 const MAX_LENGTH = 12_000;
@@ -233,7 +235,13 @@ class SlackChannel implements ChannelAdapter {
       const { token: _token, ...stored } = body as Record<string, any>;
       if (type === "events_api") {
         if (typeof stored.event_id !== "string") return;
-        await sink.receive(stored.event_id, { source: "socket", envelope: stored } satisfies Raw);
+        const event = stored.event as SlackRawEvent | undefined;
+        // Unrecognized event bodies can contain unrelated message content. Only keep routing information.
+        const envelope =
+          event && (!event.type || !TRANSLATED_EVENTS.has(event.type))
+            ? { event_id: stored.event_id, event_time: stored.event_time, event: { type: event.type, channel: event.channel, user: event.user, event_ts: event.event_ts, ts: event.ts } }
+            : stored;
+        await sink.receive(stored.event_id, { source: "socket", envelope } satisfies Raw);
         return;
       }
       const id = stored.trigger_id ?? createHash("sha256").update(JSON.stringify(stored)).digest("hex").slice(0, 32);
@@ -429,12 +437,12 @@ class SlackChannel implements ChannelAdapter {
         const place = event.channel ? await this.#placeInfo(event.channel) : undefined;
         return [
           {
-            kind: event.type ?? "unknown",
+            kind: "other",
+            platformEvent: event.type ?? "unknown",
             at,
             ...(place ? { place } : {}),
             ...(event.user ? { person: await this.#personInfo(event.user) } : {}),
             fromMe: event.user !== undefined && event.user === this.#botUserId,
-            raw: event,
           },
         ];
       }

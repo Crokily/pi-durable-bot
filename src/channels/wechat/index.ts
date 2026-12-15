@@ -23,7 +23,7 @@ import { VERSION } from "../../core/version.ts";
  * What the inbox stores for this channel. update: a message as getupdates gave it. sent: a message this bot sent, by
  * send (with its send ID) or by call, as it was sent, with the message ID WeChat gave it and the time.
  */
-type Raw = { source: "update"; message: WxMessage } | { source: "sent"; sendId?: string; message: WxMessage };
+type Raw = { source: "update"; message: WxMessage } | { source: "sent"; sendId?: string; message: WxMessage } | { source: "metadata"; event: Happening };
 
 /** A message as the iLink API gives it and takes it (WeixinMessage). Its uint64 IDs are kept as strings. */
 interface WxMessage {
@@ -300,7 +300,8 @@ class WeChatChannel implements ChannelAdapter {
         const next: State = { ...this.#state, tokens: { ...this.#state.tokens } };
         for (const message of answer.msgs ?? []) {
           const { context_token: token, ...kept } = message;
-          await sink.receive(eventId(message), { source: "update", message: kept } satisfies Raw);
+          const other = this.#other(kept, Date.now());
+          await sink.receive(eventId(message), other ? { source: "metadata", event: other } satisfies Raw : { source: "update", message: kept } satisfies Raw);
           const user = message.from_user_id;
           if (token && user && message.message_type !== 2) next.tokens[user] = { token, at: Date.now() };
         }
@@ -359,9 +360,29 @@ class WeChatChannel implements ChannelAdapter {
   // ---- Translate ----
 
   /** receivedAt: the time of a message that has none of its own, also when it is translated again after a restart. */
+  /** Unknown iLink message types and messages without a peer still leave a metadata-only record. */
+  #other(message: WxMessage, receivedAt: number): Happening | undefined {
+    const fromMe = message.message_type === 2 || (this.#botId !== undefined && message.from_user_id === this.#botId);
+    const peer = fromMe ? message.to_user_id : message.from_user_id;
+    const known = message.message_type == null || message.message_type === 1 || message.message_type === 2;
+    if (peer && known) return undefined;
+    const time = message.create_time_ms;
+    return {
+      kind: "other",
+      at: typeof time === "number" && Number.isFinite(time) && time >= 0 && time <= 8.64e15 ? time : receivedAt,
+      platformEvent: !known && Number.isSafeInteger(message.message_type) ? `message_type_${message.message_type}` : "message",
+      ...(peer ? { place: { address: this.place(peer), kind: "dm" } } : {}),
+      ...(message.from_user_id ? { person: { address: this.person(message.from_user_id) } } : {}),
+      fromMe,
+    };
+  }
+
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
+    if (raw.source === "metadata") return [raw.event];
     const m = raw.message;
+    const other = raw.source === "update" ? this.#other(m, receivedAt) : undefined;
+    if (other) return [other];
     const fromMe = raw.source === "sent" || m.message_type === 2 || (this.#botId !== undefined && m.from_user_id === this.#botId);
     // The person of the chat: the sender of a person's message, the receiver of the bot's.
     const user = (fromMe ? m.to_user_id : m.from_user_id) ?? "";

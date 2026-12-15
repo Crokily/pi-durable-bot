@@ -180,7 +180,9 @@ export class Waker extends Context.Service<
                 judged = undefined;
               }
               const wakeEvents = yield* withContent(events, files);
-              const wake: PlaceWake = { id: id(reason), reason, place, events: wakeEvents, ...(judged ? { judged } : {}) };
+              const threads = [...new Set(wakeEvents.flatMap((event) => (event.thread ? [event.thread] : [])))];
+              const receipts = first.place ? yield* log.receipts(first.channel, first.place, threads) : [];
+              const wake: PlaceWake = { id: id(reason), reason, place, events: wakeEvents, ...(receipts.length ? { receipts } : {}), ...(judged ? { judged } : {}) };
               yield* log.recordWake(wake, ids, decision);
               yield* handOver(bot, wake);
             });
@@ -426,6 +428,7 @@ export class Waker extends Context.Service<
           return {
             id: event.id,
             kind: event.kind,
+            ...(event.platform_event ? { platformEvent: event.platform_event } : {}),
             at: event.at,
             person: event.person,
             personName: event.person_name,
@@ -571,6 +574,7 @@ function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, Logged
   return {
     id: event.id,
     kind: event.kind,
+    ...(event.platform_event ? { platformEvent: event.platform_event } : {}),
     at: event.at,
     mentionsMe: event.mentions_me === 1,
     ...(event.message ? { message: event.message } : {}),

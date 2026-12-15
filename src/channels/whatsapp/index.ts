@@ -94,7 +94,34 @@ interface WaMessage {
   system?: { body?: string; type?: string; wa_id?: string; user_id?: string; previous_user_id?: string };
 }
 
-/** A delivery status of a message the bot sent; only a failed one is stored. */
+/** Only message kinds whose contents the adapter recognizes are kept as received. */
+function knownMessage(message: WaMessage): boolean {
+  switch (message.type) {
+    case "text":
+    case "system":
+      return true;
+    case "reaction":
+      return Boolean(message.reaction?.message_id);
+    case "location":
+      return Boolean(message.location);
+    case "button":
+      return Boolean(message.button);
+    case "interactive":
+      return Boolean(message.interactive?.button_reply ?? message.interactive?.list_reply ?? message.interactive?.nfm_reply);
+    case "contacts":
+      return Boolean(message.contacts);
+    case "image":
+    case "video":
+    case "audio":
+    case "document":
+    case "sticker":
+      return Boolean(message[message.type]?.id);
+    default:
+      return false;
+  }
+}
+
+/** A delivery status of a message the bot sent. */
 interface WaStatus {
   id: string;
   status: string;
@@ -129,6 +156,7 @@ interface WaContact {
 
 interface WaWebhook {
   entry?: {
+    id?: string;
     changes?: {
       field?: string;
       value?: {
@@ -141,10 +169,11 @@ interface WaWebhook {
   }[];
 }
 
-/** What this channel stores for an event: a message from the platform, a send that failed, or a message the bot sent. */
+/** What this channel stores for a message, a status, or another webhook event. */
 type Raw =
   | { message: WaMessage; contact?: WaContact; phoneNumberId: string }
   | { status: WaStatus; phoneNumberId: string }
+  | { other: string }
   | { sent: { id: string; to: string; text: string; at: number; replyTo?: string }; sendId?: string };
 
 /** The parts of an address this file made: the business number's ID, and the person's BSUID or phone number. */
@@ -292,8 +321,11 @@ class WhatsAppChannel implements ChannelAdapter {
     throw new Error(`not a ${this.id} address: ${address}`);
   }
 
-  async translate(raw: unknown): Promise<Happening[]> {
+  async translate(raw: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!raw || typeof raw !== "object") return [];
+    if ("other" in raw && typeof raw.other === "string") {
+      return [{ kind: "other", platformEvent: raw.other, at: receivedAt, fromMe: false }];
+    }
     if ("sent" in raw) {
       const { sent, sendId } = raw as Extract<Raw, { sent: unknown }>;
       const parsed = this.#parse(sent.to);
@@ -314,17 +346,33 @@ class WhatsAppChannel implements ChannelAdapter {
     }
     if ("status" in raw) {
       const { status, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
-      const at = Number(status.timestamp) * 1000;
-      // The person's BSUID: a failed status of a message sent to a phone number gives the phone number only.
+      const time = Number(status.timestamp) * 1000;
+      const at = Number.isFinite(time) && time > 0 && time <= 8.64e15 ? time : receivedAt;
+      // A status of a message sent to a phone number can give the phone number only.
       const user = status.recipient_user_id || this.#userOf(status.recipient_id) || status.recipient_id;
-      if (!Number.isFinite(at) || !user) return [];
+      const target = user ? {
+        place: { address: this.place(phoneNumberId, user), kind: "dm" as const },
+        message: this.message(phoneNumberId, user, status.id),
+      } : {};
+      if (status.status === "sent" || status.status === "delivered" || status.status === "read") {
+        return [{
+          kind: "receipt",
+          receiptStatus: status.status,
+          at,
+          ...target,
+          ...(user ? { person: { address: this.person(user) } } : {}),
+          fromMe: false,
+        }];
+      }
+      if (status.status !== "failed") {
+        return [{ kind: "other", platformEvent: `messages.statuses.${status.status}`, at, ...target, fromMe: false }];
+      }
       const reasons = (status.errors ?? []).map(describe).join("; ");
       return [
         {
           kind: "system",
           at,
-          place: { address: this.place(phoneNumberId, user), kind: "dm" },
-          message: this.message(phoneNumberId, user, status.id),
+          ...target,
           fromMe: false,
           text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`,
           raw: status,
@@ -336,7 +384,20 @@ class WhatsAppChannel implements ChannelAdapter {
     // A changed number gives the person a new BSUID: the notice goes to the DM they had, and says where they are now.
     const user = system?.previous_user_id || message.from_user_id || contact?.user_id || system?.user_id || message.from || contact?.wa_id;
     const at = Number(message.timestamp) * 1000;
-    if (!user || !Number.isFinite(at)) return [];
+    if (!knownMessage(message) || !user || !Number.isFinite(at) || at <= 0 || at > 8.64e15) {
+      const platformEvent = message.type === "interactive" && message.interactive?.type ? `interactive.${message.interactive.type}` : message.type;
+      return [{
+        kind: "other",
+        platformEvent,
+        at: Number.isFinite(at) && at > 0 && at <= 8.64e15 ? at : receivedAt,
+        ...(user ? {
+          place: { address: this.place(phoneNumberId, user), kind: "dm" as const },
+          person: { address: this.person(user) },
+          message: this.message(phoneNumberId, user, message.id),
+        } : {}),
+        fromMe: false,
+      }];
+    }
     if (!system) this.#learnPhone(message.from_user_id || contact?.user_id, message.from || contact?.wa_id);
     const shown = contact?.profile?.name;
     const handle = contact?.profile?.username;
@@ -391,13 +452,13 @@ class WhatsAppChannel implements ChannelAdapter {
       const text = message.contacts.map((entry) => [entry.name?.formatted_name, ...(entry.phones ?? []).map((phone) => phone.phone)].filter(Boolean).join(" ")).join("\n");
       return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text }];
     }
-    const media = message.image ?? message.video ?? message.audio ?? message.document ?? message.sticker;
+    const media = message.type === "image" || message.type === "video" || message.type === "audio" || message.type === "document" || message.type === "sticker" ? message[message.type] : undefined;
     if (media?.id) {
       const type = media.mime_type ?? (message.type === "sticker" ? "image/webp" : undefined);
       const file: FileInfo = { url: `${this.id}-file:${media.id}`, ...(type ? { type } : {}), ...(media.filename ? { name: media.filename } : {}) };
       return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), ...(media.caption ? { text: media.caption } : {}), files: [file] }];
     }
-    return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: message.text?.body || `[${message.type} message]` }];
+    return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: message.text?.body || "[text message]" }];
   }
 
   /**
@@ -602,7 +663,14 @@ class WhatsAppChannel implements ChannelAdapter {
     }
     for (const entry of payload.entry ?? []) {
       for (const change of entry.changes ?? []) {
-        if (change.field !== "messages") continue;
+        if (change.field !== "messages") {
+          if (change.field) {
+            // Do not keep the payload of an unfamiliar subscription, but retain retry identity.
+            const fingerprint = createHash("sha256").update(JSON.stringify([entry.id, change])).digest("hex");
+            await this.#sink?.receive(`wa-other:${fingerprint}`, { other: change.field } satisfies Raw);
+          }
+          continue;
+        }
         const phoneNumberId = change.value?.metadata?.phone_number_id ?? this.#phoneNumberId!;
         // A Meta app may have several numbers, and its callback gets the messages of each one that has no callback of
         // its own. They are kept, and answered from the number they came to, which their address holds: Meta sends them
@@ -618,12 +686,31 @@ class WhatsAppChannel implements ChannelAdapter {
             contacts.find((item) => (message.from_user_id && item.user_id === message.from_user_id) || (message.from && item.wa_id === message.from)) ??
             // Meta lists the senders; a lone contact for a lone message is its sender, whatever it names.
             (contacts.length === 1 && change.value?.messages?.length === 1 ? contacts[0] : undefined);
-          await this.#sink?.receive(`wa:${message.id}`, { message, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
+          const who = message.from_user_id || message.from || contact?.user_id || contact?.wa_id ||
+            (message.type === "system" && (message.system?.previous_user_id || message.system?.user_id || message.system?.wa_id));
+          const at = Number(message.timestamp) * 1000;
+          const known = knownMessage(message) && who && Number.isFinite(at) && at > 0 && at <= 8.64e15;
+          const kept = known ? message : {
+            id: message.id,
+            timestamp: message.timestamp,
+            type: message.type,
+            from: message.from,
+            from_user_id: message.from_user_id,
+            ...(message.interactive?.type ? { interactive: { type: message.interactive.type } } : {}),
+          };
+          const identity = known ? contact : contact && { wa_id: contact.wa_id, user_id: contact.user_id };
+          await this.#sink?.receive(`wa:${message.id}`, { message: kept, ...(identity ? { contact: identity } : {}), phoneNumberId } satisfies Raw);
         }
-        // A send WhatsApp took and then could not deliver, such as one outside the 24-hour window. Sent, delivered and
-        // read say nothing the bot needs.
+        // The same wamid appears in sent, delivered and read. The inbox drops a retry of each transition, not the
+        // next status of the same message. Keep the failure key, so upgrading does not replay a known error.
         for (const status of change.value?.statuses ?? []) {
-          if (status.status === "failed") await this.#sink?.receive(`wa-failed:${status.id}`, { status, phoneNumberId } satisfies Raw);
+          if (status.status === "failed") {
+            await this.#sink?.receive(`wa-failed:${status.id}`, { status, phoneNumberId } satisfies Raw);
+          } else {
+            const key = JSON.stringify([phoneNumberId, status.id, status.status, status.timestamp]);
+            const { id, status: value, timestamp, recipient_id, recipient_user_id } = status;
+            await this.#sink?.receive(`wa-status:${key}`, { status: { id, status: value, timestamp, recipient_id, recipient_user_id }, phoneNumberId } satisfies Raw);
+          }
         }
       }
     }

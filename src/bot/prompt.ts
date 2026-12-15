@@ -456,6 +456,7 @@ function renderFile(file: WakeFile): string {
 
 function renderEvent(event: WakeEvent): string {
   const parts = [`${formatTime(event.at)} ${KINDS[event.kind] ?? event.kind}`];
+  if (event.platformEvent) parts.push(`platform event ${event.platformEvent}`);
   if (event.person) parts.push(`${event.person.name ?? "?"} (${event.person.address})`);
   if (event.message) parts.push(`message ${event.message}`);
   if (event.thread && event.thread !== event.message) parts.push(`thread ${event.thread}${event.threadName !== undefined ? ` "${event.threadName}"` : ""}`);
@@ -514,6 +515,9 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
     ...(me ? [`You here: ${me.address}`] : []),
     `New events (${wake.events.length}):`,
     ...wake.events.map(renderEvent),
+    ...(wake.receipts?.length
+      ? ["Delivery receipts on your recent messages here:", ...wake.receipts.map((receipt) => block(`Message ${receipt.message}: ${receipt.status}`, receipt.text))]
+      : []),
     ...renderChildren(children, "Your children working for this place"),
     renderContext(status),
   ];

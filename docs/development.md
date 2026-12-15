@@ -114,6 +114,8 @@ An empty `hold-child-keep` holds each child's reporter after the child answered,
 
 ## TLA+ models
 
+The event tests cover two separate outcomes: an event can be durable without waking the bot. Use platform fixtures to exercise retries, unknown-event metadata, and WhatsApp delivery transitions under the same message ID. Check both log rows and the absence of a wake; then send a normal message and check that a receipt appears with the message it belongs to.
+
 `spec/` has small [TLA+](https://lamport.azurewebsites.net/tla/tla.html) models of the parts where a crash at the wrong moment could lose or repeat something. TLC, the model checker, tries every order of steps and every crash point within the limits in the `.cfg` files.
 
 | Model | What TLC checks |

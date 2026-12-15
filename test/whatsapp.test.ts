@@ -129,7 +129,7 @@ describe("the webhook", () => {
     expect(store.stored).toHaveLength(2);
   });
 
-  it("stores a send WhatsApp could not deliver, and not the ones it delivered", async () => {
+  it("keeps a delivery receipt without changing the failed-send notice", async () => {
     const { page, store } = await started();
     const status = (id: string, value: string, errors?: unknown[]) => ({ id, status: value, timestamp: "1793080400", recipient_id: WA, ...(errors ? { errors } : {}) });
     const payload = webhook([]);
@@ -138,10 +138,64 @@ describe("the webhook", () => {
       statuses: [status("wamid.out.1", "delivered"), status("wamid.out.2", "failed", [{ code: 131047, title: "Re-engagement message", message: "Re-engagement message" }])],
     } as typeof payload.entry[0]["changes"][0]["value"];
     expect((await page.post(payload)).status).toBe(200);
-    expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa-failed:wamid.out.2"]);
-    const [happening] = await channel.translate(store.stored[0]!.raw);
+    expect(store.stored).toHaveLength(2);
+    const [receipt] = await channel.translate(store.stored[0]!.raw);
+    expect(receipt).toMatchObject({ kind: "receipt", receiptStatus: "delivered", fromMe: false, message: message("wamid.out.1"), place: { address: place, kind: "dm" }, at: 1793080400000 });
+    expect(store.stored[1]!.eventId).toBe("wa-failed:wamid.out.2");
+    const [happening] = await channel.translate(store.stored[1]!.raw);
     expect(happening).toMatchObject({ kind: "system", fromMe: false, message: message("wamid.out.2"), place: { address: place, kind: "dm" }, at: 1793080400000 });
     expect(happening!.text).toMatch(/did not deliver.*131047.*24 hours/);
+  });
+
+  it("records three receipt transitions even when out of order, deduplicates a retry, and does not wake", async () => {
+    const sql = await openDatabase(":memory:");
+    try {
+      const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+      const { page } = await started(sink(async (id, raw) => {
+        const receivedAt = await Effect.runPromise(log.addInbox("whatsapp", id, raw));
+        if (receivedAt === undefined) return;
+        const happenings = await channel.translate(raw, receivedAt);
+        expect(happenings).toHaveLength(1);
+        expect(happenings[0]).toMatchObject({ kind: "receipt", message: message("wamid.out.1") });
+        expect(await Effect.runPromise(log.apply("whatsapp", id, happenings))).toEqual([]);
+      }));
+      const statuses = [
+        { id: "wamid.out.1", status: "sent", timestamp: "1793080400", recipient_id: WA },
+        { id: "wamid.out.1", status: "read", timestamp: "1793080402", recipient_id: WA },
+        { id: "wamid.out.1", status: "delivered", timestamp: "1793080401", recipient_id: WA },
+      ];
+      const payload = { entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: PHONE_ID }, statuses } }] }] };
+      expect((await page.post(payload)).status).toBe(200);
+      expect((await page.post(payload)).status).toBe(200);
+      expect(await sql.all("SELECT kind, wake, message, receipt_status FROM gw_events ORDER BY id")).toEqual(
+        statuses.map(({ status }) => ({ kind: "receipt", wake: "log", message: message("wamid.out.1"), receipt_status: status })),
+      );
+      expect(await Effect.runPromise(log.undecided)).toEqual([]);
+      // The status may have arrived before we logged the send; it must not create a message by itself.
+      expect(await Effect.runPromise(log.receipts("whatsapp", place, []))).toEqual([]);
+      const sent = { sent: { id: "wamid.out.1", to: message("wamid.out.1"), at: 1793080400000, text: "ready" } };
+      await Effect.runPromise(log.apply("whatsapp", "sent:wamid.out.1", await channel.translate(sent)));
+      expect(await Effect.runPromise(log.receipts("whatsapp", place, []))).toEqual([{ message: message("wamid.out.1"), text: "ready", status: "read" }]);
+    } finally {
+      await sql.close();
+    }
+  });
+
+  it("logs unfamiliar webhook fields and message types without retaining their payloads", async () => {
+    const { page, store } = await started();
+    const payload = { entry: [{ id: "ACCOUNT", changes: [
+      { field: "future_event", value: { token: "do-not-store" } },
+      { field: "messages", value: { messages: [{ id: "wamid.future", from: WA, timestamp: "1793080400", type: "future_message", token: "do-not-store" }] } },
+    ] }] };
+    expect((await page.post(payload)).status).toBe(200);
+    expect(store.stored).toHaveLength(2);
+    expect(JSON.stringify(store.stored)).not.toContain("do-not-store");
+    expect(await channel.translate(store.stored[0]!.raw, 1793080400000)).toEqual([
+      { kind: "other", platformEvent: "future_event", at: 1793080400000, fromMe: false },
+    ]);
+    expect(await channel.translate(store.stored[1]!.raw)).toMatchObject([
+      { kind: "other", platformEvent: "future_message", message: message("wamid.future"), person: { address: person }, at: 1793080400000 },
+    ]);
   });
 
   it("stores a message before it answers, and Meta's delivery again is stored again for the inbox to drop", async () => {
@@ -248,7 +302,7 @@ describe("what the bot sees", () => {
     expect(happening).toMatchObject({ kind: "message", text: "the screen", files: [{ url: "whatsapp-file:MEDIA1", type: "image/jpeg" }] });
   });
 
-  it("gives a location as its coordinates and name, and an unknown type as a word", async () => {
+  it("gives a location as its coordinates and name, and identifies an unknown type", async () => {
     const [location] = await channel.translate({
       message: { id: "wamid.loc", from: WA, timestamp: "1793080400", type: "location", location: { latitude: -23.55, longitude: -46.63, name: "Office" } },
       contact: { wa_id: WA },
@@ -256,13 +310,13 @@ describe("what the bot sees", () => {
     });
     expect(location).toMatchObject({ kind: "message", text: "-23.55,-46.63 — Office" });
     const [unknown] = await channel.translate({ message: { id: "wamid.x", from: WA, timestamp: "1793080400", type: "poll" }, phoneNumberId: PHONE_ID });
-    expect(unknown).toMatchObject({ kind: "message", text: "[poll message]" });
+    expect(unknown).toMatchObject({ kind: "other", platformEvent: "poll" });
   });
 
   it("gives a reply to a form, a number change and a sticker without a type, not nothing", async () => {
     const at = { from: WA, timestamp: "1793080400" };
     const [unknown] = await channel.translate({ message: { id: "wamid.i", ...at, type: "interactive", interactive: { type: "call_permission_reply" } }, phoneNumberId: PHONE_ID });
-    expect(unknown).toMatchObject({ kind: "message", text: "[interactive message]" });
+    expect(unknown).toMatchObject({ kind: "other", platformEvent: "interactive.call_permission_reply" });
     // Meta's reply to a Flow: its answers as a JSON text, on the message that sent the Flow.
     const answers = '{"flow_token":"t1","size":"M"}';
     const [flow] = await channel.translate({
@@ -442,9 +496,17 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     expect(other!.person).toEqual({ address: "whatsapp:@BR.333" });
   });
 
-  it("gives nothing for a message that names nobody, never a DM of everyone so", async () => {
-    await started();
-    expect(await channel.translate({ message: { id: "wamid.n", timestamp: "1793080400", type: "text", text: { body: "?" } }, phoneNumberId: PHONE_ID })).toEqual([]);
+  it("logs a message that names nobody without inventing a DM or keeping text", async () => {
+    const { page, store } = await started();
+    const payload = { entry: [{ changes: [{ field: "messages", value: {
+      messages: [{ id: "wamid.n", timestamp: "1793080400", type: "text", text: { body: "do-not-store" } }],
+    } }] }] };
+    expect((await page.post(payload)).status).toBe(200);
+    expect(store.stored).toHaveLength(1);
+    expect(JSON.stringify(store.stored)).not.toContain("do-not-store");
+    expect(await channel.translate(store.stored[0]!.raw)).toEqual([
+      { kind: "other", platformEvent: "text", at: 1793080400000, fromMe: false },
+    ]);
   });
 
   it("puts a send WhatsApp could not deliver to a BSUID in that person's DM", async () => {

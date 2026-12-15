@@ -1,6 +1,6 @@
 // The interface between the gateway core and the bot. Common words only.
 import type { TelemetryCarrier, TelemetrySpan } from "@earendil-works/pi-telemetry";
-import type { Address, PersonInfo, PlaceInfo } from "./channel.ts";
+import type { Address, PersonInfo, PlaceInfo, ReceiptStatus } from "./channel.ts";
 import type { JudgeAnswer } from "./judge.ts";
 
 /** A file of a message, as a wake gives it. */
@@ -33,6 +33,7 @@ export interface WakeEvent {
   /** Row ID in the log's event table. */
   readonly id: number;
   readonly kind: string;
+  readonly platformEvent?: string;
   readonly at: number;
   readonly message?: Address;
   readonly thread?: Address;
@@ -72,6 +73,8 @@ export interface PlaceWake {
   readonly reason: PlaceWakeReason;
   readonly place: PlaceInfo;
   readonly events: readonly WakeEvent[];
+  /** Recent delivery states of this place's own messages, not wake events themselves. */
+  readonly receipts?: readonly { readonly message: Address; readonly text: string; readonly status: ReceiptStatus }[];
   /** The judge's answers, for "relevant", or why it failed. */
   readonly judged?: JudgeAnswer | { readonly error: string };
 }

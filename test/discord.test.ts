@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DiscordChannel } from "../src/channels/discord/index.ts";
 import type { ChannelSink, Happening } from "../src/core/channel.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
+import { trackPresses } from "./support/buttons.ts";
 
 // The Discord adapter against a fake Discord on this computer: its REST API and its gateway WebSocket. The packets are
 // shaped as Discord's docs show them.
@@ -527,6 +528,44 @@ describe("Discord channel", () => {
     expect(await translate(event!.raw)).toMatchObject([
       { kind: "interaction", place: { address: "discord:#20" }, person: { address: "discord:@200" }, text: "/ask question: why?", fromMe: false },
     ]);
+  });
+
+  it("answers the first single-use press with the message update, the second with an ack", async () => {
+    const { fake, gateway, translate, sink } = await connect();
+    const presses = trackPresses(sink);
+    fake.route("POST", "/interactions/(\\d+)/([\\w-]+)/callback", () => undefined);
+    const test = { type: 2, style: 1, custom_id: "once:test", label: "Test" };
+    const prod = { type: 2, style: 4, custom_id: "once:prod", label: "Production" };
+    const more = { type: 2, style: 5, url: "https://example.com", label: "Details" };
+    const text = { type: 10, content: "Where to?" };
+    const asked = message({ id: "700", flags: 32768, author: BOT, components: [
+      { type: 9, components: [text], accessory: test }, { type: 1, components: [prod, more] },
+    ] });
+    const clicks = await gateway([
+      ["INTERACTION_CREATE", componentClick("961", "once:test", asked)],
+      ["INTERACTION_CREATE", componentClick("962", "once:prod", asked)],
+    ]);
+    await until(() => fake.requested("POST", "/interactions/\\d+/[\\w-]+/callback").length === 2);
+    expect(presses).toEqual(["discord:#20/700", "discord:#20/700"]);
+    expect(fake.requested("POST", "/interactions/961/[\\w-]+/callback")[0]!.body).toEqual({ type: 7, data: { components: [
+      { type: 9, components: [text], accessory: { ...test, disabled: true, label: "✓ Test — Alice" } },
+      { type: 1, components: [{ ...prod, disabled: true }, more] },
+    ] } });
+    expect(fake.requested("POST", "/interactions/962/[\\w-]+/callback")[0]!.body).toEqual({ type: 6 });
+    expect(await translate(clicks[0]!.raw)).toMatchObject([{ text: 'clicked button "Test" (custom_id test)', raw: { data: { custom_id: "once:test" } } }]);
+  });
+
+  it("still acknowledges and logs the click if Discord refuses the message update", async () => {
+    const { fake, gateway, translate, sink, logs } = await connect();
+    trackPresses(sink);
+    fake.route("POST", "/interactions/(\\d+)/([\\w-]+)/callback", ({ body }) => body.type === 7 ? new Reply(400, { code: 50035, message: "Invalid Form Body" }) : undefined);
+    const asked = message({ author: BOT, components: [{ type: 1, components: [{ type: 2, style: 1, custom_id: "once:yes", label: "Yes" }] }] });
+    const [click] = await gateway([["INTERACTION_CREATE", componentClick("963", "once:yes", asked)]]);
+    await until(() => fake.requested("POST", "/interactions/963/[\\w-]+/callback").length === 2);
+    expect(fake.requested("POST", "/interactions/963/[\\w-]+/callback").map((request) => request.body.type)).toEqual([7, 6]);
+    expect(logs.join(" ")).toContain("buttons not changed");
+    expect(logs.join(" ")).not.toContain(INTERACTION_TOKEN);
+    expect(await translate(click!.raw)).toMatchObject([{ kind: "interaction", text: 'clicked button "Yes" (custom_id yes)' }]);
   });
 
   it("answers a click on a form: button with the stored form as its one first answer, and other clicks with later", async () => {

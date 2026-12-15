@@ -1,5 +1,5 @@
 import { Cause, Context, Deferred, Effect, FiberHandle, Layer, Option, Queue, Schema, type Tracer } from "effect";
-import { Happening } from "../core/channel.ts";
+import { type ButtonPress, Happening } from "../core/channel.ts";
 import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadHappening, ChannelError, failureText, type LogError } from "./errors.ts";
@@ -42,7 +42,7 @@ export class Inbox extends Context.Service<
   Inbox,
   {
     /** Store a raw event. Resolves once it is on disk. */
-    receive(channel: string, eventId: string, raw: unknown): Effect.Effect<void, LogError>;
+    receive(channel: string, eventId: string, raw: unknown, once?: ButtonPress): Effect.Effect<"first" | void, LogError>;
     /** Queue the stored events that were not applied before the last stop or crash. */
     readonly replay: Effect.Effect<void, LogError>;
     /** Start applying queued events. Until then they wait, so the adapters can connect first. */
@@ -126,17 +126,17 @@ export class Inbox extends Context.Service<
       });
 
       return Inbox.of({
-        receive: (channel, eventId, raw) =>
-          log.addInbox(channel, eventId, raw).pipe(
-            Effect.tap((receivedAt) =>
-              receivedAt !== undefined
+        receive: (channel, eventId, raw, once) =>
+          log.addInbox(channel, eventId, raw, once, once ? wakeFrom?.(channel) : undefined).pipe(
+            Effect.tap((stored) =>
+              stored
                 ? Effect.flatMap(Effect.option(Effect.currentSpan), (span) =>
-                    Queue.offer(queue, { _tag: "event", channel, eventId, raw, receivedAt, ...(Option.isSome(span) ? { span: span.value } : {}) }),
+                    Queue.offer(queue, { _tag: "event", channel, eventId, raw, receivedAt: stored.receivedAt, ...(Option.isSome(span) ? { span: span.value } : {}) }),
                   )
                 : Effect.void,
             ),
-            Effect.tap((receivedAt) => Effect.annotateCurrentSpan({ repeat: receivedAt === undefined })),
-            Effect.asVoid,
+            Effect.tap((stored) => Effect.annotateCurrentSpan({ repeat: stored === undefined })),
+            Effect.map((stored) => (stored?.first ? "first" as const : undefined)),
             Effect.withSpan("inbox.receive", { attributes: { channel, event: eventId } }),
           ),
         replay: Effect.gen(function* () {

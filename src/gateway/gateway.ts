@@ -281,9 +281,9 @@ export class Gateway {
 
   #sink(adapter: ChannelAdapter): ChannelSink {
     return {
-      receive: (eventId, raw) => this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw))),
+      receive: (eventId, raw, once) => this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw, once))),
       newestMessage: (place) => this.#background.run(MessageLog.use((log) => log.newestMessage(place))),
-      logged: (message) => this.#background.run(MessageLog.use((log) => log.raws(message))),
+      logged: (message, only) => this.#background.run(MessageLog.use((log) => log.raws(message, only))),
       threadName: async (thread) => (await this.#background.run(MessageLog.use((log) => log.threadNames([thread])))).get(thread),
       threadOf: async (message) => (await this.#background.run(MessageLog.use((log) => log.message(message))))?.thread ?? undefined,
       threads: (place) => this.#background.run(MessageLog.use((log) => log.threads(place))),

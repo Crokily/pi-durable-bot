@@ -112,7 +112,9 @@ In a channel, a reply in a thread is `/v3/conversations/<channel ID>;messageid=<
 
 **When someone clicks.** Pots answers Teams at once (the person sees "OK" briefly) and wakes you straight away, not through the judge, as an `interaction` event: which button (its title and verb), its data with the input values, and who clicked. An older `Action.Submit` button comes the same way. The whole activity is the event's raw data.
 
-**Mark the question answered.** Anyone who sees the card can click, and a click is not an answer until you decide it counts. When it counts, change the card with `call` `PUT /v3/conversations/<conversation ID>/activities/<message ID>`: the same card with the answer in a `TextBlock` and no `actions`. Until you change it, the buttons stay, and a click days later still wakes you.
+**Single-use buttons.** When the first click counts, use a new message for the question. Anyone who can wake you can answer. Prefix each `Action.Execute` button's own, distinct `verb` with `once:`, as in `once:deploy:test`. For `Action.Submit`, use `"data": {"button_id": "once:deploy:test"}`. Pots disables those buttons and marks the chosen one with the person's name. The wake gives the ID without `once:`. Even if the edit fails, later `once:` clicks on that message are logged but do not wake you, also after a restart.
+
+**Mark a regular question answered.** Anyone who sees the card can click, and a click is not an answer until you decide it counts. When it counts, change the card with `call` `PUT /v3/conversations/<conversation ID>/activities/<message ID>`: the same card with the answer in a `TextBlock` and no `actions`. Regular buttons stay until you change them, and a click days later still wakes you.
 
 ## Files
 

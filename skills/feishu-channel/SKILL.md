@@ -67,9 +67,11 @@ To reply with a card, use `POST /open-apis/im/v1/messages/om_…/reply` with the
 
 **Forms.** A `form` container holds inputs, selects and pickers, each with a `name`, and a button with `"form_action_type": "submit"`. One click sends all the values. Feishu has no pop-up forms (modals), so `pots form` does not apply here.
 
-**When someone clicks.** The click wakes you straight away as an `interaction` event, on the card's message. The text says what was used, its `name`, its `value`, and for a form each field, one per line. The person is the one who clicked. Pots answers the click with nothing to change, so the card stays as it is and the person sees no error.
+**When someone clicks.** The click wakes you straight away as an `interaction` event, on the card's message. The text says what was used, its `name`, its `value`, and for a form each field, one per line. The person is the one who clicked. Pots answers the click at once, so the person sees no error.
 
-**Mark the question answered.** Anyone in a group can click, and a click is not an answer until you decide it counts. When it counts, change the card: `PATCH /open-apis/im/v1/messages/om_…` with `{"content": "<the new card JSON as a string>"}`. Only a card with `"update_multi": true` in its `config`, before and after, can change for everyone, and only within 14 days of its post. Until you change it, the buttons stay.
+**Single-use buttons.** When the first click counts, use a new message for the question. Anyone who can wake you can answer. On a shared card (`"update_multi": true`), put an `id` starting with `once:` in each button's callback `value`, as in `"value": {"id": "once:deploy:test"}`. Pots disables those buttons and marks the chosen one with the person's name or open ID. The wake gives the ID without `once:`. Even if the edit fails, later `once:` clicks on that message are logged but do not wake you, also after a restart.
+
+**Mark a regular question answered.** Anyone in a group can click, and a click is not an answer until you decide it counts. When it counts, change the card: `PATCH /open-apis/im/v1/messages/om_…` with `{"content": "<the new card JSON as a string>"}`. Only a card with `"update_multi": true` in its `config`, before and after, can change for everyone, and only within 14 days of its post. Regular buttons stay until you change them.
 
 ## Files
 

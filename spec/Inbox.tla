@@ -31,6 +31,11 @@
 (* as the one a reply answers (Quoting); the log keeps that data with the *)
 (* copy cut, and the event goes on as any other.                          *)
 (*                                                                         *)
+(* A set of presses on the single-use buttons of one message (Once).      *)
+(* Only a listed press counts. Store marks all but the first of those as  *)
+(* later presses in the inbox.                                            *)
+(* Apply logs them but does not pass them to the waker, also on replay.   *)
+(*                                                                         *)
 (* Not modelled: what an event says. Apply writes every event; the log     *)
 (* code (src/gateway/log.ts) also drops a message it already has and an    *)
 (* edit older than the edit it has (edited_at), marking the inbox row      *)
@@ -43,11 +48,12 @@ CONSTANTS
     Reasons,     \* wake reasons the waker may give
     MaxRepeats,  \* how often the platform may deliver an acknowledged event again (backfill, retries)
     MaxCrashes,
+    Once,        \* presses on the single-use buttons of one message
     LogOnly,     \* events the log decides as it writes them, with no wake
     Unlisted,    \* of those, the ones whose text the log keeps no copy of
     Quoting      \* events whose platform data holds a copy of an unlisted person's message
 
-ASSUME Unlisted \subseteq LogOnly /\ LogOnly \subseteq Events /\ Quoting \subseteq Events
+ASSUME Once \subseteq Events /\ Unlisted \subseteq LogOnly /\ LogOnly \subseteq Events /\ Quoting \subseteq Events
 
 VARIABLES
     \* The platform and the adapter
@@ -92,6 +98,10 @@ Init ==
     /\ deciding = {}
     /\ crashes = 0
 
+\* gw_inbox.later_press: set by Store on insertion and never changed. The sequence of stored events only grows.
+Eligible == Once \ Unlisted
+Later == {received[i] : i \in {j \in 1..Len(received) : received[j] \in Eligible /\ \E k \in 1..(j-1) : received[k] \in Eligible}}
+
 \* The adapter gets an event and calls sink.receive. The platform retries until the event is acknowledged, and may
 \* deliver it again later.
 Deliver(e) ==
@@ -132,7 +142,7 @@ Apply ==
         /\ row' = [row EXCEPT ![e] = nextRow]
         /\ nextRow' = nextRow + 1
         /\ text' = IF e \in Unlisted \cup Quoting THEN text \ {e} ELSE text
-        /\ IF e \in LogOnly
+        /\ IF e \in LogOnly \cup Later
               THEN /\ decided' = decided \cup {e}
                    /\ UNCHANGED batch
               ELSE /\ batch' = batch \cup {e}
@@ -243,7 +253,7 @@ DecidedAreLogged == \A e \in decided : row[e] > 0
 WokenOnce == \A e \in Events : woken[e] <= 1
 
 \* An event the log decides as it writes it never reaches the agent.
-LogOnlyNotWoken == \A e \in LogOnly : woken[e] = 0
+LogOnlyNotWoken == \A e \in LogOnly \cup Later : woken[e] = 0
 
 \* Once an unlisted event is decided, no text of it is on disk: not even for a moment in the inbox row, also when the
 \* process dies at any point. Nor, once logged, the whole data of an event that holds a copy of an unlisted person's
@@ -253,6 +263,6 @@ UnlistedLeaveNoText == \A e \in Unlisted \cup Quoting : inbox[e] = "done" => e \
 \* Nothing acknowledged is lost: every acknowledged event is decided in the end, and reaches the agent unless the log
 \* decided it as it wrote it. In the code, one the judge said no to is decided without a wake too. An event the adapter
 \* could not translate (gw_inbox state 'error') is not modelled: the gateway tries it again at its next start.
-NothingLost == \A e \in Events : (e \in acked) ~> (e \in decided /\ (woken[e] = 1 \/ e \in LogOnly))
+NothingLost == \A e \in Events : (e \in acked) ~> (e \in decided /\ (woken[e] = 1 \/ e \in LogOnly \cup Later))
 
 =============================================================================

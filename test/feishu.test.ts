@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createChannel } from "../src/channels/feishu/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
+import { trackPresses } from "./support/buttons.ts";
 
 // The Feishu (Lark) adapter against a fake Feishu on this computer: its OpenAPI, and the long connection, so the SDK's
 // WSClient connects, takes events and acks them for real. The events are shaped as Feishu's docs show them.
@@ -473,6 +474,43 @@ describe("Feishu channel: receiving", () => {
     await until(() => events.length === 2);
     const [form] = await channel.translate(events[1]!.raw);
     expect(form!.text).toBe('submitted a form "submit"\nname: Ada\nnotes: two\n  lines');
+  });
+
+  it("answers the first single-use press with the original card, its choices disabled and the answer marked", async () => {
+    const button = (label: string, id: string) => ({ tag: "button", text: { tag: "plain_text", content: label }, behaviors: [{ type: "callback", value: { id, release: 42 } }] });
+    const test = button("Test", "once:test");
+    const prod = button("Production", "once:prod");
+    const more = button("Details", "more");
+    const header = { title: { tag: "plain_text", content: "Where to?" } };
+    const card = { schema: "2.0", config: { update_multi: true }, header, body: { elements: [{ tag: "column_set", columns: [{ tag: "column", elements: [test, prod] }] }, more] } };
+    const message = `feishu:#${GROUP}/om_card`;
+    const { fake, channel, sink, events, one } = await connect({ logged: { [message]: [apiMessage({ message_id: "om_card", msg_type: "interactive", body: { content: JSON.stringify(card) } })] } });
+    const presses = trackPresses(sink);
+    await one(received({ text: "hello" })); // the channel knows Alice's name
+    const click = (id: string) => pushed("card.action.trigger", {
+      operator: { open_id: ALICE }, context: { open_chat_id: GROUP, open_message_id: "om_card" },
+      action: { tag: "button", value: { id, release: 42 } },
+    }, String(TIME * 1000));
+    expect(await fake.push(click("once:test"))).toEqual({ code: 200, data: { card: { type: "raw", data: {
+      ...card, body: { elements: [{ tag: "column_set", columns: [{ tag: "column", elements: [
+        { ...test, disabled: true, text: { tag: "plain_text", content: "✓ Test — Alice" } }, { ...prod, disabled: true },
+      ] }] }, more] },
+    } } } });
+    expect(await fake.push(click("once:prod"))).toEqual({ code: 200, data: {} });
+    expect(presses).toEqual([message, message]);
+    expect(events).toHaveLength(3);
+    expect(await channel.translate(events[1]!.raw)).toMatchObject([{ kind: "interaction", text: 'used button with value {"id":"test","release":42}', raw: { action: { value: { id: "once:test" } } } }]);
+  });
+
+  it("keeps the press and the original card when it cannot find the card in the log", async () => {
+    const { fake, channel, events, sink, logs } = await connect();
+    trackPresses(sink);
+    const click = pushed("card.action.trigger", {
+      operator: { open_id: BOB }, context: { open_chat_id: GROUP, open_message_id: "om_card" }, action: { tag: "button", value: "once:yes" },
+    });
+    expect(await fake.push(click)).toEqual({ code: 200, data: {} });
+    expect(await channel.translate(events[0]!.raw)).toMatchObject([{ text: 'used button with value "yes"' }]);
+    expect(logs.join(" ")).toContain("card not changed");
   });
 
   it("does not log the long connection's URL, which holds a ticket", async () => {

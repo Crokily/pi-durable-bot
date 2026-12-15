@@ -21,6 +21,7 @@ import type {
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
+import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
@@ -35,6 +36,7 @@ import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 /** A message as this file reads it: the SDK's type, with the service fields used here. */
 type TgMessage = TelegramMessage & {
+  reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] };
   reply_to_message?: TgMessage;
   new_chat_members?: TelegramUser[];
   left_chat_member?: TelegramUser;
@@ -199,7 +201,6 @@ class TelegramChannel implements ChannelAdapter {
   readonly #people = new Map<string, TelegramUser>();
   readonly #usernames = new Map<string, string>();
   readonly #chats = new Map<string, TgChat>();
-  readonly #onceCleared = new Set<string>();
 
   constructor(id: string, secrets: string, apiUrl: string) {
     this.id = id;
@@ -267,15 +268,13 @@ class TelegramChannel implements ChannelAdapter {
       try {
         for (const update of updates) {
           const query = update.callback_query;
-          const once = query?.message && query.data?.startsWith("once:") ? `${query.message.chat.id}:${query.message.message_id}` : undefined;
-          if (once && this.#onceCleared.has(once)) {
-            this.#answerCallback(sink, query!.id);
-            offset = update.update_id + 1;
-            continue;
-          }
-          await sink.receive(`update:${update.update_id}`, update);
-          if (once) this.#onceCleared.add(once);
-          if (query) this.#answerCallback(sink, query);
+          const m = query?.message;
+          const once = query && m && onceId(query.data) !== undefined ? {
+            message: this.message(String(m.chat.id), m.message_id), place: this.place(String(m.chat.id)),
+            thread: this.#threadOf(m), person: this.person(String(query.from.id)),
+          } : undefined;
+          const press = await sink.receive(`update:${update.update_id}`, update, once);
+          if (query) this.#answerCallback(sink, query, press === "first");
           offset = update.update_id + 1;
         }
         failures = 0;
@@ -292,18 +291,19 @@ class TelegramChannel implements ChannelAdapter {
    * (editMessageText, editMessageReplyMarkup or sendMessage). A press given again after a crash is answered again, and
    * Telegram refusing that is only logged.
    */
-  #answerCallback(sink: ChannelSink, query: NonNullable<Update["callback_query"]> | string): void {
-    const id = typeof query === "string" ? query : query.id;
-    void this.#api("answerCallbackQuery", { callback_query_id: id }).catch((error: unknown) =>
+  #answerCallback(sink: ChannelSink, query: NonNullable<Update["callback_query"]>, first: boolean): void {
+    void this.#api("answerCallbackQuery", { callback_query_id: query.id }).catch((error: unknown) =>
       sink.log("button press not answered", { error: error instanceof Error ? error.message : String(error) }),
     );
-    if (typeof query !== "string" && query.data?.startsWith("once:") && query.message) {
+    if (first && query.message) {
       const message = query.message;
-      const keyboard = (message as { reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] } }).reply_markup?.inline_keyboard;
-      const label = keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
+      const label = buttonLabel(query);
       const name = fullName(query.from) || (query.from.username ? `@${query.from.username}` : String(query.from.id));
-      const kept = label === undefined ? [] : [[{ text: `✓ ${label} — ${name}`, style: "primary", disabled: {} }]];
-      void this.#api("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id, reply_markup: { inline_keyboard: kept } }).catch((error: unknown) =>
+      const keyboard = message.reply_markup?.inline_keyboard ?? [];
+      const kept = keyboard.map((row) => row.filter((button) => onceId(button.callback_data) === undefined)).filter((row) => row.length);
+      const answer = { text: `✓ ${label} — ${name}`, style: "primary", disabled: {} };
+      if (label !== undefined) kept.push([answer]);
+      void this.call("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id, reply_markup: { inline_keyboard: kept } }).catch((error: unknown) =>
         sink.log("one-shot keyboard not cleared", { error: error instanceof Error ? error.message : String(error) }),
       );
     }
@@ -624,9 +624,8 @@ class TelegramChannel implements ChannelAdapter {
     const m = query.message;
     if (m) this.#learnTopics(m);
     const thread = m ? this.#threadOf(m) : undefined;
-    const keyboard = (m as { reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] } } | undefined)?.reply_markup?.inline_keyboard;
-    const label = query.data === undefined ? undefined : keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
-    const data = query.data?.startsWith("once:") ? query.data.slice(5) : query.data;
+    const label = buttonLabel(query);
+    const data = onceId(query.data) ?? query.data;
     const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${data ?? "none"})`;
     return {
       kind: "interaction",
@@ -966,6 +965,10 @@ function isMember(member: ChatMember): boolean {
 /** Who sent a forwarded or answered message elsewhere, as Telegram names them; "" when it hides them. */
 function originName(origin: MessageOrigin): string {
   return (origin.sender_user ? fullName(origin.sender_user) : "") || origin.sender_user_name || origin.sender_chat?.title || origin.chat?.title || "";
+}
+
+function buttonLabel(query: NonNullable<Update["callback_query"]>): string | undefined {
+  return query.data === undefined ? undefined : query.message?.reply_markup?.inline_keyboard?.flat().find((button) => button.callback_data === query.data)?.text;
 }
 
 function fullName(who: { first_name?: string; last_name?: string }): string {

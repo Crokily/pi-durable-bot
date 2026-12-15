@@ -13,3 +13,8 @@ export function parseFormId(id: unknown): { name: string; extra?: string } | und
 export function noForm(name: string): string {
   return `no form ${name} is stored (pots form list shows the forms)`;
 }
+
+/** The ID a single-use button gives the bot. Its platform data keeps the prefix. */
+export function onceId(id: unknown): string | undefined {
+  return typeof id === "string" && id.startsWith("once:") ? id.slice(5) : undefined;
+}

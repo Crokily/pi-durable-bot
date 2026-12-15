@@ -8,6 +8,7 @@ import { createChannel } from "../src/channels/telegram/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, TOKEN, fakeTelegram, updates } from "./support/telegram.ts";
+import { trackPresses } from "./support/buttons.ts";
 
 // The Telegram channel against a small local Bot API server: what it stores and when, what it makes of updates, and
 // what it sends.
@@ -31,7 +32,7 @@ afterEach(async () => {
 
 /** sending: told when the adapter is about to post in a place. */
 function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void): ChannelSink {
-  return {
+  const channelSink: ChannelSink = {
     receive,
     newestMessage: async () => undefined,
     logged: async () => [],
@@ -44,6 +45,8 @@ function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] =
     formOpening: async () => undefined,
     log: (message) => logs.push(message),
   };
+  trackPresses(channelSink);
+  return channelSink;
 }
 
 const methods = (name: string) => telegram.calls.filter((call) => call.method === name);
@@ -142,7 +145,7 @@ describe("receiving", () => {
         from: { id: 111, is_bot: false, first_name: "Alice" },
         message: {
           message_id: 40, from: BOT, chat: { id: -100200, title: "Team", type: "supergroup" }, date: 1793080400, text: "Where to?",
-          reply_markup: { inline_keyboard: [[{ text: "Test", callback_data: "once:deploy:test" }, { text: "Production", callback_data: "once:deploy:prod" }]] },
+          reply_markup: { inline_keyboard: [[{ text: "Test", callback_data: "once:deploy:test" }, { text: "Production", callback_data: "once:deploy:prod" }], [{ text: "Details", callback_data: "more" }]] },
         },
         chat_instance: "1",
         data: "once:deploy:prod",
@@ -156,7 +159,7 @@ describe("receiving", () => {
     expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({
       chat_id: -100200,
       message_id: 40,
-      reply_markup: { inline_keyboard: [[{ text: "✓ Production — Alice", style: "primary", disabled: {} }]] },
+      reply_markup: { inline_keyboard: [[{ text: "Details", callback_data: "more" }], [{ text: "✓ Production — Alice", style: "primary", disabled: {} }]] },
     });
     expect(stored[0]).toMatchObject({ callback_query: { data: "once:deploy:prod" } });
     expect(await channel.translate(stored[0])).toEqual([expect.objectContaining({
@@ -183,7 +186,7 @@ describe("receiving", () => {
     expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({ chat_id: -100200, message_id: 41, reply_markup: { inline_keyboard: [] } });
   });
 
-  it("answers a second one-shot press in flight without storing it", { timeout: 10_000 }, async () => {
+  it("stores and answers a second one-shot press in flight without changing the keyboard again", { timeout: 10_000 }, async () => {
     const stored: string[] = [];
     const query = {
       id: "once-first",
@@ -198,11 +201,11 @@ describe("receiving", () => {
     const first = { update_id: 1050, callback_query: query };
     const second = { update_id: 1051, callback_query: { ...query, id: "once-second", data: "once:deploy:prod" } };
     telegram.push(first, second);
-    await channel.start(sink(async (id) => { stored.push(id); }));
+    await channel.start(sink(async (id, _raw, once) => { stored.push(`${id} ${once?.message}`); }));
     await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(2), { timeout: 5_000 });
-    expect(stored).toEqual(["update:1050"]);
-    expect(methods("answerCallbackQuery").map((call) => call.params.callback_query_id)).toEqual(["once-first", "once-second"]);
-    expect(methods("editMessageReplyMarkup")).toHaveLength(1);
+    expect(stored).toEqual(["update:1050 telegram:#-100200/40", "update:1051 telegram:#-100200/40"]);
+    expect(methods("answerCallbackQuery").map((call) => call.params.callback_query_id).sort()).toEqual(["once-first", "once-second"]);
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
   });
 
   it("retries a one-shot press when storing it fails", { timeout: 10_000 }, async () => {
@@ -230,7 +233,7 @@ describe("receiving", () => {
     await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
     expect(attempts).toBe(2);
     expect(stored).toEqual(["update:1060"]);
-    expect(methods("editMessageReplyMarkup")).toHaveLength(1);
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
   });
 
   it("says so when another process polls with the same token", { timeout: 10_000 }, async () => {

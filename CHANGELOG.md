@@ -5,7 +5,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 ## Unreleased
 
 ### Fixed
-- **A command that fails in a way its code did not expect says why.** Such an error, for example a folder that Pots may not write in, ended the command without a word. Now it prints the error. When `pots init` cannot start the background service for this reason, it says why and goes on with the setup in the terminal, as for its other reasons. A person on a Mac saw `pots init` stop right after "First Pots starts its background service".
+- **A command that fails in a way its code did not expect says why.** Such an error, for example a folder that Pots may not write in, ended the command without a word. Now it prints the error. When `pots init` cannot start the background service for this reason, it says why and goes on with the setup in the terminal, as for its other reasons. A person on a Mac saw `pots init` stop right after "First Pots starts its background service": an installer had given their `~/Library/LaunchAgents` to root. When Pots may not write the service's files because a folder in your home folder belongs to another user, it now names the folder, its owner and the `sudo chown` command that makes it yours.
 
 ## 0.9.6 (2026-12-15)
 

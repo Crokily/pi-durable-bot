@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -56,6 +56,50 @@ const run = (command: string, args: readonly string[], options: { input?: string
     },
   });
 
+/**
+ * Write the service's files. A folder that this user may not write in, such as a ~/Library/LaunchAgents that an installer
+ * gave to root, is named with its owner and the command that gives it back.
+ */
+const writeFiles = (write: () => void) =>
+  Effect.try({
+    try: write,
+    catch: (error) => {
+      const { code, path, message } = error as NodeJS.ErrnoException;
+      const owner = path && (code === "EACCES" || code === "EPERM") ? notYours(path) : undefined;
+      return userError(owner ? `${message}. ${owner}` : message);
+    },
+  });
+
+/**
+ * Why this user may not write a path in their home folder when another user owns it, or its nearest folder: whose it
+ * is and how to make it yours. Outside the home folder, a folder of another user is no mistake to undo.
+ */
+function notYours(path: string): string | undefined {
+  const uid = process.getuid?.();
+  const home = homedir();
+  if (uid === undefined || !path.startsWith(`${home}/`)) return undefined;
+  for (let folder = path; folder.startsWith(`${home}/`); folder = dirname(folder)) {
+    let owner: number;
+    try {
+      owner = statSync(folder).uid;
+    } catch {
+      continue; // not there yet: its folder counts
+    }
+    if (owner !== uid) return `${folder} belongs to ${userName(owner)}. To make it yours: sudo chown "$(whoami)" "${folder}"`;
+    if (folder !== path) return undefined;
+  }
+  return undefined;
+}
+
+/** A user's name, or their number when it cannot be had. */
+function userName(uid: number): string {
+  try {
+    return execFileSync("id", ["-nu", String(uid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || `user ${uid}`;
+  } catch {
+    return `user ${uid}`;
+  }
+}
+
 /** Show a file's last lines, then follow it, the way `tail -f` does. */
 const tailFile = (file: string, { lines, follow }: { lines: number; follow: boolean }) =>
   Effect.gen(function* () {
@@ -96,12 +140,8 @@ const launchd: ServiceManager = {
   install: () =>
     Effect.gen(function* () {
       const domain = `gui/${userInfo().uid}`;
-      mkdirSync(LOGS_DIR, { recursive: true });
-      mkdirSync(dirname(plistPath), { recursive: true });
       const env = { PATH: gateway.path, ...(gateway.home ? { POTS_HOME: gateway.home } : {}) };
-      writeFileSync(
-        plistPath,
-        `<?xml version="1.0" encoding="UTF-8"?>
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -120,8 +160,12 @@ const launchd: ServiceManager = {
   <key>StandardErrorPath</key><string>${xml(LOG_FILE)}</string>
 </dict>
 </plist>
-`,
-      );
+`;
+      yield* writeFiles(() => {
+        mkdirSync(LOGS_DIR, { recursive: true });
+        mkdirSync(dirname(plistPath), { recursive: true });
+        writeFileSync(plistPath, plist);
+      });
       yield* run("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
       // bootout returns before launchd has let go of a running gateway; until then, bootstrap fails with "5:
       // Input/output error". So an install over an installed service, such as an update's, tries again for a while, as
@@ -231,7 +275,7 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
     installed: () => existsSync(files.user) || ownSystem(),
     install: ({ system }) =>
       Effect.gen(function* () {
-        mkdirSync(POTS_HOME, { recursive: true });
+        yield* writeFiles(() => mkdirSync(POTS_HOME, { recursive: true }));
         if (system) {
           const other = otherUser();
           if (other) return yield* Effect.fail(userError(`a system service of user ${other} is installed (${files.system}); use a user service: pots service install`));
@@ -263,8 +307,10 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
         if (ownSystem()) return yield* Effect.fail(userError(`a system service is installed (${files.system}); use pots service install --system, or uninstall it first`));
         yield* answers(false);
         const fresh = !existsSync(files.user);
-        mkdirSync(dirname(files.user), { recursive: true });
-        writeWhole(files.user, unitText(false));
+        yield* writeFiles(() => {
+          mkdirSync(dirname(files.user), { recursive: true });
+          writeWhole(files.user, unitText(false));
+        });
         yield* Effect.gen(function* () {
           yield* exec("systemctl", ["--user", "daemon-reload"]);
           yield* exec("systemctl", ["--user", "enable", "pots.service"]);
@@ -315,7 +361,7 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
         }
         const upgraded = existsSync(files.user) ? upgradeUnit(readFileSync(files.user, "utf8")) : undefined;
         if (upgraded) {
-          writeWhole(files.user, upgraded);
+          yield* writeFiles(() => writeWhole(files.user, upgraded));
           yield* exec("systemctl", ["--user", "daemon-reload"]);
         }
         yield* exec("systemctl", ["--user", "restart", "pots.service"]);

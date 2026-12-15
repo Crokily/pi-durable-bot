@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 // The systemd service on Linux, with unit files in a folder of the test's own and the commands recorded, not run. These
@@ -190,6 +190,21 @@ describe("the systemd service", () => {
     });
     expect(child.stderr).toBe("");
     expect(JSON.parse(child.stdout)).toEqual({ failed: true, unit: false, installed: false });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("says which file it may not write, as an error for people, not a crash", async () => {
+    const { files, manager } = setUp();
+    const folder = join(files.user, "..");
+    mkdirSync(folder);
+    chmodSync(folder, 0o555);
+    try {
+      const exit = await Effect.runPromiseExit(manager.install({ system: false }));
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true);
+      expect(String(Cause.squash((exit as Exit.Failure<unknown, unknown>).cause))).toContain(`EACCES: permission denied, open '${files.user}.`);
+      expect(manager.installed()).toBe(false);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
   });
 
   it("takes a system service that runs as this user as its own", async () => {

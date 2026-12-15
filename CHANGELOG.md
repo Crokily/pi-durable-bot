@@ -6,7 +6,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 
 ### Changed
 - **The bot gives questions to its children, not only work.** A question whose answer needs facts or careful thought now goes to a child, as work that runs commands or takes more than a minute or two did. The bot replies first, so the person knows it is on it. It had answered such questions itself, from a long context and from memory, to stay free to answer quickly.
-- **A brief does not retell the conversation.** It names the task and where it comes from (the place, the thread or the message); the child reads what was said in the message log, in the person's own words.
+- **A brief does not retell the conversation.** It names the task and where it comes from (the place, the thread or the message); the child reads what was said in the message log, in the person's own words. It adds only facts the child cannot find. The prompt now says that a child has what the main agent has at the start of each request (the AGENTS.md files, skills, memory and model notes), but not its conversation: a main agent that did not know it copied its people's rules into briefs, and passed on its own conclusions as requirements.
 
 ## 0.9.7 (2026-12-15)
 

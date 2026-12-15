@@ -262,7 +262,9 @@ More in [docs/models.md](docs/models.md): the fields of `bot.json` and the judge
 
 The bot uses [MCP](https://modelcontextprotocol.io) servers through pi's own MCP support. They are set in pi's files: `~/.pi/agent/mcp.json` for every bot on the computer and the [pi](https://github.com/earendil-works/pi) command line, and `.pi/mcp.json` in a bot's `workspace/` for that bot alone.
 
-More in [docs/computer.md](docs/computer.md#mcp-servers): the `pots mcp` commands and sign-ins.
+For apps that exist only on a phone, an open-source MCP server can drive it: Android over adb, or an iPhone through Apple's device tools.
+
+More in [docs/computer.md](docs/computer.md#mcp-servers): the `pots mcp` commands and sign-ins. [docs/phone.md](docs/phone.md) shows how to connect a phone with the person.
 
 ## How it decides to act
 

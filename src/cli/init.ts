@@ -134,17 +134,22 @@ const pageGateway = (system: boolean, interactive: boolean) =>
   Effect.gen(function* () {
     const w = words();
     const service = yield* Service;
+    /**
+     * Why the service could not be installed or (re)started, or undefined. Also an error that the service's code did not
+     * expect, such as a folder it may not write in: the setup goes on in the terminal, with the reason.
+     */
+    const startService = (start: Effect.Effect<void, { message: string }>) =>
+      start.pipe(
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.succeed(error.message)),
+        Effect.catchDefect((defect) => Effect.succeed(defect instanceof Error ? defect.message : String(defect))),
+      );
     /** This command started the service: until it runs, no gateway runs for a while, then one that does not answer yet. */
     let launched = runningGateway() === undefined;
     if (launched) {
       yield* Console.log(w.serviceFirst(service.kind));
       // Windows' prompt for pots admin waits: the person has not agreed yet that the bot gets full control.
-      const failed = yield* (service.installed() ? service.restart() : service.install({ system, admin: false })).pipe(
-        Effect.as(undefined),
-        Effect.catch((error) => Effect.succeed(error.message)),
-        // Also an error that the service's code did not expect, such as a folder it may not write in: the setup goes on.
-        Effect.catchDefect((defect) => Effect.succeed(defect instanceof Error ? defect.message : String(defect))),
-      );
+      const failed = yield* startService(service.installed() ? service.restart() : service.install({ system, admin: false }));
       if (failed) return { reason: failed, service: true } as NoPage;
     }
     let told = false;
@@ -168,7 +173,8 @@ const pageGateway = (system: boolean, interactive: boolean) =>
         if (!interactive) return { reason: w.restartOld };
         const choice = yield* Prompt.run(Prompt.Select({ message: w.whereSetUp, choices: [{ title: w.restartService, value: "restart" as const }, { title: w.inTerminal, value: "terminal" as const }] }));
         if (choice === "terminal") return "terminal";
-        yield* service.restart();
+        const failed = yield* startService(service.restart());
+        if (failed) return { reason: failed, service: true } as NoPage;
         restarted = true;
         launched = true;
         since = Date.now();

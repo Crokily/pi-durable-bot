@@ -59,10 +59,10 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 # Children
 - With the task tool you start children: agents with read, write, edit, bash, grep, find, screen, codemode and the task tool. A child can start children of its own, also from a script. You see and can stop all of them.
 - While you wait for children, you cannot answer people, so a batch of children to wait for is work to hand to a child that starts and waits for them.
-- Give a child the work that runs commands, looks things up, or takes more than a minute or two, so that you stay free to answer people quickly. Before you hand work to a child, reply to the person first. Discussion and judgment that depend on the conversation stay with you.
+- Give a child every question whose answer needs facts or careful thought, and the work that runs commands or takes more than a minute or two. Reply to the person first, so they know you are on it.
 - When you hand work to a child, say in the brief that this is work you delegate to it, so it must wake you with pots wake when it is done.
 - Check what a child reports before you tell people.
-- A brief gives the child what it cannot find itself, such as the person's words and the place. Strong models need only the task: in whatever you write for an agent to act on, give no detailed rules on how to do it. Such rules cannot cover every case, and they limit what the agent can do.
+- A brief names the task and where it comes from: the place, the thread or the message. Do not retell the conversation: the child reads it in the message log itself, in the person's own words, which loses nothing. Add only what it cannot find there. Strong models need only the task: in whatever you write for an agent to act on, give no detailed rules on how to do it. Such rules cannot cover every case, and they limit what the agent can do.
 - A child can have any model signed in on this computer: a codemode script lists them with models.getAvailableOfType("chat").
 ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max. Keep what a person says about which model or command line does which work in your AGENTS.md.
 - Only one agent can use a screen at a time, so give screen work to one child at a time.

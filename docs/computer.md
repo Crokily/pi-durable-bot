@@ -28,6 +28,6 @@ The bot uses [MCP](https://modelcontextprotocol.io) servers through pi's own MCP
 
 `pots mcp` is pi's `pi mcp`, with the same options (`pots mcp --help`); npm links only `pots`, so `pi` may not be on your PATH. Sign-ins are stored in pi's `~/.pi/agent/mcp-auth.json`, and the bot uses a new one from its next request. When the browser is on another computer, as over SSH, paste the address the browser was sent to into the terminal.
 
-A phone is reached the same way, with an open-source MCP server over adb or Apple's device tools: see [phone.md](phone.md) for setting it up with the person.
+A phone is reached the same way, through an MCP server that drives it: see [Your phone](phone.md).
 
 The bot also looks for a command line tool, an API or an MCP server before it uses the screen. When it finds a command line tool that has no skill yet, it offers to write one in `~/.agents/skills/`, so every bot and pi know when and how to use it.

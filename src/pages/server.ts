@@ -83,7 +83,7 @@ import { type Scope, scopeOf } from "./links.ts";
 //   405, and a failure of Pots itself a plain-text 500, which the page takes as Pots not answering.
 //   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
 //                                     channel checks them itself
-// Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
+// Every response says Referrer-Policy: strict-origin and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
 // password page gets a sandbox of its own, and desktop, login, setup and chat get a CSP that lets them load and talk
 // only to this address. The setup, login and chat pages and their routes speak the language picked in the pages'
 // language menu (the cookie pots_lang, which the kit sets), else the browser's (Accept-Language), else this computer's
@@ -150,7 +150,7 @@ export class PageRequests {
   }
 
   readonly handle = (request: IncomingMessage, response: ServerResponse): void => {
-    response.setHeader("referrer-policy", "no-referrer");
+    response.setHeader("referrer-policy", "strict-origin");
     response.setHeader("x-content-type-options", "nosniff");
     this.#route(request, response).catch((error: unknown) => {
       this.#host.print("page request failed", { error: error instanceof Error ? error.message : String(error) });
@@ -164,7 +164,7 @@ export class PageRequests {
    * pages sign in with, and the kit. Every other path is not served there, as if it did not exist.
    */
   readonly handleLan = (request: IncomingMessage, response: ServerResponse): void => {
-    response.setHeader("referrer-policy", "no-referrer");
+    response.setHeader("referrer-policy", "strict-origin");
     response.setHeader("x-content-type-options", "nosniff");
     this.#lanAllowed(request.url ?? "/")
       .then((allowed) => (allowed ? this.#route(request, response, true) : text(response, 404, "Not found.")))

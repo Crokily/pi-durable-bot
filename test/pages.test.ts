@@ -104,7 +104,7 @@ describe("pages", { timeout: 120_000 }, () => {
     expect(page.status).toBe(200);
     expect(page.body).toBe("<!doctype html><h1>Deploy plan</h1>");
     expect(page.headers["content-type"]).toBe("text/html; charset=utf-8");
-    expect(page.headers["referrer-policy"]).toBe("no-referrer");
+    expect(page.headers["referrer-policy"]).toBe("strict-origin");
     expect(page.headers["x-content-type-options"]).toBe("nosniff");
     // The bot's pages get no CSP: they may load what they like.
     expect(page.headers["content-security-policy"]).toBeUndefined();
@@ -116,7 +116,7 @@ describe("pages", { timeout: 120_000 }, () => {
     expect((await http("GET", `${pathOf(demo.url)}sub`)).headers.location).toBe("sub/");
     // No listing, and an unknown token or file is not found, with the same headers.
     const missing = await http("GET", "/p/AAAAAAAAAAAAAAAAAAAAAAAA/");
-    expect([missing.status, missing.headers["referrer-policy"], missing.headers["x-content-type-options"]]).toEqual([404, "no-referrer", "nosniff"]);
+    expect([missing.status, missing.headers["referrer-policy"], missing.headers["x-content-type-options"]]).toEqual([404, "strict-origin", "nosniff"]);
     expect((await http("GET", "/")).status).toBe(404);
     expect((await http("GET", "/p/")).status).toBe(404);
     expect((await http("GET", `${pathOf(demo.url)}nope.html`)).status).toBe(404);
@@ -217,7 +217,7 @@ describe("pages", { timeout: 120_000 }, () => {
     const answer = { submission: "sub-1", version, answers: { step3: "change", comment: "try it on staging first" } };
     const first = await submit(answer);
     expect([first.status, JSON.parse(first.body)]).toEqual([200, { ok: true }]);
-    expect(first.headers["referrer-policy"]).toBe("no-referrer");
+    expect(first.headers["referrer-policy"]).toBe("strict-origin");
     // The response was lost and the page sends it again.
     expect((await submit(answer)).status).toBe(200);
     const together = await Promise.all(Array.from({ length: 5 }, () => submit({ ...answer, submission: "sub-2" })));
@@ -298,7 +298,7 @@ describe("pages", { timeout: 120_000 }, () => {
       expect(csp).toBe(`sandbox allow-forms allow-scripts; default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`);
       expect(csp).not.toContain("allow-same-origin");
       expect(page.headers["x-frame-options"]).toBe("DENY");
-      expect(page.headers["referrer-policy"]).toBe("no-referrer");
+      expect(page.headers["referrer-policy"]).toBe("strict-origin");
       expect(page.headers["x-content-type-options"]).toBe("nosniff");
       expect(page.body.match(/type="password"/g)).toHaveLength(2);
       expect(page.body).toContain('name="API_KEY"');

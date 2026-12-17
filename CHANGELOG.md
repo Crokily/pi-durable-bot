@@ -2,6 +2,11 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## Unreleased
+
+### Changed
+- **A bot makes the Slack apps of your later bots by Slack's API.** Slack now lets an app create and install other apps ([Add to Slack](https://docs.slack.dev/app-management/add-to-slack/)). The Slack app manifest asks for that once, when the first bot installs its app: you allow it in the same step. After that, the bot makes the Slack app of each new bot of yours in the workspace by API and gives it its tokens, with no browser and no one clicking. The first bot opens Slack's new-app page with its manifest already filled in, instead of pasting it. The manifest is now JSON (`skills/slack-channel/slack-app-manifest.json`). A workspace that would need an admin's approval only for those permissions gets the bot without them.
+
 ## 0.9.7 (2026-12-15)
 
 `pots init` no longer stops without a word when it cannot set up its background service.

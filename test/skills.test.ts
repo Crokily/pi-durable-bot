@@ -171,7 +171,7 @@ describe("the skills that come with Pots", () => {
       symlinkSync(join(repo, "node_modules"), join(installed, "node_modules"), "junction");
 
       for (const name of SKILLS) expect(existsSync(join(installed, "skills", name, "SKILL.md")), name).toBe(true);
-      expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.yaml"))).toBe(true);
+      expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.json"))).toBe(true);
       expect(existsSync(join(installed, "skills", "pages", "shot.mjs"))).toBe(true);
       // The Feishu skill's script finds the Feishu SDK from the installed package.
       const register = spawnSync(process.execPath, [join(installed, "skills", "feishu-channel", "register.mjs"), "--help"], { cwd: work, encoding: "utf8" });

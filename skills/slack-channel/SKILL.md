@@ -9,19 +9,21 @@ description: Slack for a Pots bot. How to connect a Slack workspace yourself (th
 
 Written for a bot that connects itself; a person can follow it too. The app uses socket mode, so the computer needs no public address.
 
-1. Open https://api.slack.com/apps?new_app=1 in the browser on your screen. If Slack asks to sign in, sign in with what this computer has. For a step only the person can do, when they are not at this computer, give them a desktop page link for it (`pots page desktop`, see the desktop-page skill): from it they see and use your screen on their phone or computer, do the step, and hand it back.
-   If this computer has no screen, ask the person how they want to do it (your instructions, under the screen, say what each way costs): a virtual desktop, where they sign in themselves from a desktop page link, a browser-only tool such as agent-browser, or steps 1 to 4 in the browser on their own computer while you guide them. In the last case, give them the manifest with your name already in it, and ask for the two tokens with ask-secret in the terminal channel (step 5).
-2. Choose **From a manifest**, pick the workspace, and paste [slack-app-manifest.yaml](slack-app-manifest.yaml). Change `name` and `display_name` to your own name first. Create the app.
-   A manifest cannot set the app's icon. To give it one, go to **Basic Information → Display Information**, choose **Add App Icon**, and upload a square image file from this computer; the page says which sizes it takes. In the file dialog you can type or paste the file's path instead of clicking through folders: Ctrl+L opens a field for it on Linux, Cmd+Shift+G on a Mac; on Windows, use the file name field. The icon is saved at once.
+If another bot of the person is already in this workspace with its user token (step 5), it can make your app for you, with no browser and no one clicking: see [A Slack app for another bot](#a-slack-app-for-another-bot). Ask it, or ask the person to.
+
+1. Set `name` and `display_name` in [slack-app-manifest.json](slack-app-manifest.json) to your own name, and open `https://api.slack.com/apps?new_app=1&manifest_json=<that JSON, URL-encoded>` in the browser on your screen: Slack's "new app" page opens with your manifest filled in. Pick the workspace and create the app. If Slack asks to sign in, sign in with what this computer has. For a step only the person can do, when they are not at this computer, give them a desktop page link for it (`pots page desktop`, see the desktop-page skill): from it they see and use your screen on their phone or computer, do the step, and hand it back.
+   If this computer has no screen, ask the person how they want to do it (your instructions, under the screen, say what each way costs): a virtual desktop, where they sign in themselves from a desktop page link, a browser-only tool such as agent-browser, or steps 1 to 4 in the browser on their own computer while you guide them. In the last case, give them the link above, and ask for the tokens with ask-secret in the terminal channel (step 5).
+2. A manifest cannot set the app's icon. To give it one, go to **Basic Information → Display Information**, choose **Add App Icon**, and upload a square image file from this computer; the page says which sizes it takes. In the file dialog you can type or paste the file's path instead of clicking through folders: Ctrl+L opens a field for it on Linux, Cmd+Shift+G on a Mac; on Windows, use the file name field. The icon is saved at once.
 3. **Basic Information → App-Level Tokens → Generate Token and Scopes**: add the scope `connections:write` and generate. This is the app token (`xapp-…`).
-4. **Install App → Install to workspace → Allow**. Some workspaces need an admin to approve; then ask the person. Copy the **Bot User OAuth Token** (`xoxb-…`).
-5. Write both tokens to a file of your own in the secrets folder (`~/.pots/secrets/`), readable only by this user: `slack-<your bot ID>.env`, for example `slack-ada.env`. Your bot ID is the name of your folder. Other bots on this computer keep their tokens in the same folder, so never write to a file that is not yours, such as a `slack.env` that is already there:
+4. **Install App → Install to workspace → Allow**. Besides your bot's permissions, Slack asks the person to let the app create and install Slack apps in their name (the manifest's user scopes): that is what lets you make the Slack apps of their later bots yourself. Some workspaces need an admin to approve; then ask the person. When the approval is needed only for those user scopes (an admin can approve some scopes in advance), take them out of the manifest and install without them, so the person waits for no one; their later bots then connect themselves in the browser. Copy the **Bot User OAuth Token** (`xoxb-…`) and the **User OAuth Token** (`xoxp-…`). Slack's app pages show tokens in plain text: do not take screenshots of them, since a screenshot puts the tokens in your conversation.
+5. Write the tokens to a file of your own in the secrets folder (`~/.pots/secrets/`), readable only by this user: `slack-<your bot ID>.env`, for example `slack-ada.env`. Your bot ID is the name of your folder. Other bots on this computer keep their tokens in the same folder, so never write to a file that is not yours, such as a `slack.env` that is already there:
    ```sh
    SLACK_APP_TOKEN=xapp-...
    SLACK_BOT_TOKEN=xoxb-...
+   SLACK_USER_TOKEN=xoxp-...
    ```
    Do not put tokens in a chat message, a log or any other file. When the person copied the tokens, ask for them in the terminal channel instead:
-   `call <terminal channel id> ask-secret {"text": "…", "file": "slack-<your bot ID>.env", "keys": ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]}`. `pots chat` writes them to this file without showing them to you.
+   `call <terminal channel id> ask-secret {"text": "…", "file": "slack-<your bot ID>.env", "keys": ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN", "SLACK_USER_TOKEN"]}`. `pots chat` writes them to this file without showing them to you.
 6. Add the channel to `channels` in your `bot.json`:
    ```json
    { "id": "slack", "type": "slack", "secrets": "~/.pots/secrets/slack-<your bot ID>.env" }
@@ -30,6 +32,16 @@ Written for a bot that connects itself; a person can follow it too. The app uses
 7. Send the person a DM yourself, and join the public channels you should be in (`conversations.join`). A private channel needs someone in it to invite you (`/invite @yourname`). You can also create channels (`conversations.create`) and invite people to them (`conversations.invite`).
 
 A second Slack workspace is a second channel entry with its own `id` (for example `slack-acme`) and its own env file (`slack-acme-<your bot ID>.env`).
+
+### A Slack app for another bot
+
+With your `SLACK_USER_TOKEN`, you make the Slack app of another bot of the person by Slack's API ([Add to Slack](https://docs.slack.dev/app-management/add-to-slack/)), for example a bot you just made with `pots bot new`: `apps.manifest.create` with the manifest as a JSON string, its names set to the new bot's, and `generate_app_token: true`; `apps.icon.set` for its icon; `apps.managedInstall` with the new app's ID. The install answers with the new bot's two tokens in `api_access_tokens` (`bot_access_token`, `app_level_token`): write them to the new bot's env file and add the channel to its bot.json (steps 5 and 6); these answers hold tokens, so do not print them. Leave `oauth_config.scopes.user` out of that manifest: an app made this way cannot hold those scopes, so the person's later bots are made by you, too.
+
+- Slack checks an install by API as it checks one in the browser, so it needs an admin's approval exactly when the browser would. Then `apps.managedInstall` answers with an `oauth_authorize_url`: give it to the person.
+- For a bot on another computer, write its tokens there over a connection you trust, such as ssh, never in a chat. Without one, that bot connects itself with the steps above.
+- The apps you made stay yours to manage: change one with `apps.manifest.update` (and `apps.managedInstall` again when its scopes change), delete it with `apps.manifest.delete`. Your own app cannot manage itself.
+- A free workspace holds at most 10 apps.
+- An app made before the manifest had the user scopes has no user token: add the scopes to its manifest (**App Manifest**), reinstall it, and the person allows once.
 
 ## Sending
 
@@ -52,7 +64,7 @@ The `call` tool, with the channel's `id` (`slack`), calls any method of Slack's 
 | `files.uploadV2` | `{"channel_id": "C123", "file": "/path/to/report.pdf", "filename": "report.pdf", "initial_comment": "the report"}` | posts a file: a `file` that is a local path (`/…` or `~/…`) is uploaded; add `thread_ts` to post it in a thread |
 | `files.delete` | `{"file": "F0123"}` | deletes a file you uploaded; a `file` that is not a local path, such as this file ID, goes to Slack as it is |
 
-The IDs are in the addresses (`slack:#<channel ID>/<ts>`; a message's `ts` is its ID) and in the raw data in the log. The app has the scopes in [slack-app-manifest.yaml](slack-app-manifest.yaml); a method that needs another scope fails.
+The IDs are in the addresses (`slack:#<channel ID>/<ts>`; a message's `ts` is its ID) and in the raw data in the log. The app has the scopes in [slack-app-manifest.json](slack-app-manifest.json); a method that needs another scope fails.
 
 When someone uses a slash command or a button of the app, you get a `command` or `interaction` event, with Slack's data as its raw data.
 

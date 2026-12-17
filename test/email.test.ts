@@ -16,7 +16,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
+import { bodyHash, conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
@@ -260,6 +260,18 @@ describe("email channel: receiving", () => {
     // The quote of an email the channel did not have stays.
     expect(early!.text).toContain("> Lunch?");
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
+  });
+
+  it("keeps a new block quote in a reply even when the log has the parent", async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored, { keep: true }));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Plan", text: "What is the plan?", messageId: "<plan@x>" }, signed));
+    const text = "Thanks.\nNew requirement:\n> Cancel Friday deployment.";
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Plan", text, inReplyTo: "<plan@x>", messageId: "<change@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const reply = await one(stored[1]!.raw);
+    expect(reply.text).toContain(text);
+    expect(reply.text).not.toContain("left out");
   });
 
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
@@ -961,9 +973,16 @@ describe("email channel: bot.json", () => {
     expect(conversationName("回复：转发: 行程")).toBe("行程");
     expect(conversationName("Report: Q3")).toBe("Report: Q3");
     expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
+    const parent = bodyHash("Lunch? Today");
+    expect(withoutQuote("Yes\n\nBob a écrit :\n> Lunch?\n> Today", parent).text).toBe("Yes");
+    const more = "Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today\n> Bring the plans.";
+    expect(withoutQuote(more, parent)).toEqual({ text: more });
     // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
     // A quote with no line saying who wrote it stays.
+    for (const text of ["New requirement:\n> Cancel Friday.", "Thanks.\n\n新的要求：\n> 取消周五的部署。"]) {
+      expect(withoutQuote(text)).toEqual({ text });
+    }
     expect(withoutQuote("Look at this:\n\n> a quote").text).toBe("Look at this:\n\n> a quote");
     // The line before a one-line attribution is the sender's, however long; an attribution that wrapped goes whole.
     const price = "Do not make a reservation until I confirm the price.";

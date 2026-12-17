@@ -26,7 +26,7 @@ import type {
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
-import { noForm, parseFormId } from "../../core/forms.ts";
+import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
@@ -239,7 +239,16 @@ class SlackChannel implements ChannelAdapter {
       const id = stored.trigger_id ?? createHash("sha256").update(JSON.stringify(stored)).digest("hex").slice(0, 32);
       const raw: Raw = { source: "socket", type: type as "interactive" | "slash_commands", body: stored, at: Date.now() };
       const open = type === "interactive" ? await this.#prepareForm(sink, raw) : undefined;
-      await sink.receive(`${type}:${id}`, raw);
+      const button = stored.type === "block_actions" ? stored.actions?.find(singleUseButton) : undefined;
+      const where = button ? this.#whereOf(stored) : undefined;
+      const once = where?.message && where.place ? {
+        message: where.message, place: where.place, thread: where.thread, person: stored.user?.id ? this.person(stored.user.id) : undefined,
+      } : undefined;
+      const press = await sink.receive(`${type}:${id}`, raw, once);
+      // Socket Mode's ack confirms receipt. Start the message update alongside it, without waiting for the Web API.
+      if (press === "first") {
+        void this.#markAnswer(stored, button).catch((error: unknown) => sink.log("buttons not changed", { error: slackError(error).message }));
+      }
       // Slack takes a form only within 3 seconds of the click, so it opens now, while the click is acked.
       open?.();
     };
@@ -272,6 +281,26 @@ class SlackChannel implements ChannelAdapter {
     this.#typingClient = undefined;
     this.#sink = undefined;
     await this.#sdk?.disconnect().catch(() => {});
+  }
+
+  /** Remove the single-use buttons, not the question, links or menus. Slack sends the message with the click. */
+  async #markAnswer(body: Record<string, any>, button: Record<string, any>): Promise<void> {
+    const message = body.message;
+    if (!Array.isArray(message?.blocks)) throw new Error("Slack gave no message blocks with the click");
+    const blocks = message.blocks.flatMap((block: Record<string, any>) => {
+      if (block.type === "actions") {
+        const elements = block.elements.filter((element: Record<string, any>) => !singleUseButton(element));
+        return elements.length ? [{ ...block, elements }] : [];
+      }
+      if (singleUseButton(block.accessory)) {
+        const { accessory: _button, ...rest } = block;
+        return [rest];
+      }
+      return [block];
+    });
+    const label = button.text?.text ?? onceId(button.action_id);
+    blocks.push({ type: "context", elements: [{ type: "plain_text", text: `✓ ${label} —` }, { type: "mrkdwn", text: `<@${body.user.id}>` }] });
+    await this.#client.apiCall("chat.update", { channel: body.channel?.id ?? body.container.channel_id, ts: message.ts ?? body.container.message_ts, text: message.text, blocks });
   }
 
   // ---- Forms ----
@@ -654,7 +683,7 @@ class SlackChannel implements ChannelAdapter {
   #actionText(action: Record<string, any>): string {
     if (action.type === "button") {
       const label = action.text?.text;
-      return `clicked button${label !== undefined ? ` "${label}"` : ""} (action_id ${action.action_id}${action.value !== undefined ? `, value ${action.value}` : ""})`;
+      return `clicked button${label !== undefined ? ` "${label}"` : ""} (action_id ${onceId(action.action_id) ?? action.action_id}${action.value !== undefined ? `, value ${action.value}` : ""})`;
     }
     return `chose in ${action.type ?? "an element"} ${action.action_id}: ${this.#valueText(action)}`;
   }
@@ -1250,6 +1279,10 @@ async function* paginate<T extends { response_metadata?: { next_cursor?: string 
     yield page;
     cursor = page.response_metadata?.next_cursor || undefined;
   } while (cursor);
+}
+
+function singleUseButton(element: Record<string, any> | undefined): boolean {
+  return element?.type === "button" && onceId(element.action_id) !== undefined;
 }
 
 function quietLogger(log: ChannelSink["log"]) {

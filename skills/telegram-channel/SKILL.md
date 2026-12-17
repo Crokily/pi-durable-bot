@@ -54,12 +54,14 @@ The `call` tool, with the channel's `id` (`telegram`), calls any method of the B
 
 **When someone clicks.** Pots answers the click to Telegram itself (`answerCallbackQuery`) at once, so the button stops spinning. Do not call `answerCallbackQuery` yourself: the click is answered already. The click wakes you straight away, not through the judge and without waiting for more messages, as an `interaction` event. The platform sends Pots only the clicks on your own buttons, also on a message the log does not have. The wake says which button (its `callback_data`) and who clicked (their person address). Telegram's callback query is the event's raw data in the log.
 
-**Mark the question answered.** Anyone in a group can press the buttons, and a click is not an answer until you decide it counts. Whose click counts, and what it means, is your call, as with messages. When it counts, change your message with `call`:
+**Single-use buttons.** When the first click counts, use a new message for the question. Anyone who can wake you can answer. Prefix each choice's `callback_data` with `once:`, as in `once:deploy:test`. The prefix counts toward the 64-byte limit. Pots replaces those buttons with a disabled one showing who chose what, or removes them if the label is missing. The wake gives the ID without `once:`. Even if the edit fails, later `once:` clicks on that message are logged but do not wake you, also after a restart.
+
+**Mark a regular question answered.** Anyone in a group can press the buttons, and a click is not an answer until you decide it counts. Whose click counts, and what it means, is your call, as with messages. When it counts, change your message with `call`:
 
 - `editMessageReplyMarkup` ([reference](https://core.telegram.org/bots/api#editmessagereplymarkup)) changes only the buttons, for example to one disabled button that shows the answer: `{"chat_id": -1001234567890, "message_id": 42, "reply_markup": {"inline_keyboard": [[{"text": "✓ Test, chosen by @alice", "disabled": {}}]]}}`.
 - `editMessageText` ([reference](https://core.telegram.org/bots/api#editmessagetext)) changes the text, with `chat_id`, `message_id` and `text`, or `rich_message` for a rich message. Give `reply_markup` with the buttons the message should keep.
 
-Until you change it, the buttons stay, and a click days later still wakes you.
+Regular buttons stay until you change them, and a click days later still wakes you.
 
 **Forms.** Telegram has no forms. Ask one short question in text; for several inputs, write a page (the pages skill) and send its link.
 

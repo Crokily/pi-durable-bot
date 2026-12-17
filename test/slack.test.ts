@@ -7,6 +7,7 @@ import { createChannel, type SlackRequests } from "../src/channels/slack/index.t
 import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.ts";
 import type { ChannelAdapter, ChannelSink, FormOpening, Happening } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
+import { trackPresses } from "./support/buttons.ts";
 
 // The Slack channel against a fake Slack on this computer (test/support/slack.ts): its Web API, Socket Mode and file
 // host, so the Chat SDK's Slack client connects for real. Events are shaped as Slack's docs show them.
@@ -250,6 +251,29 @@ const button = (action_id: string, label: string, value?: string) => ({
 });
 
 describe("buttons and forms", () => {
+  it("acks both single-use clicks and changes only the first answer, leaving the question and other controls", async () => {
+    const { fake, channel, events, sink } = await connect();
+    const presses = trackPresses(sink);
+    const test = button("once:deploy:test", "Test", "test");
+    const prod = button("once:deploy:prod", "Prod");
+    const more = button("details", "Details");
+    const question = { type: "section", text: { type: "plain_text", text: "Where to?" } };
+    const blocks = [{ ...question, accessory: prod }, { type: "actions", elements: [test, more] }];
+    const original = fake.post(GENERAL.id, { ts: TS, text: "Where to?", blocks });
+    const send = (choice: typeof test) => fake.send("interactive", { ...click([choice]), message: original });
+    const first = send(test);
+    const second = send(prod);
+    await until(() => fake.acked(first) && fake.acked(second) && fake.called("chat.update").length === 1);
+    expect(presses).toEqual([`slack:#C0GENERAL/${TS}`, `slack:#C0GENERAL/${TS}`]);
+    expect(events).toHaveLength(2);
+    const update = fake.called("chat.update")[0]!.params;
+    expect(update).toMatchObject({ channel: GENERAL.id, ts: TS, text: "Where to?" });
+    expect(JSON.parse(update.blocks!)).toEqual([question, { type: "actions", elements: [more] },
+      { type: "context", elements: [{ type: "plain_text", text: "✓ Test —" }, { type: "mrkdwn", text: "<@U0ALICE>" }] },
+    ]);
+    expect(await channel.translate(events[0]!.raw)).toMatchObject([{ text: 'clicked button "Test" (action_id deploy:test, value test)', raw: { actions: [test] } }]);
+  });
+
   it("says which button was clicked or what was chosen in a menu, and opens no form", async () => {
     const { fake, channel, events } = await connect();
     const sent = fake.send("interactive", click([button("deploy:test", "Test environment", "test")]));

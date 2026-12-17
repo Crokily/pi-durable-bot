@@ -1,5 +1,5 @@
 import { Clock, Context, Effect, Layer } from "effect";
-import type { Address, AutomaticLine, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
+import type { Address, AutomaticLine, ButtonPress, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
 import type { Sql, SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS gw_inbox (
   raw TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'new',
   error TEXT,
+  once_message TEXT,
+  later_press INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel, event_id)
 );
 CREATE INDEX IF NOT EXISTS gw_inbox_state ON gw_inbox (state);
@@ -127,6 +129,8 @@ export const LINE_ID = /^(stuck|paused|ended|unchecked):/;
 
 /** Columns added to tables after their first version: a log from before gets them when it opens. */
 const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
+  ["gw_inbox", "once_message", "TEXT"],
+  ["gw_inbox", "later_press", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_messages", "reply_to", "TEXT"],
   ["gw_messages", "also_in_place", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_places", "description", "TEXT"],
@@ -151,7 +155,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
 - gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers).
-- gw_inbox(channel, event_id, received_at, raw, state, error): the raw events as received.
+- gw_inbox(channel, event_id, received_at, raw, state, error, once_message, later_press): the raw events as received. For single-use buttons, once_message is the message they are on. later_press is 1 after the first press.
 - gw_forms(name, form, updated_at): the forms stored with pots form add; form is the platform's JSON.
 - gw_spans(span_id, trace_id, parent_id, name, start_at, end_at, status, error, attributes, links): what the gateway did, the last 7 days. One trace per wake: name wake (attributes reason, place, events, submission), its sends (name send, attributes send, to, result). pots trace shows them.
 Text search: LIKE, for example text LIKE '%invoice%'.`;
@@ -287,8 +291,9 @@ export class MessageLog extends Context.Service<
   MessageLog,
   {
     // Inbox
-    /** When the event was received, in Unix ms; undefined when the event ID is already known. */
-    addInbox(channel: string, eventId: string, raw: unknown): Effect.Effect<number | undefined, LogError>;
+    /** When the event was received, in Unix ms, and whether this was the first listed press on a single-use message.
+     * Undefined when the event ID is already known. */
+    addInbox(channel: string, eventId: string, raw: unknown, once?: ButtonPress, wakeFrom?: ReadonlySet<Address>): Effect.Effect<{ receivedAt: number; first: boolean } | undefined, LogError>;
     readonly unfinishedInbox: Effect.Effect<InboxRow[], LogError>;
     failInbox(channel: string, eventId: string, error: string): Effect.Effect<void, LogError>;
     /**
@@ -311,7 +316,7 @@ export class MessageLog extends Context.Service<
     // Reads for backfill and the judge
     newestMessage(place: Address): Effect.Effect<Address | undefined, LogError>;
     /** The raw data of a message and of the messages in the thread it starts, newest first, at most 10. */
-    raws(message: Address): Effect.Effect<unknown[], LogError>;
+    raws(message: Address, only?: "own"): Effect.Effect<unknown[], LogError>;
     threads(place: Address): Effect.Effect<Address[], LogError>;
     /** The places of a channel account that the log knows. */
     places(channel: string): Effect.Effect<Address[], LogError>;
@@ -367,6 +372,7 @@ export class MessageLog extends Context.Service<
               const columns = new Set((await tx.all<{ name: string }>(`PRAGMA table_info(${table})`)).map((each) => each.name));
               if (!columns.has(column)) await tx.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
             }
+            await tx.exec("CREATE INDEX IF NOT EXISTS gw_inbox_once ON gw_inbox (channel, once_message) WHERE once_message IS NOT NULL");
           }),
         );
         // A message that replies came to before it, logged without a thread, starts their thread (also in a log from before).
@@ -390,16 +396,24 @@ const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> =
 
 function makeLog(sql: Sql): MessageLog["Service"] {
   return {
-    addInbox: (channel, eventId, raw) =>
+    addInbox: (channel, eventId, raw, once, wakeFrom) =>
       dbAt(async (now) => {
-        const added = await sql.get(
-          "INSERT INTO gw_inbox (channel, event_id, received_at, raw) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1 AS added",
-          channel,
-          eventId,
-          now,
-          JSON.stringify(raw),
+        // An unlisted person must not close the question for someone on the list. As in applyOne, a click that
+        // doesn't name a thread takes the message's. The channel can answer without waiting for translation.
+        let message = once?.message;
+        if (once && wakeFrom && !onList(wakeFrom, once.person, once.place, once.thread)) {
+          const known = !once.thread && await sql.get<{ thread: string | null }>("SELECT thread FROM gw_messages WHERE address = ?", once.message);
+          if (!known || !known.thread || !wakeFrom.has(known.thread)) message = undefined;
+        }
+        // Decide the first press in the insert itself. Another press can arrive before the first reaches the log,
+        // and a crash can leave both in the inbox, or leave a press to be delivered again.
+        const added = await sql.get<{ later_press: number }>(
+          `INSERT INTO gw_inbox (channel, event_id, received_at, raw, once_message, later_press)
+           VALUES (?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM gw_inbox WHERE channel = ? AND once_message = ?))
+           ON CONFLICT DO NOTHING RETURNING later_press`,
+          channel, eventId, now, JSON.stringify(raw), message ?? null, channel, message ?? null,
         );
-        return added === undefined ? undefined : now;
+        return added && { receivedAt: now, first: message !== undefined && !added.later_press };
       }),
 
     unfinishedInbox: db(() => sql.all<InboxRow>("SELECT channel, event_id, received_at, raw FROM gw_inbox WHERE state != 'done' ORDER BY received_at, rowid")),
@@ -471,16 +485,13 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           )?.address,
       ),
 
-    raws: (message) =>
-      db(async () =>
-        (
-          await sql.all<{ raw: string }>(
-            "SELECT raw FROM gw_messages WHERE (address = ? OR thread = ?) AND raw IS NOT NULL ORDER BY at DESC LIMIT 10",
-            message,
-            message,
-          )
-        ).map((row) => JSON.parse(row.raw) as unknown),
-      ),
+    raws: (message, only) =>
+      db(async () => {
+        const rows = only === "own"
+          ? await sql.all<{ raw: string }>("SELECT raw FROM gw_messages WHERE address = ? AND from_me = 1 AND raw IS NOT NULL", message)
+          : await sql.all<{ raw: string }>("SELECT raw FROM gw_messages WHERE (address = ? OR thread = ?) AND raw IS NOT NULL ORDER BY at DESC LIMIT 10", message, message);
+        return rows.map((row) => JSON.parse(row.raw) as unknown);
+      }),
 
     threads: (place) =>
       db(async () => {
@@ -669,6 +680,10 @@ const UNDECIDED_SELECT = `SELECT e.id, e.channel, e.kind, e.at, e.place, pl.name
   FROM gw_events e LEFT JOIN gw_places pl ON pl.address = e.place LEFT JOIN gw_people pe ON pe.address = e.person
   LEFT JOIN gw_messages m ON m.address = e.message`;
 
+function onList(list: ReadonlySet<Address>, ...addresses: (Address | null | undefined)[]): boolean {
+  return addresses.some((address) => address != null && list.has(address));
+}
+
 /**
  * Apply one happening. id: the new event row ID, or undefined when it adds nothing (a message already logged, for
  * example the same message from a live event and from backfill). dropsRaw: the inbox row's raw data holds what the log
@@ -707,14 +722,13 @@ async function applyOne(
     thread = (await tx.get<{ thread: string }>("SELECT thread FROM gw_events WHERE message = ? AND thread IS NOT NULL ORDER BY id LIMIT 1", h.message))?.thread ?? null;
   }
   const follows = known !== undefined && (h.kind === "edit" || h.kind === "delete" || h.kind === "update");
-  const listed = (address: string | null | undefined) => address != null && wakeFrom !== undefined && wakeFrom.has(address);
   // A change to a message: by who made it, or, when the platform names no one, by whose message it is; where it is.
   const by = h.person?.address ?? (follows ? known.person : undefined);
   const place = h.place?.address ?? known?.place;
-  const unlisted = wakeFrom !== undefined && !h.fromMe && !(follows && known.from_me === 1) && ![by, place, thread].some(listed);
+  const unlisted = wakeFrom !== undefined && !h.fromMe && !(follows && known.from_me === 1) && !onList(wakeFrom, by, place, thread);
   if (unlisted) return { id: await applyUnlisted(tx, channel, eventId, h, thread, now), dropsRaw: true };
   // A copy of an unlisted person's message in the platform's data, such as the one a reply answers.
-  const hidesNested = wakeFrom !== undefined && h.nested !== undefined && ![h.nested.person, place, thread].some(listed);
+  const hidesNested = wakeFrom !== undefined && h.nested !== undefined && !onList(wakeFrom, h.nested.person, place, thread);
 
   // The name a message gives its place is the message's words: kept, as its text, only here.
   if (h.place) await putPlace(tx, channel, h.placeName ? { ...h.place, name: h.placeName } : h.place, now);
@@ -758,7 +772,7 @@ async function applyOne(
     // on the list: the first copy did not show that the message is unlisted (a platform's history may give a message
     // without its thread, as Teams' Graph does for a chat thread's reply), and this one shows it is not.
     const before = await tx.all<{ thread: string | null }>("SELECT thread FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message);
-    if (before.length && !(before.every((row) => row.thread === null) && listed(thread))) return { id: undefined, dropsRaw: true };
+    if (before.length && !(before.every((row) => row.thread === null) && wakeFrom && onList(wakeFrom, thread))) return { id: undefined, dropsRaw: true };
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null, quote: quoteOf(h, hidesNested) });
     await startsRepliedThread(tx, h.message);
     await joinThread(tx, h.message, thread, h.threadRoot);
@@ -804,11 +818,11 @@ async function applyOne(
     }
   }
 
-  // Own events never notify the bot, nor a change to its own message that names no one, such as a link preview. Deletes
-  // are only logged, and so is a click that opened a form: its submission is the event that says something. Everything
-  // else waits for the waker's decision.
+  // Own events never notify the bot, nor a change to its own message that names no one, such as a link preview. Deletes,
+  // a click that opened a form, and later presses on single-use buttons are only logged, also on replay.
+  const later = h.kind === "interaction" && await tx.get("SELECT 1 FROM gw_inbox WHERE channel = ? AND event_id = ? AND later_press = 1", channel, eventId);
   const own = h.fromMe || (follows && h.kind !== "delete" && !h.person && known?.from_me === 1);
-  const wake = own ? "self" : h.kind === "delete" || h.kind === "form_opened" ? "log" : null;
+  const wake = own ? "self" : h.kind === "delete" || h.kind === "form_opened" || later ? "log" : null;
   const id = await insertEvent(tx, channel, eventId, h, { thread, raw, text: h.text ?? null, mentionsMe: h.mentionsMe ?? false, wake });
   return { id, dropsRaw: hidesNested };
 }

@@ -90,6 +90,69 @@ describe("inbox", () => {
       }),
     ));
 
+  it.effect("logs every press but only the first on a single-use message wakes the bot, also after replay", () =>
+    withCore({ wakeFrom: { mem: ["mem:@alice", "mem:@bob"] } }, (recorder, sql) =>
+      Effect.gen(function* () {
+        const log = yield* MessageLog;
+        const inbox = yield* Inbox;
+        const question = "mem:#general/1";
+        const other = "mem:#general/2";
+        const channel = new Scripted(({ id }) => [{
+          ...message("general", id, { person: id === "unlisted" ? "eve" : id === "first" ? "alice" : "bob" }),
+          kind: "interaction", message: id === "other" || id === "unlisted" ? other : question, raw: { id },
+        }]);
+        (yield* Waker).setTarget(recorder.target());
+        // Two presses already on disk, neither translated when the process stopped.
+        const button = (message: string, person: string) => ({ message, place: "mem:#general", person: `mem:@${person}` });
+        const first = yield* log.addInbox("mem", "first", { id: "first" }, button(question, "alice"));
+        const later = yield* log.addInbox("mem", "later", { id: "later" }, button(question, "bob"));
+        assert.strictEqual(first?.first, true);
+        assert.strictEqual(later?.first, false);
+        yield* inbox.replay;
+        yield* (yield* Channels).connect([channel], () => sink);
+        yield* inbox.open;
+        const press = (id: string, once?: string) => inbox.receive("mem", id, { id }, once ? button(once, id === "unlisted" ? "eve" : "bob") : undefined);
+        assert.strictEqual(yield* press("first", question), undefined); // the platform delivering the same event again
+        assert.strictEqual(yield* press("after", question), undefined);
+        assert.strictEqual(yield* press("unlisted", other), undefined); // does not close the question for Bob
+        assert.strictEqual(yield* press("other", other), "first");
+        yield* press("ordinary");
+        yield* inbox.drain;
+        yield* advance(3000);
+        const rows = yield* Effect.promise(() => sql.all<{ inbox_event: string; person: string; wake: string; text: string | null }>("SELECT inbox_event, person, wake, text FROM gw_events ORDER BY id"));
+        assert.deepStrictEqual(rows.map((row) => [row.inbox_event, row.person, row.wake, row.text]), [
+          ["first", "mem:@alice", "interaction", "first"],
+          ["later", "mem:@bob", "log", "later"],
+          ["after", "mem:@bob", "log", "after"],
+          ["unlisted", "mem:@eve", "unlisted", null],
+          ["other", "mem:@bob", "interaction", "other"],
+          ["ordinary", "mem:@bob", "interaction", "ordinary"],
+        ]);
+        assert.deepStrictEqual(recorder.wakes.flatMap(({ wake }) => wake.events.map((event) => event.text)), ["first", "other", "ordinary"]);
+      }),
+    ));
+
+  it.effect("can recover just the bot's own card even when the latest ten messages are replies", () =>
+    withCore({ wakeFrom: { mem: ["mem:#general/question"] } }, (recorder) =>
+      Effect.gen(function* () {
+        const log = yield* MessageLog;
+        const card = "mem:#general/question";
+        const channel = new Scripted(({ id }) => {
+          if (id === "press") return [{ ...message("general", id, { person: "eve" }), kind: "interaction", message: card }];
+          return [{ ...message("general", id, { fromMe: id === "question", at: id === "question" ? 1 : 2 }), message: `mem:#general/${id}`, thread: card, raw: { id } }];
+        });
+        (yield* Waker).setTarget(recorder.target());
+        yield* deliver(channel, ["question", ...Array.from({ length: 10 }, (_, i) => `reply${i}`)]);
+        assert.deepStrictEqual(yield* log.raws(card, "own"), [{ id: "question" }]);
+        assert.deepStrictEqual(yield* log.raws("mem:#general/reply0", "own"), []);
+        // A click that carries no thread takes the one in the log, for wakeFrom too.
+        const click = { message: card, place: "mem:#general", person: "mem:@eve" };
+        const inbox = yield* Inbox;
+        assert.strictEqual(yield* inbox.receive("mem", "press", { id: "press" }, click), "first");
+        yield* inbox.drain;
+      }),
+    ));
+
   it.effect("gives translate the time an event was received, live and when a crash left it to be replayed later", () =>
     withCore({}, (recorder) =>
       Effect.gen(function* () {

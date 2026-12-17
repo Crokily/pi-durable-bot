@@ -9,6 +9,7 @@ import { createChannel, TeamsChannel, type TeamsEndpoints } from "../src/channel
 import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
+import { trackPresses } from "./support/buttons.ts";
 
 // The Teams adapter against a fake of Microsoft's services on this computer (Teams' Bot Connector, Microsoft Graph and a
 // file host), with Socket Mode's sockets replaced by fakes that the SDK drives as it drives real ones, and HTTP mode
@@ -261,6 +262,34 @@ describe("Teams: receiving", () => {
     expect(events.map((event) => event.id)).toEqual([`invoke/adaptiveCard/action:${CHAT}/f:click-1`]);
     expect((await sockets.send(activity({ type: "typing", id: "t1" }))).status).toBe(200);
     expect(events).toHaveLength(1);
+  });
+
+  it("updates a single-use card for the whole thread, once, without losing the question or the values", async () => {
+    const test = { type: "Action.Execute", title: "Test", verb: "once:test" };
+    const prod = { type: "Action.Submit", title: "Production", data: { button_id: "once:prod" } };
+    const more = { type: "Action.OpenUrl", title: "Details", url: "https://example.com" };
+    const body = [{ type: "TextBlock", text: "Where to?" }];
+    const card = { type: "AdaptiveCard", version: "1.5", body, actions: [test, prod, more] };
+    const message = `teams:#${CHANNEL}/1731800000001/1731800000005`;
+    const original = { type: "message", text: "Release 42", attachmentLayout: "carousel", attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }] };
+    const { fake, sockets, channel, sink, events } = await connect({ logged: (address) => address === message ? [original] : [] });
+    const presses = trackPresses(sink);
+    const path = `/teams/v3/conversations/${CHANNEL};messageid=1731800000001/activities/1731800000005`;
+    fake.route("PUT", path, () => ({ id: "1731800000005" }));
+    const click = inChannel({ type: "invoke", name: "adaptiveCard/action", id: "f:1", replyToId: "1731800000005", value: { action: { ...test, data: { release: "42" } } } });
+    expect((await sockets.send(click, true)).body.value).toBe("OK");
+    expect((await sockets.send(inChannel({ text: "", id: "s:2", replyToId: "1731800000005", value: prod.data }))).status).toBe(200);
+    await until(() => events.length === 3);
+    expect(presses).toEqual([message, message]);
+    expect(fake.requested("PUT", path)).toHaveLength(1);
+    expect(fake.requested("PUT", path)[0]!.body).toMatchObject({
+      text: "Release 42", attachmentLayout: "carousel", attachments: [{ content: { body, actions: [{ ...test, title: "✓ Test — Alice", isEnabled: false }, { ...prod, isEnabled: false }, more] } }],
+    });
+    const interactions = (await translated(channel, events)).filter((event) => event.kind === "interaction");
+    expect(interactions).toMatchObject([
+      { message, text: 'clicked card button "Test" (verb test)\nrelease: 42', raw: { value: { action: { verb: "once:test" } } } },
+      { message, text: "clicked a card's Action.Submit button\nbutton_id: prod", raw: { value: { button_id: "once:prod" } } },
+    ]);
   });
 
   // A request with a token would make the SDK fetch Microsoft's signing keys, so only one without is tried here.
@@ -746,8 +775,9 @@ describe("Teams: sending", () => {
     const audience = (auth: string | undefined) => JSON.parse(Buffer.from(auth!.split(".")[1]!, "base64url").toString()).aud as string;
     expect(audience(graph.auth)).toBe("https://graph.microsoft.com/.default");
     expect(audience(fake.requested("PUT", ".*")[0]!.auth)).not.toBe("https://graph.microsoft.com/.default");
-    expect(events.map((event) => event.id)).toEqual([`sent:${CHAT}/1731800000300`]);
-    const [own] = await translated(channel, events);
+    expect(events.map((event) => event.id)).toEqual([`sent:${CHAT}/1731800000300`, expect.stringContaining(`edited:${CHAT}/1731800000300:`)]);
+    const [own, edit] = await translated(channel, events);
+    expect(edit).toMatchObject({ kind: "edit", fromMe: true, message: `teams:#${CHAT}/1731800000300` });
     expect(own).toMatchObject({ kind: "message", fromMe: true, message: `teams:#${CHAT}/1731800000300` });
     await expect(channel.call("GET /conversations", {})).rejects.toThrow(/starts with \/v3\//);
     await expect(channel.call("teams.send", {})).rejects.toThrow(/call takes/);

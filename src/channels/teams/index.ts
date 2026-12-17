@@ -27,6 +27,7 @@ import type {
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
+import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
@@ -52,7 +53,7 @@ import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, 
 type Raw =
   | { source: "activity"; at: number; activity: Activity }
   | { source: "history"; conversation: string; message: GraphMessage; since?: number }
-  | { source: "sent"; sendId?: string; markdown?: string; activity: Activity };
+  | { source: "sent"; sendId?: string; markdown?: string; activity: Activity; edited?: boolean };
 
 type Activity = Record<string, any>;
 
@@ -474,17 +475,28 @@ export class TeamsChannel implements ChannelAdapter {
 
   /**
    * One activity from Teams: learn what sending and Graph need from it, store it, then answer. A store that fails
-   * throws, and Teams gets an error. A click on a card (an invoke) gets "OK" as soon as it is stored; the bot changes
-   * the card later.
+   * throws, and Teams gets an error. A click on a card (an invoke) gets "OK" as soon as it is stored. A single-use
+   * card changes by PUT alongside that answer, not just in the response to the one person who clicked.
    */
   async #receive(sink: ChannelSink, activity: Activity): Promise<InvokeResponse> {
     if (SKIPPED.has(activity.type)) return { status: 200 };
     this.#learn(activity);
     const eventId = activityEventId(activity);
-    const stored = this.#storing.then(() => sink.receive(eventId, { source: "activity", at: Date.now(), activity } satisfies Raw));
+    const where = whereOf(activity);
+    const execute = activity.type === "invoke" && activity.name === "adaptiveCard/action" && activity.value?.trigger !== "automatic";
+    const submit = activity.type === "message" && !activity.text;
+    const id = execute ? onceId(activity.value?.action?.verb) : submit ? onceId(activity.value?.button_id) : undefined;
+    const once = where && activity.replyToId && id !== undefined ? {
+      message: this.#messageAt(where, activity.replyToId), place: this.place(where.conversation),
+      thread: this.#threadAt(where), person: this.#personOf(activity.from).person?.address,
+    } : undefined;
+    const stored = this.#storing.then(() => sink.receive(eventId, { source: "activity", at: Date.now(), activity } satisfies Raw, once));
     this.#storing = stored.catch(() => {});
     try {
-      await stored;
+      const press = await stored;
+      if (press === "first" && once && id !== undefined) {
+        void this.#markAnswer(sink, activity, once.message, id).catch((error: unknown) => sink.log("card not changed", { message: once.message, error: String(error) }));
+      }
     } catch (error) {
       sink.log("activity not stored; Teams gets an error", { event: eventId, error: String(error) });
       throw error;
@@ -493,6 +505,43 @@ export class TeamsChannel implements ChannelAdapter {
       return { status: 200, body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "OK" } };
     }
     return { status: 200 };
+  }
+
+  /** Teams sends the values, not the card. Change the copy we posted, leaving the rest of the message in place. */
+  async #markAnswer(sink: ChannelSink, click: Activity, message: Address, id: string): Promise<void> {
+    const [original] = await sink.logged(message, "own") as Activity[];
+    if (!original?.attachments) throw new Error("no card in the log");
+    const { id: _id, conversation: _conversation, from: _from, timestamp: _at, replyToId: _reply, ...messageBody } = structuredClone(original);
+    const by = this.#personOf(click.from).person;
+    const name = by?.name ?? click.from?.id ?? by?.address;
+    let found = false;
+    // Also visit ActionSets in the body, not arbitrary data the bot attached to a button.
+    const mark = (node: any): void => {
+      if (Array.isArray(node)) return node.forEach(mark);
+      if (!node || typeof node !== "object") return;
+      const choice = node.type === "Action.Execute" ? onceId(node.verb) : node.type === "Action.Submit" ? onceId(node.data?.button_id) : undefined;
+      if (choice !== undefined) {
+        node.isEnabled = false;
+        if (choice === id) {
+          node.title = `✓ ${node.title ?? id} — ${name}`;
+          found = true;
+        }
+      }
+      mark(node.actions);
+      mark(node.body);
+      mark(node.columns);
+      mark(node.items);
+      mark(node.card);
+      mark(node.rows);
+      mark(node.cells);
+    };
+    for (const attachment of messageBody.attachments) {
+      if (attachment.contentType !== "application/vnd.microsoft.card.adaptive") continue;
+      if (typeof attachment.content === "string") attachment.content = JSON.parse(attachment.content);
+      mark(attachment.content);
+    }
+    if (!found) throw new Error("the log has no such button on this card");
+    await this.call(`PUT /v3/conversations/${click.conversation.id}/activities/${click.replyToId}`, messageBody);
   }
 
   /** What an activity tells about its conversation and its people, kept for sending, names and Graph. */
@@ -737,6 +786,8 @@ export class TeamsChannel implements ChannelAdapter {
 
   /** A click on an Action.Submit button of a card: a message with the card's values and no text. */
   #submit(activity: Activity, where: Where, at: number): Happening {
+    const id = onceId(activity.value?.button_id);
+    const value = id === undefined ? activity.value : { ...activity.value, button_id: id };
     return {
       kind: "interaction",
       at,
@@ -745,7 +796,7 @@ export class TeamsChannel implements ChannelAdapter {
       ...this.#thread(where),
       ...this.#personOf(activity.from),
       fromMe: false,
-      text: `clicked a card's Action.Submit button${valuesText(activity.value)}`,
+      text: `clicked a card's Action.Submit button${valuesText(value)}`,
       raw: activity,
     };
   }
@@ -755,7 +806,7 @@ export class TeamsChannel implements ChannelAdapter {
     const action = activity.value?.action ?? {};
     const text =
       activity.name === "adaptiveCard/action"
-        ? `clicked card button${action.title ? ` "${action.title}"` : ""}${action.verb ? ` (verb ${action.verb})` : ""}${valuesText(action.data)}`
+        ? `clicked card button${action.title ? ` "${action.title}"` : ""}${action.verb ? ` (verb ${onceId(action.verb) ?? action.verb})` : ""}${valuesText(action.data)}`
         : `Teams sent the request ${activity.name ?? "invoke"}${valuesText(activity.value)}`;
     return {
       kind: "interaction",
@@ -914,7 +965,7 @@ export class TeamsChannel implements ChannelAdapter {
     const at = Date.parse(activity.timestamp ?? "");
     return [
       {
-        kind: "message",
+        kind: raw.edited ? "edit" : "message",
         at: Number.isFinite(at) ? at : Date.now(),
         place: this.#placeInfo(where.conversation),
         message: this.#messageAt(where, activity.id),
@@ -1317,17 +1368,21 @@ export class TeamsChannel implements ChannelAdapter {
     // A message the bot posts: the typing there stops first.
     if (posted && conversation) await this.#sink?.sending(this.place(conversation));
     const result = await this.#fetch("bot", verb, `${this.#serviceUrl(conversation)}${path}${query?.size ? `?${query}` : ""}`, body);
-    const id = (result as { id?: unknown } | null)?.id;
-    if (posted && typeof id === "string") {
+    // Buttons get the card back from the log. Keep an edit too, so answering never restores the previous text.
+    const [, changed, edited] = (verb === "PUT" && /^\/v3\/conversations\/([^/]+)\/activities\/([^/]+)$/.exec(path)) || [];
+    const id = edited ?? (result as { id?: unknown } | null)?.id;
+    if ((posted || changed) && typeof id === "string") {
       const activity = {
         ...body,
         id,
-        conversation: { id: posted },
+        conversation: { id: posted ?? changed },
         ...(replied ? { replyToId: replied } : {}),
         ...(this.#botId ? { from: { id: this.#botId, name: this.#env.botName } } : {}),
         timestamp: new Date().toISOString(),
       };
-      await this.#sink?.receive(`sent:${messageKey(whereOf(activity)!, id)}`, { source: "sent", activity } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
+      const key = messageKey(whereOf(activity)!, id);
+      const eventId = edited ? `edited:${key}:${activity.timestamp}` : `sent:${key}`;
+      await this.#sink?.receive(eventId, { source: "sent", activity, ...(edited ? { edited: true } : {}) } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
     }
     return result;
   }

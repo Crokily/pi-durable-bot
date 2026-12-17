@@ -11,6 +11,7 @@ import { convertEmojiPlaceholders, defaultEmojiResolver } from "chat";
 import { Client, DiscordAPIError, Events, GatewayIntentBits, HTTPError, MessageType, REST, type RequestMethod } from "discord.js";
 import type {
   Address,
+  ButtonPress,
   ChannelAdapter,
   ChannelConfig,
   ChannelEnv,
@@ -24,7 +25,7 @@ import type {
   WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
-import { noForm, parseFormId } from "../../core/forms.ts";
+import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 
 // Addresses (only this file parses them):
@@ -400,7 +401,17 @@ export class DiscordChannel implements ChannelAdapter {
       const parent = this.#parentOf(d.channel_id);
       const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);
-      this.#store(sink, eventId, raw, () => void this.#acknowledge(sink, raw), () => this.#prepareForm(sink, raw));
+      let once: ButtonPress | undefined;
+      if (d.type === 3 && d.data?.component_type === 2 && onceId(d.data.custom_id) !== undefined && d.message?.id) {
+        const place = parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined);
+        const where = place ? { place, thread: d.channel_id } : { place: d.channel_id };
+        const user = d.member?.user ?? d.user;
+        once = {
+          message: this.#messageAt(where, d.message.id), place: this.place(where.place),
+          thread: where.thread ? this.#threadAt(where) : undefined, person: user ? this.person(user.id) : undefined,
+        };
+      }
+      this.#store(sink, eventId, raw, (first) => void this.#acknowledge(sink, raw, first), () => this.#prepareForm(sink, raw), once);
     } catch (error) {
       sink.log("gateway event not handled", { type: t, error: String(error) });
     }
@@ -411,14 +422,14 @@ export class DiscordChannel implements ChannelAdapter {
    * later each time, until it is stored; once the channel stops, only once more. The events after it wait, so the order
    * stays. prepare runs first, in turn, and may add to the raw event; a failure there is logged and the event stored.
    */
-  #store(sink: ChannelSink, eventId: string, raw: Raw, then?: () => void, prepare?: () => Promise<void>): void {
+  #store(sink: ChannelSink, eventId: string, raw: Raw, then?: (first: boolean) => void, prepare?: () => Promise<void>, once?: ButtonPress): void {
     const { signal } = this.#running;
     this.#storing = this.#storing.then(async () => {
       await prepare?.().catch((error: unknown) => sink.log("interaction not prepared", { event: eventId, error: String(error) }));
       for (let attempt = 1; ; attempt++) {
         try {
-          await sink.receive(eventId, stored(raw));
-          then?.();
+          const press = await sink.receive(eventId, stored(raw), once);
+          then?.(press === "first");
           return;
         } catch (error) {
           if (signal.aborted) {
@@ -465,15 +476,24 @@ export class DiscordChannel implements ChannelAdapter {
 
   /**
    * Discord shows the person an error unless an interaction is answered within 3 seconds, and takes one first answer
-   * only. Once it is stored: a click on a form: button whose form is stored gets the form (a modal); anything else gets
+   * only. Once stored, the first click on a once: button updates the message and a form: button gets its modal. Others get
    * "later": a command shows that the bot is thinking, a button shows nothing. The bot answers a command with call, as
    * the discord-channel skill says. A modal that Discord refuses is told to the bot with Discord's answer, and the click
    * gets "later" instead, so the person sees no error.
    */
-  async #acknowledge(sink: ChannelSink, raw: Extract<Raw, { source: "gateway" }>): Promise<void> {
+  async #acknowledge(sink: ChannelSink, raw: Extract<Raw, { source: "gateway" }>, first: boolean): Promise<void> {
     const interaction = raw.d as { id: string; token: string; type: number; message?: unknown };
     const answer = (body: unknown) => this.#rest.post(`/interactions/${interaction.id}/${interaction.token}/callback`, { body, auth: false });
     if (!this.#client) return;
+    if (first) {
+      try {
+        // UPDATE_MESSAGE: change only the components, leaving the message's text and attachments alone.
+        await answer({ type: 7, data: { components: answeredComponents(raw.d) } });
+        return;
+      } catch (error) {
+        sink.log("buttons not changed", { error: discordError(error).message });
+      }
+    }
     const modal = raw.form?.modal;
     if (modal) {
       try {
@@ -816,7 +836,7 @@ export class DiscordChannel implements ChannelAdapter {
     const id: string = d.data?.custom_id ?? "?";
     const component = findComponent(d.message?.components, id);
     if (d.data?.component_type === 2 || (d.data?.values === undefined && component?.type === 2)) {
-      return `clicked button${typeof component?.label === "string" ? ` "${component.label}"` : ""} (custom_id ${id})`;
+      return `clicked button${typeof component?.label === "string" ? ` "${component.label}"` : ""} (custom_id ${onceId(id) ?? id})`;
     }
     const values = (d.data?.values as string[] | undefined) ?? [];
     return `chose in menu ${id}: ${values.map((value) => this.#choiceText(value, d.data, component)).join(", ") || "(none)"}`;
@@ -1296,6 +1316,24 @@ export class DiscordChannel implements ChannelAdapter {
     // An answer with no content (204).
     return result instanceof ArrayBuffer ? null : result;
   }
+}
+
+/** A button can also sit in a section in a Components V2 message. Keep its layout and any unrelated controls. */
+function answeredComponents(d: any): unknown[] {
+  const user = d.member?.user ?? d.user;
+  const name = d.member?.nick || user.global_name || user.username || user.id;
+  const mark = (part: Record<string, any>): unknown => {
+    if (part.type === 2 && onceId(part.custom_id) !== undefined) {
+      if (part.custom_id !== d.data.custom_id) return { ...part, disabled: true };
+      // 80 characters at most. Keep the name when a long label has to be cut.
+      const suffix = ` — ${name}`;
+      const label = (part.label || part.emoji?.name || onceId(part.custom_id)).slice(0, 78 - suffix.length).toWellFormed();
+      return { ...part, disabled: true, label: `✓ ${label}${suffix}` };
+    }
+    if (part.components) return { ...part, components: part.components.map(mark), ...(part.accessory ? { accessory: mark(part.accessory) } : {}) };
+    return part;
+  };
+  return d.message.components.map(mark);
 }
 
 /** The raw event as stored: a form to open is not kept, as pots form list has it. */

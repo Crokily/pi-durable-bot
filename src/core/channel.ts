@@ -158,20 +158,30 @@ export interface FormOpening {
   readonly data?: unknown;
 }
 
+/** The addresses a single-use press comes with, before the adapter looks up names or other details. */
+export interface ButtonPress {
+  readonly message: Address;
+  readonly place: Address;
+  readonly thread?: Address;
+  readonly person?: Address;
+}
+
 /** What the gateway gives an adapter. */
 export interface ChannelSink {
   /**
    * Store a raw event before it is acknowledged. Resolves once it is in the inbox. A known event ID is dropped.
-   * Messages found by backfill go through here too.
+   * Messages found by backfill go through here too. For a press on a single-use button, give its addresses as `once`:
+   * only the first press allowed by wakeFrom returns "first" and can wake the bot. The others are logged too.
    */
-  receive(eventId: string, raw: unknown): Promise<void>;
+  receive(eventId: string, raw: unknown, once?: ButtonPress): Promise<"first" | void>;
   /** The newest logged message in a place, for backfill. */
   newestMessage(place: Address): Promise<Address | undefined>;
   /**
    * The platform's data that the log keeps of a message and of the messages in the thread it starts, newest first, at
-   * most 10: for what an adapter knew of them before a restart.
+   * most 10: for what an adapter knew of them before a restart. With "own", only that message, if the bot's own:
+   * for a button press that names the message but comes without its contents.
    */
-  logged(message: Address): Promise<unknown[]>;
+  logged(message: Address, only?: "own"): Promise<unknown[]>;
   /** The thread the log has a message in, whichever of its copies said so; undefined when none, or the log lacks it. */
   threadOf?(message: Address): Promise<Address | undefined>;
   /** The name the log has for a thread, if any. */

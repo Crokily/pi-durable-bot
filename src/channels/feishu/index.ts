@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
+import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks } from "../markdown.ts";
 
 // Feishu and Lark: one platform, one API, two domains (open.feishu.cn, open.larksuite.com).
@@ -366,15 +367,34 @@ export class FeishuChannel implements ChannelAdapter {
 
   /**
    * One pushed event: store it, after the ones before it, and only then return, so the SDK acks it. A failed store
-   * throws: the SDK acks 500, and Feishu pushes the event again. A card click's answer is {}: the card stays as it is.
+   * throws: the SDK acks 500, and Feishu pushes the event again. A card click can update the card in the ack.
    */
   #take(sink: ChannelSink, pushed: PushedEvent): Promise<unknown> {
     this.#lastEventAt = Date.now();
     const work = this.#storing.then(async () => {
       const stored = await this.#toStore(pushed);
       if (!stored) return undefined;
-      await sink.receive(stored.id, stored.raw);
-      return pushed.header?.event_type === "card.action.trigger" ? {} : undefined;
+      const click = pushed.header.event_type === "card.action.trigger" ? pushed.event : undefined;
+      const context = click?.context;
+      const id = click?.action?.tag === "button" ? onceValue(click.action.value) : undefined;
+      const once = id !== undefined && context?.open_chat_id && context.open_message_id ? {
+        message: this.message(context.open_chat_id, context.open_message_id), place: this.place(context.open_chat_id),
+        person: click.operator?.open_id ? this.person(click.operator.open_id) : undefined,
+      } : undefined;
+      const press = await sink.receive(stored.id, stored.raw, once);
+      if (press === "first" && once && id !== undefined) {
+        try {
+          // The callback gives only the message ID. Use the card we sent, without a network call in the 3-second ack.
+          const [message] = await sink.logged(once.message, "own") as ApiMessage[];
+          const card = JSON.parse(message?.body?.content ?? "null");
+          const by = click.operator.open_id;
+          const data = answeredCard(card, id, this.#state.people[by]?.name ?? by);
+          return { card: { type: "raw", data } };
+        } catch (error) {
+          sink.log("card not changed", { message: once.message, error: String(error) });
+        }
+      }
+      return click ? {} : undefined;
     });
     this.#storing = work.catch((error: unknown) => sink.log("event not stored; Feishu pushes it again", { error: String(error) }));
     return work;
@@ -661,7 +681,7 @@ export class FeishuChannel implements ChannelAdapter {
 
   /**
    * A click on a card's button, or a form's submission. The text names the action, its value and the form's fields;
-   * the card's message is in open_message_id. The answer to Feishu was {}: the card stays as it is.
+   * the card's message is in open_message_id.
    */
   async #interaction(e: any, at: number): Promise<Happening> {
     const chat = e.context?.open_chat_id as string | undefined;
@@ -670,7 +690,9 @@ export class FeishuChannel implements ChannelAdapter {
     const action = e.action ?? {};
     const lines: string[] = [];
     const what = action.form_value ? "submitted a form" : `used ${action.tag ?? "a component"}`;
-    lines.push(`${what}${action.name ? ` ${JSON.stringify(action.name)}` : ""}${action.value !== undefined ? ` with value ${JSON.stringify(action.value)}` : ""}`);
+    const id = action.tag === "button" ? onceValue(action.value) : undefined;
+    const value = id === undefined ? action.value : typeof action.value === "string" ? id : { ...action.value, id };
+    lines.push(`${what}${action.name ? ` ${JSON.stringify(action.name)}` : ""}${value !== undefined ? ` with value ${JSON.stringify(value)}` : ""}`);
     if (action.option !== undefined) lines.push(`chose: ${JSON.stringify(action.option)}`);
     if (action.options !== undefined) lines.push(`chose: ${JSON.stringify(action.options)}`);
     if (action.input_value !== undefined) lines.push(`typed: ${String(action.input_value)}`);
@@ -1588,6 +1610,37 @@ function postOf(c: any): { title?: string; content?: any[][]; content_v2?: any[]
   if (!c || typeof c !== "object") return {};
   if (c.content !== undefined || c.content_v2 !== undefined || c.title !== undefined) return c;
   return c.zh_cn ?? c.en_us ?? c.ja_jp ?? (Object.values(c)[0] as any) ?? {};
+}
+
+/** Card JSON 2.0 takes an object in a callback behavior; older buttons can send a string. */
+function onceValue(value: any): string | undefined {
+  return onceId(typeof value === "string" ? value : value?.id);
+}
+
+/** Keep the card's text and layout. Buttons can be nested in columns and forms. */
+function answeredCard(card: any, id: string, by: string): unknown {
+  let found = false;
+  const mark = (node: any): void => {
+    if (Array.isArray(node)) return node.forEach(mark);
+    if (!node || typeof node !== "object") return;
+    if (node.tag === "button") {
+      const callback = node.behaviors?.find((behavior: any) => behavior.type === "callback");
+      const choice = onceValue(callback?.value ?? node.value);
+      if (choice === undefined) return;
+      node.disabled = true;
+      if (choice === id) {
+        node.text = { tag: "plain_text", content: `✓ ${node.text?.content ?? id} — ${by}` };
+        found = true;
+      }
+      return;
+    }
+    mark(node.elements);
+    mark(node.columns);
+    mark(node.actions);
+  };
+  mark(card?.body ?? card);
+  if (!found) throw new Error("the log has no such button on this card");
+  return card;
 }
 
 /** A card's text, short: its title and the plain text and Markdown of its elements. The card itself is in raw. */

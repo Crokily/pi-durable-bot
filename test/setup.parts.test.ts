@@ -218,6 +218,7 @@ describe("the setup link", () => {
     expect((await http(f, "GET", `${path}state`)).json).toEqual({ state: "open", mine: false, v: expect.any(Number), now: expect.any(Number), expires: expect.any(Number), local: false });
     // A request from another site is refused.
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: "https://evil.example" })).status).toBe(403);
+    expect(await http(f, "POST", `${path}start`, { body: {}, origin: "null" })).toMatchObject({ status: 403, json: { ok: false, code: "origin" } });
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: null })).status).toBe(403);
     const start = await http(f, "POST", `${path}start`, { body: {} });
     expect(start.status).toBe(200);

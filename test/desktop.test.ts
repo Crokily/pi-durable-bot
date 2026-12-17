@@ -182,6 +182,9 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     const path = pathOf(first.url);
     expect((await http("POST", `${path}start`)).status).toBe(403);
     expect((await http("POST", `${path}start`, { headers: { origin: "https://evil.example" } })).status).toBe(403);
+    const refused = await http("POST", `${path}start`, { headers: { origin: "null", "accept-language": "zh-CN" } });
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(refused.body)).toMatchObject({ ok: false, code: "origin", error: expect.stringContaining("无法确认") });
     const started = await http("POST", `${path}start`, { headers: { origin: PUBLIC, "x-forwarded-proto": "https" } });
     expect(started.status).toBe(200);
     expect(String(started.headers["set-cookie"])).toMatch(/^pots_desktop=[A-Za-z0-9_-]{43}; Max-Age=\d+; HttpOnly; SameSite=Strict; Secure$/);

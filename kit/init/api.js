@@ -41,10 +41,10 @@ export function requests(prefix = "") {
     const file = body instanceof File;
     let result;
     try {
+      // Keep fetch's default mode: with no-referrer, mode "same-origin" makes Firefox and WebKit send Origin: null on POST.
       const response = await fetch(prefix + path, {
         signal,
         cache: "no-store",
-        mode: "same-origin",
         redirect: "error",
         method: body === undefined ? "GET" : "POST",
         headers: file

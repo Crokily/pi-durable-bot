@@ -144,6 +144,7 @@ describe("the chat link", () => {
     expect(page.body).toContain('src="../../__pots/kit/init/chat.js"');
     expect(page.body).toContain('id="go"');
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: "https://evil.example" })).status).toBe(403);
+    expect(await http(f, "POST", `${path}start`, { body: {}, origin: "null" })).toMatchObject({ status: 403, json: { ok: false, code: "origin" } });
     const start = await http(f, "POST", `${path}start`, { body: {} });
     const header = String(start.headers["set-cookie"]);
     expect(header).toMatch(/^pots_chat=[A-Za-z0-9_-]+; Max-Age=\d+; HttpOnly; SameSite=Strict$/);

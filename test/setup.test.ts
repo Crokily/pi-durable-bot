@@ -5,7 +5,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { firefox, webkit } from "playwright-core";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { gatewayPipe } from "../src/core/home.ts";
 import { hasDesktop } from "../src/cli/page-link.ts";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
@@ -72,6 +73,44 @@ function page(method: string, path: string, options: { body?: unknown; cookie?: 
 }
 
 describe("the setup page", { timeout: 120_000 }, () => {
+  // Unlike page() above, a real browser derives Origin from the request mode and referrer policy.
+  for (const engine of [firefox, webkit]) {
+    const executablePath = inject("browserPaths")[engine.name()] ?? "";
+    const required = process.env.POTS_TEST_BROWSERS === "1";
+    it.skipIf(process.platform === "win32" || (!required && !existsSync(executablePath)))(`gets the page's Origin but no Referer from ${engine.name()}`, async () => {
+      const link = await control("POST", "/setup/link", { local: true, language: "en" });
+      const browser = await engine.launch({ executablePath });
+      try {
+        const tab = await browser.newPage({ locale: "en-US" });
+        async function start(url: URL, button: string) {
+          const page = await tab.goto(url.href);
+          expect(await page?.headerValue("referrer-policy")).toBe("no-referrer");
+          const [response] = await Promise.all([
+            tab.waitForResponse((r) => r.url() === `${url.href}start` && r.request().method() === "POST"),
+            tab.getByRole("button", { name: button, exact: true }).click(),
+          ]);
+          const headers = await response.request().allHeaders();
+          expect(headers.origin).toBe(url.origin);
+          expect(headers.referer).toBeUndefined();
+          expect(response.status()).toBe(200);
+          return response.json();
+        }
+        const setup = new URL(link.body.result.url);
+        const result = await start(setup, "OK, continue");
+        expect(result).toMatchObject({ ok: true, login: expect.any(String) });
+        expect(await start(new URL(`/g/${result.login}/`, setup), "Start")).toMatchObject({ ok: true });
+
+        // A public link opened at the local address really is the wrong origin. Explain why, not “try again”.
+        const remote = await control("POST", "/setup/link", { local: false });
+        await tab.goto(new URL(new URL(remote.body.result.url).pathname, setup).href);
+        await tab.getByRole("button", { name: "OK, continue" }).click();
+        await tab.getByRole("alert").filter({ hasText: "couldn’t verify which site" }).waitFor();
+      } finally {
+        await browser.close();
+      }
+    });
+  }
+
   it("makes a bot that the gateway starts at once", async () => {
     const link = await control("POST", "/setup/link", { local: true, language: "pt" });
     expect(link.status).toBe(200);

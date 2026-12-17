@@ -11,6 +11,7 @@ import { desktopHeaders, pickLang, renderDesktopEnded, renderDesktopPage } from 
 import { contentType, openFile, pageFolder, pathSegments, type Resolved } from "./files.ts";
 import { LOGIN_COOKIE, LOGIN_MINUTES } from "./login.ts";
 import { renderLoginEnded, renderLoginPage } from "./login-page.ts";
+import { SETUP_WORDS } from "./setup-words.ts";
 import { SETUP_COOKIE, type SetupLinks } from "./setup.ts";
 import { LANGUAGE_COOKIE, pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
 import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, renderSecretSaved, renderSecretUsed, SECRET_PAGE_HEADERS } from "./secret-page.ts";
@@ -341,11 +342,12 @@ export class PageRequests {
         started: view.startedAt,
         resizable: view.resizable,
         size: view.mine ? view.size : null,
+        displays: view.displays,
       });
     }
     if (rest !== "/start" && rest !== "/end") return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#sameSite(request)) return json(response, 403, { ok: false, error: "This request did not come from the desktop page." });
+    if (!this.#sameSite(request)) return json(response, 403, originError(lang));
     if (!bot) return json(response, 404, { ok: false, code: "missing", error: "This link does not work." });
     if (rest === "/start") {
       request.resume();
@@ -354,7 +356,7 @@ export class PageRequests {
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
       // No Path: the browser takes the folder of this request's path, /d/<token>, with any path a proxy put in front.
       response.setHeader("set-cookie", `${DESKTOP_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
-      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size });
+      return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size, displays: result.view.displays });
     }
     const body = await readBody(request);
     if (!body) return json(response, 400, { ok: false, error: `the body is over ${MAX_BODY / 1024} KB` }, true);
@@ -404,7 +406,7 @@ export class PageRequests {
     }
     if (!["/start", "/login", "/answer", "/cancel", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#scopeOrigin(request, scope)) return json(response, 403, { ok: false, error: "This request did not come from the login page." });
+    if (!this.#scopeOrigin(request, scope)) return json(response, 403, originError(lang));
     if (!bot) return json(response, 404, { ok: false, code: "missing", error: "This link does not work." });
     if (rest === "/start") {
       request.resume();
@@ -513,7 +515,7 @@ export class PageRequests {
     }
     if (!["/start", "/cancel", "/login", "/agy", "/try", "/local", "/create", "/handoff"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#scopeOrigin(request, scope)) return json(response, 403, { ok: false, code: "origin", error: "This request did not come from the setup page." });
+    if (!this.#scopeOrigin(request, scope)) return json(response, 403, originError(lang));
     const body = await readBody(request);
     if (!body) return json(response, 400, { ok: false, code: "invalid", error: `the body is over ${MAX_BODY / 1024} KB` }, true);
     let value: Record<string, unknown>;
@@ -588,7 +590,7 @@ export class PageRequests {
     }
     if (!["/start", "/send", "/upload", "/secret", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
-    if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, { ok: false, code: "origin", error: "This request did not come from the chat page." }, true));
+    if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, originError(lang), true));
     if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
     // The cookie lasts as long as the link: each action that is taken sends it again.
     const keep = (value: string | undefined) => {
@@ -741,12 +743,17 @@ export class PageRequests {
   }
 }
 
-/** The value of a cookie the request sent, or undefined. */
 /** The language of the setup, login and chat pages and of what their routes say: as the language menu picked it in this browser, else as the browser asks, else the fallback. */
 function pageLanguage(request: IncomingMessage, fallback: Language): Language {
   return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
 }
 
+// The desktop page displays the server's explanation; setup, login and chat use the code in the page's own language.
+function originError(lang: Language) {
+  return { ok: false, code: "origin", error: SETUP_WORDS[lang].origin };
+}
+
+/** The value of a cookie the request sent, or undefined. */
 function cookie(request: IncomingMessage, name: string): string | undefined {
   for (const part of (request.headers.cookie ?? "").split(";")) {
     const at = part.indexOf("=");

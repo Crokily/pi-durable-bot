@@ -1,6 +1,6 @@
 import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { control, printResult, resolveBot } from "./control.ts";
+import { control, printResult, resolveBot, userError } from "./control.ts";
 
 // Pages: web pages the bot writes in its pages/ folder, served by the gateway, with links it gives out; the password
 // page, Pots' own, that writes what a person types to a file in the secrets folder; the desktop page, Pots' own, with
@@ -79,14 +79,15 @@ const secret = Command.make(
 const desktop = Command.make(
   "desktop",
   {
-    text: Flag.String("text").pipe(Flag.withDescription("What the person should do on your screen, and that they press Done when it is done.")),
+    layout: Flag.Boolean("layout").pipe(Flag.withDefault(false), Flag.withDescription("Show the desktop size and known display positions in pixels, without making a link. Use alone or with --bot.")),
+    text: Flag.String("text").pipe(Flag.optional, Flag.withDescription("For a link: what the person should do on your screen, and that they press Done when it is done.")),
     input: Flag.Literals("input", ["password", "code", "text"]).pipe(
       Flag.optional,
       Flag.withDescription("What the step asks them to type: their page's typing field becomes a password field (password managers fill it), a one-time code field (phones offer the code from a text message), or a text field."),
     ),
     area: Flag.String("area").pipe(
       Flag.optional,
-      Flag.withDescription("x,y,width,height in your screen's pixels, such as the sign-in box: when the desktop cannot take the shape of their screen, their page starts zoomed in there."),
+      Flag.withDescription("x,y,width,height of a button or field, in pixels from the top left of the whole desktop. When the desktop keeps its size, the page starts zoomed in there."),
     ),
     minutes: Flag.Int("minutes").pipe(Flag.optional, Flag.withDescription("How long the link works after they press Start: 1 to 60. Default 15.")),
     person,
@@ -95,8 +96,15 @@ const desktop = Command.make(
   (input) =>
     Effect.gen(function* () {
       const id = yield* resolveBot(input.bot);
+      if (input.layout) {
+        if (Option.isSome(input.text) || Option.isSome(input.input) || Option.isSome(input.area) || Option.isSome(input.minutes) || Option.isSome(input.person)) {
+          return yield* Effect.fail(userError("--layout shows the desktop without making a link. Use it alone or with --bot."));
+        }
+        return yield* printResult(yield* control(id, "GET", "/page/desktop"));
+      }
+      if (Option.isNone(input.text)) return yield* Effect.fail(userError("Use --text to make a link, or --layout to see the desktop size and display positions."));
       const body = {
-        text: input.text,
+        text: input.text.value,
         ...(Option.isSome(input.input) ? { input: input.input.value } : {}),
         ...(Option.isSome(input.area) ? { area: input.area.value } : {}),
         ...(Option.isSome(input.minutes) ? { minutes: input.minutes.value } : {}),

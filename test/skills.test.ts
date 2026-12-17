@@ -171,7 +171,7 @@ describe("the skills that come with Pots", () => {
       symlinkSync(join(repo, "node_modules"), join(installed, "node_modules"), "junction");
 
       for (const name of SKILLS) expect(existsSync(join(installed, "skills", name, "SKILL.md")), name).toBe(true);
-      expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.yaml"))).toBe(true);
+      expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.json"))).toBe(true);
       expect(existsSync(join(installed, "skills", "pages", "shot.mjs"))).toBe(true);
       // The Feishu skill's script finds the Feishu SDK from the installed package.
       const register = spawnSync(process.execPath, [join(installed, "skills", "feishu-channel", "register.mjs"), "--help"], { cwd: work, encoding: "utf8" });
@@ -184,7 +184,7 @@ describe("the skills that come with Pots", () => {
       expect(readFileSync(join(installed, "kit", "pots.css"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.css"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots-ui.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots-ui.js"), "utf8"));
       // The desktop page's script, noVNC, and noVNC's license texts.
-      for (const file of ["desktop.js", "desktop.css", "novnc.js", "novnc/LICENSE.txt", "novnc/LICENSE.MPL-2.0", "novnc/LICENSE.pako"]) {
+      for (const file of ["desktop.js", "touch.js", "desktop.css", "novnc.js", "novnc/LICENSE.txt", "novnc/LICENSE.MPL-2.0", "novnc/LICENSE.pako"]) {
         expect(readFileSync(join(installed, "kit", "desktop", file), "utf8"), file).toBe(readFileSync(join(repo, "kit", "desktop", file), "utf8"));
       }
       expect(existsSync(join(installed, "docs", "channels"))).toBe(false);

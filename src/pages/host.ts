@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ChannelHttp, ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
+import type { DesktopGeometry } from "./displays.ts";
 import { ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
@@ -431,7 +432,7 @@ export class PageHost {
   async desktop(
     bot: BotPages,
     input: { text: string; input?: string; area?: string; minutes?: number; person?: string },
-  ): Promise<{ link: string; url: string; expires: string; via: Via; note?: string }> {
+  ): Promise<DesktopGeometry & { link: string; url: string; expires: string; via: Via; note?: string }> {
     this.#ready();
     const made = await bot.desktop.create(input);
     let address: { base?: string; via: Via };
@@ -444,6 +445,8 @@ export class PageHost {
     return {
       link: made.id,
       url: `${address.base}/d/${made.token}/`,
+      desktop: made.desktop,
+      displays: made.displays,
       expires: new Date(made.expiresAt).toISOString(),
       via: address.via,
       ...(address.via === "quick-tunnel" ? { note: QUICK_TUNNEL_DESKTOP_NOTE } : {}),

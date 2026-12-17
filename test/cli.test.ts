@@ -359,6 +359,17 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(await fails("turn-page")).toBe("ERROR\n  Missing required flag: --note");
   });
 
+  it("says what went wrong also when its code did not expect it, not ending without a word", async () => {
+    // A Pots folder whose bots folder is a file: listing the bots throws.
+    const home = join(gateway.home, "bots-is-a-file");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "bots"), "");
+    const result = await gateway.run(["bot", "list"], { env: { POTS_HOME: home } });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/^pots: Error: E[A-Z]+: /);
+    expect(result.stderr).toContain(join(home, "bots"));
+  });
+
   it("gives the command a mistyped one most likely means, not the whole help", async () => {
     const mistyped = await gateway.run(["bots", "new", "Ada", "--about", "our team's helper"]);
     expect(mistyped).toEqual({ status: 1, stdout: "", stderr: expect.any(String) });

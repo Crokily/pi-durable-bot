@@ -1,11 +1,31 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { firefox, webkit } from "playwright-core";
+import type { TestProject } from "vitest/node";
+
+declare module "vitest" {
+  interface ProvidedContext {
+    browserPaths: Record<string, string>;
+  }
+}
 
 // The tests run the same wherever they are started, and never reach the desktop of the person who runs them. This runs
 // once before the test files (globalSetup in vitest.config.ts); the test processes, and the pots commands and gateways
 // that the tests start, get the environment it leaves.
-export default function setup(): () => void {
+export default function setup(project: TestProject): () => void {
+  // Find Playwright's browsers in the caller's cache before giving the tests an empty home.
+  const browserPaths: Record<string, string> = {};
+  for (const engine of [firefox, webkit]) {
+    try {
+      browserPaths[engine.name()] = engine.executablePath();
+    } catch (error) {
+      // Playwright has no build for some platforms. Only the browser tests need it.
+      if (process.env.POTS_TEST_BROWSERS === "1") throw error;
+    }
+  }
+  project.provide("browserPaths", browserPaths);
+
   // In a Pots bot's own shell POTS_BOT names that bot, and every pots command of a test would look for it; a routine's
   // command also has POTS_FROM. POTS_TEST_ variables stay: they turn on optional tests.
   for (const key of Object.keys(process.env)) if (key.startsWith("POTS_") && !key.startsWith("POTS_TEST_")) delete process.env[key];

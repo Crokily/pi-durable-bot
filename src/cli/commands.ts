@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Console, Effect, Layer, Option, Runtime } from "effect";
+import { Cause, Console, Effect, Exit, Layer, Option, Runtime } from "effect";
 import { CliError, CliOutput, Command, Flag } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { agentCommands } from "./agent.ts";
@@ -200,6 +200,18 @@ function shellWord(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * What a command that failed has not shown: an error its code did not expect, such as an exception, or one with no words
+ * for people. The CLI shows its own errors (help, a wrong flag) and the ones it has words for (userError); with nothing
+ * else, a command that failed would end without a word.
+ */
+function unshownError(exit: Exit.Exit<unknown, unknown>): string | undefined {
+  if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return undefined;
+  const error = Cause.squash(exit.cause);
+  if (CliError.isCliError(error) || !Runtime.getErrorReported(error)) return undefined;
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
 /** Resolves once stdout and stderr have written all they were given. On macOS a pipe takes writes asynchronously. */
 const written = () => Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
 
@@ -210,7 +222,10 @@ Command.run(pots, { version }).pipe(
     // A command that has finished ends the process, also when something it used left a handle open. A browser sign-in
     // in pi leaves the browser's spare connection to pi's callback server open, and pots init --no-chat did not end.
     teardown: (exit) => {
-      if (!gatewayRunning) Runtime.defaultTeardown(exit, (code) => void written().then(() => process.exit(code)));
+      if (gatewayRunning) return;
+      const unshown = unshownError(exit);
+      if (unshown !== undefined) process.stderr.write(`pots: ${unshown}\n`);
+      Runtime.defaultTeardown(exit, (code) => void written().then(() => process.exit(code)));
     },
   }),
 );

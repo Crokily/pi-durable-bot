@@ -151,8 +151,10 @@ describe("desktop pages", { timeout: 120_000 }, () => {
   let browser: Browser;
 
   it("are made once the VNC server of bot.json answers, and show nothing before Start", async () => {
+    const size = { width: 1280, height: 800 };
+    expect(await potsJson("page", "desktop", "--layout")).toEqual({ desktop: size });
     first = await potsJson<Link>("page", "desktop", "--text", "Solve the CAPTCHA, then press Done", "--for", "test:@alice", "--input", "code");
-    expect(first).toEqual({ link: "D1", url: expect.stringMatching(/^https:\/\/pages\.example\.test\/d\/[A-Za-z0-9_-]{24}\/$/), expires: expect.any(String), via: "public-url" });
+    expect(first).toEqual({ link: "D1", desktop: size, url: expect.stringMatching(/^https:\/\/pages\.example\.test\/d\/[A-Za-z0-9_-]{24}\/$/), expires: expect.any(String), via: "public-url" });
     expect(Math.abs(new Date(first.expires).getTime() - (Date.now() + 3_600_000))).toBeLessThan(60_000);
     // Pots checked the desktop, as a viewer that shares it with the others.
     expect(desktop.connections.at(-1)).toMatchObject({ signedIn: true, shared: true });
@@ -168,7 +170,7 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(page.body).toContain('<script type="module" src="../../__pots/kit/desktop/desktop.js"></script>');
     expect(page.body).not.toContain("Cloudflare");
     // The page's files are in the kit.
-    for (const file of ["desktop.js", "desktop.css", "novnc.js", "novnc/LICENSE.MPL-2.0"]) expect((await http("GET", `/__pots/kit/desktop/${file}`)).status).toBe(200);
+    for (const file of ["desktop.js", "desktop.css", "touch.js", "novnc.js", "novnc/LICENSE.MPL-2.0"]) expect((await http("GET", `/__pots/kit/desktop/${file}`)).status).toBe(200);
     expect(JSON.parse((await http("GET", `${pathOf(first.url)}state`)).body)).toMatchObject({ state: "open", mine: false, resizable: true, size: null });
     expect(await openSocket(pathOf(first.url))).toBe(410);
     expect((await http("POST", pathOf(first.url))).status).toBe(405);
@@ -180,6 +182,9 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     const path = pathOf(first.url);
     expect((await http("POST", `${path}start`)).status).toBe(403);
     expect((await http("POST", `${path}start`, { headers: { origin: "https://evil.example" } })).status).toBe(403);
+    const refused = await http("POST", `${path}start`, { headers: { origin: "null", "accept-language": "zh-CN" } });
+    expect(refused.status).toBe(403);
+    expect(JSON.parse(refused.body)).toMatchObject({ ok: false, code: "origin", error: expect.stringContaining("无法确认") });
     const started = await http("POST", `${path}start`, { headers: { origin: PUBLIC, "x-forwarded-proto": "https" } });
     expect(started.status).toBe(200);
     expect(String(started.headers["set-cookie"])).toMatch(/^pots_desktop=[A-Za-z0-9_-]{43}; Max-Age=\d+; HttpOnly; SameSite=Strict; Secure$/);
@@ -291,8 +296,12 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(await open.closed).toBe(4000);
   });
 
-  it("tell the bot when the VNC server stops answering, and are not made while it does not answer", async () => {
-    const other = await FakeVnc.start({ password: PASSWORD });
+  it("give only the first browser the displays, and tell the bot when that desktop stops answering", async () => {
+    const displays = [
+      { x: 0, y: 20, width: 100, height: 80 },
+      { x: 100, y: 0, width: 60, height: 90 },
+    ];
+    const other = await FakeVnc.start({ password: PASSWORD, resizable: true, width: 160, height: 100, displays });
     setVnc({ port: other.port, passwordFile: "vnc.env" });
     // bot.json's change applies within seconds.
     let made: { status: number | null; stdout: string } = { status: 1, stdout: "" };
@@ -303,8 +312,32 @@ describe("desktop pages", { timeout: 120_000 }, () => {
       await pause(250);
     }
     const link = JSON.parse(made.stdout) as Link;
-    const started = await fromPage("POST", `${pathOf(link.url)}start`);
+    const geometry = { desktop: { width: 160, height: 100 }, displays };
+    expect(link).toMatchObject(geometry);
+    expect(await potsJson("page", "desktop", "--layout")).toEqual(geometry);
+    const path = pathOf(link.url);
+    const state = async (cookie?: string) => JSON.parse((await fromPage("GET", `${path}state`, cookie)).body);
+    expect(await state()).not.toHaveProperty("displays");
+    const started = await fromPage("POST", `${path}start`);
     expect(started.status).toBe(200);
+    expect(JSON.parse(started.body)).toMatchObject({ displays, resizable: false });
+    const own = cookieOf(started);
+    expect((await state(own)).displays).toEqual(displays);
+    expect(await state("pots_desktop=someone-else")).not.toHaveProperty("displays");
+    expect(JSON.parse((await fromPage("POST", `${path}start`, own)).body).displays).toEqual(displays);
+    // A connection with a different framebuffer must not offer the stale rectangles.
+    other.width = 180;
+    const changed = (await openSocket(path, own)) as Browser;
+    expect((await handshake(changed, true)).width).toBe(180);
+    expect(await state(own)).not.toHaveProperty("displays");
+    changed.ws.close();
+    await changed.closed;
+    other.width = 160;
+    const back = (await openSocket(path, own)) as Browser;
+    await handshake(back, true);
+    expect((await state(own)).displays).toEqual(displays);
+    back.ws.close();
+    await back.closed;
     const port = other.port;
     await other.close();
     const lost = (await openSocket(pathOf(link.url), cookieOf(started))) as Browser;

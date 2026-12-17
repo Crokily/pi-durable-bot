@@ -318,6 +318,8 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(before.choices).toBeUndefined();
     // Only the page itself can press Start.
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: "https://elsewhere.example" })).status).toBe(403);
+    const refused = await http(f, "POST", `${path}start`, { body: {}, origin: "null", lang: "pt-BR" });
+    expect(refused).toMatchObject({ status: 403, json: { ok: false, code: "origin", error: expect.stringContaining("de qual site") } });
     const start = await http(f, "POST", `${path}start`, { body: {} });
     expect(start.status).toBe(200);
     expect(start.headers["set-cookie"]).toEqual([expect.stringMatching(/^pots_login=[A-Za-z0-9_-]{43}; Max-Age=\d+; HttpOnly; SameSite=Strict$/)]);

@@ -33,7 +33,20 @@ jobs:
 
       - run: npm run check
 
+      - uses: actions/cache@v6
+        if: runner.os != 'Windows'
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
+
+      - if: runner.os != 'Windows'
+        run: npx playwright-core install --with-deps firefox webkit
+
       - run: npm test
+        env:
+          POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
 
   # The packed package, installed globally without our lockfile, a bot made with pots init and a fake model, the gateway
   # as a background service, one message and its answer, and the service removed: scripts/install-test.ts.

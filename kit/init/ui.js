@@ -91,7 +91,7 @@ export function reason(result, fallback) {
     local: W.localOnly,
     missing: W.missing,
     ended: W.ended,
-    origin: W.failed,
+    origin: W.origin,
     "not-running": fill(W.notSent, facts),
     "no-terminal": W.failed,
   };

@@ -2,7 +2,12 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## Unreleased
+## 0.9.8 (2026-12-17)
+
+The setup page works in Firefox and Safari again. After the first bot, a bot makes the Slack apps of your later bots itself.
+
+### Fixed
+- **Setup, login and web chat work in Firefox and Safari.** Since 0.9.6, Firefox and Safari (WebKit) stopped at the setup page's first step, and the login and chat pages could do the same, because Pots refused the request as one that did not come from the page. Chrome was not affected. The pages now send their own address with each request, as the desktop page always did, and still send no address to other sites. When Pots does refuse a request for that reason, the page now says so in its own language, also on the desktop page, instead of “That didn’t work. Please try again.” Thanks to @caioniehues (#258), who traced it to the browser's referrer policy.
 
 ### Changed
 - **A bot makes the Slack apps of your later bots by Slack's API.** Slack now lets an app create and install other apps ([Add to Slack](https://docs.slack.dev/app-management/add-to-slack/)). The Slack app manifest asks for that once, when the first bot installs its app: you allow it in the same step. After that, the bot makes the Slack app of each new bot of yours in the workspace by API and gives it its tokens, with no browser and no one clicking. The first bot opens Slack's new-app page with its manifest already filled in, instead of pasting it. The manifest is now JSON (`skills/slack-channel/slack-app-manifest.json`). A workspace that would need an admin's approval only for those permissions gets the bot without them.

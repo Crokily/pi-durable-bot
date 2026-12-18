@@ -1,6 +1,6 @@
 ---
 name: desktop-page
-description: "The desktop page, a one-time link with which a person sees and controls your screen from their phone or computer, does one step, and hands it back to you. Use when a step needs a person on your screen, such as a code that comes to their phone, an identity check, a CAPTCHA you cannot pass, or a choice only they can make. Also how to set up the VNC server it needs, on Linux, macOS and Windows, how to set up a screen of your own on a Linux computer whose desktop other bots already use, Windows' lock screen, and what to know when you drive a Linux or Windows desktop."
+description: "The desktop page, a one-time link with which a person sees and controls your screen from their phone or computer, does one step, and hands it back to you. Use when a step needs a person on your screen, such as a code that comes to their phone, an identity check, a CAPTCHA you cannot pass, or a choice only they can make. Also how to set up the VNC server it needs, on Linux, macOS and Windows, how to set up a screen of your own on a Linux computer whose desktop other bots already use, the lock screen on macOS and Windows, and what to know when you drive a Linux or Windows desktop."
 ---
 
 # The desktop page
@@ -153,6 +153,12 @@ WantedBy=<id>-xvnc.service
 ```
 
 Check it: a screenshot of `:2` shows the browser, `pots page desktop` makes a link, and after `systemctl --user restart <id>-xvnc` it all comes back.
+
+## The Mac lock screen
+
+- Giving Pots a Mac login for desktop links does not turn on automatic unlock. If the person wants you to work while the Mac is locked, explain that Pots will type their login password if needed and anyone at the Mac can then see and use it. Unlocking by hand at the same time could send the keys to an app.
+- With their OK, add `"unlock": true` to `vnc` in your bot.json. Remove `unlock` to turn it off. This uses Screen Sharing and the same secret file as above: `VNC_USER` must be the short name of the Mac account that runs Pots. You never need to read the password.
+- For a `screen` command, Pots unlocks that account's screen if locked. It keeps the connection until no agent or person on a desktop page holds the screen, then disconnects so macOS locks it again. After a restart someone has to sign in first. If Screen Sharing refuses the login, Pots waits for the secret file to change before trying it again.
 
 ## Windows' lock screen
 

@@ -84,6 +84,7 @@ export async function runGateway(): Promise<void> {
   const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR });
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
+  const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
   /** The running bots and the bot.json text they run, which is none after an apply that failed. */
   const running = new Map<string, { bot: Bot; text: string | undefined }>();
   /** Bots whose bot.json could not be read (the error) or used (the bot.json text and when it failed). */
@@ -171,7 +172,7 @@ export async function runGateway(): Promise<void> {
             id,
             paths.dir,
             read.definition,
-            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, availability, ...(windows ? { windows } : {}) },
+            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, availability, windows, mac },
             print(id),
           );
           running.set(id, { bot, text: read.text });
@@ -227,6 +228,7 @@ export async function runGateway(): Promise<void> {
     await control?.stop().catch(() => {});
     await setupStore?.stop().catch(() => {});
     await pages.stop().catch((error: unknown) => log("page server stop failed", { error: String(error) }));
+    await mac?.stop();
     await windows?.lock.stop();
     await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
     clearTimeout(deadline);

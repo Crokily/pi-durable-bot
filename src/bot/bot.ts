@@ -14,6 +14,7 @@ import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } fr
 import type { MemoryNote } from "../agent/memory.ts";
 import { type Codemode, createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
+import type { MacLock } from "../macos/lock.ts";
 import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
@@ -151,6 +152,8 @@ export interface BotEnvironment {
   pages: PageHost;
   /** On Windows: Pots' own VNC server and the lock screen, which every bot shares. */
   windows?: { vnc: OwnVnc; lock: WindowsLock };
+  /** On macOS: one Screen Sharing connection for as long as the screen Pots unlocked is in use. */
+  mac?: MacLock;
   /** Pots' watch on the model requests of every bot of the process. */
   availability?: Availability;
 }
@@ -591,15 +594,14 @@ export class Bot implements WakeTarget {
         current: () => screenOf(current().screen, process.env),
         bot: paths.dir,
         name: () => current().name,
-        // Windows' lock screen: unlocked with the person's PIN when it is stored, or a note that it is locked.
-        ...(env.windows
-          ? {
-              before: async () => {
+        before: env.mac
+          ? (held) => env.mac!.beforeScreen(current().vnc, held)
+          : env.windows
+            ? async () => {
                 const unlock = await env.windows!.lock.beforeScreen();
                 return unlock.locked ? unlock.note : undefined;
-              },
-            }
-          : {}),
+              }
+            : undefined,
       },
       // The start of every request, so the provider's prompt cache can keep it: only facts that stay the same. What
       // changes from one wake to the next (the time, the context use, the bot's own address in a channel) is in the

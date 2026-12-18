@@ -23,6 +23,8 @@ export interface VncTarget {
   readonly user?: string;
   /** The file the password came from, for messages. */
   readonly passwordFile?: string;
+  /** For unlocking a Mac: require the Apple account sign-in, and verify this connection before giving it credentials. */
+  readonly requireApple?: (clientPort: number) => Promise<void>;
 }
 
 /** The desktop as a VNC server describes it. */
@@ -37,6 +39,8 @@ export interface DesktopLayout {
 export class VncError extends Error {}
 /** A VncError that already says which server. */
 class VncProblem extends VncError {}
+/** The server rejected the Mac login: trying the same credentials again can lock the account. */
+export class AppleLoginRefused extends VncProblem {}
 
 const SECURITY_NONE = 1;
 const SECURITY_VNC = 2;
@@ -341,7 +345,7 @@ function unsupported(types: readonly number[]): VncError {
  * then Apple Remote Desktop as the user when there is a user name and the server offers it, else None when the server
  * offers it, else VncAuth with the password.
  */
-async function signIn(channel: Channel, target: VncTarget): Promise<void> {
+async function signIn(channel: VncConnection, target: VncTarget): Promise<void> {
   const version = (await channel.read(12)).toString("latin1");
   const match = /^RFB (\d{3})\.(\d{3})\n$/.exec(version);
   if (!match) throw new VncError(`it does not speak VNC: it began with ${JSON.stringify(version)}`);
@@ -369,6 +373,10 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
     if (type === 0) throw unsupported(types);
     channel.write(Buffer.from([type]));
   }
+  if (target.requireApple) {
+    if (type !== SECURITY_ARD) throw new VncError("unlocking a Mac needs Apple Remote Desktop's account sign-in (30)");
+    await target.requireApple(channel.socket.localPort!);
+  }
   if (type === SECURITY_VNC) {
     if (!target.password) throw new VncError('it asks for a password, and bot.json\'s "vnc" has no "passwordFile"');
     const challenge = await channel.read(16);
@@ -386,7 +394,7 @@ async function signIn(channel: Channel, target: VncTarget): Promise<void> {
     if (result !== 0) {
       const why = ours === 8 ? await reasonText(channel).catch(() => "") : "";
       if (type === SECURITY_VNC) throw new VncError(`it refused the password in ${target.passwordFile ?? "the password file"}${why ? `: ${why}` : ""}`);
-      if (type === SECURITY_ARD) throw new VncError(`it refused the user name and password in ${target.passwordFile ?? "the password file"}${why ? `: ${why}` : ""}`);
+      if (type === SECURITY_ARD) throw new AppleLoginRefused(`the VNC server at ${VNC_HOST}:${target.port}: it refused the user name and password in ${target.passwordFile ?? "the password file"}${why ? `: ${why}` : ""}`);
       throw new VncError(`it refused the connection${why ? `: ${why}` : ""}`);
     }
   }
@@ -543,12 +551,14 @@ function updateRequest(incremental: boolean, init: ServerInit): Buffer {
 }
 
 /** The keysyms of the keys Pots presses itself. */
-export const KEYSYM = { enter: 0xff0d, control: 0xffe3 } as const;
+export const KEYSYM = { enter: 0xff0d, control: 0xffe3, shift: 0xffe1, super: 0xffeb } as const;
 
 /** A key that a connection of Pots' own presses on the desktop. */
 export interface KeyPresser {
   /** Press and let go of the key with this keysym: a character's is its Latin-1 code. */
-  press(keysym: number): Promise<void>;
+  press(keysym: number, modifier?: number): Promise<void>;
+  /** Type text in one write, without the pauses between individual key presses. */
+  type(text: string): void;
   close(): void;
 }
 
@@ -582,21 +592,41 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
   }
   // What the server sends from now on is not read.
   connection.handOver(() => {});
+  const port = target.port;
+  const check = () => {
+    if (connection.socket.destroyed) throw new VncError(`the VNC server at ${VNC_HOST}:${port} closed the connection`);
+  };
   const key = (keysym: number, down: boolean) => {
     const message = Buffer.alloc(8);
     message[0] = 4;
     message[1] = down ? 1 : 0;
     message.writeUInt32BE(keysym, 4);
-    connection.write(message);
+    return message;
   };
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   return {
-    press: async (keysym) => {
-      if (connection.socket.destroyed) throw new VncError(`the VNC server at ${VNC_HOST}:${target.port} closed the connection`);
-      key(keysym, true);
+    press: async (keysym, modifier) => {
+      check();
+      if (modifier !== undefined) connection.write(key(modifier, true));
+      connection.write(key(keysym, true));
       await pause(40);
-      key(keysym, false);
+      connection.write(key(keysym, false));
+      if (modifier !== undefined) connection.write(key(modifier, false));
       await pause(60);
+    },
+    type: (text) => {
+      check();
+      const events: Buffer[] = [];
+      for (const char of text) {
+        const code = char.codePointAt(0)!;
+        const sym = code <= 0xff ? code : 0x01000000 | code;
+        // As on a desktop page, send capitals with Shift held.
+        const capital = char !== char.toLowerCase() && char === char.toUpperCase();
+        if (capital) events.push(key(KEYSYM.shift, true));
+        events.push(key(sym, true), key(sym, false));
+        if (capital) events.push(key(KEYSYM.shift, false));
+      }
+      connection.write(Buffer.concat(events));
     },
     close: () => connection.socket.end(),
   };

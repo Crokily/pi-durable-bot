@@ -535,6 +535,10 @@ describe("bot.json's vnc", () => {
     const write = (vnc: unknown) => writeFileSync(file, JSON.stringify({ name: "Ada", channels: [], vnc }));
     write({ port: 5900, passwordFile: "vnc.env" });
     expect(readDefinition(file).definition.vnc).toEqual({ port: 5900, passwordFile: "vnc.env" });
+    write({ port: 5900, passwordFile: "vnc.env", unlock: true });
+    expect(readDefinition(file).definition.vnc).toEqual({ port: 5900, passwordFile: "vnc.env", unlock: true });
+    write({ port: 5900, unlock: "true" });
+    expect(() => readDefinition(file)).toThrow('"unlock" must be true or false');
     write({ port: 5901 });
     expect(readDefinition(file).definition.vnc).toEqual({ port: 5901 });
     for (const bad of [{ port: 0 }, { port: 5900.5 }, { port: "5900" }, { passwordFile: "vnc.env" }, { port: 5900, passwordFile: "" }, "5900"]) {

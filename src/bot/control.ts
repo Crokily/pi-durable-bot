@@ -8,8 +8,9 @@ const pipe = process.platform === "win32";
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
 
 /**
- * The bot's local command line endpoint: HTTP on a Unix socket in the bot folder, readable only by its owner, or on a
- * named pipe on Windows. The `pots` command talks to it. Tokens stay in this process.
+ * A local command line endpoint, of a bot or of the gateway: HTTP on a Unix socket readable only by its owner (in its
+ * folder, or in the temporary folder when that path is too long), or on a named pipe on Windows. The `pots` command
+ * talks to it. Tokens stay in this process.
  */
 export class ControlServer {
   readonly #path: string;

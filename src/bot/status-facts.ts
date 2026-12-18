@@ -37,7 +37,7 @@ export interface StatusFacts {
   lastError?: { at: number; error: string };
   /** Its bot.json has an error, so it runs its last good definition: the first line of the error. */
   definitionError?: string;
-  /** Why it does not run: the first line of its bot.error, or that the gateway does not run it. */
+  /** Why it does not run: the first line of its bot.json.error, or that the gateway does not run it. */
   notRunning?: string;
   /** The chat apps it has besides the chat these facts are shown in, by channel ID. */
   channels: string[];

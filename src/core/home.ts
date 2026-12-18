@@ -117,6 +117,7 @@ const GATEWAY_SOCKET = socketAddress(POTS_HOME, "gateway.sock");
 
 /**
  * The control endpoint of the gateway with this process ID, as the pots command talks to it: the named pipe on
- * Windows, the socket elsewhere. It answers POST /stop, GET /version and POST /setup/link.
+ * Windows, the socket elsewhere. It answers POST /stop and GET /version; GET /setup/address for pots init and pots chat
+ * --link; and POST /setup/link and POST /setup/state for pots init.
  */
 export const gatewayControl = (pid: number) => (process.platform === "win32" ? gatewayPipe(pid) : GATEWAY_SOCKET);

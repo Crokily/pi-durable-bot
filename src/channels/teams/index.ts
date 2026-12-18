@@ -48,7 +48,7 @@ import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, 
 /**
  * What the inbox stores for this channel. activity: an activity as Teams sent it, with when it came. history: a
  * message that the backfill read from Microsoft Graph, in the conversation it is in, with where that backfill started.
- * sent: a message this channel posted, with the Markdown the bot wrote and the send ID, when it came from send.
+ * sent: a message this channel posted or edited, with the Markdown the bot wrote and the send ID, when it came from send.
  */
 type Raw =
   | { source: "activity"; at: number; activity: Activity }
@@ -1350,7 +1350,8 @@ export class TeamsChannel implements ChannelAdapter {
    * the service URL of the conversation in it; or "graph:<HTTP method> <path>" for Microsoft Graph, with the app's own
    * token (what the app's resource-specific permissions allow). params are the query for GET and DELETE, and the JSON
    * body for the others. A message posted with POST /v3/conversations/<ID>/activities, or as a reply with POST
-   * /v3/conversations/<ID>/activities/<activity ID>, is stored as the bot's own.
+   * /v3/conversations/<ID>/activities/<activity ID>, is stored as the bot's own. A message edited with PUT
+   * /v3/conversations/<ID>/activities/<activity ID> is stored too, as an edit.
    */
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
     const match = /^(graph:)?(GET|POST|PUT|PATCH|DELETE) (\/\S+)$/.exec(method.trim());

@@ -287,9 +287,10 @@ class TelegramChannel implements ChannelAdapter {
 
   /**
    * Answer a button press as soon as it is stored, with no text: until it is answered, Telegram shows the button
-   * loading. A press is answered once; Telegram refuses a second answer, so the bot shows a result with call instead
-   * (editMessageText, editMessageReplyMarkup or sendMessage). A press given again after a crash is answered again, and
-   * Telegram refusing that is only logged.
+   * loading. A press is answered once; Telegram refuses a second answer. On the first once: press that wakeFrom allows,
+   * the adapter itself removes the once: buttons and, when it finds the pressed label, adds a disabled "✓ label — name"
+   * button; any other result the bot shows with call (editMessageText, editMessageReplyMarkup or sendMessage). A press
+   * given again after a crash is answered again, and Telegram refusing that is only logged.
    */
   #answerCallback(sink: ChannelSink, query: NonNullable<Update["callback_query"]>, first: boolean): void {
     void this.#api("answerCallbackQuery", { callback_query_id: query.id }).catch((error: unknown) =>

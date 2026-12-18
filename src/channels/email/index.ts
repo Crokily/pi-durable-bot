@@ -642,7 +642,7 @@ class EmailChannel implements ChannelAdapter {
     if (mail.inReplyTo === undefined) return false;
     const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
     if (!parent || parent.cut !== undefined || parent.unread) return false;
-    return { ...(parent.bodyHash ? { hash: parent.bodyHash } : {}), ...(parent.from ? { sender: parent.from.address } : {}) };
+    return { ...(parent.bodyHash ? { hash: parent.bodyHash } : {}), ...(parent.from ? { sender: parent.from.address, ...(parent.from.name ? { name: parent.from.name } : {}) } : {}) };
   }
 
   /** An email the log keeps, by its conversation and Message-ID. */

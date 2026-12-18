@@ -307,7 +307,10 @@ export function bodyHash(text: string): string {
   return createHash("sha256").update(text.trim().replace(/\s+/g, " ")).digest("hex");
 }
 
-export type QuoteSource = { hash?: string; sender?: string };
+export type QuoteSource = { hash?: string; sender?: string; name?: string };
+
+/** The end of an attribution line, after the name of who wrote the quote. */
+const WROTE = /\s*(?:\bwrote|写道|寫道|\bescreveu)\s*[:：]$/i;
 
 /**
  * The text without the quote of an earlier email at its end: a run of "> " lines, and the line or two before it that
@@ -333,15 +336,17 @@ export function withoutQuote(text: string, parent?: QuoteSource): { text: string
   const before = lines[header - 1]?.trim() ?? "";
   if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
   // A mail reader may quote the HTML part or omit a signature. In that case look for the parent's
-  // address in the attribution. A colon alone ("New requirement:") tells us nothing about the author.
+  // address in the attribution, or for the name right before "wrote:", as Thunderbird and Fastmail write it. A colon
+  // alone ("New requirement:") tells us nothing about the author.
   const attribution = lines.slice(header, start).join(" ").trim();
   const address = /<\s*([^<>@\s]+@[^<>@\s]+)\s*>/.exec(attribution)?.[1]?.toLowerCase();
-  const attributed = parent?.sender ? address === parent.sender : address !== undefined;
+  const named = address === undefined && !!parent?.name && WROTE.test(attribution) && attribution.replace(WROTE, "").toLowerCase().endsWith(parent.name.toLowerCase());
+  const attributed = named || (parent?.sender ? address === parent.sender : address !== undefined);
   if (!attributed) {
     if (parent?.hash) {
       const quoted = lines.slice(start, end).map((part) => part.replace(/^\s*> ?/, "")).join("\n");
       if (bodyHash(quoted) !== parent.hash) return { text };
-    } else if (!/\bwrote\s*[:：]$|写道\s*[:：]$|寫道\s*[:：]$|\bescreveu\s*[:：]$/i.test(attribution)) return { text };
+    } else if (!WROTE.test(attribution)) return { text };
   }
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };

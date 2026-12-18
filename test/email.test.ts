@@ -638,11 +638,12 @@ describe("email channel: sending", () => {
     expect(sent.html).toContain("<strong>plan</strong>");
     expect(sent.text).toContain("-- \nJuno");
     const quotes = [sent.text!, sent.text!.replace(" is ", "\nis "), "The *plan* is ready <https://example.org/plan>.", text];
-    for (const [i, quote] of quotes.entries()) {
-      const reply = `Thanks.\n\nOn Tue, Juno <${BOT}> wrote:\n${quote.replace(/^/gm, "> ")}`;
+    const said = [...quotes.map((quote) => [`Juno <${BOT}>`, quote]), ["Juno", quotes[2]!]];
+    for (const [i, [who, quote]] of said.entries()) {
+      const reply = `Thanks.\n\nOn Tue, ${who} wrote:\n${quote!.replace(/^/gm, "> ")}`;
       server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Plan", text: reply, inReplyTo: sent.messageId!, messageId: `<reply-${i}@x>` }, signed));
     }
-    await vi.waitFor(() => expect(stored).toHaveLength(1 + quotes.length), { timeout: 10_000 });
+    await vi.waitFor(() => expect(stored).toHaveLength(1 + said.length), { timeout: 10_000 });
     for (const { raw } of stored.slice(1)) {
       expect((await one(raw)).text).toContain("Thanks.\n\n(The quoted earlier email of this conversation is left out.)");
     }
@@ -997,6 +998,14 @@ describe("email channel: bot.json", () => {
     const more = "Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today\n> Bring the plans.";
     expect(withoutQuote(more, parent)).toEqual({ text: more });
     expect(withoutQuote(more.replace("Bob", "Bob <bob@x.com>"), parent).text).toBe("Yes");
+    // Thunderbird and Fastmail give only the name.
+    const bob = { ...parent, name: "Bob" };
+    expect(withoutQuote(more, bob).text).toBe("Yes");
+    expect(withoutQuote("好\n\n在 2026/12/15 15:00, Bob 写道:\n> *Lunch?*", bob).text).toBe("好");
+    for (const line of ["New requirement for Bob:", "Ann wrote:", "Bob <ann@x.com> wrote:"]) {
+      const text = `Yes\n\n${line}\n> Cancel Friday.`;
+      expect(withoutQuote(text, bob)).toEqual({ text });
+    }
     const other = more.replace("Bob", "Ann <ann@x.com>");
     expect(withoutQuote(other, parent)).toEqual({ text: other });
     // An answer between the quoted lines keeps all of it.

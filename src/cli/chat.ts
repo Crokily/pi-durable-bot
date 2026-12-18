@@ -27,7 +27,7 @@ const terminalOf = (id: string) =>
     const channel = terminalChannel(botDir(id), definition.channels);
     if (!channel) return Effect.fail(userError(`${id} has no terminal channel; add {"id": "terminal", "type": "terminal"} to "channels" in its bot.json`));
     const dm = new TerminalDm(channel.dir);
-    return Effect.succeed({ name: definition.name, dm, address: `${channel.id}:@${dm.person}` });
+    return Effect.succeed({ name: definition.name, dm, channel: channel.id });
   });
 
 type Terminal = Effect.Success<ReturnType<typeof terminalOf>>;
@@ -241,7 +241,7 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
     let cursor = earlier.cursor;
     terminal.dm.markShown(cursor);
     const since = Date.now();
-    terminal.dm.say(text);
+    const message = terminal.dm.messageAddress(terminal.channel, terminal.dm.say(text).id);
     const deadline = Date.now() + timeoutMs;
     let answered = false;
     let quietSince = 0;
@@ -255,11 +255,17 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
         if (shown) console.log(shown);
         if (line.type === "message") answered = true;
       }
-      const status = yield* Effect.promise(() => statusOf(id));
-      if (status === undefined) return yield* Effect.fail(userError(`${terminal.name} is not running; the message waits in its terminal channel`));
+      const answer = yield* controlAnswer(id, "POST", "/status", { message });
+      if (!answer.ok) {
+        if (answer.code === "unreachable") return yield* Effect.fail(userError(`${terminal.name} is not running; the message waits in its terminal channel`));
+        if (answer.error === "unknown command POST /status") return yield* Effect.fail(userError("The message is in the terminal channel, but this gateway is too old to confirm delivery. Restart it after updating Pots."));
+        return yield* Effect.fail(userError(answer.error));
+      }
+      const status = answer.result as RawStatus & { handedOver: boolean };
       const failed = statusFacts(status).lastError;
       if (failed && failed.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${failed.error}`));
-      quietSince = status.busy ? 0 : quietSince || Date.now();
+      // Keep messages printed during delivery, including a fast reply, but count quiet time only after it.
+      quietSince = !status.handedOver || status.busy ? 0 : quietSince || Date.now();
       if (answered && quietSince && Date.now() - quietSince > 2_000) return;
     }
     return yield* Effect.fail(userError(answered ? `${terminal.name} is still working` : `no answer within ${timeoutMs / 1000} seconds`));

@@ -105,6 +105,11 @@ export class TerminalDm {
     return channel && new TerminalDm(channel.dir, person);
   }
 
+  /** The address the channel gives this DM line in the message log. */
+  messageAddress(channel: string, id: string): string {
+    return `${channel}:#${this.place}/${id}`;
+  }
+
   /** The person writes a message; answers: the request for secrets it answers; id: the line's ID, else a new one. */
   say(text: string, options: { answers?: string; saved?: string[]; skipped?: string[]; files?: FileInfo[]; id?: string } = {}): DmLine {
     mkdirSync(this.dir, { recursive: true });

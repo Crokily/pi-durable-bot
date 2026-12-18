@@ -402,6 +402,23 @@ export class MessageLog extends Context.Service<
   }
 }
 
+/**
+ * Has this DM reached the bot? Before the decision there may be no event yet. Recording the
+ * decision and its pending wake is atomic. A single wake can carry several messages.
+ */
+export async function dmHandedOver(sql: SqlExecutor, message: Address): Promise<boolean> {
+  const row = await sql.get(
+    `SELECT 1 FROM gw_events e
+     WHERE e.message = ? AND e.kind = 'message' AND e.wake IN ('dm', 'steer')
+       AND NOT EXISTS (
+         SELECT 1 FROM gw_pending_wakes p, json_each(p.wake, '$.events') item
+         WHERE json_extract(item.value, '$.id') = e.id
+       )`,
+    message,
+  );
+  return row !== undefined;
+}
+
 /** A statement on the shared connection. */
 export const db = <A>(run: () => Promise<A>): Effect.Effect<A, LogError> => Effect.tryPromise({ try: run, catch: LogError.from });
 

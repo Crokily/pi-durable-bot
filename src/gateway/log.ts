@@ -830,6 +830,10 @@ async function applyOne(
     // Whichever copy of a message first says its thread (an edit, an update) puts it there, and makes its root one.
     if (h.kind === "edit" || h.kind === "update") await joinThread(tx, h.message, thread, h.threadRoot);
     if (h.kind === "edit") {
+      // A restore can arrive after a newer edit. Keep that text, but undo the deletion unless it too is newer.
+      if (h.restored && known) {
+        await tx.run("UPDATE gw_messages SET deleted_at = NULL, deleted_text = NULL WHERE address = ? AND deleted_at <= ?", h.message, h.at);
+      }
       // An edit older than the one the log has (a backfill that read the message before a later edit came live) adds nothing.
       if (known?.edited_at != null && h.at < known.edited_at) return { id: undefined, dropsRaw: hidesNested };
       if (known) {

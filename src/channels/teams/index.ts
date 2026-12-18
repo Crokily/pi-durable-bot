@@ -673,7 +673,6 @@ export class TeamsChannel implements ChannelAdapter {
         if (!where) return [];
         return activity.value !== undefined && !activity.text ? [this.#submit(activity, where, when)] : [this.#message("message", activity, where, when)];
       case "messageUpdate":
-        // An edit, or a deleted message brought back (undeleteMessage): either way the message as it is now.
         return where ? [this.#message("edit", activity, where, when)] : [];
       case "messageDelete":
         if (!where || !activity.id) return [];
@@ -719,6 +718,7 @@ export class TeamsChannel implements ChannelAdapter {
       at,
       place: this.#placeInfo(where.conversation),
       message: this.#messageAt(where, activity.id),
+      ...(kind === "edit" && activity.channelData?.eventType === "undeleteMessage" ? { restored: true } : {}),
       ...(isReply ? { thread, ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
       // A reply with a quote: the message it answers, in the same chat or thread, and the quote's author and preview.
       ...(quoted ? { replyTo: this.#messageAt(where, quoted) } : {}),
@@ -1491,13 +1491,14 @@ function whereOf(activity: Activity): Where | undefined {
 }
 
 /**
- * An activity's event ID. An activity Teams sends again has the same one. An edit is one event per edit time; an
- * activity without an ID is known by its content.
+ * An activity's event ID. An activity Teams sends again has the same one. Edits and deletes use their time too:
+ * a message can be deleted again after a restore. An activity without an ID is known by its content.
  */
 function activityEventId(activity: Activity): string {
   const where = whereOf(activity) ?? { conversation: "" };
   const id = activity.id ?? createHash("sha256").update(JSON.stringify(activity)).digest("hex").slice(0, 32);
   if (activity.type === "messageUpdate") return `${activity.channelData?.eventType ?? "messageUpdate"}:${messageKey(where, id)}:${activity.timestamp ?? ""}`;
+  if (activity.type === "messageDelete" && activity.timestamp) return `messageDelete:${messageKey(where, id)}:${activity.timestamp}`;
   return `${activity.type}${activity.name ? `/${activity.name}` : ""}:${messageKey(where, id)}`;
 }
 

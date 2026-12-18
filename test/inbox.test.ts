@@ -51,6 +51,38 @@ const deliver = (channel: MemoryChannel, ids: readonly string[]) =>
   });
 
 describe("inbox", () => {
+  it.effect("only an explicit restore brings a deleted message back into view, even with edits out of order", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        const original = message("general", "meeting", { at: 1 });
+        const change = (at: number, text: string) => ({ ...original, kind: "edit", at, text });
+        const events: Record<string, Happening> = {
+          message: original,
+          delete: { ...original, kind: "delete", at: 3 },
+          "late edit": change(2, "meeting at 8"),
+          restore: { ...change(4, "meeting at 8"), restored: true },
+          edit: change(5, "meeting at 9"),
+          "delete again": { ...original, kind: "delete", at: 8 },
+          "late restore": { ...change(6, "meeting at 9"), restored: true },
+        };
+        const channel = new Scripted(({ id }) => [events[id]!]);
+        yield* deliver(channel, ["message", "delete", "late edit"]);
+        const log = yield* MessageLog;
+        const visible = log.placeMessages(original.place!.address, { at: 10, seq: 10 }, 10, false);
+        assert.deepStrictEqual(yield* visible, []);
+        const inbox = yield* Inbox;
+        const receive = (id: string) => inbox.receive("mem", id, { id }).pipe(Effect.andThen(inbox.drain));
+        yield* receive("restore");
+        assert.deepStrictEqual((yield* visible).map((row) => row.text), ["meeting at 8"]);
+        yield* receive("edit");
+        assert.deepStrictEqual((yield* visible).map((row) => row.text), ["meeting at 9"]);
+        yield* receive("delete again");
+        yield* receive("late restore");
+        assert.deepStrictEqual(yield* visible, []);
+      }),
+    ));
+
   it.effect("logs a happening whose adapter says null for a missing name", () =>
     withCore({}, (recorder, sql) =>
       Effect.gen(function* () {

@@ -445,6 +445,21 @@ describe("Teams: what each activity becomes", () => {
     expect(app!.quote).toBeUndefined();
   });
 
+  it("marks only the edit that brings a deleted message back", async () => {
+    const { sockets, events, channel } = await connect();
+    const remove = activity({ type: "messageDelete", channelData: { eventType: "softDeleteMessage", tenant: { id: TENANT } } });
+    await sockets.send(activity({ type: "messageUpdate", channelData: { eventType: "editMessage" } }));
+    await sockets.send(remove);
+    await sockets.send(activity({ type: "messageUpdate", channelData: { eventType: "undeleteMessage" } }));
+    const again = { ...remove, timestamp: new Date(Date.parse(TIME) + 1000).toISOString() };
+    await sockets.send(again);
+    await sockets.send(again);
+    const changes = await translated(channel, events);
+    expect(changes[0]).not.toHaveProperty("restored");
+    expect(changes[2]).toMatchObject({ kind: "edit", message: changes[0]!.message, restored: true });
+    expect(changes.map((h) => h.kind)).toEqual(["edit", "delete", "edit", "delete"]);
+  });
+
   it("edits, deletes, reactions on the bot's messages, joins, leaves, the app added, and changes to a team", async () => {
     const { sockets, events, channel } = await connect();
     await sockets.send(activity({ type: "messageUpdate", text: "hello again", channelData: { eventType: "editMessage", tenant: { id: TENANT } } }));

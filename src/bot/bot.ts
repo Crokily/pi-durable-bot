@@ -1125,14 +1125,15 @@ export class Bot implements WakeTarget {
     const hold = heldModel(this.#env.availability, this.#definition.model);
     if (!hold?.unchecked || !this.#mayCarryOn || this.#agent.runInputs) return;
     try {
-      // Each place once, answering what its newest line answered.
-      const rows = await this.#sql.all<{ place: string; answering: string | null }>(
-        `SELECT to_address AS place, answering FROM gw_outbox WHERE ${LINE_IDS} AND send_id NOT LIKE 'unchecked:%' AND created_at >= ? ORDER BY created_at`,
+      // The hold is shared by all bots. In each place, only a reply since our last line there counts.
+      const rows = await this.#sql.all<{ place: string; answering: string | null; since: number }>(
+        `SELECT to_address AS place, answering, coalesce(sent_at, created_at) AS since FROM gw_outbox
+         WHERE ${LINE_IDS} AND send_id NOT LIKE 'unchecked:%' AND created_at >= ? ORDER BY created_at, rowid`,
         hold.since,
       );
-      const places = new Map(rows.map((row) => [row.place, row.answering ?? undefined]));
-      for (const [place, answering] of places) {
-        this.#postLine({ sendId: `unchecked:${hold.since}:${place}`, place, text: this.#lines().unchecked, answering, since: hold.since });
+      const places = new Map(rows.map((row) => [row.place, row]));
+      for (const { place, answering, since } of places.values()) {
+        this.#postLine({ sendId: `unchecked:${hold.since}:${place}`, place, text: this.#lines().unchecked, answering: answering ?? undefined, since });
       }
     } catch (error) {
       this.#print("could not tell that the model is no longer checked", { error: String(error) });

@@ -43,6 +43,8 @@ export interface VncSetting {
    * folder; a path may start with ~/. Unset: the server asks for no password.
    */
   passwordFile?: string;
+  /** On macOS, also use the Mac login for screen commands when the Mac is locked. Off unless the person opts in. */
+  unlock?: boolean;
 }
 
 interface BotSettings {
@@ -146,6 +148,7 @@ const Definition = Schema.Struct({
     Schema.Struct({
       port: Schema.Finite.check(Schema.makeFilter((port) => Number.isInteger(port) && port >= 1 && port <= 65_535)),
       passwordFile: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty())),
+      unlock: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   outage: Schema.optionalKey(Schema.Record(Schema.String, Schema.String.check(Schema.isNonEmpty()))),
@@ -184,7 +187,7 @@ function problem(raw: unknown, issue: { message: string; path?: readonly (Proper
     case "screen":
       return `"screen" must be an object of environment variables with text values, such as {"DISPLAY": ":99"}`;
     case "vnc":
-      return `"vnc" must be {"port": <the port of the VNC server on this computer>, "passwordFile": "<a file in the secrets folder>"}, such as {"port": 5900, "passwordFile": "vnc.env"}`;
+      return `"vnc" must be {"port": <the port of the VNC server on this computer>, "passwordFile": "<a file in the secrets folder>"}, such as {"port": 5900, "passwordFile": "vnc.env"}; optional "unlock" must be true or false`;
     case "thinking":
       return `"thinking" must be off, minimal, low, medium, high, xhigh or max`;
     case "outage":
@@ -258,7 +261,7 @@ export function readDefinition(file: string): { definition: BotDefinition; text:
       judge: decoded.judge,
       channels: decoded.channels.map((channel) => ({ ...channel })),
       ...(decoded.screen === undefined ? {} : { screen: { ...decoded.screen } }),
-      ...(decoded.vnc === undefined ? {} : { vnc: { port: decoded.vnc.port, ...(decoded.vnc.passwordFile === undefined ? {} : { passwordFile: decoded.vnc.passwordFile }) } }),
+      ...(decoded.vnc === undefined ? {} : { vnc: { ...decoded.vnc } }),
       ...(outage === undefined ? {} : { outage: outage as Partial<Record<OutageKey, string>> }),
       settings: { ...decoded.settings, compaction: { ...decoded.settings.compaction } },
     },

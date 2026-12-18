@@ -71,7 +71,7 @@ export interface Lease extends Holder {
   running: number;
 }
 
-export type Taken = { ok: true; done(): void } | { ok: false; lease: Lease };
+export type Taken = { ok: true; held(): boolean; done(): void } | { ok: false; lease: Lease };
 
 /** Machine-wide, for the processes of this user: /tmp is the same for a service and a terminal, $TMPDIR is not. */
 function defaultFile(): string {
@@ -150,7 +150,7 @@ export class ScreenLeases {
   /**
    * Take the screen for a screen command of holder, or keep the lease it has. While another holder has a lease that is
    * still in force, gives that lease instead. A holder has one lease: taking a screen gives up the one it had before.
-   * done(): the command ended.
+   * held(): this agent still holds the screen (a desktop link can take it at any time). done(): the command ended.
    */
   take(screen: string, holder: Holder, now = Date.now()): Taken {
     const busy = this.#transaction(() => {
@@ -176,6 +176,10 @@ export class ScreenLeases {
     let done = false;
     return {
       ok: true,
+      held: () => {
+        const current = this.holder(screen);
+        return current?.pid === process.pid && current.bot === holder.bot && current.conversation === holder.conversation;
+      },
       done: () => {
         if (done) return;
         done = true;

@@ -168,6 +168,17 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     expect(existsSync(join(workspace, "started"))).toBe(true);
   });
 
+  it("does not run the command if a desktop page takes over during screen preparation", async () => {
+    const { workspace, results } = await setUp(async () => {
+      leases!.seize(SCREEN, { ...main, conversation: "desktop:D1" });
+      return undefined;
+    });
+    await agent!.submit({ id: "w1", text: "use the screen", steer: false });
+    await waitFor(() => results().length === 1, { what: "the script's result" });
+    expect(results()[0]).toMatch(/refused: .*in use by a person.*desktop page link D1/);
+    expect(existsSync(join(workspace, "started"))).toBe(false);
+  });
+
   it("does not run the command while another agent holds the screen", async () => {
     const { workspace, results } = await setUp();
     const other = leases!.take(SCREEN, { bot: "/other-home/bots/b", name: "B", agent: "the main agent", conversation: "root" });

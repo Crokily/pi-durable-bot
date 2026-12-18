@@ -78,7 +78,7 @@ Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams �
 
 <p align="center"><img src="docs/media/keeps-going.webp" width="900" alt="左：bot 说：我卡住了，我的模型额度用完了，大约 15:00（GMT+11）我会自己接着做。15:00 之后它发出了周报。右：到了一笔 $5.00 的 API 充值、用尾号 4242 的 Visa 卡这一步，bot 问：可以付吗？对方说：ok, go。付款在点头之后才完成。"></p>
 
-锁着屏的 Windows 电脑，它也能用。
+锁着屏的 Windows 电脑，它也能用。在 Mac 上，[经你同意](docs/computer.md)，它也能用你的登录密码解锁。
 
 <p align="center"><img src="docs/media/windows.webp" width="900" alt="有 Windows 电脑？锁上屏出门就行。1：它用你的 PIN 解锁。2：它干活，这里是装一个应用。3：它再锁上。Windows 只在设置时要一次管理员权限，手机上看它屏幕的页面在 Windows 上也能用。"></p>
 
@@ -144,7 +144,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 这就是 **code mode**：agent 只拿到几个通用工具（`read`、`write`、`edit`、`bash`、`grep`、`find`、`screen`）和三个渠道动作（`send`、`react`、`call`），其余的它自己搭。还有一个工具 `task`，用来把活交给它的助手（见下）。用 `codemode`（pi 的 code mode），它会写一段 JavaScript 脚本，在沙箱里调用这些工具和 [MCP 服务器](docs/computer.md#mcp-servers)的工具；只有脚本返回的结果会回到它这里。
 
-详见 [docs/computer.md](docs/computer.md)（英文）：`grep` 和 `find`、屏幕和谁在用它、密钥打码、Windows 的管理员命令和锁屏，以及 Linux 上每条命令各自的 systemd scope。
+详见 [docs/computer.md](docs/computer.md)（英文）：`grep` 和 `find`、屏幕和谁在用它、密钥打码、Windows 的管理员命令、Windows 和 macOS 的锁屏，以及 Linux 上每条命令各自的 systemd scope。
 
 ### 👥 自己的助手
 

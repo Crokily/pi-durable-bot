@@ -186,9 +186,9 @@ export interface AgentOptions {
     leases?: ScreenLeases;
     /**
      * Before each screen command, once the agent holds the screen: what the computer does first, such as unlocking
-     * Windows' lock screen. A note for the agent comes before the command's output.
+     * the screen. A desktop page can take it meanwhile. A note for the agent comes before the command's output.
      */
-    before?(): Promise<string | undefined>;
+    before?(held: () => boolean): Promise<string | undefined>;
   };
   /**
    * System prompt parts, rendered before each request in this order. pi-durable sends only the parts that changed, at
@@ -533,7 +533,11 @@ export class Agent {
           });
           if (!taken.ok) return { output: text(renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot)), isError: true };
           try {
-            const note = await options.screen.before?.().catch((error: unknown) => `Pots could not prepare the screen: ${error instanceof Error ? error.message : String(error)}`);
+            const note = await options.screen.before?.(() => !call.abortSignal?.aborted && taken.held()).catch((error: unknown) => `Pots could not prepare the screen: ${error instanceof Error ? error.message : String(error)}`);
+            if (options.screen.before && !taken.held()) {
+              const other = leases().holder(screen.key);
+              return { output: text(other ? renderBusy(screen, other, leases().idleMs, options.screen.bot) : "Not run: you no longer hold the screen."), isError: true };
+            }
             if (note) api.output(`${note}\n\n`);
             return await createBashTool({ prepare: environment({ ...screen.env, ...(await childEnv(api.conversationId, () => api.snapshot(Children, ROOT_CONVERSATION_ID, call))) }) }).execute(args, api, call);
           } finally {

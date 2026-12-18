@@ -307,12 +307,14 @@ export function bodyHash(text: string): string {
   return createHash("sha256").update(text.trim().replace(/\s+/g, " ")).digest("hex");
 }
 
+export type QuoteSource = { hash?: string; sender?: string };
+
 /**
  * The text without the quote of an earlier email at its end: a run of "> " lines, and the line or two before it that
  * end with a colon and say who wrote it ("On Tue, … wrote:", "…写道："). Text after the quote, or a quote with no such
  * line, stays.
  */
-export function withoutQuote(text: string, parentHash?: string): { text: string; quote?: string } {
+export function withoutQuote(text: string, parent?: QuoteSource): { text: string; quote?: string } {
   const lines = text.split("\n");
   let end = lines.length;
   while (end > 0 && !lines[end - 1]!.trim()) end--;
@@ -330,13 +332,16 @@ export function withoutQuote(text: string, parentHash?: string): { text: string;
   const line = lines[header]!.trim();
   const before = lines[header - 1]?.trim() ?? "";
   if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
-  if (parentHash !== undefined) {
-    const quoted = lines.slice(start, end).map((part) => part.replace(/^\s*> ?/, "")).join("\n");
-    if (bodyHash(quoted) !== parentHash) return { text };
-  } else {
-    // Older entries have no hash. A colon alone ("New requirement:") does not say who wrote the quote.
-    const attribution = lines.slice(header, start).join(" ").trim();
-    if (!/<[^<>@\s]+@[^<>@\s]+>|\bwrote\s*[:：]$|写道\s*[:：]$|寫道\s*[:：]$|\bescreveu\s*[:：]$/i.test(attribution)) return { text };
+  // A mail reader may quote the HTML part or omit a signature. In that case look for the parent's
+  // address in the attribution. A colon alone ("New requirement:") tells us nothing about the author.
+  const attribution = lines.slice(header, start).join(" ").trim();
+  const address = /<\s*([^<>@\s]+@[^<>@\s]+)\s*>/.exec(attribution)?.[1]?.toLowerCase();
+  const attributed = parent?.sender ? address === parent.sender : address !== undefined;
+  if (!attributed) {
+    if (parent?.hash) {
+      const quoted = lines.slice(start, end).map((part) => part.replace(/^\s*> ?/, "")).join("\n");
+      if (bodyHash(quoted) !== parent.hash) return { text };
+    } else if (!/\bwrote\s*[:：]$|写道\s*[:：]$|寫道\s*[:：]$|\bescreveu\s*[:：]$/i.test(attribution)) return { text };
   }
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };

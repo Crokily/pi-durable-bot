@@ -262,11 +262,10 @@ describe("email channel: receiving", () => {
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
 
-  it("keeps a new block quote in a reply even when the log has the parent", async () => {
+  it.each(["Thanks.\nNew requirement:\n> Cancel Friday deployment.", "谢谢。\n新的要求：\n> 取消周五的部署。"])("keeps a new block quote even with the parent in the log: %s", async (text) => {
     const stored: Stored[] = [];
     await make().start(sink(stored, { keep: true }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Plan", text: "What is the plan?", messageId: "<plan@x>" }, signed));
-    const text = "Thanks.\nNew requirement:\n> Cancel Friday deployment.";
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Plan", text, inReplyTo: "<plan@x>", messageId: "<change@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
     const reply = await one(stored[1]!.raw);
@@ -631,6 +630,24 @@ describe("email channel: sending", () => {
     expect((result as { message: string }).message.startsWith(`${trip.place!.address}/`)).toBe(true);
   });
 
+  it("leaves out a quote of the bot's email even when the reader quotes the HTML or drops the signature", async () => {
+    const { stored } = await started();
+    const text = "The **plan** is [ready](https://example.org/plan).";
+    await channel!.call("send", { to: COLIN, subject: "Plan", text });
+    const sent = await simpleParser(server.received[0]!.raw);
+    expect(sent.html).toContain("<strong>plan</strong>");
+    expect(sent.text).toContain("-- \nJuno");
+    const quotes = [sent.text!, sent.text!.replace(" is ", "\nis "), "The *plan* is ready <https://example.org/plan>.", text];
+    for (const [i, quote] of quotes.entries()) {
+      const reply = `Thanks.\n\nOn Tue, Juno <${BOT}> wrote:\n${quote.replace(/^/gm, "> ")}`;
+      server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Plan", text: reply, inReplyTo: sent.messageId!, messageId: `<reply-${i}@x>` }, signed));
+    }
+    await vi.waitFor(() => expect(stored).toHaveLength(1 + quotes.length), { timeout: 10_000 });
+    for (const { raw } of stored.slice(1)) {
+      expect((await one(raw)).text).toContain("Thanks.\n\n(The quoted earlier email of this conversation is left out.)");
+    }
+  });
+
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {
     // A state file from before each bot had a key, with the newest email of each conversation, still reads: its cursor
     // and conversations stay, and a key is made once, at the next start.
@@ -973,10 +990,15 @@ describe("email channel: bot.json", () => {
     expect(conversationName("回复：转发: 行程")).toBe("行程");
     expect(conversationName("Report: Q3")).toBe("Report: Q3");
     expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
-    const parent = bodyHash("Lunch? Today");
+    const parent = { hash: bodyHash("Lunch? Today"), sender: "bob@x.com" };
     expect(withoutQuote("Yes\n\nBob a écrit :\n> Lunch?\n> Today", parent).text).toBe("Yes");
+    const nested = { hash: bodyHash("Plan\n> Lunch? Today"), sender: "bot@example.invalid" };
+    expect(withoutQuote("Yes\nOn Tue, Juno <bot@example.invalid> wrote:\n> Plan\n>> Lunch?\n>> Today", nested).text).toBe("Yes");
     const more = "Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today\n> Bring the plans.";
     expect(withoutQuote(more, parent)).toEqual({ text: more });
+    expect(withoutQuote(more.replace("Bob", "Bob <bob@x.com>"), parent).text).toBe("Yes");
+    const other = more.replace("Bob", "Ann <ann@x.com>");
+    expect(withoutQuote(other, parent)).toEqual({ text: other });
     // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
     // A quote with no line saying who wrote it stays.

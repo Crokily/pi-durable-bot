@@ -8,7 +8,7 @@ import { expandHome, writeState } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
-import { bodyHash, conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
+import { bodyHash, conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, type QuoteSource, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 // Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
 // an agent, set up through its API), or an ordinary mailbox such as Gmail, iCloud, Fastmail or 163 with an app
@@ -23,11 +23,11 @@ import { bodyHash, conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type 
 
 /**
  * What the inbox stores for this channel: an email INBOX got, one AgentMail's WebSocket told of first, or one the bot
- * sent (by send, with its send ID, or by call). trim: the parent email's text hash, or true for an older entry without one.
+ * sent (by send, with its send ID, or by call). trim: the logged parent's text hash and sender, or true in older inbox entries.
  */
 type Raw =
-  | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean | string; mail: Mail }
-  | { source: "agentmail"; conversation: string; trim?: boolean | string; mail: Mail }
+  | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean | QuoteSource; mail: Mail }
+  | { source: "agentmail"; conversation: string; trim?: boolean | QuoteSource; mail: Mail }
   | { source: "sent"; sendId?: string; conversation: string; mail: Mail };
 
 /** What the channel keeps in channels/<id>.json in the bot's folder. */
@@ -485,7 +485,7 @@ class EmailChannel implements ChannelAdapter {
     if (m.bcc?.length) head.push(`Bcc: ${people(m.bcc)}`);
     if (m.replyTo?.length && !(m.replyTo.length === 1 && m.replyTo[0]!.address === m.from?.address)) head.push(`Reply-To: ${people(m.replyTo)}`);
     if (m.automatic) head.push(m.automatic);
-    const trimmed = raw.source !== "sent" && raw.trim ? withoutQuote(m.text, typeof raw.trim === "string" ? raw.trim : undefined) : { text: m.text };
+    const trimmed = raw.source !== "sent" && raw.trim ? withoutQuote(m.text, raw.trim === true ? undefined : raw.trim) : { text: m.text };
     // An email with only an HTML part: the bot opens the part, a file of the message, when it wants to read it.
     let body = !trimmed.text.trim() && m.files.some((file) => file.index === "html") ? `(This email has no plain text part; its HTML part is the file ${HTML_FILE}.)` : trimmed.text;
     if (trimmed.quote) body += "\n\n(The quoted earlier email of this conversation is left out.)";
@@ -633,16 +633,16 @@ class EmailChannel implements ChannelAdapter {
   }
 
   /**
-   * The hash if the log keeps the whole text of the email this one answers (in the conversation the channel noted for it,
+   * The sender and hash if the log keeps the whole text of the email this one answers (in the conversation the channel noted for it,
    * else in this one's), so the bot has it and its quote can go. Not when the channel saw it but the log keeps only
    * who, where and when, as for email from someone not on wakeFrom, nor when it is not in the log yet, nor when its text
    * was cut or not read: then the quote is all the bot has of it.
    */
-  async #quoteOf(mail: Mail, conversation: string): Promise<boolean | string> {
+  async #quoteOf(mail: Mail, conversation: string): Promise<false | QuoteSource> {
     if (mail.inReplyTo === undefined) return false;
     const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
     if (!parent || parent.cut !== undefined || parent.unread) return false;
-    return parent.bodyHash ?? true;
+    return { ...(parent.bodyHash ? { hash: parent.bodyHash } : {}), ...(parent.from ? { sender: parent.from.address } : {}) };
   }
 
   /** An email the log keeps, by its conversation and Message-ID. */

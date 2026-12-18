@@ -88,7 +88,7 @@ Tell your person:
 | `pots trace` | What a bot did: its last wakes, or one wake from its events to the messages it sent |
 | `pots routine list` | The work a bot repeats on a schedule, with each routine's next time and last run |
 | `pots bot new` / `pots bot list` | More bots on the same computer ([below](#add-another-bot)) |
-| The install line again; with npm, `npm install -g pi-durable-bot@latest`, then `pots service restart` | Upgrade |
+| `pots update [--check]` (or the install line again; manually: `npm install -g pi-durable-bot@latest`, then `pots service restart`) | Upgrade Pots to the newest version and restart its service (falls back to the official installer when needed); `--check` only checks and exits `2` if an update is out |
 | `pots service uninstall`, then `npm uninstall -g pi-durable-bot` when Pots is in your own npm (whichever way it got there) | Remove it. Pots in `~/.pots/node`, put there by the install line, goes with `~/.pots/`; the bots stay there until that folder is deleted. So does the screen lease file, `/tmp/pots-screens-<uid>.sqlite` (on Windows, `pots-screens.sqlite` in the temporary folder) |
 
 ## Add another bot

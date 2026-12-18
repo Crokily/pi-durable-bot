@@ -14,6 +14,7 @@ import { mcpCommand } from "./mcp.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
+import { updateCommand } from "./update.ts";
 
 // pots: one command for people and for the bots. People set up and run bots (init, chat, service, status); bots and
 // their scripts act in their channels (send, react, call, wake, routine, form, context, turn-page, children). Each
@@ -174,7 +175,7 @@ const admin = Command.make("admin").pipe(
 
 const pots = Command.make("pots").pipe(
   Command.withDescription("Pots (pi-durable-bot): AI coworkers that live on this computer and work in your chat apps."),
-  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
+  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
 /**
@@ -225,7 +226,7 @@ Command.run(pots, { version }).pipe(
       if (gatewayRunning) return;
       const unshown = unshownError(exit);
       if (unshown !== undefined) process.stderr.write(`pots: ${unshown}\n`);
-      Runtime.defaultTeardown(exit, (code) => void written().then(() => process.exit(code)));
+      Runtime.defaultTeardown(exit, (code) => void written().then(() => process.exit(code === 0 ? Number(process.exitCode ?? 0) : code)));
     },
   }),
 );

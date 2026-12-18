@@ -386,7 +386,7 @@ const TASK = "Pots";
 const launcher = join(POTS_HOME, "bin", "gateway.vbs");
 /** A PowerShell string literal. */
 const ps = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+const powershell = (script: string, exec = run) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
 
 /** As long as systemd (TimeoutStopSec) and launchd (ExitTimeOut) let the gateway stop before they kill it. */
 const STOP_TIMEOUT_MS = 30_000;
@@ -413,15 +413,22 @@ export function askGatewayToStop(pid: number): Promise<boolean> {
  * Stop the gateway the task started, as systemd and launchd do: ask it to stop, and end its processes only when it has
  * not ended within their time. Then stop the task, whose launcher starts the gateway again after an exit with an error.
  */
-const stopWindowsGateway = Effect.gen(function* () {
-  const pid = runningGateway();
-  if (pid !== undefined && (yield* Effect.promise(() => askGatewayToStop(pid)))) {
+export const stopWindowsGateway = (exec = run, current = runningGateway, ask = askGatewayToStop) => Effect.gen(function* () {
+  const pid = current();
+  if (pid !== undefined && (yield* Effect.promise(() => ask(pid)))) {
     const deadline = Date.now() + STOP_TIMEOUT_MS;
     while (processRunning(pid) && Date.now() < deadline) yield* Effect.sleep("200 millis");
   }
-  yield* powershell(`Stop-ScheduledTask -TaskName ${ps(TASK)} -ErrorAction SilentlyContinue`).pipe(Effect.ignore);
-  const left = runningGateway();
-  if (left !== undefined) yield* run("taskkill", ["/PID", String(left), "/T", "/F"], { quiet: true }).pipe(Effect.ignore);
+  const state = `(Get-ScheduledTask -TaskName ${ps(TASK)} -ErrorAction SilentlyContinue).State`;
+  const task = yield* powershell(`Stop-ScheduledTask -TaskName ${ps(TASK)} -ErrorAction SilentlyContinue; ${state}`, exec).pipe(Effect.orElseSucceed(() => ""));
+  const left = current();
+  if (left !== undefined) yield* exec("taskkill", ["/PID", String(left), "/T", "/F"], { quiet: true }).pipe(Effect.ignore);
+  // taskkill can fail because the gateway already exited. Conversely the launcher can have started a new one.
+  // A task still stopping when Stop-ScheduledTask returned may by now have stopped too.
+  const launcherRunning = task === "Running" && (yield* powershell(state, exec)) === "Running";
+  const live = current();
+  if (live !== undefined) return yield* Effect.fail(userError(`The gateway is still running as process ${live}.`));
+  if (launcherRunning) return yield* Effect.fail(userError(`The ${TASK} task is still running and can start the gateway again.`));
   rmSync(PID_FILE, { force: true });
 });
 
@@ -451,8 +458,7 @@ const windows: ServiceManager = {
           "",
         ].join("\r\n"),
       );
-      yield* stopWindowsGateway;
-      yield* powershell(
+      const register = powershell(
         [
           `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${ps(`"${launcher}"`)}`,
           "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
@@ -463,7 +469,9 @@ const windows: ServiceManager = {
           `Register-ScheduledTask -TaskName ${ps(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
           `Start-ScheduledTask -TaskName ${ps(TASK)}`,
         ].join("; "),
-      ).pipe(
+      );
+      yield* stopWindowsGateway().pipe(
+        Effect.andThen(register),
         // A first install whose task did not register leaves no launcher, so that the next one is first too and asks
         // about pots admin.
         Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(launcher, { force: true })) : Effect.void)),
@@ -479,7 +487,7 @@ const windows: ServiceManager = {
     }),
   uninstall: () =>
     Effect.gen(function* () {
-      yield* stopWindowsGateway;
+      yield* stopWindowsGateway();
       // Pots' VNC service and pots admin's task, with pots admin's own rights, before the task goes.
       const { ADMIN_TASK, adminLauncher, removeAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
       const { removeVncService, VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
@@ -491,7 +499,7 @@ const windows: ServiceManager = {
     }),
   restart: () =>
     Effect.gen(function* () {
-      yield* stopWindowsGateway;
+      yield* stopWindowsGateway();
       yield* powershell(`Start-ScheduledTask -TaskName ${ps(TASK)}`);
     }),
   logs: (options) => tailFile(LOG_FILE, options),

@@ -253,6 +253,47 @@ describe("the systemd service", () => {
   });
 });
 
+describe("stopping the Windows gateway", () => {
+  it.each(["stuck", "restarted", "exited", "killed", "launcher", "stopped"])("checks which gateway is left after stopping the task: %s", async (outcome) => {
+    const { stopWindowsGateway } = await import("../src/cli/service.ts");
+    const { PID_FILE } = await import("../src/core/home.ts");
+    mkdirSync(process.env.POTS_HOME!, { recursive: true });
+    let pid: number | undefined = 123;
+    writeFileSync(PID_FILE, String(pid));
+    const result = await Effect.runPromiseExit(
+      stopWindowsGateway(
+        (command, args) => {
+          if (command === "powershell.exe") {
+            if (outcome === "launcher") return Effect.succeed("Running");
+            if (outcome !== "stopped") return Effect.fail(userError("could not stop the task"));
+            pid = undefined;
+            return Effect.succeed(args.at(-1)!.startsWith("Stop-") ? "Running" : "Ready");
+          }
+          expect(outcome).not.toBe("stopped");
+          expect([command, ...args]).toEqual(["taskkill", "/PID", "123", "/T", "/F"]);
+          if (outcome === "restarted") {
+            pid = 456;
+            writeFileSync(PID_FILE, String(pid));
+          } else if (outcome !== "stuck") pid = undefined;
+          return outcome === "stuck" || outcome === "exited" ? Effect.fail(userError("taskkill failed")) : Effect.succeed("");
+        },
+        () => pid,
+        async () => false,
+      ),
+    );
+    if (outcome === "launcher") {
+      expect(Exit.isFailure(result) && String(Cause.squash(result.cause))).toContain("task is still running");
+    } else if (pid === undefined) {
+      expect(Exit.isSuccess(result)).toBe(true);
+      expect(existsSync(PID_FILE)).toBe(false);
+    } else {
+      expect(Exit.isFailure(result) && String(Cause.squash(result.cause))).toContain("still running as process " + pid);
+      expect(readFileSync(PID_FILE, "utf8")).toBe(String(pid));
+    }
+    rmSync(PID_FILE, { force: true });
+  });
+});
+
 describe("after a restart", () => {
   it.runIf(process.platform === "linux")("says that a gateway runs only while it runs, and waits for the next one when it ended", { timeout: 60_000 }, async () => {
     const { restarted } = await import("../src/cli/service.ts");

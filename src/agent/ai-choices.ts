@@ -153,7 +153,10 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
   const providers = models.getProviders();
   const main = MAIN(w);
   const { notOffered, offersLogin } = await piModels();
-  const readyIds = offerReady ? [...new Set((await models.getAvailable()).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
+  // Not getAvailable(): pi's ModelRuntime answers that, without a provider, with the list of its last refresh that was
+  // not overtaken. While a newer refresh runs, as pi starts one for each provider registered, that list can be old, or
+  // empty.
+  const readyIds = offerReady ? [...new Set((await models.getAvailableOfType("chat")).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
   const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
   readyIds.sort((a, b) => rank(a) - rank(b));
   // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person

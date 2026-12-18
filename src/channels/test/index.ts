@@ -42,10 +42,10 @@ export function validateChannel(config: ChannelConfig): void {
   platformDir(config);
 }
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
+export function createChannel(config: ChannelConfig, env: ChannelEnv, { readOnFirstStart = false } = {}): ChannelAdapter {
   const every = typeof config.workingEvery === "number" ? config.workingEvery : 1_000;
   const slow = typeof config.slowPosts === "object" && config.slowPosts !== null ? (config.slowPosts as Record<string, number>) : {};
-  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, every, slow);
+  return new TestChannel(config.id, platformDir(config), typeof config.me === "string" ? config.me : "bot", env, every, slow, readOnFirstStart);
 }
 
 interface PlatformRecord {
@@ -71,13 +71,15 @@ class TestChannel implements ChannelAdapter {
   readonly #me: string;
   readonly #env: ChannelEnv;
   readonly #slow: Record<string, number>;
+  readonly #readOnFirstStart: boolean;
   #offset = 0;
   #timer?: NodeJS.Timeout;
   #reading: Promise<void> = Promise.resolve();
   #sink?: ChannelSink;
   readonly working: WorkingSign;
 
-  constructor(id: string, dir: string, me: string, env: ChannelEnv, every: number, slow: Record<string, number>) {
+  constructor(id: string, dir: string, me: string, env: ChannelEnv, every: number, slow: Record<string, number>, readOnFirstStart: boolean) {
+    this.#readOnFirstStart = readOnFirstStart;
     this.id = id;
     this.#slow = slow;
     const record = async (type: string, to: Address) => {
@@ -98,11 +100,11 @@ class TestChannel implements ChannelAdapter {
 
   /**
    * Read the platform from its start, so what came while the gateway was down is filled in; the inbox drops what it
-   * already has. On a bot's first start there was no "while down": it starts at the end, as the Slack adapter does.
+   * already has. On the first start skip existing history unless the file takes messages for the bot before it starts.
    */
   async start(sink: ChannelSink): Promise<void> {
     this.#sink = sink;
-    this.#offset = sink.lastAlive() === undefined && existsSync(this.#file) ? (await stat(this.#file)).size : 0;
+    this.#offset = !this.#readOnFirstStart && sink.lastAlive() === undefined && existsSync(this.#file) ? (await stat(this.#file)).size : 0;
     const poll = () => {
       this.#reading = this.#reading.then(() => this.#read(sink)).catch((error) => sink.log("read failed", { error: String(error) }));
     };

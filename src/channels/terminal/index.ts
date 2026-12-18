@@ -17,7 +17,8 @@ import { appendRecord, createChannel as createFileChannel, platformFile } from "
  */
 export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter {
   const dir = channelDir(config, env.botDir);
-  const channel = createFileChannel({ ...config, dir, me: TERMINAL_BOT }, env);
+  // pots chat accepts messages even before the bot has run once.
+  const channel = createFileChannel({ ...config, dir, me: TERMINAL_BOT }, env, { readOnFirstStart: true });
   const call = channel.call.bind(channel);
   channel.call = async (method, params) => {
     if (method !== "ask-secret") return call(method, params);

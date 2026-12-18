@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
+import { TerminalDm } from "../src/channels/terminal/dm.ts";
+import { createChannel as terminal, terminalDir } from "../src/channels/terminal/index.ts";
 import type { WakeTarget } from "../src/core/wake.ts";
 import { CONNECT_WAIT_MS } from "../src/gateway/channels.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
@@ -38,6 +40,35 @@ async function openGateway(file = ":memory:") {
 }
 
 describe("Gateway", () => {
+  it("wakes once for terminal messages left before the first start and between starts", async () => {
+    const botDir = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    const dm = new TerminalDm(terminalDir(botDir), "alice");
+    try {
+      for (const text of ["before the first start", "while stopped"]) {
+        const heard: (string | undefined)[] = [];
+        dm.say(text);
+        const { sql, gateway, prints } = await openGateway(join(botDir, "bot.sqlite"));
+        try {
+          const channel = terminal({ id: "local", type: "terminal" }, { botDir, botName: target.name, log: () => {} });
+          const deliver: WakeTarget["deliver"] = async (wake) => {
+            heard.push(...wake.events.map((event) => event.text));
+            return { submission: wake.id };
+          };
+          await gateway.start({ ...target, deliver }, [channel]);
+          await until(() => prints.includes("channel connected"));
+          dm.say("online");
+          await until(() => heard.includes("online"));
+          expect(heard).toEqual([text, "online"]);
+        } finally {
+          await gateway.stop();
+          await sql.close();
+        }
+      }
+    } finally {
+      rmSync(botDir, { recursive: true, force: true });
+    }
+  });
+
   it("sends once per send ID and answers a repeat with the same message", async () => {
     const { sql, gateway } = await openGateway();
     const channel = new MemoryChannel();

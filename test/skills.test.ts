@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -7,7 +8,8 @@ import { gunzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { piModule } from "../src/agent/models.ts";
 import { botPaths } from "../src/bot/definition.ts";
-import { folderSection, type PromptFacts, workSection } from "../src/bot/prompt.ts";
+import { folderSection, logSection, type PromptFacts, workSection } from "../src/bot/prompt.ts";
+import { findShell } from "../src/windows/admin.ts";
 
 // The skills and the page kit that come with Pots: what each skill says about itself, that pi's loader finds them for
 // every bot, from the source tree and from the package as npm packs it (Astra A12), and that the prompt points to them.
@@ -288,6 +290,20 @@ describe("the prompt", () => {
     secretsDir: join(work, "secrets"),
     sharedMemory: join(work, "memory"),
   };
+
+  it("opens the message log from the prompt even when the path has spaces and a single quote", () => {
+    const dir = join(work, "Ada's $home");
+    mkdirSync(dir);
+    const paths = botPaths(dir);
+    const db = new DatabaseSync(paths.db);
+    db.exec("CREATE TABLE messages (n INTEGER); INSERT INTO messages VALUES (42)");
+    db.close();
+
+    const example = logSection({ ...facts, paths }).split("\n").find((line) => line.trimStart().startsWith("node -e "))!;
+    const result = spawnSync(findShell(), ["-c", example.replace("SELECT ...", "SELECT n FROM messages")], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("42");
+  });
 
   it("points to the channel skills and the pages skill, and to docs only for the outage lines' keys, on a page that exists", () => {
     const folder = folderSection(facts);

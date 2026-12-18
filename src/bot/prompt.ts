@@ -176,9 +176,10 @@ ${computerSection(facts)}`;
 
 export function logSection(facts: PromptFacts): string {
   const db = facts.paths.db;
+  const quoted = `'${db.replaceAll("'", `'\\''`)}'`;
   return `# Message log
 - SQLite file: ${db}. Open it read-only. For example:
-  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${db} "SELECT ..."
+  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${quoted} "SELECT ..."
 - Tables:
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.

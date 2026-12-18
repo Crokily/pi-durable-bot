@@ -222,17 +222,78 @@ describe("Gateway", () => {
     const channel = new MemoryChannel();
     channel.checkText = async (_to, _text, line) => (line?.answering === "mem:#general/bounce" ? "No automatic reply to a bounce." : undefined);
     await gateway.start(target, [channel]);
-    await expect(gateway.send("line-0", "mem:#general", "I am stuck", [], undefined, { answering: "mem:#general/bounce" })).rejects.toThrow("No automatic reply to a bounce.");
+    const notice = { place: "mem:#general", text: "I am stuck", since: Date.now() };
+    await expect(gateway.postLine({ ...notice, sendId: "stuck:0:mem:#general", answering: "mem:#general/bounce" })).rejects.toThrow("No automatic reply to a bounce.");
     expect(await sql.all("SELECT * FROM gw_outbox")).toEqual([]);
     channel.failBeforeSend = true;
-    await expect(gateway.send("line-1", "mem:#general", "I am stuck", [], undefined, { answering: "mem:#general/m1" })).rejects.toThrow("the platform is down");
-    expect(await sql.all("SELECT state, answering FROM gw_outbox")).toEqual([{ state: "sending", answering: "mem:#general/m1" }]);
+    const line = { ...notice, sendId: "stuck:1:mem:#general", answering: "mem:#general/m1" };
+    await expect(gateway.postLine(line)).rejects.toThrow("the platform is down");
+    // Another attempt at the same line, even with a new ID, retries the original send.
+    await expect(gateway.postLine({ ...line, sendId: "stuck:2:mem:#general" })).rejects.toThrow("the platform is down");
+    expect(await sql.all("SELECT send_id, state, answering FROM gw_outbox")).toEqual([{ send_id: line.sendId, state: "sending", answering: "mem:#general/m1" }]);
     channel.failBeforeSend = false;
-    await gateway.send("line-1", "mem:#general", "I am stuck");
+    // Even when the retry no longer names the message, the outbox remembers which one the line answers.
+    await gateway.postLine({ ...line, answering: undefined });
     await gateway.send("plain", "mem:#general", "hello");
     expect(channel.platform.map(({ text, answering }) => ({ text, answering }))).toEqual([{ text: "I am stuck", answering: "mem:#general/m1" }, { text: "hello", answering: undefined }]);
     await gateway.stop();
     await sql.close();
+  });
+
+  it("skips a late outage line after a thread reply, even while the inbox is still applying the reply", async () => {
+    const { sql, gateway } = await openGateway();
+    const channel = new MemoryChannel();
+    const apply = Promise.withResolvers<void>();
+    const translate = channel.translate.bind(channel);
+    channel.translate = async (raw) => {
+      await apply.promise;
+      return translate(raw);
+    };
+    await gateway.start(target, [channel]);
+    try {
+      const notice = { sendId: "ended:1:mem:#general", place: "mem:#general", text: "I stopped", since: Date.now() };
+      const reply = gateway.send("reply", "mem:#general/m1", "answer");
+      // The notice only learns where to go when the reply is already in the outbox line.
+      await Promise.all([reply, gateway.postLine(notice)]);
+      expect(await sql.all("SELECT * FROM gw_messages")).toEqual([]);
+      expect(await sql.all("SELECT send_id FROM gw_outbox")).toEqual([{ send_id: "reply" }]);
+      expect(channel.platform.map((row) => row.text)).toEqual(["answer"]);
+    } finally {
+      apply.resolve();
+      await gateway.stop();
+      await sql.close();
+    }
+  });
+
+  it("checks for a reply sent with call at the notice's turn, only in that place, and lets the next send through", async () => {
+    const { sql, gateway } = await openGateway();
+    const channel = new MemoryChannel();
+    const release = Promise.withResolvers<void>();
+    const logged = Promise.withResolvers<void>();
+    channel.checkText = async (_to, text) => {
+      if (text !== "first") return;
+      await release.promise;
+      return "not posted";
+    };
+    channel.call = async () => channel.sink!.receive("post", { id: "post", place: "general", text: "answer" });
+    await gateway.start({ ...target, ownMessage: () => logged.resolve() }, [channel]);
+    try {
+      const notice = { sendId: "ended:1:mem:#general", place: "mem:#general", text: "I stopped", since: Date.now() };
+      const first = expect(gateway.send("first", notice.place, "first")).rejects.toThrow("not posted");
+      const waiting = gateway.postLine(notice);
+      const next = gateway.send("next", notice.place, "next");
+      await gateway.call("mem", "post", {});
+      await logged.promise;
+      await gateway.postLine({ ...notice, sendId: "ended:1:mem:#random", place: "mem:#random" });
+      release.resolve();
+      await Promise.all([first, waiting, next]);
+      expect(channel.platform.map((row) => row.sendId)).toEqual(["ended:1:mem:#random", "next"]);
+      expect(await sql.get("SELECT 1 FROM gw_outbox WHERE send_id = ?", notice.sendId)).toBeUndefined();
+    } finally {
+      release.resolve();
+      await gateway.stop();
+      await sql.close();
+    }
   });
 
   it("can be stopped twice, and says so to calls after the stop", async () => {

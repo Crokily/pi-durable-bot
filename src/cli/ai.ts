@@ -159,7 +159,8 @@ const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnTyp
 /** The models and judges pi can use on this computer: those whose provider has a login, a key or a local server. */
 export const usable = (models: Models) =>
   Effect.promise(async () => ({
-    models: (await models.getAvailable()).map((model) => `${model.provider}/${model.id}`),
+    // Not getAvailable(), which can answer from an older list (aiChoices says why).
+    models: (await models.getAvailableOfType("chat")).map((model) => `${model.provider}/${model.id}`),
     judges: (await models.getAvailableOfType("classifier")).map((model) => `${model.provider}/${model.id}`),
   }));
 

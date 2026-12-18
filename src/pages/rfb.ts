@@ -551,12 +551,12 @@ function updateRequest(incremental: boolean, init: ServerInit): Buffer {
 }
 
 /** The keysyms of the keys Pots presses itself. */
-export const KEYSYM = { enter: 0xff0d, control: 0xffe3, shift: 0xffe1 } as const;
+export const KEYSYM = { enter: 0xff0d, control: 0xffe3, shift: 0xffe1, super: 0xffeb } as const;
 
 /** A key that a connection of Pots' own presses on the desktop. */
 export interface KeyPresser {
   /** Press and let go of the key with this keysym: a character's is its Latin-1 code. */
-  press(keysym: number): Promise<void>;
+  press(keysym: number, modifier?: number): Promise<void>;
   /** Type text in one write, without the pauses between individual key presses. */
   type(text: string): void;
   close(): void;
@@ -605,11 +605,13 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
   };
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   return {
-    press: async (keysym) => {
+    press: async (keysym, modifier) => {
       check();
+      if (modifier !== undefined) connection.write(key(modifier, true));
       connection.write(key(keysym, true));
       await pause(40);
       connection.write(key(keysym, false));
+      if (modifier !== undefined) connection.write(key(modifier, false));
       await pause(60);
     },
     type: (text) => {

@@ -105,7 +105,8 @@ describe("Mac lock screen", () => {
     const up = (keysym: number) => ({ down: false, keysym });
     const press = (keysym: number) => [down(keysym), up(keysym)];
     expect(connection.keys).toEqual([
-      ...press(KEYSYM.control), ...press(97), down(KEYSYM.shift), ...press(66), up(KEYSYM.shift), ...press(33), ...press(55), ...press(233), ...press(0x0100597d), ...press(KEYSYM.enter),
+      ...press(KEYSYM.control), down(KEYSYM.super), ...press(97), up(KEYSYM.super),
+      ...press(97), down(KEYSYM.shift), ...press(66), up(KEYSYM.shift), ...press(33), ...press(55), ...press(233), ...press(0x0100597d), ...press(KEYSYM.enter),
     ]);
     lock.checkRelease();
     const page = leases.seize("macos", { ...holder, conversation: "desktop:D1" });
@@ -142,13 +143,14 @@ describe("Mac lock screen", () => {
     expect(server.connections[0]?.keys.map((k) => k.keysym)).toEqual([KEYSYM.control, KEYSYM.control]);
   });
 
-  it("does not press Return on the desktop if someone unlocked during input", async () => {
+  it.each([4, 5])("checks for a manual unlock again before typing the password and before Return (check %i)", async (unlockAt) => {
     let checks = 0;
-    lock = new MacLock({ home, leases, system: { ...system, session: async () => ({ ...session, locked: ++checks < 4 }) } });
+    lock = new MacLock({ home, leases, system: { ...system, session: async () => ({ ...session, locked: ++checks < unlockAt }) } });
     await lock.beforeScreen(vnc, held);
     await waitFor(() => server.connections[0]?.closed === true);
     const keys = server.connections[0]?.keys.map((k) => k.keysym);
-    expect(keys).toContain(97);
+    expect(keys).toContain(KEYSYM.super);
+    expect(keys?.includes(66)).toBe(unlockAt === 5);
     expect(keys).not.toContain(KEYSYM.enter);
     expect(await lock.beforeScreen(vnc, held)).toBeUndefined();
   });

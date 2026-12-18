@@ -147,6 +147,9 @@ export class MacLock {
       await keys.press(KEYSYM.control);
       await this.#system.sleep(2_000);
       if (!(await locked()) || !held()) return;
+      // Command-A: replace a password someone started, rather than appending ours to it.
+      await keys.press(0x61, KEYSYM.super);
+      if (!(await locked()) || !held()) return;
       keys.type(password.toString());
       // Never send Return if the person unlocked in the meantime.
       if (!(await locked()) || !held()) return;

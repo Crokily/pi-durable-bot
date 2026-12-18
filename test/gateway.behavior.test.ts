@@ -716,6 +716,21 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("keeps the stopped line ahead of the reply when the chat app is slow to post the first line", async () => {
+    // The run stops after about half a second. The first ping works while the first line is still on its way.
+    let down = true;
+    model = await startFakeModel((request) => {
+      if (isPing(request)) down = false;
+      return down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request);
+    });
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.001" }, slowPosts: { [STUCK_LINE]: 3_000 } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 3, { what: "both lines and the reply", timeout: 15_000 });
+    forget();
+    expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), "ack: [wake] your model answers again"]);
+  });
+
   it("sees the end of a run it took up after a restart: the line, and going on by itself after a new login", async () => {
     let reply: FakeReply | undefined = { fail: { status: 503, message: "The service is temporarily unavailable" } };
     model = await startFakeModel((request) => reply ?? coworker(request));
@@ -863,14 +878,18 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
 
     const asked = gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length >= 1, { what: "the stuck line", timeout: 30_000 });
+    await waitFor(() => gateway.sent().length >= 2, { what: "the stuck and stopped lines", timeout: 30_000 });
+    const write = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    // An earlier reply since the model started failing, but before this bot told Alice it would carry on by
+    // itself. It still owes her the line when the checks end. A hold is shared by all bots on the computer.
+    write.prepare(`INSERT INTO gw_messages (address, channel, place, from_me, at)
+      SELECT ?, ?, to_address, 1, created_at - 1 FROM gw_outbox WHERE send_id LIKE 'ended:%'`).run(`${CHANNEL}:#dm-alice/earlier`, CHANNEL);
     // A send of the agent's or the command line cannot take the ID of Pots' own line; one that has such an ID from
     // before, to a place, gets no line.
-    const refused = await gateway.run(["send", `${CHANNEL}:#general`, "hello", "--id", "ended:task-42"]);
-    expect(refused).toMatchObject({ status: 1, stderr: expect.stringMatching(/Pots' own lines/) });
-    const write = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
     write.prepare("INSERT INTO gw_outbox (send_id, to_address, text, state, message, created_at, sent_at) VALUES ('ended:task-43', ?, 'hello', 'sent', ?, ?, ?)").run(`${CHANNEL}:#general`, `${CHANNEL}:#general/x`, Date.now(), Date.now());
     write.close();
+    const refused = await gateway.run(["send", `${CHANNEL}:#general`, "hello", "--id", "ended:task-42"]);
+    expect(refused).toMatchObject({ status: 1, stderr: expect.stringMatching(/Pots' own lines/) });
     await waitFor(() => gateway.sent().length === 3, { what: "the lines", timeout: 30_000 });
     expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), UNCHECKED_LINE]);
     // Each line is Pots' own automatic answer to the message Alice waits on, kept with the send; a chat channel posts it in the place.

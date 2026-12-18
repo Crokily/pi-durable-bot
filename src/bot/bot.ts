@@ -36,7 +36,7 @@ import type { Delivered, PlaceWake, WakeEvent, WakeTarget } from "../core/wake.t
 import type { Print, RunCommand } from "../gateway/config.ts";
 import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
-import { LINE_ID, LINE_IDS } from "../gateway/log.ts";
+import { LINE_ID, LINE_IDS, type OutageNotice } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
@@ -255,8 +255,6 @@ export class Bot implements WakeTarget {
   #carryOnAfter = false;
   /** The children that stopped for their model whose return the main agent was told, "<id>@<endedAt>", in this process. */
   readonly #toldBack = new Set<string>();
-  /** Per place, the line being posted there, so the next one sees it. */
-  readonly #lineQueue = new Map<Address, Promise<void>>();
   /** The lines that the agent is stuck, one look at a time. */
   #stuckLook: Promise<void> = Promise.resolve();
   /** Stop listening to the availability. */
@@ -356,6 +354,8 @@ export class Bot implements WakeTarget {
       const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;
       working = inputs ?? [];
       if (!ran) return;
+      // A later run can reply while we look up why this one ended.
+      const endedAt = Date.now();
       void this.#agent.runError(ran).then((error) => {
         if (!error) {
           if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
@@ -363,9 +363,9 @@ export class Bot implements WakeTarget {
           this.#carryOnAfter = false;
           return;
         }
-        this.#lastError = { at: Date.now(), error };
+        this.#lastError = { at: endedAt, error };
         this.#print("agent run failed", { error });
-        return this.#tellEnded(ran, error);
+        return this.#tellEnded(ran, error, endedAt);
       });
     });
     // The model failed and the run waits to ask it again: a line where people wait, once it has waited long enough.
@@ -741,7 +741,7 @@ export class Bot implements WakeTarget {
       if (failure?.reason === "model_error" && !agent.runInputs && (await agent.owesAnswer())) {
         // When the run ended, not when this process started.
         bot.#lastError = { at: failure.endedAt ?? Date.now(), error: failure.detail ?? "the model request failed" };
-        await bot.#tellEnded(failure.inputs, failure.detail ?? "");
+        await bot.#tellEnded(failure.inputs, failure.detail ?? "", bot.#lastError.at);
       }
       if (env.availability) {
         bot.#unlisten.push(
@@ -1091,12 +1091,12 @@ export class Bot implements WakeTarget {
     for (const [place, answering] of places) {
       // The line says it, or one before it did: no typing there until the model answers.
       this.#stopTyping(place);
-      void this.#postLine(`stuck:${failing.since}:${place}`, place, text, [], answering);
+      this.#postLine({ sendId: `stuck:${failing.since}:${place}`, place, text, answering, since: failing.since });
     }
   }
 
   /** A run ended without an answer: one line in each place where people waited on its wakes, saying how it goes on. */
-  async #tellEnded(inputs: readonly string[], error: string): Promise<void> {
+  async #tellEnded(inputs: readonly string[], error: string, endedAt: number): Promise<void> {
     const ended = endedBy(error);
     const again = this.#carryOnAfter;
     this.#carryOnAfter = false;
@@ -1112,7 +1112,9 @@ export class Bot implements WakeTarget {
       const cause = stopOf(error)?.cause ?? (await this.#agent.failing().catch(() => undefined))?.cause ?? "other";
       text = hold?.unchecked ? lines.unchecked : endedLine(lines, ended, cause, namedWait(error) ?? hold?.until);
     }
-    for (const [place, answering] of await this.#waitedPlaces(inputs)) void this.#postLine(`ended:${inputs[0]}:${place}`, place, text, inputs, answering);
+    for (const [place, answering] of await this.#waitedPlaces(inputs)) {
+      this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, inputs);
+    }
   }
 
   /**
@@ -1123,54 +1125,26 @@ export class Bot implements WakeTarget {
     const hold = heldModel(this.#env.availability, this.#definition.model);
     if (!hold?.unchecked || !this.#mayCarryOn || this.#agent.runInputs) return;
     try {
-      // Each place once, answering what its newest line answered.
-      const rows = await this.#sql.all<{ place: string; answering: string | null }>(
-        `SELECT to_address AS place, answering FROM gw_outbox WHERE ${LINE_IDS} AND send_id NOT LIKE 'unchecked:%' AND created_at >= ? ORDER BY created_at`,
+      // The hold is shared by all bots. In each place, only a reply since our last line there counts.
+      const rows = await this.#sql.all<{ place: string; answering: string | null; since: number }>(
+        `SELECT to_address AS place, answering, coalesce(sent_at, created_at) AS since FROM gw_outbox
+         WHERE ${LINE_IDS} AND send_id NOT LIKE 'unchecked:%' AND created_at >= ? ORDER BY created_at, rowid`,
         hold.since,
       );
-      const places = new Map(rows.map((row) => [row.place, row.answering ?? undefined]));
-      for (const [place, answering] of places) void this.#postLine(`unchecked:${hold.since}:${place}`, place, this.#lines().unchecked, [], answering);
+      const places = new Map(rows.map((row) => [row.place, row]));
+      for (const { place, answering, since } of places.values()) {
+        this.#postLine({ sendId: `unchecked:${hold.since}:${place}`, place, text: this.#lines().unchecked, answering: answering ?? undefined, since });
+      }
     } catch (error) {
       this.#print("could not tell that the model is no longer checked", { error: String(error) });
     }
   }
 
-  /**
-   * Post a line for the bot, once per send ID, also across crashes; a line the chat app did not take goes again with
-   * the same ID. Not when the bot's last word in the place is such a line already: the same one, or a stuck one.
-   */
-  #postLine(sendId: string, place: Address, text: string, wakes: readonly string[] = [], answering?: Address): Promise<void> {
-    // One at a time per place: a line on its way is seen by the next.
-    const posted = (this.#lineQueue.get(place) ?? Promise.resolve()).then(() => this.#postLineNow(sendId, place, text, wakes, answering));
-    this.#lineQueue.set(place, posted);
-    void posted.then(() => {
-      if (this.#lineQueue.get(place) === posted) this.#lineQueue.delete(place);
+  /** Take a place in the outbox at once: the agent's next send must not pass this line. */
+  #postLine(notice: OutageNotice, wakes: readonly string[] = []): void {
+    void this.#gateway.postLine(notice, wakes).catch((error: unknown) => {
+      this.#print("could not post that the model cannot answer", { place: notice.place, error: String(error) });
     });
-    return posted;
-  }
-
-  /** answering: the message people waited on, which the line answers; email makes it an automatic reply to it. */
-  async #postLineNow(sendId: string, place: Address, text: string, wakes: readonly string[], answering?: Address): Promise<void> {
-    try {
-      const before = await this.#sql.get<{ send_id: string; text: string; state: string; message: string | null; at: number; answering: string | null }>(
-        `SELECT send_id, text, state, message, COALESCE(sent_at, created_at) AS at, answering FROM gw_outbox WHERE to_address = ? AND ${LINE_IDS} ORDER BY created_at DESC LIMIT 1`,
-        place,
-      );
-      let id = sendId;
-      if (before && before.send_id !== sendId && (before.text === text || (before.send_id.startsWith("stuck:") && sendId.startsWith("stuck:")))) {
-        const spoke = await this.#sql.get("SELECT 1 AS spoke FROM gw_messages WHERE place = ? AND from_me = 1 AND deleted_at IS NULL AND at > ? AND address IS NOT ?", place, before.at, before.message);
-        if (!spoke) {
-          if (before.state === "sent") return;
-          if (before.text !== text) return;
-          // The same line, which the chat app has not taken yet, answering the same message: it goes again, as itself.
-          // One that answered another message keeps what it answered, so this one goes as a line of its own.
-          if ((before.answering ?? undefined) === answering) id = before.send_id;
-        }
-      }
-      await this.#gateway.send(id, place, text, wakes, undefined, answering ? { answering } : undefined);
-    } catch (error) {
-      this.#print("could not post that the model cannot answer", { place, error: String(error) });
-    }
   }
 
   /**

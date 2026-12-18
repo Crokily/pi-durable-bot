@@ -10,7 +10,8 @@
 (*                                                                         *)
 (* Sends to one place wait in a line, in memory, in the order they came:   *)
 (* each goes on once the one before it has ended, posted or failed. Sends  *)
-(* to other places have lines of their own.                                *)
+(* to other places have lines of their own. At its turn, an automatic     *)
+(* line may be skipped without a send: Outage.tla models the decision.    *)
 (*                                                                         *)
 (* Assumptions:                                                            *)
 (* - findSent is exact: a message the platform accepted is found by its    *)
@@ -46,6 +47,7 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS
     Calls,      \* the place of each send, in the order of the calls
+    Notices,    \* the calls that may be skipped when their turn comes
     Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer
     MaxCrashes
 
@@ -62,7 +64,7 @@ Place(s) == Calls[s]
 VARIABLES
     outbox,    \* durable: gw_outbox state per send ID, "none", "sending" or "sent"
     posted,    \* the platform: its messages, as send IDs, in the order it took them
-    done,      \* durable: pi-durable has the tool's result, "no", "sent" or "failed"
+    done,      \* pi-durable has the tool's result, or an automatic line's call ended (also when skipped)
     pc,        \* in memory: where the running send call is
     line,      \* in memory: per place, the sends in its line, in the order they came
     crashes,
@@ -109,6 +111,17 @@ Turn(s) ==
     /\ Head(line[Place(s)]) = s
     /\ pc' = [pc EXCEPT ![s] = "read"]
     /\ UNCHANGED <<outbox, posted, done, line, crashes, retried, asked, kept, given, mismatched>>
+
+\* An automatic line is no longer needed. It leaves the line at its turn, before even looking up the send ID.
+Skip(s) ==
+    /\ s \in Notices
+    /\ pc[s] = "wait"
+    /\ Head(line[Place(s)]) = s
+    /\ Leave(s)
+    /\ done' = [done EXCEPT ![s] = "skipped"]
+    /\ pc' = [pc EXCEPT ![s] = "idle"]
+    /\ asked' = [asked EXCEPT ![s] = "none"]
+    /\ UNCHANGED <<outbox, posted, crashes, retried, kept, given, mismatched>>
 
 \* log.outbox(sendId): sent -> return it; sending -> a crash left it unclear; nothing -> record "sending" first. The send
 \* gives the adapter what the record keeps, when there is one, else what this call says.
@@ -199,7 +212,7 @@ CrashAndRestart ==
     /\ given' = [s \in SendIds |-> "none"]
     /\ UNCHANGED <<outbox, posted, done, kept, mismatched>>
 
-Step(s) == Call(s) \/ Turn(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
+Step(s) == Call(s) \/ Turn(s) \/ Skip(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
 
 Next == (\E s \in SendIds : Step(s)) \/ CrashAndRestart
 
@@ -208,7 +221,8 @@ Spec == Init /\ [][Next]_vars /\ \A s \in SendIds : WF_vars(Step(s))
 TypeOK ==
     /\ outbox \in [SendIds -> {"none", "sending", "sent"}]
     /\ posted \in Seq(SendIds)
-    /\ done \in [SendIds -> {"no", "sent", "failed"}]
+    /\ done \in [SendIds -> {"no", "sent", "failed", "skipped"}]
+    /\ \A s \in SendIds \ Notices : done[s] # "skipped"
     /\ pc \in [SendIds -> {"new", "wait", "read", "begin", "check", "send", "record", "finish", "failed", "idle"}]
     /\ line \in [Places -> Seq(SendIds)]
     /\ crashes \in 0..MaxCrashes
@@ -243,7 +257,7 @@ OneAtATime ==
 \* Every send goes out in the end, however often the process dies.
 EverySendGoesOut == <>(\A s \in SendIds : done[s] = "sent")
 
-\* Every call ends in the end, sent or failed: a failed send does not hold up the ones after it.
+\* Every call ends in the end, sent, skipped or failed: a skipped or failed send does not hold up the ones after it.
 EveryCallEnds == <>(\A s \in SendIds : done[s] # "no")
 
 =============================================================================

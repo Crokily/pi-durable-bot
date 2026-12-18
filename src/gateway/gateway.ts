@@ -1,6 +1,6 @@
 import { Clock, Context, Effect, FiberHandle, FiberSet, Layer, ManagedRuntime, Option, Schedule } from "effect";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import type { Address, AutomaticLine, ChannelAdapter, ChannelSink } from "../core/channel.ts";
+import type { Address, ChannelAdapter, ChannelSink } from "../core/channel.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Delivered, WakeTarget } from "../core/wake.ts";
 import { Channels, platform } from "./channels.ts";
@@ -9,7 +9,7 @@ import type { LogError } from "./errors.ts";
 import { Attachments } from "./files.ts";
 import { Forms, type StoredForm } from "./forms.ts";
 import { Inbox } from "./inbox.ts";
-import { MessageLog } from "./log.ts";
+import { MessageLog, type OutageNotice } from "./log.ts";
 import { Outbox, type OutboxHooks, type SendResult } from "./outbox.ts";
 import type { Routine, RoutineInput, RoutineListing } from "./routines.ts";
 import { type AddedTimer, type Timer, Timers, type WakeOptions } from "./timers.ts";
@@ -238,13 +238,17 @@ export class Gateway {
 
   /**
    * wakes: the agent's submission IDs this send answers. trace: the agent's tool call, when the send comes from one.
-   * The send's span is in the tool call's trace, or else in the first wake's, and links to the wakes. line: Pots' own
-   * automatic line, and the message it answers.
+   * The send's span is in the tool call's trace, or else in the first wake's, and links to the wakes.
    */
-  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan, line?: AutomaticLine): Promise<SendResult> {
+  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan): Promise<SendResult> {
     const parent = this.telemetry.spanOf(trace);
     // The outbox's effect starts at once, so the send takes its place in its place's line in the order of these calls.
-    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent, line));
+    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent));
+  }
+
+  /** A line for the bot while its model cannot answer, unless it has answered by the time the line's turn comes. */
+  postLine(notice: OutageNotice, wakes: readonly string[] = []): Promise<void> {
+    return this.#run(this.#outbox.postLine(notice, this.#wakeSpans.find(wakes)));
   }
 
   react(message: Address, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void> {

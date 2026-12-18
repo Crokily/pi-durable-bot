@@ -101,6 +101,8 @@ export const Happening = Schema.Struct({
   forwardedFrom: Schema.optional(Schema.String),
   /** Link previews the app shows under the message. */
   previews: Schema.optional(Schema.Array(PreviewInfo)),
+  /** For an edit: the platform explicitly brought a deleted message back. */
+  restored: Schema.optional(Schema.Boolean),
   /** For a delete: the line the platform shows everyone in the message's place, such as Feishu's "Ann recalled a message". */
   placeholder: Schema.optional(Schema.String),
   /** Who did it. */

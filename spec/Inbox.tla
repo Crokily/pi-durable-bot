@@ -39,7 +39,9 @@
 (* Not modelled: what an event says. Apply writes every event; the log     *)
 (* code (src/gateway/log.ts) also drops a message it already has and an    *)
 (* edit older than the edit it has (edited_at), marking the inbox row      *)
-(* done without a wake. The model does not check that ordering.            *)
+(* done without a wake. A restore is an edit: it can clear an earlier     *)
+(* deletion even when the text is already newer. The model does not       *)
+(* check message visibility or that ordering.                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 

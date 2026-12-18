@@ -716,6 +716,21 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("keeps the stopped line ahead of the reply when the chat app is slow to post the first line", async () => {
+    // The run stops after about half a second. The first ping works while the first line is still on its way.
+    let down = true;
+    model = await startFakeModel((request) => {
+      if (isPing(request)) down = false;
+      return down ? { fail: { status: 503, message: "The service is temporarily unavailable" } } : coworker(request);
+    });
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.001" }, slowPosts: { [STUCK_LINE]: 3_000 } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 3, { what: "both lines and the reply", timeout: 15_000 });
+    forget();
+    expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), "ack: [wake] your model answers again"]);
+  });
+
   it("sees the end of a run it took up after a restart: the line, and going on by itself after a new login", async () => {
     let reply: FakeReply | undefined = { fail: { status: 503, message: "The service is temporarily unavailable" } };
     model = await startFakeModel((request) => reply ?? coworker(request));

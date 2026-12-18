@@ -5,6 +5,16 @@ import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
 
 /**
+ * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
+ * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
+ * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
+ * and one from before that rule rarely ends with its place.
+ */
+export const LINE_IDS =
+  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
+export const LINE_ID = /^(stuck|paused|ended|unchecked):/;
+
+/**
  * The gateway's tables: the inbox, the message log and the outbox. They share the bot's SQLite file with
  * pi-durable (tables `pi_`) and the bot (tables `bot_`). The agent reads them with read-only SQL, so the
  * names and columns are part of its prompt (LOG_SCHEMA).
@@ -68,6 +78,7 @@ CREATE TABLE IF NOT EXISTS gw_messages (
 );
 CREATE INDEX IF NOT EXISTS gw_messages_place ON gw_messages (place, at);
 CREATE INDEX IF NOT EXISTS gw_messages_thread ON gw_messages (thread, at);
+CREATE INDEX IF NOT EXISTS gw_messages_own ON gw_messages (place) WHERE from_me = 1 AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS gw_places (
   address TEXT PRIMARY KEY,
@@ -104,6 +115,8 @@ CREATE TABLE IF NOT EXISTS gw_outbox (
   sent_at INTEGER,
   answering TEXT
 );
+CREATE INDEX IF NOT EXISTS gw_outbox_lines ON gw_outbox (to_address, created_at) WHERE ${LINE_IDS};
+CREATE INDEX IF NOT EXISTS gw_outbox_sent ON gw_outbox (sent_at);
 
 CREATE TABLE IF NOT EXISTS gw_pending_wakes (
   id TEXT PRIMARY KEY,
@@ -116,16 +129,6 @@ CREATE TABLE IF NOT EXISTS gw_state (
   value TEXT NOT NULL
 );
 `;
-
-/**
- * The lines Pots posts for the bot in gw_outbox, by their send IDs: while the run asks its model again (stuck), when it
- * ended (ended), and when Pots stopped checking its model (unchecked); paused only in earlier versions. Each ID starts
- * with its kind and ends with its place. A send of the agent's or the command line may not take such an ID (LINE_ID),
- * and one from before that rule rarely ends with its place.
- */
-export const LINE_IDS =
-  "((send_id LIKE 'stuck:%' OR send_id LIKE 'paused:%' OR send_id LIKE 'ended:%' OR send_id LIKE 'unchecked:%') AND substr(send_id, -length(to_address) - 1) = ':' || to_address)";
-export const LINE_ID = /^(stuck|paused|ended|unchecked):/;
 
 /** Columns added to tables after their first version: a log from before gets them when it opens. */
 const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
@@ -272,6 +275,15 @@ export interface InboxRow {
   raw: string;
 }
 
+/** A line Pots posts for the bot, unless the bot has spoken in the place since the failure. */
+export interface OutageNotice {
+  readonly sendId: string;
+  readonly place: Address;
+  readonly text: string;
+  readonly since: number;
+  readonly answering?: Address;
+}
+
 export interface OutboxRecord {
   send_id: string;
   to_address: string;
@@ -350,6 +362,8 @@ export class MessageLog extends Context.Service<
     /** The names of these threads, for those that have one. */
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     // Outbox
+    /** At the front of the outbox line: the send ID to use, or undefined to skip the notice. Reads only. */
+    lineId(notice: OutageNotice, lineOf: (address: Address) => Address): Effect.Effect<string | undefined, LogError>;
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
     outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
@@ -648,6 +662,42 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           to.id,
         );
         return rows.map((row) => row.message);
+      }),
+
+    lineId: ({ sendId, place, text, since, answering }, lineOf) =>
+      db(async () => {
+        // A send ahead of us may have finished before the inbox applied its message. Look there first, so a
+        // message applied between the two reads is not missed. A reply to a thread counts in its place too.
+        const pending = await sql.all<{ message: string }>(
+          `SELECT message FROM gw_outbox WHERE sent_at >= ? AND message IS NOT NULL AND NOT ${LINE_IDS}
+           AND NOT EXISTS (SELECT 1 FROM gw_messages WHERE address = gw_outbox.message)`,
+          since,
+        );
+        if (pending.some((row) => lineOf(row.message) === place)) return;
+        // The bot's latest message, also from a platform call, never Pots' own lines. Use this computer's time
+        // for both sides of the comparison: a platform's clock can differ or only give whole seconds.
+        const spoke = await sql.get<{ at: number }>(
+          `SELECT coalesce(i.received_at, m.at) AS at FROM gw_messages m
+           LEFT JOIN gw_events e ON e.message = m.address AND e.kind = 'message'
+           LEFT JOIN gw_inbox i ON i.channel = e.channel AND i.event_id = e.inbox_event
+           WHERE m.place = ? AND m.from_me = 1 AND m.deleted_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM gw_outbox WHERE to_address = m.place AND ${LINE_IDS} AND (message = m.address OR send_id = m.send_id))
+           ORDER BY m.rowid DESC LIMIT 1`,
+          place,
+        );
+        if (spoke && spoke.at >= since) return;
+
+        // Never the same line (or two stuck lines) in a row. Retry an unfinished one with its original ID
+        // only if it answers the same message: the outbox keeps what a send answered, also across a crash.
+        const before = await sql.get<{ send_id: string; text: string; state: string; at: number; answering: string | null }>(
+          `SELECT send_id, text, state, coalesce(sent_at, created_at) AS at, answering FROM gw_outbox
+           WHERE to_address = ? AND ${LINE_IDS} ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          place,
+        );
+        if (!before || before.send_id === sendId || (spoke && spoke.at > before.at)) return sendId;
+        if (before.text !== text && !(before.send_id.startsWith("stuck:") && sendId.startsWith("stuck:"))) return sendId;
+        if (before.state === "sent" || before.text !== text) return;
+        return (before.answering ?? undefined) === answering ? before.send_id : sendId;
       }),
 
     outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering FROM gw_outbox WHERE send_id = ?", sendId)),

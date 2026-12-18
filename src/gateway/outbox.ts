@@ -4,7 +4,7 @@ import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadSend, type ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
 import { Inbox } from "./inbox.ts";
-import { MessageLog } from "./log.ts";
+import { MessageLog, type OutageNotice } from "./log.ts";
 
 export interface SendResult {
   readonly message: Address;
@@ -42,8 +42,7 @@ export class Outbox extends Context.Service<
     /**
      * The send's span is a child of `parent` (the agent's tool call) and links to `wakes`, the spans of the wakes the
      * agent works on, looked up when the send's turn comes. Without a parent, as from the command line, it is a child of
-     * the first wake. The send takes its place in its place's line when the effect starts. line: Pots' own automatic
-     * line, kept with the record, so the send again after a crash is the same.
+     * the first wake. The send takes its place in its place's line when the effect starts.
      */
     send(
       sendId: string,
@@ -51,8 +50,9 @@ export class Outbox extends Context.Service<
       text: string,
       wakes?: Effect.Effect<readonly Tracer.AnySpan[]>,
       parent?: Tracer.AnySpan,
-      line?: AutomaticLine,
     ): Effect.Effect<SendResult, SendError>;
+    /** A notice waits with the agent's sends. Only at its turn do we check whether to post it, and under which ID. */
+    postLine(notice: OutageNotice, wakes: Effect.Effect<readonly Tracer.AnySpan[]>): Effect.Effect<void, SendError>;
     readonly hooks: OutboxHooks;
   }
 >()("pots/gateway/Outbox") {
@@ -126,25 +126,35 @@ export class Outbox extends Context.Service<
           return { message: sent.message, place: sent.place };
         });
 
+      const post = (sendId: string, to: Address, text: string, wakes: Effect.Effect<readonly Tracer.AnySpan[]>, parent?: Tracer.AnySpan, line?: AutomaticLine) =>
+        Effect.flatMap(wakes, (spans) => {
+          const [first, ...rest] = parent ? [parent, ...spans] : spans;
+          return send(sendId, to, text, line).pipe(
+            Effect.withSpan("send", {
+              attributes: { send: sendId, to },
+              ...(first ? { parent: first } : {}),
+              links: rest.map((span) => ({ span, attributes: {} })),
+            }),
+          );
+        });
+
       return Outbox.of({
         hooks,
-        send: (sendId, to, text, wakes = Effect.succeed([]), parent, line) => {
+        send: (sendId, to, text, wakes = Effect.succeed([]), parent) => {
           const attempt = (where: Address): Effect.Effect<SendResult, SendError> =>
-            inLine(
-              lineOf(where),
-              Effect.flatMap(wakes, (spans) => {
-                const [first, ...rest] = parent ? [parent, ...spans] : spans;
-                return send(sendId, where, text, line).pipe(
-                  Effect.withSpan("send", {
-                    attributes: { send: sendId, to: where },
-                    ...(first ? { parent: first } : {}),
-                    links: rest.map((span) => ({ span, attributes: {} })),
-                  }),
-                );
-              }),
-            ).pipe(Effect.flatMap((result) => (result.elsewhere === undefined ? Effect.succeed(result) : attempt(result.elsewhere))));
+            inLine(lineOf(where), post(sendId, where, text, wakes, parent)).pipe(
+              Effect.flatMap((result) => (result.elsewhere === undefined ? Effect.succeed(result) : attempt(result.elsewhere))),
+            );
           return attempt(to);
         },
+        postLine: (notice, wakes) =>
+          inLine(
+            lineOf(notice.place),
+            Effect.gen(function* () {
+              const id = yield* log.lineId(notice, lineOf);
+              if (id) yield* post(id, notice.place, notice.text, wakes, undefined, notice.answering ? { answering: notice.answering } : undefined);
+            }),
+          ),
       });
     }),
   );

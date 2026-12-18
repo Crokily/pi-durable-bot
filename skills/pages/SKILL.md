@@ -46,7 +46,7 @@ pots page unlink <link ID or URL>                 # the link stops working at on
 pots page list                                    # your pages, their links, when each was last opened and changed
 ```
 
-`pots page list` also lists your password links (`secretLinks`, IDs S1, S2, …), desktop links (`desktopLinks`, D1, D2, …), login links (`loginLinks`, G1, G2, …) and the chat page's links of `pots chat --browser` and `--link` (`chatLinks`, C1, C2, …), and `pots page unlink` takes those back too.
+`pots page list` also lists your password links (`secretLinks`, IDs S1, S2, …), desktop links (`desktopLinks`, D1, D2, …), login links (`loginLinks`, G1, G2, …) and chat links (`chatLinks`, C1, C2, …), also those the setup page, `pots chat --browser` and `pots chat --link` made, and `pots page unlink` takes those back too.
 
 `pots page link` prints JSON: `{"link": "<link ID>", "url": "https://…/p/<token>/", "via": "public-url" or "quick-tunnel", "note": "…"}`. `note` comes with a Quick Tunnel and gives its facts (see below). Nobody can guess a link, but anyone who has it can open it, and a link can be forwarded.
 
@@ -272,7 +272,7 @@ When you need a model or a judge that is not signed in on this computer, or a lo
 pots page login --provider openai-codex --text "Sign in with your ChatGPT account, so I can use GPT for the reports" --for slack:@U123
 ```
 
-`--provider` is optional: without it, they choose. pi's provider IDs are the part before "/" of the models `pots login --list` shows (those signed in), and in the error of a wrong `--provider`. It prints JSON: `{"link": "G1", "url": "https://…/g/<token>/", "expires": "<time>", "via": …, "note": …}`.
+`--provider` is optional: without it, they choose. In `pots login --list`, the part before the first "/" of each model or judge is its provider ID; the error of a wrong `--provider` names the IDs the page accepts. It prints JSON: `{"link": "G1", "url": "https://…/g/<token>/", "expires": "<time>", "via": …, "note": …}`.
 
 The page is Pots' own. It runs pi's own login on this computer, as `pots login` does in a terminal: the person chooses a subscription (ChatGPT, Claude, GitHub Copilot, Grok, Kimi and more) or an API key (any of pi's providers, also TypeSafe for Jev), and the page shows what pi asks and shows. A sign-in that needs a browser on this computer works from their phone too: where pi offers a device code or a copy code, the page puts it first; otherwise they copy the address of the page that cannot load at the end and paste it. Ways that need setting up on this computer itself (an AWS credential chain or profile, Google's Application Default Credentials or a service account file) are not offered there; the page tells them to ask you, and you set those up in your shell.
 

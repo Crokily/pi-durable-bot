@@ -123,7 +123,7 @@ const login = Command.make(
   {
     provider: Flag.String("provider").pipe(
       Flag.optional,
-      Flag.withDescription("The provider to sign in to, as pi names it, such as anthropic, openai-codex or typesafe (the part before \"/\" of a model in pots login --list, which shows what is signed in). Default: the person chooses."),
+      Flag.withDescription("The provider to sign in to, as pi names it, such as anthropic, openai-codex or typesafe (in pots login --list, the part before the first \"/\" of a model or judge; a wrong one gives the choices). Default: the person chooses."),
     ),
     text: Flag.String("text").pipe(Flag.optional, Flag.withDescription("What the page says to the person: what to sign in to, and why.")),
     person,

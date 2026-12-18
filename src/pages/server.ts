@@ -78,11 +78,11 @@ import { type Scope, scopeOf } from "./links.ts";
 //   POST /c/<token>/done              the person is done: the link ends
 //   Errors of the routes of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, 410 with the
 //   link state when ended, elsewhere 409 at a Start from a second browser and 403 for its other requests, origin 403,
-//   no-model, creating or no-terminal 409, not-running 503 (the bot is stopping or does not run), invalid 400 (413 for
-//   an oversized upload), ended 409 (a secret request already answered), unreachable 502, unauthorized 401, no-list
-//   422, failed 502 (a model or pi) or 500 (the bot's start), local 403 (a local link asked through a public address).
-//   A path or method these routes do not have gets a plain-text 404 or 405, and a failure of Pots itself a plain-text
-//   500, which the page takes as Pots not answering.
+//   no-model, creating or no-terminal 409, not-running 503 (setup or the bot is stopping, or the bot does not run),
+//   invalid 400 (413 for an oversized upload), ended 409 (a secret request already answered), unreachable 502,
+//   unauthorized 401, no-list 422, failed 502 (a model or pi), 500 (the bot's start) or 503 (no chat link for the
+//   hand-off), local 403 (a local link asked through a public address). A path or method these routes do not have gets
+//   a plain-text 404 or 405, and a failure of Pots itself a plain-text 500, which the page takes as Pots not answering.
 //   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
 //                                     channel checks them itself
 // Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the

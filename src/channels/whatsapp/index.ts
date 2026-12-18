@@ -672,8 +672,8 @@ class WhatsAppChannel implements ChannelAdapter {
 
   /**
    * One Graph API request: JSON in, JSON out, with REQUEST_MS in all; stop ends it. Meta's error becomes the message,
-   * code and details, never the token. A POST that got no answer is not sent again: its error says it may have gone
-   * through.
+   * code and details, never the token. A POST is not sent again here: when it timed out or the channel stopped, its
+   * error says it may have gone through.
    */
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);

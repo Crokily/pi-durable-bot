@@ -670,10 +670,10 @@ class WhatsAppChannel implements ChannelAdapter {
       .join("");
   }
 
-  /** A Graph API call: JSON in, JSON out, with Meta's error as the message, code and details, never the token. */
   /**
-   * One Graph API request, with REQUEST_MS in all; stop ends it. A POST that got no answer is not sent again: its error
-   * says it may have gone through.
+   * One Graph API request: JSON in, JSON out, with REQUEST_MS in all; stop ends it. Meta's error becomes the message,
+   * code and details, never the token. A POST that got no answer is not sent again: its error says it may have gone
+   * through.
    */
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);

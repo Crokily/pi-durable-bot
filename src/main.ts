@@ -198,7 +198,7 @@ export async function runGateway(): Promise<void> {
 
   /**
    * Start the bot of this folder now, for the setup page: a scan at once, not at the next one. A start that failed is
-   * tried again. Resolves when the bot runs; else throws why it does not, as its bot.error says.
+   * tried again. Resolves when the bot runs; else throws why it does not, as its bot.json.error says.
    */
   async function startNow(id: string): Promise<void> {
     failed.delete(id);
@@ -265,7 +265,7 @@ export async function runGateway(): Promise<void> {
       return "stopping";
     },
     "GET /version": async () => ({ version: VERSION }),
-    // pots init: how a link for another device would go, before it asks for one, so it can say so first.
+    // pots init and pots chat --link: how a link for another device would go, before it asks for one, so it can say so first.
     "GET /setup/address": async () => pages.addresses(),
     // pots init: a setup link, for this computer's browser (local), over the local network (lan), or for any device.
     "POST /setup/link": async (body) => {

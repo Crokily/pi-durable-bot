@@ -376,7 +376,7 @@ export class BotPages {
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
 
-  /** Revoke a link by its ID (L3, S2, D1, G1) or its token. The link ID, or undefined when there is no such link. */
+  /** Revoke a link by its ID (L3, S2, D1, G1, C1) or its token. The link ID, or undefined when there is no such link. */
   async revoke(link: string): Promise<string | undefined> {
     const desktop = await this.desktop.revoke(link);
     if (desktop) return desktop;

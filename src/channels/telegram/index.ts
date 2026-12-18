@@ -287,7 +287,8 @@ class TelegramChannel implements ChannelAdapter {
 
   /**
    * Answer a button press as soon as it is stored, with no text: until it is answered, Telegram shows the button
-   * loading. A press is answered once; Telegram refuses a second answer, so the bot shows a result with call instead
+   * loading. A press is answered once; Telegram refuses a second answer. On the first press, the adapter itself
+   * replaces the once: buttons with a disabled "✓ label — name" button; any other result the bot shows with call
    * (editMessageText, editMessageReplyMarkup or sendMessage). A press given again after a crash is answered again, and
    * Telegram refusing that is only logged.
    */

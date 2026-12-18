@@ -12,9 +12,10 @@ import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } fr
 import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
-// pots chat: talk to a bot in this terminal. What you type goes into its terminal channel; what it sends there shows up
-// here. The channel is a file, so messages wait while the bot is not running. When the bot asks for secrets, such as a
-// chat app's tokens, they are typed here without being shown and go straight to the secrets folder.
+// pots chat: talk to a bot in this terminal, or on the chat page with --browser or --link. What you type goes into its
+// terminal channel; what it sends there shows up here. The channel is a file, so messages wait while the bot is not
+// running. When the bot asks for secrets, such as a chat app's tokens, they are typed here without being shown and go
+// straight to the secrets folder.
 
 const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
 const bold = (text: string) => (process.stdout.isTTY ? `\x1b[1m${text}\x1b[0m` : text);

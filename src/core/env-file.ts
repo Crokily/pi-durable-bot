@@ -22,7 +22,10 @@ export function readSecrets(path: string, keys: readonly string[]): Record<strin
   return values;
 }
 
-/** The comment line a password page writes with its values, which says which submission wrote them. */
+/**
+ * The comment line a password page, or the terminal chat's answer to a request for secrets, writes with its values,
+ * which says which submission wrote them.
+ */
 export const CLAIM_LINE = "# pots-secret-claim: ";
 
 /**

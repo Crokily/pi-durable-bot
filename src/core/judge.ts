@@ -127,7 +127,7 @@ export interface JudgeInput {
 export interface JudgeAnswer {
   /** Probability that the events are about what the bot is responsible for. */
   readonly related: number;
-  /** Probability that the bot should respond. */
+  /** Probability that the bot should respond or act. */
   readonly respond: number;
 }
 
@@ -145,7 +145,7 @@ export class JudgeRefused extends Error {
 }
 
 /**
- * Asks only two questions: is this about me, and do I need to respond. No urgency.
+ * Asks only two questions: is this about me, and do I need to respond or act. No urgency.
  * The judge sees what the bot is responsible for, so it knows what "about me" means.
  */
 export interface Judge {

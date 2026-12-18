@@ -2,9 +2,12 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { Effect } from "effect";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { addLocalModel, aiChoices, literalKey, localProblem, serverModels } from "../src/agent/ai-choices.ts";
+import { usable } from "../src/cli/ai.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
 // The AIs Pots offers and how a local server is added to pi (src/agent/ai-choices.ts), which pots init, pots login and
@@ -34,6 +37,44 @@ async function server(handle: (request: { authorization?: string }) => { status:
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(http.address() as { port: number }).port}/v1`;
 }
+
+describe("the AIs pi can use", () => {
+  /**
+   * pi's models with a provider of the test, before it has a key, and the key it gets: pi takes a moment to check it,
+   * as for a key on a slow disk.
+   */
+  const runtime = async () => {
+    const dir = temp();
+    const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+    const key: { value?: string } = {};
+    const faux = fauxProvider({ provider: "fake-key", models: [{ id: "fake-key-large" }, { id: "fake-key-small" }] });
+    const check = async () => {
+      if (!key.value) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { type: "api_key" as const, source: "test" };
+    };
+    const resolve = async () => (key.value ? { auth: { apiKey: key.value }, source: "test" } : undefined);
+    models.registerNativeProvider({ ...faux.provider, id: "fake-key", name: "Fake Key", auth: { apiKey: { name: "Fake Key API key", check, resolve } } });
+    await models.refresh({ allowNetwork: false });
+    return { models, key };
+  };
+  /** Only the provider of the test: a key in the environment of whoever runs the tests makes others ready too. */
+  const ready = (offered: { ready: { id: string }[] }) => offered.ready.filter((item) => item.id === "fake-key");
+
+  it("are what pi can use now for each that asks, also when two ask at the same time", async () => {
+    let { models, key } = await runtime();
+    expect(ready(await aiChoices(models, SETUP_WORDS.en))).toEqual([]);
+    // A key comes, and two ask at once, as the setup page, pots init and pots login --list may.
+    key.value = "key-for-test";
+    const both = await Promise.all([aiChoices(models, SETUP_WORDS.en), aiChoices(models, SETUP_WORDS.en)]);
+    for (const offered of both) expect(ready(offered)).toEqual([{ id: "fake-key", name: "Fake Key", signedIn: false }]);
+    ({ models, key } = await runtime());
+    key.value = "key-for-test";
+    for (const listed of await Promise.all([Effect.runPromise(usable(models)), Effect.runPromise(usable(models))])) {
+      expect(listed.models.filter((ref) => ref.startsWith("fake-key/"))).toEqual(["fake-key/fake-key-large", "fake-key/fake-key-small"]);
+    }
+  });
+});
 
 describe("a local server", () => {
   let agent: string;

@@ -90,12 +90,12 @@ describe("Mac lock screen", () => {
     expect(note).not.toContain(password);
     expect(server.connections[0]).toMatchObject({ signedIn: false, keys: [] });
     lock = new MacLock({ home, leases, system });
-    expect(await lock.beforeScreen(vnc, held)).toContain("Pots unlocked");
+    expect(await lock.beforeScreen(vnc, held)).toContain("now unlocked");
   });
 
   it("uses one shared connection for concurrent commands, until both the agent and a desktop page are done", async () => {
     const notes = await Promise.all([lock.beforeScreen(vnc, held), lock.beforeScreen(vnc, held)]);
-    expect(notes[0]).toContain("Pots unlocked");
+    expect(notes[0]).toContain("now unlocked");
     expect(notes[0]).not.toContain(password);
     expect(notes[1]).toBeUndefined();
     expect(server.connections).toHaveLength(1);
@@ -118,10 +118,21 @@ describe("Mac lock screen", () => {
     await waitFor(() => server.open === 0, { what: "Screen Sharing to disconnect" });
   });
 
+  it("keeps the share even if signing in woke the Mac without a single key", async () => {
+    lock = new MacLock({ home, leases, system: { ...system, session: async () => ({ ...session, locked: !server.connections[0]?.signedIn }) } });
+    expect(await lock.beforeScreen(vnc, held)).toContain("now unlocked");
+    expect(await lock.beforeScreen(vnc, held)).toBeUndefined();
+    expect(server.open).toBe(1);
+    expect(server.connections[0]?.keys).toEqual([]);
+    leases.release(holder.bot);
+    lock.checkRelease();
+    await waitFor(() => server.open === 0);
+  });
+
   it("checks the lock even with a connection up, and disconnects at shutdown with the lease still held", async () => {
-    expect(await lock.beforeScreen(vnc, held)).toContain("Pots unlocked");
+    expect(await lock.beforeScreen(vnc, held)).toContain("now unlocked");
     session.locked = true;
-    expect(await lock.beforeScreen(vnc, held)).toContain("Pots unlocked");
+    expect(await lock.beforeScreen(vnc, held)).toContain("now unlocked");
     expect(server.connections).toHaveLength(2);
     expect(server.open).toBe(1);
     await lock.stop();
@@ -139,6 +150,7 @@ describe("Mac lock screen", () => {
       },
     } });
     await lock.beforeScreen(vnc, held);
+    if (what === "a person unlocks") await lock.stop();
     await waitFor(() => server.connections[0]?.closed === true);
     expect(server.connections[0]?.keys.map((k) => k.keysym)).toEqual([KEYSYM.control, KEYSYM.control]);
   });
@@ -147,12 +159,13 @@ describe("Mac lock screen", () => {
     let checks = 0;
     lock = new MacLock({ home, leases, system: { ...system, session: async () => ({ ...session, locked: ++checks < unlockAt }) } });
     await lock.beforeScreen(vnc, held);
+    expect(await lock.beforeScreen(vnc, held)).toBeUndefined();
+    await lock.stop();
     await waitFor(() => server.connections[0]?.closed === true);
     const keys = server.connections[0]?.keys.map((k) => k.keysym);
     expect(keys).toContain(KEYSYM.super);
     expect(keys?.includes(66)).toBe(unlockAt === 5);
     expect(keys).not.toContain(KEYSYM.enter);
-    expect(await lock.beforeScreen(vnc, held)).toBeUndefined();
   });
 
   it("does not keep submitting a password into the same lock screen if the keys did not work", async () => {
@@ -185,7 +198,7 @@ describe("Mac lock screen", () => {
     expect(await lock.beforeScreen(vnc, held)).toBe(note);
     expect(server.connections).toHaveLength(1);
     writeSecrets(file, { VNC_PASSWORD: password });
-    expect(await lock.beforeScreen(vnc, held)).toContain("Pots unlocked");
+    expect(await lock.beforeScreen(vnc, held)).toContain("now unlocked");
   });
 });
 

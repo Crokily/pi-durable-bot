@@ -156,7 +156,7 @@ Check it: a screenshot of `:2` shows the browser, `pots page desktop` makes a li
 
 ## The Mac lock screen
 
-- Giving Pots a Mac login for desktop links does not turn on automatic unlock. If the person wants you to work while the Mac is locked, explain that Pots will type their login password and anyone at the Mac can then see and use it. Unlocking by hand at the same time could send the keys to an app.
+- Giving Pots a Mac login for desktop links does not turn on automatic unlock. If the person wants you to work while the Mac is locked, explain that Pots will type their login password if needed and anyone at the Mac can then see and use it. Unlocking by hand at the same time could send the keys to an app.
 - With their OK, add `"unlock": true` to `vnc` in your bot.json. Remove `unlock` to turn it off. This uses Screen Sharing and the same secret file as above: `VNC_USER` must be the short name of the Mac account that runs Pots. You never need to read the password.
 - For a `screen` command, Pots unlocks that account's screen if locked. It keeps the connection until no agent or person on a desktop page holds the screen, then disconnects so macOS locks it again. After a restart someone has to sign in first. If Screen Sharing refuses the login, Pots waits for the secret file to change before trying it again.
 

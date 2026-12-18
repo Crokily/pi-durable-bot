@@ -142,28 +142,35 @@ export class MacLock {
         if (!current || current.uid !== person.uid || current.login !== session.login) throw new Error("the session changed");
         return current.locked;
       };
-      // Give Screen Sharing time to attach input to the console, and wake the display before the first character.
-      if (!(await locked()) || !held()) return;
-      await keys.press(KEYSYM.control);
+      // The connection can itself wake a Mac that has not yet started requiring a password. Keep it for the
+      // whole lease either way: disconnecting even a share that needed no keys can lock the screen again.
+      const keep = () => {
+        this.#connection = keys;
+        keys = undefined;
+        this.#watch = setInterval(() => this.checkRelease(), 1_000);
+        this.#watch.unref();
+        return "This Mac was locked. It is now unlocked. Pots will disconnect from Screen Sharing when nobody holds the screen, so macOS can lock it again.";
+      };
+      // Give Screen Sharing time to attach input to the console, and wake the display if still locked.
+      if ((await locked()) && held()) await keys.press(KEYSYM.control);
       await this.#system.sleep(2_000);
-      if (!(await locked()) || !held()) return;
+      if (!(await locked())) return keep();
+      if (!held()) return;
       // Command-A: replace a password someone started, rather than appending ours to it.
       await keys.press(0x61, KEYSYM.super);
-      if (!(await locked()) || !held()) return;
+      if (!(await locked())) return keep();
+      if (!held()) return;
       keys.type(password.toString());
       // Never send Return if the person unlocked in the meantime.
-      if (!(await locked()) || !held()) return;
+      if (!(await locked())) return keep();
+      if (!held()) return;
       writePrivateFile(tried, `screen:${stamp}`);
       await keys.press(KEYSYM.enter);
       for (let i = 0; i < 20; i++) {
         await this.#system.sleep(250);
         if (await locked()) continue;
         rmSync(tried, { force: true });
-        this.#connection = keys;
-        keys = undefined;
-        this.#watch = setInterval(() => this.checkRelease(), 1_000);
-        this.#watch.unref();
-        return "This Mac was locked. Pots unlocked it and will disconnect from Screen Sharing when nobody holds the screen, so macOS can lock it again.";
+        return keep();
       }
       return failed;
     } catch (error) {

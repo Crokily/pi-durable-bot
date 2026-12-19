@@ -1,6 +1,6 @@
 # Run one test file many times on one system, to tell a flaky test from a broken one before anyone reruns CI:
 #   gh workflow run repeat.yml -f file=test/gateway.behavior.test.ts -f os=windows-latest -f times=20 [-f ref=<branch>] [-f name=<test name>]
-# The summary counts the runs that failed, names the tests that failed in them, and says when no test ran.
+# The summary counts the runs that failed, lists the errors in them, and says when no test ran.
 name: Repeat a test
 
 on:

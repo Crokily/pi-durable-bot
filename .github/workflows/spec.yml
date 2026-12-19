@@ -25,6 +25,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
+
+      # The Markdown parser that reads the description as GitHub shows it.
+      - run: npm ci --ignore-scripts --omit=dev --no-audit --no-fund
 
       - run: node scripts/spec.ts ${{ github.event.pull_request.base.sha }}
         env:

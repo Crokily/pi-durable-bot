@@ -13,7 +13,11 @@ export const changedPaths = (base: string) =>
 // spec/<Model>.cfg and spec/<Model>.<variant>.cfg are configurations of spec/<Model>.tla.
 export const modelOf = (config: string) => `spec/${config.split(".")[0]}.tla`;
 
-// Each TLA+ model in spec/, with the code it names as src/….ts and its configurations.
+// Each .ts file a text names, as written: a run of path characters that ends in a name and .ts.
+const tsNames = (text: string) =>
+  [...new Set((text.match(/[\w./-]+/g) ?? []).map((run) => run.replace(/[./-]+$/, "")).filter((run) => /[\w-]\.ts$/.test(run)))];
+
+// Each TLA+ model in spec/, with the .ts files it names, the code among them (src/….ts) and its configurations.
 export function models() {
   const files = readdirSync(join(root, "spec")).sort();
   const configs = files.filter((f) => f.endsWith(".cfg"));
@@ -22,7 +26,8 @@ export function models() {
     .map((file) => {
       const path = `spec/${file}`;
       const text = read(path);
-      const code = [...new Set(text.match(/\bsrc\/[\w./-]+?\.ts\b/g))];
-      return { path, text, code, configs: configs.filter((c) => modelOf(c) === path) };
+      const names = tsNames(text);
+      const code = names.filter((name) => name.startsWith("src/"));
+      return { path, names, code, configs: configs.filter((c) => modelOf(c) === path) };
     });
 }

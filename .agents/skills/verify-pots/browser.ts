@@ -20,15 +20,21 @@ export interface Journey {
   readonly note: (data: Record<string, unknown>) => void;
 }
 
+const ENGINES = ["chrome", "firefox", "webkit"];
+
 /** A page link's token, as in /s/<token>, ?link=<token> or #<token>, while the run's gateway still answers it. */
 const hide = (text: string) => text.replace(/(?<=[/=#])[\w-]{16,}/g, "[link]");
 
 export async function browse(run: Run, journeyFile: string | undefined, flags: Flags, setupLink: () => Promise<string>): Promise<void> {
   if (!journeyFile) fail("browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width px] [--height px]");
+  // The options name folders of the evidence: all of them are checked before anything is made.
+  const engines = (flags.one("engines") ?? "chrome,firefox,webkit").split(",");
+  const unknown = engines.filter((engine) => !ENGINES.includes(engine));
+  if (unknown.length) fail(`unknown engine ${unknown.join(", ")}: ${ENGINES.join(", ")}`);
+  const viewport = { width: Number(flags.one("width") ?? 1280), height: Number(flags.one("height") ?? 800) };
+  if (![viewport.width, viewport.height].every((size) => Number.isInteger(size) && size > 0)) fail("--width and --height are whole numbers of pixels");
   const journey = (await import(pathToFileURL(resolve(journeyFile)).href)) as { default: (journey: Journey) => Promise<void> };
   const playwright = await import("playwright-core");
-  const engines = (flags.one("engines") ?? "chrome,firefox,webkit").split(",");
-  const viewport = { width: Number(flags.one("width") ?? 1280), height: Number(flags.one("height") ?? 800) };
   const results: Record<string, unknown>[] = [];
   for (const engine of engines) {
     const dir = join(run.evidence, "browser", `${engine}-${viewport.width}`);
@@ -40,12 +46,7 @@ export async function browse(run: Run, journeyFile: string | undefined, flags: F
       // Chrome is the installed Google Chrome; Firefox and WebKit are Playwright's builds.
       const chrome = ["/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
       const env = Object.fromEntries(Object.entries(environment(run)).filter((pair): pair is [string, string] => pair[1] !== undefined));
-      browser =
-        engine === "chrome"
-          ? await playwright.chromium.launch({ headless: true, env, ...(chrome ? { executablePath: chrome } : {}) })
-          : engine === "firefox" || engine === "webkit"
-            ? await playwright[engine].launch({ headless: true, env })
-            : fail(`unknown engine ${engine}: chrome, firefox or webkit`);
+      browser = engine === "chrome" ? await playwright.chromium.launch({ headless: true, env, ...(chrome ? { executablePath: chrome } : {}) }) : await playwright[engine as "firefox" | "webkit"].launch({ headless: true, env });
       const context = await browser.newContext({ viewport, locale: "en-US", recordVideo: { dir, size: viewport } });
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);

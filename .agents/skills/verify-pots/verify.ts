@@ -3,12 +3,13 @@
 // Usage: node .agents/skills/verify-pots/verify.ts help
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { botDir, drive, environment, EVIDENCE, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, REPO, ROOT, type Run, runFile, runId, save } from "./lib.ts";
+import { MASK, secretsOfText } from "../../../src/core/secrets.ts";
+import { botDir, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, REPO, ROOT, type Run, runFile, runId, save } from "./lib.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const PROC = existsSync("/proc/self/environ");
@@ -69,12 +70,40 @@ const commandLine = (pid: number) => {
   }
 };
 
+const signal = (pid: number, name: NodeJS.Signals) => {
+  try {
+    process.kill(pid, name);
+  } catch {
+    // it ended
+  }
+};
+
 /** Stop these processes: SIGTERM, then SIGKILL what is left after `seconds`. */
 async function stop(pids: number[], run: Run, seconds = 30): Promise<void> {
-  for (const pid of pids) if (ours(pid, run)) process.kill(pid, "SIGTERM");
+  for (const pid of pids) if (ours(pid, run)) signal(pid, "SIGTERM");
   const end = Date.now() + seconds * 1000;
   while (pids.some((pid) => ours(pid, run)) && Date.now() < end) await new Promise((done) => setTimeout(done, 200));
-  for (const pid of pids) if (ours(pid, run)) process.kill(pid, "SIGKILL");
+  for (const pid of pids) if (ours(pid, run)) signal(pid, "SIGKILL");
+}
+
+/**
+ * Stop every process of the run but the spared ones, and what they start while they stop, until a look finds none:
+ * SIGTERM to each once, SIGKILL to what is left after `seconds`. The command line of each, by pid.
+ */
+async function sweep(run: Run, spare: number[] = [], seconds = 10): Promise<Map<number, string>> {
+  const stopped = new Map<number, string>();
+  const end = Date.now() + seconds * 1000;
+  for (let left = processes(run, spare); left.length; left = processes(run, spare)) {
+    const hard = Date.now() > end;
+    if (Date.now() > end + 10_000) fail(`these processes of the run did not stop:\n${left.map(commandLine).join("\n")}`);
+    for (const pid of left) {
+      if (stopped.has(pid) && !hard) continue;
+      if (!stopped.has(pid)) stopped.set(pid, commandLine(pid));
+      signal(pid, hard ? "SIGKILL" : "SIGTERM");
+    }
+    await new Promise((done) => setTimeout(done, hard ? 100 : 200));
+  }
+  return stopped;
 }
 
 async function waitUntil(what: string, check: () => boolean, seconds: number): Promise<void> {
@@ -189,14 +218,25 @@ const holds = (run: Run) => !LOCK || (ours(run.lock, run) && existsSync(locked(r
 /**
  * Take the shared lock for this run, if the computer has one and the run does not hold it now. The lease process that
  * holds it belongs to this command: it lets go, and stops the run's processes, as soon as the run is not driven: no
- * verify.ts command on it for run.idle seconds, or this command's driver (--driver, $POTS_VERIFY_DRIVER) ended.
+ * verify.ts command on it for run.idle seconds, or the driver (--driver, $POTS_VERIFY_DRIVER) ended, or this command
+ * ended before the lock came. A driver named while the run holds the lock takes over from the one before.
  */
 async function acquire(run: Run, flags: Flags): Promise<void> {
-  if (holds(run)) return;
+  const named = flags.one("driver") ?? process.env.POTS_VERIFY_DRIVER;
+  const driver = named === undefined || named === "" ? undefined : Number(named);
+  if (driver !== undefined && !(Number.isInteger(driver) && driver > 0 && alive(driver))) fail(`--driver ${named}: no process ${named} runs`);
+  if (holds(run)) {
+    // The lease reads the driver at each look.
+    if (named !== undefined) {
+      run.driver = driver;
+      save(run);
+    }
+    return;
+  }
   rmSync(locked(run), { force: true });
-  run.driver = Number(flags.one("driver") ?? process.env.POTS_VERIFY_DRIVER ?? 0) || undefined;
+  run.driver = driver;
   const wait = Number(flags.one("lock-timeout") ?? 3600);
-  const holder = spawn("flock", ["-o", "-w", String(wait), LOCK!, process.execPath, SELF, "lease", run.id], { env: { ...process.env, POTS_VERIFY_ROOT: ROOT, POTS_VERIFY_RUN: run.dir }, detached: true, stdio: "ignore" });
+  const holder = spawn("flock", ["-o", "-w", String(wait), LOCK!, process.execPath, SELF, "lease", run.id, "--waiter", String(process.pid)], { env: { ...process.env, POTS_VERIFY_ROOT: ROOT, POTS_VERIFY_RUN: run.dir }, detached: true, stdio: "ignore" });
   let ended = false;
   holder.on("exit", () => (ended = true));
   holder.unref();
@@ -213,17 +253,28 @@ async function acquire(run: Run, flags: Flags): Promise<void> {
   );
 }
 
-/** The lease: runs while flock holds the lock for it, and ends (so flock lets go) when the run is no longer driven. */
-async function lease(run: Run): Promise<void> {
+/**
+ * The lease: runs while flock holds the lock for it, and ends (so flock lets go) when the run is no longer driven.
+ * waiter: the command that waited for the lock; when it ended before the lock came, no one drives the run.
+ */
+async function lease(id: string, waiter: number): Promise<void> {
+  let run = load(id);
   const release = async (why: string) => {
     if (existsSync(run.evidence)) appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: lock released, the run's processes stopped: ${why}` })}\n`);
     rmSync(locked(run), { force: true });
-    await stop(processes(run, run.driver ? [run.driver] : []), run);
+    await sweep(run, run.driver ? [run.driver] : [], 30);
     process.exit(0);
   };
   process.on("SIGTERM", () => process.exit(0));
+  if (waiter && !alive(waiter)) await release(`the command that waited for the lock, process ${waiter}, ended before it came`);
   for (let first = true; ; first = false) {
-    if (!existsSync(runFile(run.id))) process.exit(0);
+    if (!existsSync(runFile(id))) process.exit(0);
+    try {
+      // The driver may change: gateway start --driver.
+      run = load(id);
+    } catch {
+      process.exit(0);
+    }
     if (run.driver && !alive(run.driver)) await release(`its driver, process ${run.driver}, ended`);
     const idle = (Date.now() - statSync(leaseFile(run)).mtimeMs) / 1000;
     if (idle > run.idle) await release(`no verify.ts command for ${Math.round(idle)} s`);
@@ -294,8 +345,21 @@ function answers(url: string): Promise<boolean> {
   });
 }
 
-/** The checkout's pots on the run's home. pots service and every other way to a service manager fail there (bin/). */
+/** The command of a pots command line: its first word after the options that pots takes before it. */
+function potsVerb(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--log-level" || args[i] === "--completions") i++;
+    else if (!args[i]!.startsWith("-")) return args[i];
+  }
+  return undefined;
+}
+
+/**
+ * The checkout's pots on the run's home. pots service manages this computer's own service, so it is refused here; any
+ * other way to a service manager fails too (bin/).
+ */
 function potsCommand(run: Run, args: string[], inherit = true): { ok: boolean; out: string } {
+  if (potsVerb(args) === "service") fail("pots service is not for a run: it manages this computer's own service. Use verify.ts gateway <id> stop|start, and read <evidence>/gateway.log");
   try {
     const out = execFileSync(process.execPath, [join(run.repo, "src/cli/pots.ts"), ...args], { cwd: run.repo, env: environment(run), encoding: "utf8", timeout: 120_000, stdio: inherit ? ["inherit", "pipe", "inherit"] : "pipe" });
     if (inherit) process.stdout.write(out);
@@ -392,60 +456,129 @@ function shellEnv(run: Run): void {
   console.log(`. ${quote(file)}`);
 }
 
-/** The run's secrets, the values in its home's secrets/*.env, out of every evidence file, so the folder can be shared. */
-function redact(run: Run): void {
+/** The run's secrets: the values Pots itself counts as secrets in its home's secrets folder, and the --env values. */
+function secretValues(run: Run): string[] {
   const dir = join(home(run), "secrets");
-  const values = (existsSync(dir) ? readdirSync(dir) : []).flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n").map((line) => line.slice(line.indexOf("=") + 1).trim())).filter((value) => value.length >= 8);
-  const has = (file: string) => values.some((value) => readFileSync(file).includes(value));
-  for (const name of readdirSync(run.evidence, { recursive: true, encoding: "utf8" })) {
-    const file = join(run.evidence, name);
-    if (!statSync(file).isFile() || !has(file)) continue;
-    if (file.endsWith(".sqlite")) {
-      const db = new DatabaseSync(file);
-      for (const { name: table } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]) {
-        for (const { name: column } of db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[]) {
-          for (const value of values) db.prepare(`UPDATE "${table}" SET "${column}" = replace("${column}", ?, '[secret]') WHERE instr("${column}", ?) > 0`).run(value, value);
+  const files = (existsSync(dir) ? readdirSync(dir) : []).map((name) => join(dir, name)).filter((file) => statSync(file).isFile());
+  const texts = [...files.map((file) => readFileSync(file, "utf8")), Object.entries(run.env).map(([key, value]) => `${key}=${value}`).join("\n")];
+  return texts.flatMap(secretsOfText);
+}
+
+/**
+ * Each way a value may be written in a file: as it is, in a JSON string (also with \u escapes, or in a JSON string in
+ * another), URL-encoded.
+ */
+function written(value: string): string[] {
+  const json = JSON.stringify(value).slice(1, -1);
+  const ascii = json.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [value, json, ascii, JSON.stringify(json).slice(1, -1), encodeURIComponent(value)];
+}
+
+function replaceBytes(data: Buffer, form: Buffer, mask: Buffer): Buffer {
+  const parts: Buffer[] = [];
+  let at = 0;
+  for (let found = data.indexOf(form); found >= 0; found = data.indexOf(form, at)) {
+    parts.push(data.subarray(at, found), mask);
+    at = found + form.length;
+  }
+  return parts.length ? Buffer.concat([...parts, data.subarray(at)]) : data;
+}
+
+function redactDatabase(file: string, forms: string[]): void {
+  const db = new DatabaseSync(file);
+  const name = (text: string) => `"${text.replaceAll('"', '""')}"`;
+  try {
+    // A secret inside a JSON string becomes [secret] and the JSON stays JSON; one that is not must go all the same.
+    db.exec("PRAGMA ignore_check_constraints = ON");
+    for (const { name: table } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all() as { name: string }[]) {
+      for (const { name: column } of db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[]) {
+        for (const form of forms) {
+          try {
+            db.prepare(`UPDATE ${name(table)} SET ${name(column)} = replace(${name(column)}, ?, ?) WHERE instr(${name(column)}, ?) > 0`).run(form, MASK, form);
+          } catch {
+            // A column that cannot hold the text (STRICT): the look at the end says what is left.
+          }
         }
       }
-      // Without it, the old values stay in the file's free pages.
-      db.exec("VACUUM");
-      db.close();
-    } else {
-      // latin1 maps each byte to one character, so a file that is not text keeps its other bytes.
-      const text = values.reduce((bytes, value) => bytes.replaceAll(value, "[secret]"), readFileSync(file).toString("latin1"));
-      writeFileSync(file, Buffer.from(text, "latin1"));
     }
-    console.log(has(file) ? `a secret of the run is still in ${file}: delete it before you share the evidence` : `took the run's secrets out of ${name}`);
+    // Without it, the old values stay in the file's free pages.
+    db.exec("VACUUM");
+  } finally {
+    db.close();
   }
 }
 
+/** Every form of the run's secrets out of every evidence file, so the folder can be shared; fails when one is left. */
+function redact(run: Run): void {
+  const forms = [...new Set(secretValues(run).flatMap(written))].sort((a, b) => b.length - a.length);
+  const bytes = forms.map((form) => Buffer.from(form));
+  const has = (file: string) => {
+    const data = readFileSync(file);
+    return bytes.some((form) => data.includes(form));
+  };
+  const left: string[] = [];
+  for (const name of readdirSync(run.evidence, { recursive: true, encoding: "utf8" })) {
+    const file = join(run.evidence, name);
+    // Not through a link: it may point out of the evidence.
+    if (!lstatSync(file).isFile() || !has(file)) continue;
+    if (readFileSync(file).subarray(0, 16).toString("latin1") === "SQLite format 3\0") redactDatabase(file, forms);
+    else writeFileSync(file, bytes.reduce<Buffer>((data, form) => replaceBytes(data, form, Buffer.from(MASK)), readFileSync(file)));
+    if (has(file)) left.push(file);
+    else console.log(`took the run's secrets out of ${name}`);
+  }
+  if (left.length) fail(`a secret of the run is still in ${left.join(", ")}: delete it before you share the evidence`);
+}
+
+/**
+ * Every step runs, also after one fails: the run's processes stop first (nothing posts, writes evidence or holds the
+ * lock after that), then what it made on platforms and the desktop goes, the evidence is copied and its secrets taken
+ * out, and the run folder goes. A failed step is said at the end, kept in cleanup-failed.txt, and down exits 1.
+ */
 async function down(run: Run, flags: Flags): Promise<void> {
-  if (run.slack && !flags.has("keep-slack")) await (await import("./slack.ts")).deleteApp(run);
-  if (run.telegram) await (await import("./telegram.ts")).cleanup(run);
-  if (run.windows.length) (await import("./screen.ts")).closeWindows(run);
-  await stop([run.gateway?.pid, run.model?.pid].filter((pid) => ours(pid, run)), run);
-  const db = join(botDir(run), "bot.sqlite");
-  if (existsSync(db)) {
+  const failed: string[] = [];
+  const step = async (what: string, action: () => unknown): Promise<void> => {
+    try {
+      await action();
+    } catch (error) {
+      failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const lease = existsSync(locked(run)) ? Number(readFileSync(locked(run), "utf8")) : undefined;
+  const own = [run.gateway?.pid, run.model?.pid, run.lock, lease];
+  await step("stop the gateway", () => stop([run.gateway?.pid].filter((pid) => ours(pid, run)), run));
+  await step("stop the run's processes", async () => {
+    // The model, the lease and flock (so the lock is free), what the bot's commands left running, and all they start.
+    const left = new Map<string, number>();
+    for (const [pid, line] of await sweep(run)) if (!own.includes(pid)) left.set(line, (left.get(line) ?? 0) + 1);
+    const shown = [...left].map(([line, times]) => (times > 1 ? `${line} (${times} times: it came back as it was stopped)` : line));
+    if (shown.length) console.log(`stopped what the run left running:\n${shown.join("\n")}`);
+  });
+  if (run.slack && !flags.has("keep-slack")) await step("delete the Slack app", async () => (await import("./slack.ts")).deleteApp(run));
+  if (run.telegram) await step("delete the bot's Telegram posts", async () => (await import("./telegram.ts")).cleanup(run));
+  if (run.windows.length) await step("close the desktop windows", async () => (await import("./screen.ts")).closeWindows(run));
+  await step("copy bot.sqlite", () => {
+    const db = join(botDir(run), "bot.sqlite");
+    if (!existsSync(db)) return;
     const copy = new DatabaseSync(db, { readOnly: true });
     rmSync(join(run.evidence, "bot.sqlite"), { force: true });
     copy.exec(`VACUUM INTO '${join(run.evidence, "bot.sqlite").replace(/'/g, "''")}'`);
     copy.close();
-  }
-  const platformFile = join(run.dir, "platform", "platform.jsonl");
-  if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, "platform.jsonl"));
-  redact(run);
-  if (ours(run.lock, run)) {
-    // flock and the lease, its child: flock leads their process group.
-    const lease = existsSync(locked(run)) ? Number(readFileSync(locked(run), "utf8")) : undefined;
-    process.kill(-run.lock, "SIGTERM");
-    await waitUntil("the lease to end", () => !ours(run.lock, run) && !ours(lease, run), 30);
-  }
-  // What the bot's commands left running, and anything else that started in the run.
-  const left = processes(run);
-  if (left.length) console.log(`stopped what the run left running:\n${left.map(commandLine).join("\n")}`);
-  await stop(left, run, 10);
-  rmSync(run.dir, { recursive: true, force: true });
+  });
+  await step("copy the platform file", () => {
+    const platformFile = join(run.dir, "platform", "platform.jsonl");
+    if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, "platform.jsonl"));
+  });
+  await step("take the secrets out of the evidence", () => redact(run));
+  await step("stop the run's processes", () => sweep(run));
+  await step("delete the run folder", () => rmSync(run.dir, { recursive: true, force: true }));
+  const report = join(run.evidence, "cleanup-failed.txt");
+  rmSync(report, { force: true });
+  if (failed.length) writeFileSync(report, `${failed.join("\n")}\n`);
   console.log(`down. evidence kept in ${run.evidence}:\n${readdirSync(run.evidence, { recursive: true }).join("\n")}`);
+  if (failed.length) {
+    console.error(`verify: down did all it could, but these steps failed (also in ${report}):\n${failed.join("\n")}`);
+    process.exitCode = 1;
+  }
 }
 
 function list(): void {
@@ -491,8 +624,9 @@ const HELP = `verify-pots: a real, isolated Pots, used as a person would. Eviden
                                               run a Playwright journey in each engine, with video, screenshots, POSTs
   slack <id> app-create|dm <text>|history [--save <name>]|cleanup|app-delete
                                               a throwaway Slack app for this run's bot, and a person in its DM
-  telegram <id> connect|cleanup               the Telegram test bot for this run's bot; cleanup (and down) deletes what
-                                              it posted
+  telegram <id> connect [--chat <chat ID>]|cleanup
+                                              the Telegram test bot for this run's bot, in its test group only; cleanup
+                                              (and down) deletes what it posted
   screen <id> open <http(s) url>|shot <name> [--window <id>]|close
                                               the shared desktop's signed-in Chrome (DISPLAY=:0): own windows only
   down <id> [--keep-slack]                    stop all the run's processes, delete the platform objects and the home,
@@ -511,82 +645,89 @@ const driven = () => {
   drive(run);
   return run;
 };
-switch (command) {
-  case "lease":
-    await lease(load(id));
-    break;
-  case "serve-model":
-    await serveModel(load(id), flags.one("script"));
-    break;
-  case "checkout":
-    await checkout(id, flags.one("deps-from"));
-    break;
-  case "up":
-    await up(id, flags);
-    break;
-  case "doctor":
-    await doctor(driven());
-    break;
-  case "gateway": {
-    const run = driven();
-    if (args[0] === "start") {
-      await acquire(run, flags);
-      if (!ours(run.model?.pid, run)) await startModel(run);
-      await startGateway(run);
-    } else if (args[0] === "stop") await stop([run.gateway?.pid].filter((pid) => ours(pid, run)), run);
-    else if (args[0] === "kill") {
-      // --at: at that moment (Unix ms), to the millisecond, as a power cut at the worst time.
-      const at = Number(flags.one("at") ?? 0);
-      if (at - Date.now() > 50) await new Promise((done) => setTimeout(done, at - Date.now() - 50));
-      while (Date.now() < at);
-      if (ours(run.gateway?.pid, run)) process.kill(run.gateway!.pid, "SIGKILL");
-      await waitUntil("the gateway to die", () => !ours(run.gateway?.pid, run), 30);
-    } else fail("gateway <id> stop|start|kill");
-    appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: gateway ${args[0]}` })}\n`);
-    break;
+try {
+  switch (command) {
+    case "lease":
+      await lease(id!, Number(flags.one("waiter") ?? 0));
+      break;
+    case "serve-model":
+      await serveModel(load(id), flags.one("script"));
+      break;
+    case "checkout":
+      await checkout(id, flags.one("deps-from"));
+      break;
+    case "up":
+      await up(id, flags);
+      break;
+    case "doctor":
+      await doctor(driven());
+      break;
+    case "gateway": {
+      const run = driven();
+      if (args[0] === "start") {
+        await acquire(run, flags);
+        if (!ours(run.model?.pid, run)) await startModel(run);
+        await startGateway(run);
+      } else if (args[0] === "stop") await stop([run.gateway?.pid].filter((pid) => ours(pid, run)), run);
+      else if (args[0] === "kill") {
+        // --at: at that moment (Unix ms), to the millisecond, as a power cut at the worst time.
+        const at = Number(flags.one("at") ?? 0);
+        if (at - Date.now() > 50) await new Promise((done) => setTimeout(done, at - Date.now() - 50));
+        while (Date.now() < at);
+        if (ours(run.gateway?.pid, run)) process.kill(run.gateway!.pid, "SIGKILL");
+        await waitUntil("the gateway to die", () => !ours(run.gateway?.pid, run), 30);
+      } else fail("gateway <id> stop|start|kill");
+      appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: gateway ${args[0]}` })}\n`);
+      break;
+    }
+    case "env":
+      shellEnv(driven());
+      break;
+    case "say":
+      say(driven(), args, flags);
+      break;
+    case "platform":
+      platform(driven(), args[0], flags);
+      break;
+    case "pots":
+      // Everything after the run ID, as it is (the ID may be "pots" too).
+      potsCommand(driven(), process.argv.slice(process.argv.indexOf(id!, 3) + 1));
+      break;
+    case "db":
+      query(driven(), args[0], flags);
+      break;
+    case "wait":
+      await wait(driven(), flags);
+      break;
+    case "setup-link":
+      console.log(await setupLink(driven()));
+      break;
+    case "browser": {
+      const run = driven();
+      await (await import("./browser.ts")).browse(run, args[0], flags, () => setupLink(run));
+      break;
+    }
+    case "slack":
+      await (await import("./slack.ts")).slack(driven(), args, flags);
+      break;
+    case "telegram":
+      await (await import("./telegram.ts")).telegram(driven(), args, flags);
+      break;
+    case "screen":
+      await (await import("./screen.ts")).screen(driven(), args, flags);
+      break;
+    case "down":
+      await down(driven(), flags);
+      break;
+    case "list":
+      list();
+      break;
+    default:
+      console.log(HELP);
+      if (command && command !== "help") process.exitCode = 2;
   }
-  case "env":
-    shellEnv(driven());
-    break;
-  case "say":
-    say(driven(), args, flags);
-    break;
-  case "platform":
-    platform(driven(), args[0], flags);
-    break;
-  case "pots":
-    potsCommand(driven(), process.argv.slice(process.argv.indexOf(id!) + 1));
-    break;
-  case "db":
-    query(driven(), args[0], flags);
-    break;
-  case "wait":
-    await wait(driven(), flags);
-    break;
-  case "setup-link":
-    console.log(await setupLink(driven()));
-    break;
-  case "browser": {
-    const run = driven();
-    await (await import("./browser.ts")).browse(run, args[0], flags, () => setupLink(run));
-    break;
-  }
-  case "slack":
-    await (await import("./slack.ts")).slack(driven(), args, flags);
-    break;
-  case "telegram":
-    await (await import("./telegram.ts")).telegram(driven(), args);
-    break;
-  case "screen":
-    await (await import("./screen.ts")).screen(driven(), args, flags);
-    break;
-  case "down":
-    await down(driven(), flags);
-    break;
-  case "list":
-    list();
-    break;
-  default:
-    console.log(HELP);
-    if (command && command !== "help") process.exitCode = 2;
+} catch (error) {
+  if (!(error instanceof Failure)) throw error;
+  console.error(`verify: ${error.message}`);
+  process.exit(2);
 }

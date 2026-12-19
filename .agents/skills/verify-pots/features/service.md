@@ -37,7 +37,7 @@ Preconditions:
 
 ## Gotchas
 
-- `pots service` fails in a run, in every form: `systemctl`, `journalctl` and `sudo` on the run's `PATH` refuse, as the person's live `pots.service` is the only one they would reach. Read `<evidence>/gateway.log` for the logs.
+- `verify.ts pots <id> service ...` is refused in every form, as the person's live `pots.service` is the only one it would reach. In a shell of the run, or in the bot's commands, `pots service` reaches only the run's `systemctl`, `journalctl` and `sudo`, which refuse: `install` and `restart` fail, `uninstall` finds no unit in the run's home and changes nothing, and `logs` prints the refusal (Pots exits 0 there). Read `<evidence>/gateway.log` for the logs.
 - `service: not installed` is right for a run.
 - A gateway you start by hand in the run's shell carries the run's environment, so `verify.ts down` stops it too.
 - Lingering, launchd and Task Scheduler need a computer of their own, such as a VM or CI.

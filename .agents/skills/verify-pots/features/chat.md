@@ -27,7 +27,7 @@ Preconditions:
 - `verify.ts up <id> --bot-json '{"channels": [{"id": "terminal", "type": "terminal"}]}'`.
 
 - **One message.** Run `verify.ts pots <id> chat -m hello --timeout 100`. It prints `Coworker: ack: [wake] DM ...`.
-- **Live.** In the run's shell (README) in tmux, run `chat`. `tmux send-keys -t <id>-tty "hello" Enter`, then `tmux capture-pane -p -t <id>-tty` shows the answer under the message.
+- **Live.** In the run's shell (README) in tmux, run `chat`. `tmux send-keys -t <id>-tty "hello" Enter`, then `tmux capture-pane -p -t <id>-tty` shows the answer under the message. Run both in a shell of the run: the session is on the run's own tmux server.
 - **Chat page.** Run `verify.ts pots <id> chat --browser`. It prints a link at `http://127.0.0.1:<port>/c/...`. A journey that opens `LINK` presses `Start`, types in the message box, presses `Send` and waits for the bot's answer. The journal has `POST /c/[link]/start` and `POST /c/[link]/send` with status 200, and `verify.ts db <id> "SELECT state, started_at, local FROM bot_chat_links"` has the link started.
 - **Phone.** Run the same journey with `--width 390 --height 844`.
 - **Same conversation.** After the page, run `verify.ts pots <id> chat -m again --timeout 100`. It prints the page's exchange first.

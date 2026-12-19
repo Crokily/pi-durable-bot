@@ -1,8 +1,8 @@
 // What every part of verify-pots shares: the run's state and folders, its environment, arguments and failure.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SKILL = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(SKILL, "../../..");
@@ -34,8 +34,8 @@ export interface Run {
   model?: { pid: number; url: string; script?: string };
   gateway?: { pid: number; from: number };
   slack?: { app: string; botUser?: string; dm?: string };
-  /** The Telegram test bot is connected: down deletes what it posted. */
-  telegram?: true;
+  /** The Telegram test bot is connected, for this test group only: down deletes what it posted. */
+  telegram?: { chat: string };
   windows: string[];
 }
 
@@ -55,8 +55,11 @@ export function load(id: string | undefined): Run {
   return JSON.parse(readFileSync(runFile(id!), "utf8")) as Run;
 }
 
+/** Whole or not at all: the lease reads the state while commands change it. */
 export function save(run: Run): void {
-  writeFileSync(runFile(run.id), JSON.stringify(run, null, 2));
+  const part = `${runFile(run.id)}.${process.pid}`;
+  writeFileSync(part, JSON.stringify(run, null, 2));
+  renameSync(part, runFile(run.id));
 }
 
 export const home = (run: Run) => join(run.dir, "home");
@@ -89,9 +92,12 @@ export function evidenceFile(run: Run, name: string): string {
 
 /**
  * What isolates a run: the variables it sets to its own folders, and the person's that it drops (their desktop, their
- * user bus, their XDG folders). --env cannot set them.
+ * user bus, their XDG folders, their tmux server). --env cannot set them.
  */
-export const isolating = (key: string) => /^(POTS_HOME|POTS_VERIFY_\w*|PI_CODING_AGENT_DIR|HOME|USERPROFILE|PATH|XDG_\w*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)$/.test(key);
+export const isolating = (key: string) => /^(POTS_HOME|POTS_VERIFY_\w*|PI_CODING_AGENT_DIR|HOME|USERPROFILE|PATH|XDG_\w*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|TMUX|TMUX_PANE|TMUX_TMPDIR)$/.test(key);
+
+/** Loaded into every Node process of a run: its Telegram calls reach only its test group (telegram-guard.ts). */
+const GUARD = `--import=${pathToFileURL(join(SKILL, "telegram-guard.ts")).href}`;
 
 /** The environment entry that every process of the run starts with and passes on to what it starts. */
 export const marker = (run: Run) => `POTS_VERIFY_RUN=${run.dir}`;
@@ -116,8 +122,11 @@ export function environment(run: Run): NodeJS.ProcessEnv {
     USERPROFILE: join(run.dir, "user"),
     // bin/ first: no browser to open, and no service manager or sudo (verify.ts up writes them).
     PATH: `${join(run.dir, "bin")}${delimiter}${process.env.PATH ?? ""}`,
-    // No user bus here, so systemd-run and systemctl find no user manager either.
+    // No user bus here, so systemd-run and systemctl find no user manager either. A tmux started in the run is a
+    // server of the run's own there, not the person's, which every other process of this user shares.
     XDG_RUNTIME_DIR: join(run.dir, "runtime"),
+    TMUX_TMPDIR: join(run.dir, "runtime"),
+    NODE_OPTIONS: `${(run.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? "").replaceAll(GUARD, "").trim()} ${GUARD}`.trim(),
   };
 }
 
@@ -126,9 +135,11 @@ export function keep(run: Run, flags: Flags, text: string): void {
   if (name) writeFileSync(evidenceFile(run, name), `${text}\n`);
 }
 
+/** What a command cannot do, said in one line: the command ends with exit 2, and down goes on with its next step. */
+export class Failure extends Error {}
+
 export function fail(message: string): never {
-  console.error(`verify: ${message}`);
-  process.exit(2);
+  throw new Failure(message);
 }
 
 export class Flags {

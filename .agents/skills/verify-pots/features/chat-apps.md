@@ -31,7 +31,7 @@ Preconditions:
 - **Wrong token.** Write `DISCORD_BOT_TOKEN=wrong` to `<home>/secrets/discord.env`. `gateway.log` gets `channel connect failed` with Discord's reason, and a DM on the test channel is still answered.
 - **Several at once.** With two channels up, `verify.ts pots <id> status` lists them after `channels`, such as `channels test, slack`.
 - **Proof.** `gateway.log` lines, `verify.ts slack <id> history --save slack.txt`, `verify.ts db <id> "SELECT address, kind, name FROM gw_places" --save places.txt`, `screen <id> shot <name>`.
-- **Telegram connect.** Run `verify.ts telegram <id> connect`, then `verify.ts wait <id> --log "channel connected" --count 2`. `gateway.log` has `channel connected` for `telegram`. Then the bot posts in the test group (see messages.md); `down` deletes its posts. A person's message to the bot needs a person; skip it and say so.
+- **Telegram connect.** Run `verify.ts telegram <id> connect --chat -1004423766275`, then `verify.ts wait <id> --log "channel connected" --count 2`. `bot.json` has `wakeFrom: ["telegram:#-1004423766275"]` on the channel. `gateway.log` has `channel connected` for `telegram`. Then the bot posts in the test group (see messages.md); `down` deletes its posts. A person's message to the bot needs a person; skip it and say so.
 
 ## Gotchas
 
@@ -40,4 +40,4 @@ Preconditions:
 - `down` deletes the run's Slack app (unless `--keep-slack`) and the home with the copied tokens. The Discord and Feishu apps are shared test apps, and they stay.
 - The skills' first step, the bot making its app in its own browser, needs a screen the run does not have. Report it as not reached.
 - `npx vitest run test/telegram.test.ts test/teams.test.ts test/wechat.test.ts test/whatsapp.test.ts` runs those channels against fakes. Report that as test coverage, not as a verification on the real app.
-- `pots service logs` shows the person's service, not the run. Read `<evidence>/gateway.log`.
+- `verify.ts pots <id> service logs` is refused, and in a shell of the run `pots service logs` prints only the run's `journalctl` refusal. Read `<evidence>/gateway.log`.

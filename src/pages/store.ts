@@ -144,6 +144,7 @@ export interface BotPagesOptions {
     readonly screen: () => Screen | undefined;
     readonly leases?: () => ScreenLeases;
     readonly ownVnc?: () => OwnVnc | undefined;
+    readonly checkScreenSharing?: (port: number, clientPort: number) => Promise<void>;
   };
   readonly login?: Omit<LoginOptions, "sql" | "wakes" | "print" | "clock">;
   readonly chat?: { readonly status: () => Promise<StatusFacts>; readonly terminal?: () => string | undefined };
@@ -193,6 +194,7 @@ export class BotPages {
       screen: options.desktop?.screen ?? (() => undefined),
       ...(options.desktop?.leases ? { leases: options.desktop.leases } : {}),
       ...(options.desktop?.ownVnc ? { ownVnc: options.desktop.ownVnc } : {}),
+      ...(options.desktop?.checkScreenSharing ? { checkScreenSharing: options.desktop.checkScreenSharing } : {}),
       secretsDir: options.secretsDir,
       wakes: options.wakes,
       print: options.print,

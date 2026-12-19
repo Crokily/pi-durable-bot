@@ -83,6 +83,7 @@ export interface DesktopOptions {
   readonly name: () => string;
   readonly vnc: () => VncSetting | undefined;
   readonly ownVnc?: () => OwnVnc | undefined;
+  readonly checkScreenSharing?: (port: number, clientPort: number) => Promise<void>;
   readonly secretsDir: string;
   readonly screen: () => Screen | undefined;
   readonly leases?: () => ScreenLeases;
@@ -144,7 +145,10 @@ export class BotDesktop {
     if (vnc) {
       if (!vnc.passwordFile) return work({ port: vnc.port, password: undefined });
       const file = vncPasswordPath(vnc.passwordFile, this.#options.secretsDir);
-      return work({ port: vnc.port, ...readVncSecret(file), passwordFile: file });
+      const secret = readVncSecret(file);
+      const check = this.#options.checkScreenSharing;
+      const apple = secret.user !== undefined && check ? { requireApple: (clientPort: number) => check(vnc.port, clientPort) } : {};
+      return work({ port: vnc.port, ...secret, passwordFile: file, ...apple });
     }
     const own = this.#options.ownVnc?.();
     if (!own) {

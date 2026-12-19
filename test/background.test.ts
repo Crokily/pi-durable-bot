@@ -75,6 +75,8 @@ async function script(request: FakeRequest): Promise<FakeReply> {
   if (text.includes("please run slow")) return { call: { name: "bash", arguments: { command: until("go"), ...(text.includes("with a limit") ? { timeout: 6 } : {}) } } };
   if (text.includes("please run other")) return { call: { name: "bash", arguments: { command: until("go2") } } };
   if (text.includes("please run quick")) return { call: { name: "bash", arguments: { command: "sleep 1; echo quick" } } };
+  if (text.includes("please run colored secret"))
+    return { call: { name: "bash", arguments: { command: `echo $$ > go.pid; printf 'key ${SECRET.slice(0, 12)}'; until [ -e go ]; do sleep 0.2; done; printf '\\033[0m${SECRET.slice(12)} end\\n'` } } };
   if (text.includes("please run secret")) return { call: { name: "bash", arguments: { command: `echo $$ > go.pid; printf 'key ${SECRET.slice(0, 12)}'; until [ -e go ]; do sleep 0.2; done; printf '${SECRET.slice(12)} end\\n'` } } };
   if (text.includes("please run on screen")) return { call: { name: "screen", arguments: { command: `echo "display $DISPLAY"; ${until("go")}` } } };
   if (text.includes("please run plain")) return { call: { name: "bash", arguments: { command: `echo "display [$DISPLAY] [$WAYLAND_DISPLAY]"; ${until("go")}` } } };
@@ -146,7 +148,7 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     expect(existsSync(workspace("go"))).toBe(false);
     const [move] = moves();
     expect(move).toMatch(
-      /^Still running, not finished: a message from a person came for you, so this command moved to the background after \d+ s\. It was not stopped, and it goes on changing what it changes\. Pots gives you its end as "\[command ended\]" \(background command (\d+)\)\.\nOutput so far:\nbefore\nIts whole output goes to (\S+)\.\nTo stop it: .+\nIf Pots stops or restarts first, the command stops with it\.$/,
+      /^Still running, not finished: a message from a person came for you, so this command moved to the background after \d+ s\. It was not stopped, and it goes on changing what it changes\. Pots gives you its end as "\[command ended\]" \(background command (\d+)\)\.\nOutput so far:\nbefore\nIts whole output goes to (\S+)\.\nTo stop it: .+\nIf Pots stops first, it stops the command\.$/,
     );
     const task = /background command (\d+)\)/.exec(move!)![1]!;
     const log = /^Its whole output goes to (\S+)\.$/m.exec(move!)![1]!;
@@ -291,6 +293,27 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     expect(ends()[0]).toContain("\n  key [secret] end\n");
     const log = /^Its whole output goes to (\S+)\.$/m.exec(moves()[0]!)![1]!;
     expect(readFileSync(log, "utf8")).toBe("key [secret] end\n");
+    for (const request of model.requests) expect(JSON.stringify(request)).not.toContain(SECRET);
+    await gateway.kill();
+    for (const name of readdirSync(gateway.botDir).filter((each) => each.startsWith("bot.sqlite"))) {
+      expect(readFileSync(join(gateway.botDir, name)).includes(Buffer.from(SECRET)), name).toBe(false);
+    }
+  });
+
+  it("masks a secret that a color code splits in the output, in the end, the model's requests and the log", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    mkdirSync(join(gateway.home, "secrets"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(gateway.home, "secrets", "shop.env"), `SHOP_API_KEY=${SECRET}\n`, { mode: 0o600 });
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} please run colored secret`);
+    await started();
+    await pause(500);
+    gateway.say("general", "alice", "hello?");
+    await waitFor(() => moves().length === 1, { what: "the move" });
+    put("go");
+    await waitFor(() => ends().length === 1, { what: "the end" });
+    expect(ends()[0]).toContain("[secret]");
     for (const request of model.requests) expect(JSON.stringify(request)).not.toContain(SECRET);
     await gateway.kill();
     for (const name of readdirSync(gateway.botDir).filter((each) => each.startsWith("bot.sqlite"))) {
@@ -487,15 +510,16 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     gateway.say("general", "alice", `@${ME} please run slow`);
     await started();
     gateway.say("general", "alice", "hello?");
+    // The move does not wait for the disk: it names the file, and the end says it could not be made.
     await waitFor(() => moves().length === 1, { what: "the move" });
-    expect(moves()[0]).toMatch(/\nPots could not write its whole output to a file \(.*\); the end gives the last of it\.\n/);
-    expect(moves()[0]).not.toContain("Its whole output goes to");
+    const log = /\nIts whole output goes to (\S+)\.\n/.exec(moves()[0]!)![1]!;
     put("go");
     await waitFor(() => ends().length === 1, { what: "the end" });
-    expect(ends()[0]).toMatch(/\nOutput:\n {2}before\n {2}after\nPots could not write its whole output to a file/);
+    expect(ends()[0]).toContain(`\nOutput:\n  before\n  after\nIts output file ${log} is incomplete: `);
+    expect(ends()[0]).toMatch(/ The end gives the last of the output\.\n/);
   });
 
-  it("runs a command on when its output file fails after it opened, and says from where it is incomplete", async () => {
+  it("runs a command on when its output file fails after it opened, and says it is incomplete", async () => {
     await setUp({ files: ["break-command-log"] });
     gateway.say("general", "alice", `@${ME} please run slow`);
     await started();
@@ -503,7 +527,9 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await waitFor(() => moves().length === 1, { what: "the move" });
     put("go");
     await waitFor(() => ends().length === 1, { what: "the end" });
-    expect(ends()[0]).toMatch(/\n {2}before\n {2}after\nIts output file is incomplete from byte 7: the test broke it\.\n/);
+    expect(ends()[0]).toMatch(/\n {2}before\n {2}after\nIts output file \S+ is incomplete: the test broke it\. The end gives the last of the output\.\n/);
+    // A file that misses output is not called the whole of it.
+    expect(ends()[0]).not.toContain("also in");
     forgetFailures();
   });
 });

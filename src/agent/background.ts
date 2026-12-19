@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { createWriteStream, type WriteStream } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type Context, withAbortSignal, withoutAbortSignal } from "@earendil-works/chord/context";
 import { OutputBuffer } from "@earendil-works/chord/output";
 import { defineDoc, ROOT_CONVERSATION_ID, type ToolDiagnostic, type ToolExecutionApi, type ToolExecutionResult, type ToolPark, type Tx } from "@earendil-works/pi-durable";
@@ -20,11 +21,9 @@ import type { CommandScopes } from "./scopes.ts";
 
 /** A person's message has waited this long behind a command before it moves. */
 const MOVE_AFTER_MS = Math.round(10_000 * TIME_SCALE);
-/** What is kept in memory before the output goes to a file, and the tail the end gives: pi's bash tool's limits. */
+/** The tail a moved command's end gives: pi's bash tool's limits, past which pi spills the output to a file. */
 const KEEP_BYTES = 50 * 1024;
 const KEEP_LINES = 2_000;
-/** Output not yet written to the file past this is dropped, so a disk that is slow cannot fill the gateway's memory. */
-const QUEUE_BYTES = 4 * 1024 * 1024;
 /** How much of its output so far a moved command's result shows. */
 const SHOWN_BYTES = 4 * 1024;
 const SHOWN_LINES = 50;
@@ -77,7 +76,8 @@ export type CommandRecord = {
 export type BackgroundState = { commands: Record<string, CommandRecord> };
 
 export const BackgroundCommandsDoc = defineDoc<BackgroundState>({
-  checkpointWhen: () => false,
+  // A new base once no command is left, which drops the earlier changes and the output they held.
+  checkpointWhen: (state) => Object.keys(state.commands).length === 0,
   kind: "bot.background-commands",
   version: 1,
   scope: "conversation",
@@ -144,6 +144,8 @@ interface Call {
   moving?: Promise<void>;
   moved: { promise: Promise<ToolExecutionResult>; resolve: (result: ToolExecutionResult) => void };
   done?: Promise<Settlement>;
+  /** How the bash tool's run ended, once it did. */
+  settled?: Settlement;
   record?: CommandRecord;
   lastOutput?: number;
   /** Pots stopped it as it stopped. */
@@ -223,8 +225,8 @@ export class BackgroundCommands {
     this.#calls.set(task, call);
     this.#host.outputs.set(task, undefined);
     const done = execute(this.#api(call)).then(
-      (value): Settlement => ({ value }),
-      (error: unknown): Settlement => ({ error }),
+      (value): Settlement => (call.settled = { value }),
+      (error: unknown): Settlement => (call.settled = { error }),
     );
     call.done = done;
     const first = await Promise.race([done, promise.then((moved) => ({ moved }))]);
@@ -275,9 +277,21 @@ export class BackgroundCommands {
 
   /**
    * The environment the command runs in: the call's, whose exec runs with an abort of its own, which follows the call's
-   * until the move, and gives every chunk of output, masked, to the call until the move and to the file and the tail.
+   * until the move, and gives every chunk of output, masked, to the call until the move and to the tail. pi's spill
+   * stays as it is; Pots learns its file when pi makes it.
    */
   #env(call: Call, real: ExecutionEnv): ExecutionEnv {
+    // Each call has an environment of its own: pi's exec makes its spill file through it.
+    const create = real.createTempFile.bind(real);
+    Object.defineProperty(real, "createTempFile", {
+      configurable: true,
+      writable: true,
+      value: async (...args: Parameters<ExecutionEnv["createTempFile"]>) => {
+        const made = await create(...args);
+        if (made.ok) call.tee.spilled(made.value);
+        return made;
+      },
+    });
     const exec: ExecutionEnv["exec"] = async (command, options, context) => {
       call.env = real;
       const signal = context.abortSignal;
@@ -287,7 +301,7 @@ export class BackgroundCommands {
       call.unforward = () => signal?.removeEventListener("abort", forward);
       call.startedAt ??= Date.now();
       call.ended = false;
-      const { spill: _spill, window: _window, onOutput: _onOutput, ...rest } = options ?? {};
+      const { window: _window, onOutput: _onOutput, ...rest } = options ?? {};
       this.#check(call);
       try {
         const result = await real.exec(
@@ -308,11 +322,6 @@ export class BackgroundCommands {
         );
         this.#output(call, call.tee.end());
         await call.tee.close();
-        // The file Pots wrote, as pi's spill file: the result says where the whole output is.
-        const path = call.tee.path;
-        if (path === undefined) return result;
-        if (result.ok) return { ...result, value: { ...result.value, spillPath: path } };
-        result.error.spillPath = path;
         return result;
       } finally {
         call.ended = true;
@@ -351,20 +360,19 @@ export class BackgroundCommands {
   /**
    * Move a running command to the background. The record is kept first, while the call still owns the command; only
    * then, in one step, the command stops following the call's abort, the call returns, and Pots owns the command. A
-   * record that cannot be kept leaves the call as it was.
+   * record that cannot be kept, or a call aborted meanwhile (its command ended with it), leaves no move.
    */
   async #move(call: Call): Promise<void> {
     if (this.#closing || call.context.abortSignal?.aborted || call.ended) return;
     call.phase = "moving";
     let record: CommandRecord;
     try {
-      // The whole output so far goes to the file from now on.
-      await call.tee.open();
       const handle = await this.#handle(call);
       if (this.#closing || call.context.abortSignal?.aborted || call.ended) {
         call.phase = "foreground";
         return;
       }
+      const log = call.tee.plan();
       record = {
         task: call.task,
         tool: call.tool,
@@ -373,7 +381,7 @@ export class BackgroundCommands {
         movedAt: Date.now(),
         places: this.#host.places(),
         ...(call.timeout === undefined ? {} : { timeout: call.timeout }),
-        ...(call.tee.path === undefined ? {} : { log: call.tee.path }),
+        ...(log === undefined ? {} : { log }),
         ...handle,
       };
       await call.api.commit(async (tx) => {
@@ -381,12 +389,26 @@ export class BackgroundCommands {
       }, call.context);
     } catch (error) {
       this.#host.log("could not move a command to the background", { task: call.task, error: String(error) });
+      call.tee.unplan();
       if (call.phase === "moving") call.phase = "foreground";
       return;
     }
+    if (call.context.abortSignal?.aborted) {
+      // Its abort reached the command while the record was kept: nothing moved, and nothing is told.
+      call.tee.unplan();
+      call.phase = "foreground";
+      await this.#host
+        .commit(async (tx) => {
+          delete (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[call.task];
+        })
+        .catch((error: unknown) => this.#host.log("could not take back a move", { task: call.task, error: String(error) }));
+      return;
+    }
+    // A stop that began meanwhile waits for this move, then stops the command as a moved one.
     call.unforward();
     call.phase = "background";
     call.record = record;
+    call.tee.open();
     this.#host.afterMove?.(call.task);
     call.moved.resolve({ output: [{ type: "text", text: this.#moveText(call, record, stopHint(record)) }], structuredOutput: this.#moveValue(call, record) });
   }
@@ -416,13 +438,14 @@ export class BackgroundCommands {
       const all = tail.split("\n");
       let shown = all.slice(-SHOWN_LINES);
       while (shown.length > 1 && Buffer.byteLength(shown.join("\n")) > SHOWN_BYTES) shown = shown.slice(1);
-      const cut = shown.length < all.length || call.tee.tail.snapshot().droppedBytes > 0;
-      lines.push(cut ? `Output so far (last ${shown.length} lines):` : "Output so far:", ...shown);
+      // One line longer than the preview: its end.
+      if (Buffer.byteLength(shown[0]!) > SHOWN_BYTES) shown[0] = `…${lastBytes(shown[0]!, SHOWN_BYTES)}`;
+      const cut = shown.length < all.length || call.tee.tail.snapshot().droppedBytes > 0 || shown[0]!.startsWith("…");
+      lines.push(cut ? `Output so far (its end):` : "Output so far:", ...shown);
     }
     if (call.tee.path !== undefined) lines.push(`Its whole output goes to ${call.tee.path}.`);
-    if (call.tee.note !== undefined) lines.push(call.tee.note);
     if (stop !== undefined) lines.push(`To stop it: ${stop}`);
-    lines.push("If Pots stops or restarts first, the command stops with it.");
+    lines.push("If Pots stops first, it stops the command.");
     return lines.join("\n");
   }
 
@@ -431,20 +454,38 @@ export class BackgroundCommands {
     return { output: `Moved to the background (background command ${record.task}).`, truncated: false, exitCode: 0, ...(call.tee.path === undefined ? {} : { fullOutputPath: call.tee.path }) };
   }
 
+  /** How a moved command ended, as its record keeps it: masked again, as the tail may join what was masked apart. */
+  #outcome(call: Call, settled: Settlement): CommandOutcome {
+    const mask = (text: string) => (this.#host.secrets ? this.#host.secrets.mask(text) : text);
+    const tail = call.tee.tail.snapshot();
+    const end = ending(settled);
+    return {
+      endedAt: Date.now(),
+      ...end,
+      ...(end.error === undefined ? {} : { error: mask(end.error) }),
+      tail: mask(tail.text),
+      truncated: tail.droppedBytes > 0,
+      ...(call.tee.note === undefined ? {} : { logNote: call.tee.note }),
+    };
+  }
+
   /** A moved command ended: keep how, before the main agent is told. */
   async #finish(call: Call, settled: Settlement): Promise<void> {
     call.phase = "ended";
     this.#forget(call);
     if (call.tool === "screen" && !this.screenRuns()) this.#host.screenFree();
-    // A command Pots stopped as it stopped: the next start tells it so.
+    // A command that runs when Pots stops: the stop keeps how it ended.
     if (call.stopped) return;
-    const tail = call.tee.tail.snapshot();
-    const outcome: CommandOutcome = { endedAt: Date.now(), ...ending(settled), tail: tail.text, truncated: tail.droppedBytes > 0, ...(call.tee.note === undefined ? {} : { logNote: call.tee.note }) };
+    const outcome = this.#outcome(call, settled);
+    const log = call.tee.path;
     const kept = (async () => {
       try {
         await this.#host.commit(async (tx) => {
           const record = (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[call.task];
-          if (record && record.stoppedByPots === undefined) record.outcome = outcome;
+          if (!record) return;
+          record.outcome = outcome;
+          if (log === undefined) delete record.log;
+          else record.log = log;
         });
       } catch (error) {
         this.#host.log("could not keep a background command's end", { task: call.task, error: String(error) });
@@ -466,30 +507,37 @@ export class BackgroundCommands {
   }
 
   /**
-   * The bot stops: no command moves any more; an end that is being kept is waited for; each moved command that still
-   * runs is marked stopped by Pots, then stopped, and waited for a while.
+   * The bot stops: no command moves any more, and a move that is being kept is waited for. Each moved command that
+   * still runs is stopped and waited for a while; then its record says how it ended: by the stop, or by itself just
+   * before. One that still runs after the wait gets neither, and the next start says what Pots knows.
    */
   async close(): Promise<void> {
     this.#closing = true;
     for (const call of this.#calls.values()) clearTimeout(call.timer);
+    await within(Promise.allSettled([...this.#calls.values()].map((call) => call.moving)), CLOSE_WAIT_MS);
     await within(Promise.allSettled(this.#finishing), CLOSE_WAIT_MS);
     const running = [...this.#calls.values()].filter((call) => call.phase === "background");
-    if (running.length === 0) return;
-    const now = Date.now();
-    await this.#host
-      .commit(async (tx) => {
-        const state = await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID);
-        for (const call of running) {
-          const record = state.commands[call.task];
-          if (record && record.outcome === undefined) record.stoppedByPots = now;
-        }
-      })
-      .catch((error: unknown) => this.#host.log("could not mark the background commands stopped", { error: String(error) }));
     for (const call of running) {
       call.stopped = true;
       call.own.abort();
     }
     await within(Promise.allSettled(running.map((call) => call.done)), CLOSE_WAIT_MS);
+    const now = Date.now();
+    if (running.length > 0)
+      await this.#host
+        .commit(async (tx) => {
+          const state = await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID);
+          for (const call of running) {
+            const record = state.commands[call.task];
+            const settled = call.settled;
+            if (!record || record.outcome !== undefined || settled === undefined) continue;
+            // An exit code: it ended by itself before the stop reached it.
+            if ("value" in settled) record.outcome = this.#outcome(call, settled);
+            else record.stoppedByPots = now;
+          }
+        })
+        .catch((error: unknown) => this.#host.log("could not keep how the background commands ended", { error: String(error) }));
+    await within(Promise.allSettled(this.#finishing), CLOSE_WAIT_MS);
   }
 }
 
@@ -527,6 +575,15 @@ function ending(settled: Settlement): Pick<CommandOutcome, "exitCode" | "timedOu
   return { error: text || "it gave no exit code" };
 }
 
+/** The last bytes of a text, at most this many, whole characters. */
+function lastBytes(text: string, bytes: number): string {
+  const buffer = Buffer.from(text);
+  let start = Math.max(0, buffer.length - bytes);
+  // Not inside a UTF-8 character: its continuation bytes are 10xxxxxx.
+  while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++;
+  return buffer.subarray(start).toString();
+}
+
 const within = (promise: Promise<unknown>, ms: number) =>
   new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -537,31 +594,39 @@ const within = (promise: Promise<unknown>, ms: number) =>
   });
 
 /**
- * A command's output, masked once: to the call while it is in the foreground, to a tail in memory, and to a file. The
- * output stays in memory until it passes pi's limits or the command moves; then a private file gets all of it, and the
- * rest as it comes. Writing the file is best effort: when it fails, the command runs on, and its end says what the file
- * misses.
+ * A command's output, masked once: to the call while it is in the foreground, and to a tail in memory. Until the
+ * command moves, pi's own spill keeps its whole output past pi's limits, as for every command. When it moves before
+ * that, Pots writes what it gave so far, and what comes next, to a small file of its own, until pi's spill starts:
+ * pi's file has the whole output from the start, with pi's own flow control, so Pots' file then says so and ends.
+ * Writing Pots' file is best effort: when it fails, the command runs on, and the texts say what the file misses.
  */
 class Tee {
   readonly tail = new OutputBuffer({ maxBytes: KEEP_BYTES, maxLines: KEEP_LINES, retain: "tail" });
   readonly #mask: MaskedStream | undefined;
   readonly #name: string;
   readonly #broken: (() => boolean) | undefined;
+  /** What the command gave so far, while Pots' file is not open yet: at most pi's limits, as pi spills past them. */
   #held: string[] = [];
-  #bytes = 0;
-  #lines = 0;
-  /** Bytes handed to the file, or held for it. */
-  #logged = 0;
   #file: WriteStream | undefined;
   #opening: Promise<void> | undefined;
   #off = false;
-  path: string | undefined;
+  /** The command ended: a file made after that ends once it has the output. */
+  #ended = false;
+  /** pi's spill file, once pi made it: the whole output. */
+  spill: string | undefined;
+  /** Pots' own file, from the move until pi's spill starts. */
+  own: string | undefined;
   note: string | undefined;
 
   constructor(mask: MaskedStream | undefined, name: string, broken?: () => boolean) {
     this.#mask = mask;
     this.#name = name;
     this.#broken = broken;
+  }
+
+  /** The file with the whole output, as far as there is one. */
+  get path(): string | undefined {
+    return this.spill ?? this.own;
   }
 
   /** A raw chunk: returns it masked, as far as it can be yet. */
@@ -576,87 +641,98 @@ class Tee {
     const rest = this.#mask?.flush() ?? "";
     this.#take(rest);
     this.tail.end();
+    this.#ended = true;
     return rest;
   }
 
   #take(text: string): void {
     if (text === "") return;
     this.tail.push(text);
-    if (this.#off) return;
+    if (this.#opening === undefined || this.#off || this.spill !== undefined) return;
     if (this.#file === undefined) {
       this.#held.push(text);
-      this.#logged += Buffer.byteLength(text);
-      this.#bytes += Buffer.byteLength(text);
-      for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) this.#lines++;
-      if (this.#bytes > KEEP_BYTES || this.#lines >= KEEP_LINES) void this.open();
       return;
     }
-    this.#write(text);
+    if (this.#broken?.()) this.#file.destroy(new Error("the test broke it"));
+    if (!this.#file.destroyed) this.#file.write(text);
   }
 
-  #write(text: string): void {
-    const file = this.#file!;
-    if (this.#broken?.()) file.destroy(new Error("the test broke it"));
-    if (file.destroyed) return;
-    if (file.writableLength > QUEUE_BYTES) {
-      this.#fail("its output came faster than the disk took it");
-      return;
+  /** pi made its spill file, which has the whole output from the start: Pots' file says so and ends. */
+  spilled(path: string): void {
+    this.spill ??= path;
+    if (this.#opening === undefined || this.#off) return;
+    this.#held.push(`\n[The whole output, from its start, goes on in ${path}.]\n`);
+    if (this.#file && !this.#file.destroyed) {
+      for (const text of this.#held.splice(0)) this.#file.write(text);
+      this.#file.end();
     }
-    this.#logged += Buffer.byteLength(text);
-    file.write(text);
   }
 
-  /** Make the file, with all the output so far. Never throws. */
-  open(): Promise<void> {
-    this.#opening ??= (async () => {
-      if (this.#off) return;
+  /**
+   * Where the whole output will be once the command moves: pi's spill file when pi has made it, else Pots' own file,
+   * which is not made yet.
+   */
+  plan(): string | undefined {
+    if (this.spill === undefined && this.own === undefined) this.own = join(tmpdir(), `pots-out-${randomBytes(6).toString("hex")}`, `${this.#name}.log`);
+    return this.path;
+  }
+
+  /** The move did not happen: no file of Pots'. */
+  unplan(): void {
+    if (this.#opening === undefined) this.own = undefined;
+  }
+
+  /**
+   * The command moved: unless pi's spill has its whole output already, Pots' own file gets what it gave so far and
+   * what comes next. It is made after the move, so the move never waits for the disk.
+   */
+  open(): void {
+    if (this.own === undefined || this.#opening !== undefined || this.spill !== undefined) return;
+    const path = this.own;
+    const dir = dirname(path);
+    // All the output so far: below pi's limits, or pi would have spilled it.
+    this.#held = [this.tail.snapshot().text];
+    this.#opening = (async () => {
       try {
-        const dir = await mkdtemp(join(tmpdir(), "pots-out-"));
-        const path = join(dir, `${this.#name}.log`);
+        await mkdir(dir, { mode: 0o700 });
         const file = createWriteStream(path, { flags: "wx", mode: 0o600 });
-        // The move names the file: it must be there by then.
         await new Promise<void>((resolve, reject) => {
           file.once("open", () => resolve());
           file.once("error", reject);
         });
         file.on("error", (error) => this.#fail(error.message));
-        this.path = path;
         this.#file = file;
-        const held = this.#held;
-        this.#held = [];
-        for (const text of held) file.write(text);
+        for (const text of this.#held.splice(0)) file.write(text);
+        if (this.spill !== undefined || this.#ended) file.end();
       } catch (error) {
         this.#fail(error instanceof Error ? error.message : String(error));
       }
     })();
-    return this.#opening;
   }
 
-  /** The file no longer gets output: said once, with where the gap starts. */
+  /** Pots' file no longer gets output: said once. pi's spill, when there is one, is not touched. */
   #fail(reason: string): void {
     if (this.#off) return;
     this.#off = true;
     this.#held = [];
-    this.note =
-      this.path === undefined
-        ? `Pots could not write its whole output to a file (${reason}); the end gives the last of it.`
-        : `Its output file is incomplete from byte ${this.#logged}: ${reason}.`;
+    if (this.spill === undefined) this.note = `Its output file ${this.own} is incomplete: ${reason}. The end gives the last of the output.`;
     this.#file?.destroy();
   }
 
-  /** Wait until the file has what was written. */
+  /** Wait until Pots' file has what was written. */
   async close(): Promise<void> {
     await this.#opening;
     const file = this.#file;
-    if (!file) return;
+    if (!file || file.closed) return;
     if (file.destroyed) {
-      // Its error, which says where the file stops, comes before its close.
-      if (!file.closed) await new Promise<void>((resolve) => file.once("close", () => resolve()));
+      // Its error comes before its close.
+      await new Promise<void>((resolve) => file.once("close", () => resolve()));
       return;
     }
     await new Promise<void>((resolve) => {
       file.once("error", () => resolve());
-      file.end(() => resolve());
+      if (file.writableEnded) file.once("close", () => resolve());
+      else file.end(() => resolve());
     });
   }
 }

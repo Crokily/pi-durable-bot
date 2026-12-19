@@ -1,4 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { OutputBuffer } from "@earendil-works/chord/output";
 import { ROOT_CONVERSATION_ID, type TaskId, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
@@ -12,7 +14,8 @@ import { describe, expect, it } from "vitest";
 
 // The 10 s before a move are 0.2 s here. Read when the modules load, so they are loaded after this.
 process.env.POTS_TEST_TIME_SCALE = "0.02";
-const { BackgroundCommands, commandPid, stopHint } = await import("../src/agent/background.ts");
+const background = await import("../src/agent/background.ts");
+const { BackgroundCommands, commandPid, stopHint } = background;
 const { renderCommandEnded, renderHandoff } = await import("../src/bot/prompt.ts");
 type CommandRecord = import("../src/agent/background.ts").CommandRecord;
 
@@ -20,13 +23,16 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STATUS = { used: 12_000, window: 128_000, compactAt: 100_000 };
 
 /** A bash call of the main agent, with the document of moved commands in memory; its moves wait for `gate`. */
-function setUp(gate: Promise<void> = Promise.resolve()) {
+function setUp(gate: Promise<void> = Promise.resolve(), abort = new AbortController(), hostGate: () => Promise<void> = async () => {}) {
   const state: { commands: Record<string, CommandRecord> } = { commands: {} };
   const tx = { doc: async () => state };
   const ended: string[] = [];
   const background = new BackgroundCommands({
     outputs: new Map(),
-    commit: async (change) => change(tx as never),
+    commit: async (change) => {
+      await hostGate();
+      return change(tx as never);
+    },
     places: () => ["test:#general"],
     ended: (task) => ended.push(task),
     screenFree: () => {},
@@ -48,7 +54,7 @@ function setUp(gate: Promise<void> = Promise.resolve()) {
       return change(tx as never);
     },
   } as unknown as ToolExecutionApi;
-  const call = withAbortSignal(new AbortController().signal, BACKGROUND_CONTEXT);
+  const call = withAbortSignal(abort.signal, BACKGROUND_CONTEXT);
   const run = (command: string) => background.run("bash", { command }, api, call, (inner) => createBashTool().execute({ command }, inner, call)) as Promise<ToolExecutionResult>;
   return { background, state, ended, run };
 }
@@ -98,10 +104,122 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
     const [running] = background.running();
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });
     expect(running!.lastOutput).toBeTypeOf("number");
+    // Made just after the move, which does not wait for the disk.
+    for (let tries = 0; tries < 50 && !existsSync(running!.log!); tries++) await pause(20);
     expect(existsSync(running!.log!)).toBe(true);
     await pause(1_500);
     expect(background.running()).toEqual([]);
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "started\nover\n" });
+  });
+});
+
+describe("moving a command, against a stop and an abort", { timeout: 30_000 }, () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const pidOf = async (file: string) => {
+    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
+    return Number(readFileSync(file, "utf8"));
+  };
+
+  it("stops a command whose move is being kept when the bot stops, and marks it stopped", async () => {
+    let release!: () => void;
+    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+    const file = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "pid");
+    background.setWaiting(true);
+    void run(`echo $$ > ${file}; sleep 30`);
+    const pid = await pidOf(file);
+    // The move waits for its commit; the stop begins meanwhile, then the commit lands.
+    await pause(400);
+    const closed = background.close();
+    await pause(200);
+    release();
+    await closed;
+    await pause(200);
+    expect(alive(pid)).toBe(false);
+    expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
+  });
+
+  it("moves nothing when the call is aborted while its move is kept; the command ends with the call", async () => {
+    let release!: () => void;
+    const abort = new AbortController();
+    const { background, state, ended, run } = setUp(
+      new Promise((resolve) => (release = resolve)),
+      abort,
+    );
+    const dir = mkdtempSync(join(tmpdir(), "pots-bg-"));
+    background.setWaiting(true);
+    const result = run(`echo $$ > ${join(dir, "pid")}; sleep 2; touch ${join(dir, "did")}`);
+    await pidOf(join(dir, "pid"));
+    await pause(400);
+    abort.abort();
+    await pause(100);
+    release();
+    await expect(result).rejects.toBeDefined();
+    await pause(2_500);
+    expect(existsSync(join(dir, "did"))).toBe(false);
+    expect(state.commands).toEqual({});
+    expect(ended).toEqual([]);
+  });
+
+  it("stops a moved command before it marks it stopped, so a crash in between leaves no false stop", async () => {
+    let release!: () => void;
+    let gated = false;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { background, state, run } = setUp(undefined, undefined, () => (gated ? held : Promise.resolve()));
+    const file = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "pid");
+    background.setWaiting(true);
+    await run(`echo $$ > ${file}; sleep 30`);
+    const pid = await pidOf(file);
+    gated = true;
+    const closed = background.close();
+    // Its record is not written yet, and the command has ended already.
+    await pause(500);
+    expect(state.commands["41"]).not.toHaveProperty("stoppedByPots");
+    expect(alive(pid)).toBe(false);
+    release();
+    await closed;
+    expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
+  });
+
+  it("shows the end of one long line in the move, and the move itself", async () => {
+    const { background, run } = setUp();
+    background.setWaiting(true);
+    const moved = await run("printf '%60000s' | tr ' ' x; echo; sleep 1");
+    const text = textOf(moved);
+    expect(text).toMatch(/^Still running, not finished: .*\(background command 41\)\.\nOutput so far \(its end\):\n…x+\nIts whole output goes to /);
+    expect(Buffer.byteLength(text)).toBeLessThan(6_000);
+    await background.close();
+  });
+
+  it("names pi's spill file, with the whole output, once a moved command's output passes pi's limits", async () => {
+    const { background, state, run } = setUp();
+    background.setWaiting(true);
+    const moved = await run("echo start; sleep 0.5; head -c 200000 /dev/zero | tr '\\0' y | fold -w 99; echo last");
+    const own = /^Its whole output goes to (\S+)\.$/m.exec(textOf(moved))![1]!;
+    await pause(1_500);
+    const record = state.commands["41"]!;
+    expect(record.outcome).toMatchObject({ exitCode: 0, truncated: true });
+    expect(record.log).not.toBe(own);
+    const whole = readFileSync(record.log!, "utf8");
+    expect(whole.startsWith("start\n")).toBe(true);
+    expect(whole.endsWith("last\n")).toBe(true);
+    expect(whole.length).toBeGreaterThan(200_000);
+    // Pots' own file has what came before pi's spill began, then where the whole output is.
+    const mine = readFileSync(own, "utf8");
+    expect(mine.startsWith("start\n")).toBe(true);
+    expect(mine.endsWith(`\n[The whole output, from its start, goes on in ${record.log}.]\n`)).toBe(true);
+  });
+
+  it("starts a new base of its document once no command is left, so the output it held goes", () => {
+    const { BackgroundCommandsDoc } = background;
+    expect(BackgroundCommandsDoc.definition.checkpointWhen({ commands: {} }, [], { deltasSinceBase: 3 })).toBe(true);
+    expect(BackgroundCommandsDoc.definition.checkpointWhen({ commands: { 41: {} as CommandRecord } }, [], { deltasSinceBase: 3 })).toBe(false);
   });
 });
 

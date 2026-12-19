@@ -537,7 +537,8 @@ export function renderCommandEnded(
   if (record.places.length > 0) lines.push(`Started while you worked on: ${record.places.join(", ")}`);
   if (outcome) {
     const tail = outcome.tail.replace(/\n$/, "");
-    const log = record.log;
+    // A file that misses output is not the whole of it: its note says what it misses.
+    const log = outcome.logNote === undefined ? record.log : undefined;
     if (tail === "") lines.push(`Output: (none)${log === undefined ? "" : `. Output file: ${log}`}`);
     else {
       const count = tail.split("\n").length;

@@ -5,6 +5,9 @@
 (* acknowledges it, is logged once, and is decided in the end, also when   *)
 (* the process dies at any point and the platform delivers events again.   *)
 (*                                                                         *)
+(* A wake stays on disk if the bot cannot take it in six tries. Other      *)
+(* wakes can go ahead. The gateway tries it again at its next start.       *)
+(*                                                                         *)
 (* All events are in one place. When the waker decides is in Debounce.tla; *)
 (* here it may decide on its batch at any time, with any reason (the      *)
 (* reason depends on the judge and on what the agent works on, which can  *)
@@ -168,8 +171,23 @@ RecordWake(d) ==
     /\ d.step = "record"
     /\ decided' = decided \cup d.events
     /\ pending' = pending \cup {[id |-> WakeId(d), events |-> d.events]}
-    /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.id = WakeId(d), !.step = "deliver"]}
+    /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.id = WakeId(d), !.step = "try"]}
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, text, wakes, woken, queue, batch, crashes>>
+
+\* handOver makes one attempt and up to five retries. Collapse the unsuccessful attempts before
+\* acceptance into one choice. Either the bot can take the wake on one of the tries, or they run out.
+CanTake(d) ==
+    /\ d \in deciding
+    /\ d.step = "try"
+    /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.step = "deliver"]}
+    /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, wakes, woken, queue, batch, crashes>>
+
+\* No more tries for this ID until redeliver at startup. Only the in-memory work ends.
+PauseDelivery(d) ==
+    /\ d \in deciding
+    /\ d.step = "try"
+    /\ deciding' = deciding \ {d}
+    /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, wakes, woken, queue, batch, crashes>>
 
 \* target.deliver: the agent gets the wake. The same wake ID is one submission.
 DeliverWake(d) ==
@@ -182,16 +200,15 @@ DeliverWake(d) ==
     /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.step = "forget"]}
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, queue, batch, crashes>>
 
-\* target.deliver fails after the agent got the wake (a failure before it changes nothing here). The waker tries again
-\* with the same ID (DeliverWake), and the place's next group waits. When its tries run out or the gateway stops, the
-\* wake waits in pending for the next start, as after a crash (CrashAndRestart).
+\* The bot took the wake but the call failed. Try the same ID again, or pause if no try succeeds.
 DeliverFails(d) ==
     /\ d \in deciding
     /\ d.step = "deliver"
     /\ d.id \notin wakes
     /\ wakes' = wakes \cup {d.id}
     /\ woken' = [e \in Events |-> IF e \in d.events THEN woken[e] + 1 ELSE woken[e]]
-    /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, queue, batch, deciding, crashes>>
+    /\ deciding' = (deciding \ {d}) \cup {[d EXCEPT !.step = "try"]}
+    /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, queue, batch, crashes>>
 
 \* log.wakeDelivered: the bot has it.
 ForgetWake(d) ==
@@ -210,14 +227,16 @@ CrashAndRestart ==
     /\ receiving' = [e \in Events |-> "no"]
     /\ batch' = {e \in Events : row[e] > 0 /\ e \notin decided}
     /\ queue' = SelectSeq(received, LAMBDA e : inbox[e] = "new")
-    /\ deciding' = {[events |-> p.events, reason |-> "again", id |-> p.id, step |-> "deliver"] : p \in pending}
+    /\ deciding' = {[events |-> p.events, reason |-> "again", id |-> p.id, step |-> "try"] : p \in pending}
     /\ UNCHANGED <<acked, repeats, inbox, received, logged, row, nextRow, decided, pending, text, wakes, woken>>
+
+Progress(d) == RecordWake(d) \/ CanTake(d) \/ PauseDelivery(d) \/ DeliverWake(d) \/ ForgetWake(d)
 
 Next ==
     \/ \E e \in Events : Deliver(e) \/ Store(e) \/ Ack(e)
     \/ Apply
     \/ Flush
-    \/ \E d \in deciding : RecordWake(d) \/ DeliverWake(d) \/ DeliverFails(d) \/ ForgetWake(d)
+    \/ \E d \in deciding : Progress(d) \/ DeliverFails(d)
     \/ CrashAndRestart
 
 \* The platform keeps delivering an event until it is acknowledged, and the gateway keeps working.
@@ -226,7 +245,7 @@ Fairness ==
     /\ \A e \in Events : WF_vars(Store(e)) /\ WF_vars(Ack(e))
     /\ WF_vars(Apply)
     /\ WF_vars(Flush)
-    /\ WF_vars(\E d \in deciding : RecordWake(d) \/ DeliverWake(d) \/ ForgetWake(d))
+    /\ WF_vars(\E d \in deciding : Progress(d))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -261,9 +280,22 @@ LogOnlyNotWoken == \A e \in LogOnly \cup Later : woken[e] = 0
 \* message.
 UnlistedLeaveNoText == \A e \in Unlisted \cup Quoting : inbox[e] = "done" => e \notin text
 
-\* Nothing acknowledged is lost: every acknowledged event is decided in the end, and reaches the agent unless the log
-\* decided it as it wrote it. In the code, one the judge said no to is decided without a wake too. An event the adapter
-\* could not translate (gw_inbox state 'error') is not modelled: the gateway tries it again at its next start.
-NothingLost == \A e \in Events : (e \in acked) ~> (e \in decided /\ (woken[e] = 1 \/ e \in LogOnly \cup Later))
+\* An undelivered decision must still be on disk, including while delivery is paused.
+KeptUntilTaken ==
+    \A e \in decided \ (LogOnly \cup Later) : woken[e] = 0 => \E p \in pending : e \in p.events
+
+\* At every restart each pending wake is tried again with the same ID and events.
+RetryOnRestart ==
+    [][crashes' > crashes => \A p \in pending :
+        \E d \in deciding' : d.id = p.id /\ d.events = p.events /\ d.step = "try"]_vars
+
+Paused(e) ==
+    \E p \in pending : e \in p.events /\ ~(\E d \in deciding : d.id = p.id)
+
+\* Every acknowledged event is decided. A wake must reach the bot unless its tries run out.
+\* Restart puts every pending ID back in deciding, so the obligation holds again. No restart
+\* is assumed. As before, the model omits a judge's no and inbox translation errors.
+NothingLost ==
+    \A e \in Events : (e \in acked) ~> (e \in decided /\ (woken[e] = 1 \/ e \in LogOnly \cup Later \/ Paused(e)))
 
 =============================================================================

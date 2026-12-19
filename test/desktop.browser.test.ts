@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { renderDesktopPage } from "../src/pages/desktop-page.ts";
 import { chromePath, startChrome } from "./support/chrome.ts";
-import { FakeVnc } from "./support/vnc.ts";
+import { FakeVnc, SECURITY_NONE } from "./support/vnc.ts";
 
 const path = chromePath();
 
@@ -13,7 +13,7 @@ async function serveDesktop(resizable = false, area: [number, number, number, nu
   onTestFinished(() => chrome.stop());
   const size = resizable ? { width: 1280, height: 800 } : { width: 5120, height: 2003 };
   const displays = resizable ? undefined : [{ x: 0, y: 339, width: 2560, height: 1664 }, { x: 2560, y: 0, width: 2560, height: 1440 }];
-  const vnc = await FakeVnc.start({ ...size, resizable, security: [1] });
+  const vnc = await FakeVnc.start({ ...size, resizable, security: [SECURITY_NONE] });
   onTestFinished(() => vnc.close());
   const ws = new WebSocketServer({ server: chrome.server });
   onTestFinished(() => ws.close());

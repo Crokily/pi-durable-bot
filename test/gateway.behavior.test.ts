@@ -104,11 +104,12 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
   });
 
   it("does not wait longer than the longest wait when people keep talking", async () => {
-    await setUp({ settings: { debounceMs: 800, debounceMaxMs: 1_500 } });
+    const debounceMs = 800;
+    await setUp({ settings: { debounceMs, debounceMaxMs: 1_500 } });
     const start = Date.now();
     while (Date.now() - start < 3_000 && wakes(model).length === 0) {
       gateway.say("general", "alice", "still talking");
-      await pause(400);
+      await pause(debounceMs / 2);
     }
     expect(wakes(model).length).toBeGreaterThan(0);
     expect(Date.now() - start).toBeLessThan(2_900);

@@ -324,7 +324,7 @@ describe("email channel: receiving", () => {
     const prices = await one(stored[1]!.raw);
     expect(prices.text).toBe(`Subject: Prices\nTo: ${BOT}\n\nSee the list at our page: https://example.com/list`);
     expect(prices.files).toEqual([
-      { name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#html$/) },
+      { name: "email.html", type: "text/html; charset=utf-8", size: Buffer.byteLength(`\ufeff${html}`), url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#html$/) },
       { name: "prices.csv", type: "text/csv", size: 22, url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#1$/) },
       { name: "icon.png", type: "image/png", size: 8, url: expect.stringMatching(/#2$/) },
     ]);
@@ -361,16 +361,18 @@ describe("email channel: receiving", () => {
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     const news = await one(stored[0]!.raw);
     expect(news.text).toBe(`Subject: News\nTo: ${BOT}\n\n(This email has no plain text part; its HTML part is the file email.html.)`);
-    expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/#html$/) }]);
+    expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: Buffer.byteLength(`\ufeff${html}`), url: expect.stringMatching(/#html$/) }]);
     expect(Buffer.from((await channel!.fetchFile!(news.files![0]!, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${html}`);
+    const meeting = "<p>会议改到<b>周三</b>。</p>";
+    const meetingInGb2312 = Buffer.from("PHA+u+HS6bjEtb08Yj7W3Mj9PC9iPqGjPC9wPg==", "base64");
     const gb = Buffer.concat([
       Buffer.from(`From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: GB\r\nMessage-ID: <gb@x>\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=gb2312\r\nContent-Transfer-Encoding: 8bit\r\n\r\n`),
-      Buffer.from("PHA+u+HS6bjEtb08Yj7W3Mj9PC9iPqGjPC9wPg==", "base64"),
+      meetingInGb2312,
     ]);
     server.deliver(gb);
     await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
     const file = (await one(stored[1]!.raw)).files![0]!;
-    expect(Buffer.from((await channel!.fetchFile!(file, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe("\ufeff<p>会议改到<b>周三</b>。</p>");
+    expect(Buffer.from((await channel!.fetchFile!(file, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${meeting}`);
   });
 
   it("does not lay out or parse the HTML of an email, and keeps an email it cannot read with why, then reads the next", { timeout: 60_000 }, async () => {
@@ -386,8 +388,8 @@ describe("email channel: receiving", () => {
     await vi.waitFor(() => expect(stored).toHaveLength(4), { timeout: 30_000 });
     expect(stored.map((each) => each.id)).toEqual(["message:<table@x>", "message:<deep@x>", expect.stringMatching(/^message:<[0-9a-f]{32}@pots\.invalid>$/), "message:<after@x>"]);
     const [first, second, huge, after] = await Promise.all(stored.map((each) => one(each.raw)));
-    expect(first!.files![0]!).toMatchObject({ name: "email.html", size: 3 + table.length + 1 });
-    expect(second!.files![0]!).toMatchObject({ name: "email.html", size: 3 + deep.length + 1 });
+    expect(first!.files![0]!).toMatchObject({ name: "email.html", size: Buffer.byteLength(`\ufeff${table}\n`) });
+    expect(second!.files![0]!).toMatchObject({ name: "email.html", size: Buffer.byteLength(`\ufeff${deep}\n`) });
     expect(huge!.text).toBe("Subject: \n\n(Pots could not read this email: Max header size for a MIME node exceeded.)");
     expect(after!.text).toBe(`Subject: after\nTo: ${BOT}\n\nstill read`);
     await vi.waitFor(() => expect(state().uid).toBe(4));

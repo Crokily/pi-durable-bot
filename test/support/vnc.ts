@@ -2,6 +2,13 @@ import { createDecipheriv, createHash, getDiffieHellman, randomBytes } from "nod
 import { createServer, type Server, type Socket } from "node:net";
 import { dhKeyPair, dhPublicKey, dhPublicValue, dhSecret, Reader, vncAuthResponse } from "../../src/pages/rfb.ts";
 
+// RFB security types (https://www.iana.org/assignments/rfb/rfb.xhtml).
+export const SECURITY_NONE = 1;
+export const SECURITY_VNC = 2;
+export const SECURITY_TIGHT = 16;
+export const SECURITY_VENCRYPT = 19;
+export const SECURITY_ARD = 30;
+
 export interface FakeVncOptions {
   readonly version?: string;
   readonly security?: readonly number[];
@@ -119,7 +126,7 @@ export class FakeVnc {
       socket.write(`RFB ${version}\n`);
       const theirs = (await read(12)).toString("latin1");
       const minor = Number(theirs.slice(8, 11));
-      const security = options.security ?? [2];
+      const security = options.security ?? [SECURITY_VNC];
       let type: number;
       if (minor === 3) {
         type = security[0]!;
@@ -140,7 +147,7 @@ export class FakeVnc {
       }
       connection.type = type;
       let ok = true;
-      if (type === 30) {
+      if (type === SECURITY_ARD) {
         // Security type 30 is Diffie-Hellman, then the user name and password in AES ECB (https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst#diffie-hellman-authentication).
         let prime: Buffer;
         let generator: number;
@@ -175,13 +182,13 @@ export class FakeVnc {
         };
         ok = field(0) === options.user && field(64) === options.password;
       }
-      if (type === 2) {
+      if (type === SECURITY_VNC) {
         const challenge = randomBytes(16);
         socket.write(challenge);
         const answer = await read(16);
         ok = answer.equals(vncAuthResponse(Buffer.from(options.password ?? "", "utf8"), challenge));
       }
-      if (minor >= 8 || type !== 1) {
+      if (minor >= 8 || type !== SECURITY_NONE) {
         const result = Buffer.alloc(4);
         result.writeUInt32BE(ok ? 0 : 1);
         socket.write(result);

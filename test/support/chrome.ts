@@ -91,12 +91,14 @@ export async function startChrome(path: string): Promise<Chrome> {
     stderr = `${stderr}${chunk.toString()}`.slice(-2_000);
   });
   let devtools: string | undefined;
-  for (let i = 0; i < 300 && !devtools; i++) {
+  const devtoolsWaitMs = 30_000;
+  const pollMs = 100;
+  for (let waited = 0; waited < devtoolsWaitMs && !devtools; waited += pollMs) {
     try {
       const [p, wsPath] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
       if (wsPath) devtools = `ws://127.0.0.1:${p}${wsPath}`;
     } catch {}
-    if (!devtools) await sleep(100);
+    if (!devtools) await sleep(pollMs);
   }
   if (!devtools) {
     browser.kill();

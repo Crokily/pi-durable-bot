@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { imageSize } from "../src/agent/judge-images.ts";
 import { type Chrome, chromeEnv, chromePath, kitPage, startChrome } from "./support/chrome.ts";
 
 const path = chromePath();
@@ -607,7 +608,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     );
     const report = JSON.parse(stdout);
     expect(report).toMatchObject({ width: 390, innerWidth: 390, scrollsSideways: false, errors: [] });
-    expect(readFileSync(png).readUInt32BE(16)).toBe(390);
+    expect(imageSize(readFileSync(png))?.width).toBe(390);
   }, 40_000);
 
   it("takes a page taller than 16000px in parts that cover all of it", async () => {
@@ -620,7 +621,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     );
     const report = JSON.parse(stdout);
     expect(report.files).toEqual([png, join(out, "long-2.png")]);
-    const heights = report.files.map((f: string) => readFileSync(f).readUInt32BE(20));
+    const heights = report.files.map((f: string) => imageSize(readFileSync(f))!.height);
     expect(heights[0]).toBe(16000);
     expect(heights[0] + heights[1]).toBe(report.height);
   }, 40_000);

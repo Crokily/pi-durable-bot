@@ -9,7 +9,7 @@ import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
 import { canResize, desktopDisplays, desktopGeometry, type DesktopGeometry, type Display } from "./displays.ts";
 import { type Bound, ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
-import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
+import { type Channel, CLIENT_INIT_SHARED, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
 export const DESKTOP_UNOPENED_MS = 3_600_000;
 const DESKTOP_MINUTES = 15;
@@ -559,7 +559,7 @@ export class BotDesktop {
       if ((await browser.read(1))[0] !== 1) throw new Error("the browser chose a sign-in Pots did not offer");
       browser.write(Buffer.alloc(4));
       await browser.read(1);
-      vnc.write(Buffer.from([1]));
+      vnc.write(CLIENT_INIT_SHARED);
       const init = await readServerInit(vnc);
       live.framebuffer = { width: init.width, height: init.height };
       browser.write(init.bytes);

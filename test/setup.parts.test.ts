@@ -8,6 +8,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { lanAddress, lanTimes, PageHost } from "../src/pages/host.ts";
 import { qrCode } from "../src/cli/page-link.ts";
+import { idFor, listBots } from "../src/bot/new-bot.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
 import { renderChatPage } from "../src/pages/chat-page.ts";
 import { renderLoginPage } from "../src/pages/login-page.ts";
@@ -338,6 +339,15 @@ describe("the setup link", () => {
     expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, lan: LAN_IP });
     writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
     expect(f.host.addresses()).toEqual({ via: "quick-tunnel", lan: LAN_IP });
+  });
+
+  it("keeps the setup pages' owner apart from every bot ID, which never starts with ~", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pots-ids-"));
+    for (const name of [SETUP_OWNER, "~", "~bot", "~~", "-~setup"]) expect(idFor(name, dir)).not.toMatch(/^~/);
+    mkdirSync(join(dir, SETUP_OWNER, "workspace"), { recursive: true });
+    writeFileSync(join(dir, SETUP_OWNER, "bot.json"), "{}");
+    expect(listBots(dir)).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("has a LAN address only on a private network: never a public one, where plain HTTP would cross the internet", () => {

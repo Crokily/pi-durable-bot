@@ -4,11 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ScreenLeases } from "../src/agent/screen.ts";
 import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from "../src/pages/rfb.ts";
-import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests } from "../src/windows/admin.ts";
+import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests, writeAdminLauncher } from "../src/windows/admin.ts";
 import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
 import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -165,6 +166,15 @@ describe("pots admin's requests", () => {
     expect(script).toContain(`icacls 'C:\\Users\\ada\\.pots\\bin' /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'`);
     expect(script).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel");
     expect(script).toContain("Register-ScheduledTask -TaskName 'Pots admin'");
+  });
+
+  it("writes a launcher that runs this node and this copy of pots, so the task follows an upgrade without a new prompt", () => {
+    const bin = join(home, "bin");
+    const bytes = readFileSync(writeAdminLauncher(bin, home));
+    expect([...bytes.subarray(0, 2)]).toEqual([0xff, 0xfe]);
+    const text = bytes.subarray(2).toString("utf16le");
+    expect(text).toContain(`""${process.execPath}"" ""${fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url))}"" admin --serve`);
+    expect(text).toContain(`shell.Environment("Process")("POTS_HOME") = "${home}"`);
   });
 });
 

@@ -107,6 +107,11 @@ describe("pages", { timeout: 120_000 }, () => {
     const bare = await http("GET", pathOf(demo.url).slice(0, -1));
     expect([bare.status, bare.headers.location]).toEqual([301, `${pathOf(demo.url).split("/")[2]}/`]);
     expect((await http("GET", `${pathOf(demo.url)}sub`)).headers.location).toBe("sub/");
+    for (const kind of ["d", "g", "i", "c"]) {
+      const folder = await http("GET", `/${kind}/AAAAAAAAAAAAAAAA?x=1`);
+      expect([folder.status, folder.headers.location]).toEqual([301, "AAAAAAAAAAAAAAAA/?x=1"]);
+      expect((await http("POST", `/${kind}/AAAAAAAAAAAAAAAA`)).status).toBe(404);
+    }
     const missing = await http("GET", "/p/AAAAAAAAAAAAAAAAAAAAAAAA/");
     expect([missing.status, missing.headers["referrer-policy"], missing.headers["x-content-type-options"]]).toEqual([404, "no-referrer", "nosniff"]);
     expect((await http("GET", "/")).status).toBe(404);

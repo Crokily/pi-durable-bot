@@ -42,6 +42,11 @@ const SECURITY_NAMES: Record<number, string> = {
   129: "Unix login",
 };
 const EXTENDED_DESKTOP_SIZE = -308;
+const DESKTOP_SIZE = -223;
+const REQUESTED_BY_THIS_CLIENT = 1;
+export const CLIENT_INIT_SHARED = Buffer.from([1]);
+const KEY_HOLD_MS = 40;
+const KEY_GAP_MS = 60;
 const MAX_READ = 64 * 1024 * 1024;
 
 /** OpenSSL 3 has DES-EDE in the default provider and DES-ECB only in the legacy one: https://docs.openssl.org/3.0/man7/EVP_CIPHER-DES/ */
@@ -428,7 +433,7 @@ async function withSession<T>(target: VncTarget, timeoutMs: number, work: (conne
     Math.max(1, deadline - Date.now()),
   );
   try {
-    connection.write(Buffer.from([1]));
+    connection.write(CLIENT_INIT_SHARED);
     const init = await readServerInit(connection);
     return await work(connection, init);
   } catch (error) {
@@ -490,7 +495,7 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
     Math.max(1, deadline - Date.now()),
   );
   try {
-    connection.write(Buffer.from([1]));
+    connection.write(CLIENT_INIT_SHARED);
     const init = await readServerInit(connection);
     connection.write(setPixelFormat());
     connection.write(setEncodings([0]));
@@ -520,10 +525,10 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
       check();
       if (modifier !== undefined) connection.write(key(modifier, true));
       connection.write(key(keysym, true));
-      await pause(40);
+      await pause(KEY_HOLD_MS);
       connection.write(key(keysym, false));
       if (modifier !== undefined) connection.write(key(modifier, false));
-      await pause(60);
+      await pause(KEY_GAP_MS);
     },
     type: (text) => {
       check();
@@ -565,7 +570,7 @@ async function nextUpdate(connection: VncConnection): Promise<LayoutRect[]> {
         else if (encoding === EXTENDED_DESKTOP_SIZE) {
           const screens = (await connection.read(4))[0]!;
           layouts.push({ reason: x, status: y, width, height, screens: await connection.read(16 * screens) });
-        } else if (encoding !== -223) throw new VncError(`it sent encoding ${encoding}, which Pots did not ask for`);
+        } else if (encoding !== DESKTOP_SIZE) throw new VncError(`it sent encoding ${encoding}, which Pots did not ask for`);
       }
       return layouts;
     }
@@ -615,7 +620,7 @@ export function restoreDesktopLayout(target: VncTarget, wanted: DesktopLayout, t
     message[6] = screens.length / 16;
     connection.write(Buffer.concat([message, screens]));
     connection.write(updateRequest(true, init));
-    const answer = await layoutFrom(connection, init, (rect) => rect.reason === 1, 8);
+    const answer = await layoutFrom(connection, init, (rect) => rect.reason === REQUESTED_BY_THIS_CLIENT, 8);
     if (!answer) throw new VncError("it did not answer the request to change the desktop's size");
     return answer.status === 0 ? "set" : `refused ${answer.status}`;
   });

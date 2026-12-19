@@ -111,7 +111,7 @@ export class PageRequests {
     const page = PAGE_PATH.exec(path);
     if (page) {
       const [, token, rest] = page;
-      if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+      if (rest === undefined) return redirectToFolder(response, method, token, query);
       const found = await this.#openLink(token!);
       if (!found) return text(response, 404, "Not found.");
       const sub = rest.slice(1);
@@ -214,7 +214,7 @@ export class PageRequests {
 
   async #desktop(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
     const method = request.method ?? "GET";
-    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    if (rest === undefined) return redirectToFolder(response, method, token, query);
     const chosen = cookie(request, LANGUAGE_COOKIE);
     const lang = chosen === "en" || chosen === "zh" ? chosen : pickLang(request.headers["accept-language"]);
     for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
@@ -253,8 +253,7 @@ export class PageRequests {
       const result = await bot.desktop.start(token, secret);
       if (!result.ok) return json(response, result.status, { ok: false, code: result.code, error: result.error });
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
-      // With no Path, the cookie's path is the folder of this request's path: https://www.rfc-editor.org/rfc/rfc6265#section-5.1.4
-      response.setHeader("set-cookie", `${DESKTOP_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      response.setHeader("set-cookie", linkCookie(request, DESKTOP_COOKIE, result.secret, seconds));
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size, displays: result.view.displays });
     }
     const body = await readBody(request);
@@ -273,7 +272,7 @@ export class PageRequests {
 
   async #login(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
-    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    if (rest === undefined) return redirectToFolder(response, method, token, query);
     const lang = pageLanguage(request, language());
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
@@ -310,7 +309,7 @@ export class PageRequests {
       const result = await bot.login.start(token, secret);
       if (!result.ok) return json(response, result.status, { ok: false, code: result.code, error: result.error });
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
-      response.setHeader("set-cookie", `${LOGIN_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      response.setHeader("set-cookie", linkCookie(request, LOGIN_COOKIE, result.secret, seconds));
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt });
     }
     const body = await readBody(request);
@@ -361,7 +360,7 @@ export class PageRequests {
 
   async #setup(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
-    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    if (rest === undefined) return redirectToFolder(response, method, token, query);
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const setup = this.#host.setup();
     const secret = cookie(request, SETUP_COOKIE);
@@ -410,7 +409,7 @@ export class PageRequests {
     if (rest === "/start") {
       const result = await setup.start(token, secret);
       if (!result.ok) return fail(result);
-      response.setHeader("set-cookie", `${SETUP_COOKIE}=${result.secret}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      response.setHeader("set-cookie", linkCookie(request, SETUP_COOKIE, result.secret, 7 * 86_400));
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, login: result.login });
     }
     const result =
@@ -432,7 +431,7 @@ export class PageRequests {
 
   async #chat(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
-    if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
+    if (rest === undefined) return redirectToFolder(response, method, token, query);
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.chat.view(token)) !== undefined);
     const secret = cookie(request, CHAT_COOKIE);
@@ -471,7 +470,7 @@ export class PageRequests {
     if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, originError(lang), true));
     if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
     const renewChatCookie = (value: string | undefined) => {
-      if (value) response.setHeader("set-cookie", `${CHAT_COOKIE}=${value}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
+      if (value) response.setHeader("set-cookie", linkCookie(request, CHAT_COOKIE, value, 7 * 86_400));
     };
     if (rest === "/upload") {
       const may = await bot.chat.may(token, secret);
@@ -628,6 +627,11 @@ function cookie(request: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
+// With no Path, the cookie's path is the folder of this request's path: https://www.rfc-editor.org/rfc/rfc6265#section-5.1.4
+function linkCookie(request: IncomingMessage, name: string, value: string, seconds: number): string {
+  return `${name}=${value}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`;
+}
+
 function secureRequest(request: IncomingMessage): boolean {
   const proto = request.headers["x-forwarded-proto"];
   if ((Array.isArray(proto) ? proto[0] : proto)?.split(",")[0]?.trim() === "https") return true;
@@ -702,6 +706,10 @@ function json(response: ServerResponse, status: number, value: unknown, close = 
 function html(response: ServerResponse, status: number, body: string, close = false): void {
   response.writeHead(status, { "content-type": "text/html; charset=utf-8", ...(close ? { connection: "close" } : {}) });
   response.end(response.req.method === "HEAD" ? undefined : body);
+}
+
+function redirectToFolder(response: ServerResponse, method: string, token: string, query: string): void {
+  return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
 }
 
 function redirect(response: ServerResponse, location: string): void {

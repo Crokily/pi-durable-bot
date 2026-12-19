@@ -114,6 +114,7 @@ const serviceInstall = Command.make(
   { system: Flag.Boolean("system").pipe(Flag.withDefault(false), Flag.withDescription("Linux: a system service (needs sudo) instead of a user service.")) },
   (input) =>
     Effect.gen(function* () {
+      if (yield* ServiceLayer.outsideTheGateway(["service", "install", ...(input.system ? ["--system"] : [])])) return;
       const service = yield* ServiceLayer.Service;
       const before = ServiceLayer.beforeRestart();
       yield* service.install(input);
@@ -131,6 +132,7 @@ const serviceUninstall = Command.make("uninstall", {}, () =>
 
 const serviceRestart = Command.make("restart", {}, () =>
   Effect.gen(function* () {
+    if (yield* ServiceLayer.outsideTheGateway(["service", "restart"])) return;
     const service = yield* ServiceLayer.Service;
     const before = ServiceLayer.beforeRestart();
     yield* service.restart();

@@ -182,8 +182,7 @@ export function tracingLayer(sql: Sql, bot: string) {
       });
     }),
   );
-  // OpenTelemetry's default for OTEL_TRACES_EXPORTER is "otlp"; Effect needs it said. An endpoint is enough to export,
-  // and OTEL_TRACES_EXPORTER=none or OTEL_SDK_DISABLED=true still turn it off.
+  // Unlike the OpenTelemetry spec, effect gives OTEL_TRACES_EXPORTER no default "otlp": https://github.com/Effect-TS/effect/blob/effect@4.2.1/packages/effect/src/observability/OtlpTracer.ts#L215-L219
   const env = ConfigProvider.fromEnvRecord({ OTEL_TRACES_EXPORTER: "otlp", ...process.env });
   const otlp = OtlpTracer.layerFromConfig({ resource: { serviceName: "pots", serviceVersion: VERSION, attributes: { "pots.bot": bot } } }).pipe(
     Layer.provide(OtlpSerialization.layerJson),

@@ -41,7 +41,7 @@ export class ControlServer {
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
-        // The socket is its owner's only from the moment it exists: the umask holds while listen() makes it.
+        // A new socket file has all permissions but those the umask turns off: https://man7.org/linux/man-pages/man7/unix.7.html
         const umask = pipe ? undefined : process.umask(0o177);
         try {
           server.listen(this.#path, () => resolve());

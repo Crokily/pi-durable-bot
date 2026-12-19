@@ -148,9 +148,6 @@ const launchd: ServiceManager = {
         writeFileSync(plistPath, plist);
       });
       yield* run("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
-      // bootout returns before launchd has let go of a running gateway; until then, bootstrap fails with "5:
-      // Input/output error". So an install over an installed service, such as an update's, tries again for a while, as
-      // long as launchd gives a gateway to stop (ExitTimeOut).
       yield* run("launchctl", ["bootstrap", domain, plistPath]).pipe(Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }));
     }),
   uninstall: () =>
@@ -191,9 +188,10 @@ WantedBy=${system ? "multi-user.target" : "default.target"}
 }
 
 /**
- * A unit that an older pots service install wrote, brought up to date; undefined when it needs nothing or Pots did not
- * write it. OOMPolicy=continue: when the kernel kills a process of the service for memory, such as an MCP server, the
- * gateway goes on; with systemd's default, the whole service stops and starts again.
+ * With OOMPolicy=continue the unit keeps running when the OOM killer kills one of its processes; the default, stop,
+ * terminates the unit.
+ * https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#OOMPolicy=
+ * https://github.com/systemd/systemd/blob/v257/src/core/system.conf.in#L81
  */
 function upgradeUnit(text: string): string | undefined {
   if (!text.startsWith("# Written by pots service install.") || /^OOMPolicy=/m.test(text)) return undefined;
@@ -231,7 +229,10 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
     const user = unitUser(files.system);
     return user !== undefined && !isMe(user) ? user : undefined;
   };
-  // The system manager is asked through sudo, as the steps after it, which root reaches also without the system bus.
+  /*
+   * As root, systemctl talks to the system manager directly, not through the system bus.
+   * https://github.com/systemd/systemd/blob/v257/src/shared/bus-util.c#L532-L535
+   */
   const answers = (system: boolean) =>
     (system ? exec("sudo", ["systemctl", "show-environment"]) : exec("systemctl", ["--user", "show-environment"])).pipe(
       Effect.mapError((error) =>
@@ -294,8 +295,11 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
               : Effect.void,
           ),
         );
-        // Keep the user's services running without a login session, and start them at boot. Where polkit does not let a
-        // user do that for themselves, sudo without a password often can, as on many cloud servers.
+        /*
+         * Lingering starts the user's manager at boot and keeps it after logout; polkit decides who may set it.
+         * https://www.freedesktop.org/software/systemd/man/latest/loginctl.html
+         * https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html#Security
+         */
         const user = userInfo().username;
         yield* exec("loginctl", ["enable-linger", user]).pipe(
           Effect.catch(() => exec("sudo", ["-n", "loginctl", "enable-linger", user])),

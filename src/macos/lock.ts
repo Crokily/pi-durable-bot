@@ -12,12 +12,8 @@ import { POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
 import { AppleLoginRefused, KEYSYM, type KeyPresser, openKeyPresser, readVncSecret } from "../pages/rfb.ts";
 
-// A Mac that was locked when Screen Sharing connected locks again when it disconnects. So the lifetime of this
-// connection, not a command to lock the Mac, is what Pots controls. A crash closes the connection too.
-
 interface Session {
   uid: number;
-  /** The audit session changes at login, not at lock or unlock. */
   login: number;
   locked: boolean;
 }
@@ -28,8 +24,6 @@ interface MacSystem {
   sleep(ms: number): Promise<void>;
 }
 
-// Read the session at the display, not the first session on a Mac with fast user switching. Unlike /dev/console,
-// IOConsoleUsers also tells us whether the screen is locked. No screen recording or control of an app is needed.
 const MAC_SESSION = `
 ObjC.import('IOKit');
 const root = $.IORegistryGetRootEntry(0);
@@ -38,13 +32,16 @@ $.IOObjectRelease(root);
 const u = users.find(u => u.kCGSSessionOnConsoleKey && u.kCGSessionLoginDoneKey);
 JSON.stringify(u ? { uid: u.kCGSSessionUserIDKey, login: u.kCGSSessionAuditIDKey, locked: u.CGSSessionScreenIsLocked === true } : null);`;
 
-/** Check the accepted Apple Screen Sharing socket, not the listener: launchd listens on the service's behalf. */
 export function isScreenSharing(service: string, sockets: string, port: number, clientPort: number): boolean {
   const pid = /^\s*pid = (\d+)\s*$/m.exec(service)?.[1];
   if (!pid) return false;
   return sockets.split("\n").some((line) => {
     const fields = line.trim().split(/\s+/);
-    // netstat -anv: process:pid on recent macOS, pid on older versions.
+    /*
+     * netstat -anv prints process:pid on recent macOS and the pid alone on older versions.
+     * https://github.com/apple-oss-distributions/network_cmds/blob/network_cmds-741.100.2/netstat.tproj/main.c#L885-L890
+     * https://github.com/apple-oss-distributions/network_cmds/blob/network_cmds-698.60.4/netstat.tproj/main.c#L727-L733
+     */
     if (fields[0] !== "tcp4" || fields[3] !== `127.0.0.1.${port}` || fields[4] !== `127.0.0.1.${clientPort}` || fields[5] !== "ESTABLISHED") return false;
     const process = fields.find((field) => /:\d+$/.test(field));
     return process ? process.endsWith(`:${pid}`) : fields[10] === pid;
@@ -137,8 +134,6 @@ export class MacLock {
         if (!current || current.uid !== person.uid || current.login !== session.login) throw new Error("the session changed");
         return current.locked;
       };
-      // The connection can itself wake a Mac that has not yet started requiring a password. Keep it for the
-      // whole lease either way: disconnecting even a share that needed no keys can lock the screen again.
       const keep = () => {
         this.#connection = keys;
         keys = undefined;
@@ -146,7 +141,6 @@ export class MacLock {
         this.#watch.unref();
         return "This Mac was locked. It is now unlocked. Pots will disconnect from Screen Sharing when nobody holds the screen, so macOS can lock it again.";
       };
-      // Give Screen Sharing time to attach input to the console, and wake the display if still locked.
       if ((await locked()) && held()) await keys.press(KEYSYM.control);
       await this.#system.sleep(2_000);
       if (!(await locked())) return keep();

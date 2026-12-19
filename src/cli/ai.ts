@@ -127,7 +127,11 @@ const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnTyp
 
 export const usable = (models: Models) =>
   Effect.promise(async () => ({
-    // Not getAvailable(), which can answer from an older list (aiChoices says why).
+    /*
+     * pi's ModelRuntime.getAvailable() with no provider returns the list of its last refresh that was not overtaken:
+     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L361
+     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
+     */
     models: (await models.getAvailableOfType("chat")).map((model) => `${model.provider}/${model.id}`),
     judges: (await models.getAvailableOfType("classifier")).map((model) => `${model.provider}/${model.id}`),
   }));
@@ -205,8 +209,11 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     );
     if (error === undefined) {
       yield* Console.log(words().signInDone);
-      // pi updates the provider's stored model list only; a provider that learns its models from the new login, such as
-      // the models of the account, gives them now.
+      /*
+       * After a login pi refreshes the provider's models with allowNetwork: false:
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L880-L881
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L615
+       */
       yield* Effect.promise(() => models.refresh({ providers: [providerId] }).catch(() => undefined));
       return undefined;
     }
@@ -231,8 +238,8 @@ export const checkJudge = (models: Models, judge: string, mainModel: string) =>
 const tryJudge = (models: Models, judge: string, mainModel = "") => Effect.promise(async () => (await piModels()).judgeProblem(models, judge, mainModel));
 
 /**
- * pi's login callbacks, answered with prompts in this terminal. They use the same terminal as the other prompts: a
- * second one would let the first switch raw mode off a moment later, and the arrow keys would print as ^[[B.
+ * Each effect Terminal switches raw mode off 10 ms after its own last key reader is done:
+ * https://github.com/Effect-TS/effect/blob/effect@4.2.1/packages/platform/node-shared/src/NodeTerminal.ts#L101-L104
  */
 const terminalInteraction = (terminal: Context.Context<Prompt.Environment>): AuthInteraction => ({
   prompt: (prompt: AuthPrompt) =>
@@ -259,7 +266,10 @@ function toPrompt(prompt: AuthPrompt): Prompt.Prompt<string> {
     case "select":
       return Prompt.Select({ message: prompt.message, choices: prompt.options.map((option) => ({ title: option.label, value: option.id, description: option.description })) });
     case "secret":
-      // pi saves an empty key as it is, over the key it had, and then counts the provider as not signed in.
+      /*
+       * pi's key login saves the key as typed, even empty, and an empty stored key does not resolve:
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/helpers.ts#L12-L22
+       */
       return Prompt.Password({
         message: prompt.message,
         validate: (value) => (value.trim() === "" ? Effect.fail(words().emptyKey) : Effect.succeed(value)),
@@ -270,9 +280,8 @@ function toPrompt(prompt: AuthPrompt): Prompt.Prompt<string> {
 }
 
 /**
- * Open a page. xdg-open reads $BROWSER itself; macOS's open and Windows's start do not, so there pots reads it: on macOS
- * as xdg-open does, a list of commands, which can have arguments, split by ":"; on Windows as one program. When none of
- * the commands in $BROWSER starts, it says why; the caller prints the link in any case.
+ * xdg-open reads $BROWSER as a list of commands split by ":":
+ * https://gitlab.freedesktop.org/xdg/xdg-utils/-/blob/v1.2.1/scripts/xdg-open.in#L428-455
  */
 export function openBrowser(url: string): void {
   const { commands, own } = browserCommands(url);
@@ -298,8 +307,8 @@ export function browserCommands(url: string, env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Node starts a .cmd or .bat file on Windows only through cmd.exe, which starts even when the file is not there and says
- * so only on its own screen: so the file is looked for first, where cmd.exe looks for it.
+ * On Windows Node starts a .bat or .cmd file only through cmd.exe:
+ * https://nodejs.org/docs/latest-v24.x/api/child_process.html#spawning-bat-and-cmd-files-on-windows
  */
 function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Launch {
   if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) return { command, args };
@@ -309,8 +318,8 @@ function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platfor
 }
 
 /**
- * A command line for cmd.exe, given to it as it is: with /s it takes off only the outer quotes, and & and | inside a
- * word in double quotes stay part of the word.
+ * cmd /s strips only the first and last quotes of the command, and & and | in double quotes are plain text:
+ * https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
  */
 function throughCmd(line: string, env: NodeJS.ProcessEnv): Launch {
   return { command: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
@@ -318,7 +327,7 @@ function throughCmd(line: string, env: NodeJS.ProcessEnv): Launch {
 
 const quoted = (word: string) => `"${word}"`;
 
-/** A program as cmd.exe finds it: a path as it is, a bare name in the current folder and then in PATH. */
+/** cmd.exe looks in the current folder before PATH: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/path */
 function findProgram(command: string, env: NodeJS.ProcessEnv): string | undefined {
   if (/[\\/]/.test(command)) return existsSync(command) ? command : undefined;
   const folders = [process.cwd(), ...(env.PATH ?? env.Path ?? "").split(";").filter(Boolean)];
@@ -326,8 +335,8 @@ function findProgram(command: string, env: NodeJS.ProcessEnv): string | undefine
 }
 
 /**
- * Run the first of the commands that starts. Node refuses some at once, by throwing, and says of others later that they
- * did not start: both go on to the next one, as one whose program is missing does, and failed gets the last reason.
+ * Node's spawn emits 'error' later for EACCES, EAGAIN, EMFILE, ENFILE and ENOENT, and throws any other error at once:
+ * https://github.com/nodejs/node/blob/v24.22.1/lib/internal/child_process.js#L449-L487
  */
 export function openWithFirst(commands: readonly Launch[], failed: (reason: string) => void): void {
   const [first, ...rest] = commands;

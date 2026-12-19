@@ -146,10 +146,6 @@ export function routineProblem(input: RoutineInput, now: number): string | undef
   return undefined;
 }
 
-/**
- * This computer's time zone, read each time, so a change shows at the next start. Cron needs it by name: without one it
- * counts in UTC offsets and fires an hour off, or twice, on the mornings the clocks change.
- */
 const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function nextAfter(routine: Pick<Routine, "every_ms" | "cron" | "created_at">, after: number): number | undefined {

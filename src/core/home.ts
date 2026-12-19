@@ -30,10 +30,8 @@ export function runningGateway(checked?: Map<number, boolean>): number | undefin
 const VALUE_OPTIONS = new Set(["--log-level", "--completions"]);
 
 /**
- * Whether a command line runs `pots start`: an argument that is the pots command (pots, pots.js, pots.ts or pots.cmd,
- * as the bin, the package or the Windows shim), and then start as the first argument that is not an option. The bin
- * without an extension counts only as a path, as node gets it: macOS's ps joins the arguments with spaces, so a text
- * argument "pots start" of another program comes back as the two words.
+ * macOS ps joins a process's arguments with spaces, so one argument "pots start" comes back as two words.
+ * https://github.com/apple-oss-distributions/adv_cmds/blob/adv_cmds-237/ps/print.c#L224-L238
  */
 export function gatewayCommand(args: readonly string[]): boolean {
   const entry = args.findIndex((arg) => {
@@ -76,14 +74,14 @@ export function processRunning(pid: number): boolean {
 }
 
 /**
- * Windows has no SIGTERM. There the gateway takes `POST /stop` on this named pipe and stops as it does on SIGTERM
- * elsewhere; pots service asks it so before it ends the gateway's processes.
+ * Windows has no SIGTERM: sending it ends the target process unconditionally.
+ * https://nodejs.org/docs/latest-v24.x/api/process.html#signal-events
  */
 export const gatewayPipe = (pid: number) => `\\\\.\\pipe\\pots-gateway-${pid}`;
 
 /**
- * A control endpoint for a folder: a Unix socket in it, or a named pipe on Windows. A Unix socket path must be short
- * (104 bytes on macOS), so a deep folder gets its socket in the temporary directory instead, named from the folder.
+ * A Unix socket path longer than sun_path throws: typically 103 bytes on macOS and 107 on Linux.
+ * https://nodejs.org/docs/latest-v24.x/api/net.html#identifying-paths-for-ipc-connections
  */
 export function socketAddress(dir: string, file: string): string {
   const name = `pots-${createHash("sha256").update(process.platform === "win32" ? dir.toLowerCase() : dir).digest("hex").slice(0, 16)}`;

@@ -78,7 +78,7 @@ function linkTarget(file: string): string {
       return path;
     }
     if (links >= 40) throw new Error(`${file}: too many symbolic links`);
-    // From the folder the link is in, as the file system finds it, also when that folder is reached through a link.
+    // The kernel resolves a link from the folder it found the link in: https://man7.org/linux/man-pages/man7/path_resolution.7.html
     path = resolve(realFolder(dirname(path)), link);
   }
 }

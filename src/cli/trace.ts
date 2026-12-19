@@ -141,7 +141,7 @@ function childRuns(all: (sql: string, ...params: (string | number)[]) => Span[],
   return found;
 }
 
-/** A model request's tokens: all input (pi's usage.input is only the part not read from the cache), and the output. */
+/** pi's usage.input counts only uncached input: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/telemetry.ts#L33-L36 */
 function usage(span: Span) {
   const facts = attributes(span);
   const count = (key: string) => Number(facts[key] ?? 0);

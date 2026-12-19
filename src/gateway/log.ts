@@ -580,8 +580,7 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           since,
         );
         if (pending.some((row) => lineOf(row.message) === place)) return;
-        // The bot's latest message, also from a platform call, never Pots' own lines. Use this computer's time
-        // for both sides of the comparison: a platform's clock can differ or only give whole seconds.
+        // Telegram gives a message's date in whole seconds: https://core.telegram.org/bots/api#message
         const spoke = await sql.get<{ at: number }>(
           `SELECT coalesce(i.received_at, m.at) AS at FROM gw_messages m
            LEFT JOIN gw_events e ON e.message = m.address AND e.kind = 'message'
@@ -698,10 +697,7 @@ async function applyOne(
       await joinThread(tx, h.message, thread, h.threadRoot);
       return { id: undefined, dropsRaw: hidesNested };
     }
-    // A message logged as unlisted, which a backfill brings again after its person or place was put on the list, stays
-    // as it was decided. Unless the copy it was decided on did not say the message's thread, and this one says a thread
-    // on the list: the first copy did not show that the message is unlisted (a platform's history may give a message
-    // without its thread, as Teams' Graph does for a chat thread's reply), and this one shows it is not.
+    // Microsoft Graph gives a chat's message without its thread: replyToId is for channels only. https://learn.microsoft.com/en-us/graph/api/resources/chatmessage
     const before = await tx.all<{ thread: string | null }>("SELECT thread FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message);
     if (before.length && !(before.every((row) => row.thread === null) && wakeFrom && onList(wakeFrom, thread))) return { id: undefined, dropsRaw: true };
     await insertMessage(tx, channel, h.message, h, { thread, raw, editedAt: null, sendId: h.sendId ?? null, quote: quoteOf(h, hidesNested) });

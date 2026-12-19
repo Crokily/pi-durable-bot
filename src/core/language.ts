@@ -7,7 +7,6 @@ export function systemLanguage(env: NodeJS.ProcessEnv = process.env, platform: N
   const posix = set(env.LC_ALL) ?? set(env.LC_MESSAGES);
   if (posix) return posix;
   if (platform === "darwin") {
-    // A list such as ( "zh-Hans-CN", "en-AU" ).
     const listed = run("defaults", ["read", "-g", "AppleLanguages"]);
     const first = /"?([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*)"?/.exec(listed.replace(/^\s*\(/, ""))?.[1];
     if (first) return first;

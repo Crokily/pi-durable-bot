@@ -30,8 +30,10 @@ export async function runMcp(args: string[]): Promise<never> {
     import(piModule("./extensions/mcp/cli.js")) as Promise<McpCli>,
   ]);
   const cwd = process.cwd();
-  // A bot reads the .pi/mcp.json of its workspace whatever pi's trust.json says (src/agent/resources.ts), so pots mcp
-  // in that folder lists, signs in to and adds the servers the bot uses, without saying the file is ignored.
+  /*
+   * pi mcp reads a project's .pi/mcp.json only when ProjectTrustStore trusts the folder:
+   * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/extensions/mcp/cli.ts#L240-L245
+   */
   if (isBotWorkspace(cwd)) {
     const get = ProjectTrustStore.prototype.get;
     ProjectTrustStore.prototype.get = function (dir) {
@@ -51,7 +53,6 @@ export async function runMcp(args: string[]): Promise<never> {
     log: (line) => console.log(named(line)),
     error: (line) => console.error(named(line)),
   });
-  // A browser sign-in leaves the browser's spare connection to pi's callback server open: end once the output is out.
   await Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
   process.exit(code);
 }

@@ -191,15 +191,16 @@ function unshownError(exit: Exit.Exit<unknown, unknown>): string | undefined {
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
-/** Resolves once stdout and stderr have written all they were given. On macOS a pipe takes writes asynchronously. */
+/**
+ * Node writes to a pipe asynchronously on POSIX, and process.exit() can drop a write that is not done:
+ * https://nodejs.org/docs/latest-v24.x/api/process.html#a-note-on-process-io
+ */
 const written = () => Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
 
 Command.run(pots, { version }).pipe(
   Effect.provide(Layer.mergeAll(NodeServices.layer, ServiceLayer.layer, presenter)),
   NodeRuntime.runMain({
     disableErrorReporting: true,
-    // A command that has finished ends the process, also when something it used left a handle open. A browser sign-in
-    // in pi leaves the browser's spare connection to pi's callback server open, and pots init --no-chat did not end.
     teardown: (exit) => {
       if (gatewayRunning) return;
       const unshown = unshownError(exit);

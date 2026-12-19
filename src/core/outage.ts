@@ -73,7 +73,11 @@ export function endedLine(lines: OutageLines, ended: Ended, cause: Cause, until:
 const STATUS = /^(\d{3})\b/;
 const NO_USAGE_WORDS = /insufficient_quota|quota exceeded|exceeded your current quota|billing|out of budget|available balance|credit balance|payment required|usage.?limit|plan limit|"code"\s*:\s*"?1308(?![0-9])/i;
 const LOGIN = /authentication_error|permission_error|invalid_grant|unauthori[sz]ed|forbidden|(?:invalid|incorrect) (?:api key|x-api-key|access token|bearer token|credentials)|api key not valid|(?:token|login|session|credentials?) (?:has |have )?expired|not (?:logged|signed) in|no (?:api key|credentials)/i;
-/** What pi-durable puts before an error it passes on, such as "Compaction failed: Summarization failed: ". */
+/**
+ * pi-durable puts "Compaction failed: " and "Summarization failed: " before an error it passes on:
+ * https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/generation.ts#L544-L546
+ * https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/compaction.ts#L389
+ */
 const WRAPPED = /^(?:[A-Z][a-z]+ failed: )+/;
 
 export function httpStatus(error: string): number {
@@ -89,7 +93,7 @@ export function endedBy(error: string): Ended {
   const stop = stopOf(error);
   if (stop) return stop.cause === "limit" ? "noUsage" : "stopped";
   if (error.includes(TOO_SLOW) || error.includes(GAVE_UP)) return "stopped";
-  // A 429 that ended a run is one pi-ai does not count as passing: a usage limit of a subscription or a plan.
+  // pi-ai retries a 429 unless it reads as a usage limit of a plan or account: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/retry.ts#L329-L334
   const status = httpStatus(error);
   if (status === 402 || status === 429 || NO_USAGE_WORDS.test(error)) return "noUsage";
   if (status === 401 || status === 403 || LOGIN.test(error)) return "login";

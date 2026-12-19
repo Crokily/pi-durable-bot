@@ -114,7 +114,9 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
 });
 
 describe("moving a command, against a stop and an abort", { timeout: 30_000 }, () => {
+  // On Windows, Git Bash's process IDs are not Windows', so whether it runs is not known there.
   const alive = (pid: number) => {
+    if (process.platform === "win32") return undefined;
     try {
       process.kill(pid, 0);
       return true;
@@ -122,6 +124,8 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
       return false;
     }
   };
+  // Git Bash takes a Windows path with forward slashes.
+  const sh = (path: string) => path.replaceAll("\\", "/");
   const pidOf = async (file: string) => {
     for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
     return Number(readFileSync(file, "utf8"));
@@ -132,7 +136,7 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
     const file = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "pid");
     background.setWaiting(true);
-    void run(`echo $$ > ${file}; sleep 30`);
+    void run(`echo $$ > ${sh(file)}; sleep 30`);
     const pid = await pidOf(file);
     // The move waits for its commit; the stop begins meanwhile, then the commit lands.
     await pause(400);
@@ -141,7 +145,7 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     release();
     await closed;
     await pause(200);
-    expect(alive(pid)).toBe(false);
+    expect(alive(pid)).not.toBe(true);
     expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
   });
 
@@ -154,7 +158,7 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     );
     const dir = mkdtempSync(join(tmpdir(), "pots-bg-"));
     background.setWaiting(true);
-    const result = run(`echo $$ > ${join(dir, "pid")}; sleep 2; touch ${join(dir, "did")}`);
+    const result = run(`echo $$ > ${sh(join(dir, "pid"))}; sleep 2; touch ${sh(join(dir, "did"))}`);
     await pidOf(join(dir, "pid"));
     await pause(400);
     abort.abort();
@@ -174,14 +178,14 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     const { background, state, run } = setUp(undefined, undefined, () => (gated ? held : Promise.resolve()));
     const file = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "pid");
     background.setWaiting(true);
-    await run(`echo $$ > ${file}; sleep 30`);
+    await run(`echo $$ > ${sh(file)}; sleep 30`);
     const pid = await pidOf(file);
     gated = true;
     const closed = background.close();
     // Its record is not written yet, and the command has ended already.
     await pause(500);
     expect(state.commands["41"]).not.toHaveProperty("stoppedByPots");
-    expect(alive(pid)).toBe(false);
+    expect(alive(pid)).not.toBe(true);
     release();
     await closed;
     expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");

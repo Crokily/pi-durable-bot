@@ -1,3 +1,4 @@
+// A comment only: scratch fixture of #274 round 4 (c664), to be deleted.
 import { Clock, Context, Effect, FiberHandle, FiberMap, Layer, Option, Semaphore } from "effect";
 import { addMissingColumns, type Sql, type SqlExecutor } from "../core/sql.ts";
 import { GatewayConfig, type RunCommand } from "./config.ts";

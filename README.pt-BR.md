@@ -254,7 +254,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`. Para remover, rode `pots service uninstall` e, se instalou com o npm, `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta, e o Node.js que a linha de instalação colocou lá também.
+Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`. Uma vez por dia, o Pots pergunta ao npm qual é a versão mais nova; o pedido leva só o nome do pacote. Quando sai uma versão nova, o seu bot fica sabendo na próxima vez que acorda e pergunta a você; com o seu OK, ele se atualiza e reinicia sozinho. Para remover, rode `pots service uninstall` e, se instalou com o npm, `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta, e o Node.js que a linha de instalação colocou lá também.
 
 <a id="choose-the-models"></a>
 

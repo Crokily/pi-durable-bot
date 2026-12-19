@@ -26,6 +26,7 @@ const MEDIA_HOSTS = [/^([a-z0-9-]+\.)*fbcdn\.net$/i, /^([a-z0-9-]+\.)*fbsbx\.com
 const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
 const KEPT_REACTIONS = 1000;
 const KEPT_PHONES = 5000;
+const TOKEN_REJECTED = 190;
 
 interface WaMessage {
   id: string;
@@ -172,7 +173,7 @@ class WhatsAppChannel implements ChannelAdapter {
     this.#sink = sink;
     this.#stopping = new AbortController();
     const profile = await this.#graph<{ id?: string; display_phone_number?: string; verified_name?: string }>(`/${this.#phoneNumberId}?fields=display_phone_number,verified_name`, undefined, "GET").catch((error: unknown) => {
-      if (error instanceof WhatsAppError && error.code === 190) {
+      if (error instanceof WhatsAppError && error.code === TOKEN_REJECTED) {
         throw new Error(`WhatsApp does not accept the access token in ${this.#secrets}; make a new one in the Meta app, under WhatsApp > API Setup`, { cause: error });
       }
       throw error;
@@ -606,7 +607,7 @@ function describe(error: WaError): string {
   const hint =
     error.code === 131047
       ? "; WhatsApp takes a message only within 24 hours of the person's last one, and after that only a template"
-      : error.code === 190
+      : error.code === TOKEN_REJECTED
         ? "; WhatsApp does not accept the access token: make a new one in the Meta app and write it to the secrets file"
         : "";
   return `${error.message ?? error.title ?? "WhatsApp refused the request"}${error.code !== undefined ? ` (code ${error.code})` : ""}${details ? ` (${details})` : ""}${hint}`;

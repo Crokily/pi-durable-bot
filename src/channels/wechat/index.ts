@@ -80,6 +80,8 @@ const LOGIN_PAUSE_MS = 60 * 60_000;
 const TICKET_MS = 10 * 60_000;
 const MAX_BYTES = 16_000;
 const ITEM = { text: 1, image: 2, voice: 3, file: 4, video: 5 } as const;
+const MESSAGE_TYPE_BOT = 2;
+const MESSAGE_STATE_FINISH = 2;
 const MEDIA_HOSTS = new Set(["novac2c.cdn.weixin.qq.com", "res.wx.qq.com", "mmbiz.qpic.cn", "mmbiz.qlogo.cn", "wx.qlogo.cn", "thirdwx.qlogo.cn"]);
 const UPLOAD_TYPE: Record<number, number> = { [ITEM.image]: 1, [ITEM.video]: 2, [ITEM.file]: 3 };
 const VOICE_FILE: Record<number, [string, string]> = {
@@ -247,7 +249,7 @@ class WeChatChannel implements ChannelAdapter {
           const { context_token: token, ...kept } = message;
           await sink.receive(eventId(message), { source: "update", message: kept } satisfies Raw);
           const user = message.from_user_id;
-          if (token && user && message.message_type !== 2) next.tokens[user] = { token, at: Date.now() };
+          if (token && user && message.message_type !== MESSAGE_TYPE_BOT) next.tokens[user] = { token, at: Date.now() };
         }
         if (answer.get_updates_buf) next.cursor = answer.get_updates_buf;
         const moved = JSON.stringify(next) !== JSON.stringify(this.#state);
@@ -300,7 +302,7 @@ class WeChatChannel implements ChannelAdapter {
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
     const m = raw.message;
-    const fromMe = raw.source === "sent" || m.message_type === 2 || (this.#botId !== undefined && m.from_user_id === this.#botId);
+    const fromMe = raw.source === "sent" || m.message_type === MESSAGE_TYPE_BOT || (this.#botId !== undefined && m.from_user_id === this.#botId);
     const user = (fromMe ? m.to_user_id : m.from_user_id) ?? "";
     if (!user) return [];
     const place: PlaceInfo = { address: this.place(user), kind: "dm" };
@@ -385,7 +387,7 @@ class WeChatChannel implements ChannelAdapter {
     if (!user) throw new Error("a WeChat message needs to_user_id: the person's user ID");
     await this.#sink?.sending(this.place(user));
     const given = msg.context_token;
-    const full: WxMessage = { from_user_id: "", client_id: `pots-${randomBytes(16).toString("hex")}`, message_type: 2, message_state: 2, ...msg };
+    const full: WxMessage = { from_user_id: "", client_id: `pots-${randomBytes(16).toString("hex")}`, message_type: MESSAGE_TYPE_BOT, message_state: MESSAGE_STATE_FINISH, ...msg };
     const post = async (token: string | undefined) => {
       const { context_token: _none, ...rest } = full;
       return (await this.#post("sendmessage", { msg: token ? { ...rest, context_token: token } : rest })) as Answer & { message_id?: string };

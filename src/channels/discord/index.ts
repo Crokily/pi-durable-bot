@@ -8,7 +8,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DiscordFormatConverter } from "@chat-adapter/discord";
 import { convertEmojiPlaceholders, defaultEmojiResolver } from "chat";
-import { Client, DiscordAPIError, Events, GatewayIntentBits, HTTPError, MessageType, REST, type RequestMethod } from "discord.js";
+import { ChannelType, Client, ComponentType, DiscordAPIError, Events, GatewayIntentBits, HTTPError, InteractionResponseType, InteractionType, MessageReferenceType, MessageType, REST, type RequestMethod } from "discord.js";
 import type {
   Address,
   ButtonPress,
@@ -105,14 +105,11 @@ interface GuildInfo {
 // Channel types (https://discord.com/developers/docs/resources/channel#channel-object-channel-types).
 const DM = 1;
 const GROUP_DM = 3;
-const TEXT = new Set([0, 2, 5, 13]);
-const THREADS = new Set([10, 11, 12]);
-const THREAD_PARENTS = new Set([0, 5, 15, 16]);
-const FORWARD = 1;
-const FORUMS = new Set([15, 16]);
-const THREAD_STARTER_MESSAGE = 21;
-const THREAD_CREATED = 18;
-const USER_JOIN = 7;
+const TEXT = new Set<number>([ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildAnnouncement, ChannelType.GuildStageVoice]);
+const THREADS = new Set<number>([ChannelType.AnnouncementThread, ChannelType.PublicThread, ChannelType.PrivateThread]);
+const THREAD_PARENTS = new Set<number>([ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum, ChannelType.GuildMedia]);
+const FORUMS = new Set<number>([ChannelType.GuildForum, ChannelType.GuildMedia]);
+const BUTTON_LABEL_MAX = 80;
 const WRITTEN = new Set<number>([MessageType.Default, MessageType.Reply, MessageType.ChatInputCommand, MessageType.ContextMenuCommand]);
 const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
   [MessageType.ChannelPinnedMessage]: () => "pinned a message",
@@ -327,7 +324,7 @@ export class DiscordChannel implements ChannelAdapter {
       const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);
       let once: ButtonPress | undefined;
-      if (d.type === 3 && d.data?.component_type === 2 && onceId(d.data.custom_id) !== undefined && d.message?.id) {
+      if (d.type === InteractionType.MessageComponent && d.data?.component_type === ComponentType.Button && onceId(d.data.custom_id) !== undefined && d.message?.id) {
         const place = parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined);
         const where = place ? { place, thread: d.channel_id } : { place: d.channel_id };
         const user = d.member?.user ?? d.user;
@@ -371,7 +368,7 @@ export class DiscordChannel implements ChannelAdapter {
 
   async #prepareForm(sink: ChannelSink, raw: Extract<Raw, { source: "gateway" }>): Promise<void> {
     const d = raw.d;
-    if (d.type !== 3) return;
+    if (d.type !== InteractionType.MessageComponent) return;
     const parsed = parseFormId(d.data?.custom_id);
     if (!parsed) return;
     const form = await sink.form(parsed.name);
@@ -394,7 +391,7 @@ export class DiscordChannel implements ChannelAdapter {
     if (!this.#client) return;
     if (first) {
       try {
-        await answer({ type: 7, data: { components: answeredComponents(raw.d) } });
+        await answer({ type: InteractionResponseType.UpdateMessage, data: { components: answeredComponents(raw.d) } });
         return;
       } catch (error) {
         sink.log("buttons not changed", { error: discordError(error).message });
@@ -403,7 +400,7 @@ export class DiscordChannel implements ChannelAdapter {
     const modal = raw.form?.modal;
     if (modal) {
       try {
-        await answer({ type: 9, data: modal });
+        await answer({ type: InteractionResponseType.Modal, data: modal });
         return;
       } catch (error) {
         const text = discordError(error).message;
@@ -413,7 +410,16 @@ export class DiscordChannel implements ChannelAdapter {
         this.#store(sink, `form-failed:${interaction.id}`, failed);
       }
     }
-    const type = interaction.type === 2 ? 5 : interaction.type === 3 ? 6 : interaction.type === 5 ? (interaction.message ? 6 : 5) : undefined;
+    const type =
+      interaction.type === InteractionType.ApplicationCommand
+        ? InteractionResponseType.DeferredChannelMessageWithSource
+        : interaction.type === InteractionType.MessageComponent
+          ? InteractionResponseType.DeferredMessageUpdate
+          : interaction.type === InteractionType.ModalSubmit
+            ? interaction.message
+              ? InteractionResponseType.DeferredMessageUpdate
+              : InteractionResponseType.DeferredChannelMessageWithSource
+            : undefined;
     if (!type) return;
     await answer({ type }).catch((error: unknown) => sink.log("interaction not acknowledged", { error: discordError(error).message }));
   }
@@ -528,7 +534,7 @@ export class DiscordChannel implements ChannelAdapter {
       }
       case "INTERACTION_CREATE":
         // Autocomplete interactions come as a user types, and need an answer within 3 seconds: https://docs.discord.com/developers/interactions/application-commands#autocomplete https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-callback
-        if (d.type === 4) return [];
+        if (d.type === InteractionType.ApplicationCommandAutocomplete) return [];
         return [await this.#interaction(d, at, parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined), raw.form)];
       default:
         return [];
@@ -536,8 +542,8 @@ export class DiscordChannel implements ChannelAdapter {
   }
 
   async #message(kind: "message" | "edit", message: ApiMessage, at: number, parent: string | undefined, sendId?: string): Promise<Happening[]> {
-    if (message.type === THREAD_STARTER_MESSAGE || message.type === THREAD_CREATED) return [];
-    if (message.type === USER_JOIN) return this.#joined(message, at, parent);
+    if (message.type === MessageType.ThreadStarterMessage || message.type === MessageType.ThreadCreated) return [];
+    if (message.type === MessageType.UserJoin) return this.#joined(message, at, parent);
     if (!WRITTEN.has(message.type ?? MessageType.Default)) return this.#system(message, at, parent);
     const where = await this.#locate(message.channel_id, message.channel_type, parent);
     const guildId = message.guild_id ?? (await this.#channel(where.place).catch(() => undefined))?.guild_id;
@@ -557,7 +563,7 @@ export class DiscordChannel implements ChannelAdapter {
         ...(thread ? { thread, ...(threadName ? { threadName } : {}), ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
         ...(message.type === MessageType.Reply && message.message_reference?.message_id ? { replyTo: this.#messageAt(where, message.message_reference.message_id) } : {}),
         ...(message.type === MessageType.Reply ? quoteOf(message) : {}),
-        ...(message.message_reference?.type === FORWARD ? { forwardedFrom: "" } : {}),
+        ...(message.message_reference?.type === MessageReferenceType.Forward ? { forwardedFrom: "" } : {}),
         ...(author ? { person: await this.#personInfo(author) } : {}),
         fromMe: author !== undefined && author.id === this.#botUserId,
         mentionsMe,
@@ -661,7 +667,7 @@ export class DiscordChannel implements ChannelAdapter {
     const user = d.member?.user ?? d.user;
     let kind = "interaction";
     let text: string | undefined;
-    if (d.type === 2) {
+    if (d.type === InteractionType.ApplicationCommand) {
       const parts = [`/${d.data?.name ?? "?"}`];
       const walk = (options: { name: string; value?: unknown; options?: unknown[] }[] = []) => {
         for (const option of options) {
@@ -673,13 +679,13 @@ export class DiscordChannel implements ChannelAdapter {
       };
       walk(d.data?.options);
       text = parts.join(" ");
-    } else if (d.type === 3) {
+    } else if (d.type === InteractionType.MessageComponent) {
       text = this.#componentText(d);
       if (form?.opened) {
         kind = "form_opened";
         text = `opened form ${form.name} for them: ${text}`;
       } else if (form?.missing) text = `${text}, and no form opened: ${form.missing}`;
-    } else if (d.type === 5) {
+    } else if (d.type === InteractionType.ModalSubmit) {
       kind = "form";
       text = this.#submissionText(d);
     } else if (d.data?.custom_id) text = d.data.custom_id;
@@ -705,7 +711,7 @@ export class DiscordChannel implements ChannelAdapter {
   #componentText(d: any): string {
     const id: string = d.data?.custom_id ?? "?";
     const component = findComponent(d.message?.components, id);
-    if (d.data?.component_type === 2 || (d.data?.values === undefined && component?.type === 2)) {
+    if (d.data?.component_type === ComponentType.Button || (d.data?.values === undefined && component?.type === ComponentType.Button)) {
       return `clicked button${typeof component?.label === "string" ? ` "${component.label}"` : ""} (custom_id ${onceId(id) ?? id})`;
     }
     const values = (d.data?.values as string[] | undefined) ?? [];
@@ -1123,10 +1129,10 @@ function answeredComponents(d: any): unknown[] {
   const user = d.member?.user ?? d.user;
   const name = d.member?.nick || user.global_name || user.username || user.id;
   const mark = (part: Record<string, any>): unknown => {
-    if (part.type === 2 && onceId(part.custom_id) !== undefined) {
+    if (part.type === ComponentType.Button && onceId(part.custom_id) !== undefined) {
       if (part.custom_id !== d.data.custom_id) return { ...part, disabled: true };
       const suffix = ` — ${name}`;
-      const label = (part.label || part.emoji?.name || onceId(part.custom_id)).slice(0, 78 - suffix.length).toWellFormed();
+      const label = (part.label || part.emoji?.name || onceId(part.custom_id)).slice(0, BUTTON_LABEL_MAX - "✓ ".length - suffix.length).toWellFormed();
       return { ...part, disabled: true, label: `✓ ${label}${suffix}` };
     }
     if (part.components) return { ...part, components: part.components.map(mark), ...(part.accessory ? { accessory: mark(part.accessory) } : {}) };

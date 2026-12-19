@@ -525,6 +525,17 @@ describe("Discord channel", () => {
     expect(await translate(clicks[0]!.raw)).toMatchObject([{ text: 'clicked button "Test" (custom_id test)', raw: { data: { custom_id: "once:test" } } }]);
   });
 
+  it("cuts a pressed single-use button's label so that it keeps Discord's 80-character limit with the mark and the name", async () => {
+    const { fake, gateway, sink } = await connect();
+    trackPresses(sink);
+    fake.route("POST", "/interactions/(\\d+)/([\\w-]+)/callback", () => undefined);
+    const long = { type: 2, style: 1, custom_id: "once:long", label: "y".repeat(80) };
+    await gateway([["INTERACTION_CREATE", componentClick("963", "once:long", message({ id: "701", author: BOT, components: [{ type: 1, components: [long] }] }))]]);
+    await until(() => fake.requested("POST", "/interactions/963/[\\w-]+/callback").length === 1);
+    const body = fake.requested("POST", "/interactions/963/[\\w-]+/callback")[0]!.body as { data: { components: { components: { label: string }[] }[] } };
+    expect(body.data.components[0]!.components[0]!.label).toBe(`✓ ${"y".repeat(70)} — Alice`);
+  });
+
   it("still acknowledges and logs the click if Discord refuses the message update", async () => {
     const { fake, gateway, translate, sink, logs } = await connect();
     trackPresses(sink);

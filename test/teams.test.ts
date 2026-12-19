@@ -592,6 +592,23 @@ describe("Teams: sending", () => {
     ]);
   });
 
+  it("replies in a chat's thread at a reply by the copy that names the chain, not by a later Graph copy that does not", async () => {
+    const root = "1731800000003";
+    const reply = `teams:#${CHAT}/1731800000011`;
+    const copies = [
+      { id: "1731800000011", conversation: { id: CHAT }, channelData: { replyChain: { id: root } } },
+      { id: "1731800000011", body: { content: "edited" } },
+    ];
+    const { sockets, channel, fake } = await connect({ logged: (message) => (message === reply ? copies : []) });
+    await sockets.send(activity({ id: root }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000100" }));
+    fake.route("POST", "/teams/v3/conversations/([^/]+)/replyChains/([^/]+)", () => ({ id: "1731800000101" }));
+    await channel.send(reply, "in the thread", "s1");
+    expect(fake.requests.filter((request) => request.method === "POST" && request.path.startsWith("/teams/v3/conversations/")).map((request) => request.path)).toEqual([
+      `/teams/v3/conversations/${CHAT}/replyChains/${root}`,
+    ]);
+  });
+
   it("sends a reply chain to the chat that contains the conversation, as channelData.chat names it", async () => {
     const root = "1731800000003";
     const conversation = "a:personal-1";

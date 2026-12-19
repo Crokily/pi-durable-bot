@@ -693,6 +693,12 @@ describe("starting", () => {
     expect(failed).not.toContain(TOKEN);
   });
 
+  it("says the token is wrong when Meta stops accepting it after the start", async () => {
+    await started();
+    graph.script({ status: 401, json: { error: { message: "Invalid OAuth access token", code: 190 } } });
+    await expect(channel.send(place, "hello", "s-token")).rejects.toThrow(/\(code 190\); WhatsApp does not accept the access token/);
+  });
+
   it("is the number itself, with the name Meta verified", async () => {
     const { page } = await started();
     expect(channel.me).toEqual({ address: person, name: "Pots", realName: "Pots", bot: true });

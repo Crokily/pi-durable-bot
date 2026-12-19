@@ -29,6 +29,7 @@ interface State {
 const MAX_IDS = 10_000;
 const HOLD_MS = 60 * 60_000;
 const BATCH = 10;
+const STARTTLS_PORTS = [143, 587, 25, 2525];
 
 type Place = Omit<Server, "pass">;
 
@@ -78,7 +79,7 @@ function settings(config: ChannelConfig): Settings {
     return {
       host: String(host).trim(),
       port: portNumber,
-      secure: ![143, 587, 25, 2525].includes(portNumber),
+      secure: !STARTTLS_PORTS.includes(portNumber),
       user: typeof user === "string" && user.trim() ? user.trim() : address,
       ...(tls === false ? { plain: true } : {}),
     };

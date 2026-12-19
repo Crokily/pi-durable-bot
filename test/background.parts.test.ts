@@ -119,22 +119,23 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
   });
 });
 
+// Git Bash's process IDs are Cygwin's, not the Windows ones: https://cygwin.com/cygwin-ug-net/ps.html
+const alive = (pid: number) => {
+  if (process.platform === "win32") return undefined;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const sh = (path: string) => path.replaceAll("\\", "/");
+const pidOf = async (file: string) => {
+  for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
+  return Number(readFileSync(file, "utf8"));
+};
+
 describe("moving a command, against a stop and an abort", { timeout: 30_000 }, () => {
-  // Git Bash's process IDs are Cygwin's, not the Windows ones: https://cygwin.com/cygwin-ug-net/ps.html
-  const alive = (pid: number) => {
-    if (process.platform === "win32") return undefined;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const sh = (path: string) => path.replaceAll("\\", "/");
-  const pidOf = async (file: string) => {
-    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
-    return Number(readFileSync(file, "utf8"));
-  };
 
   it("moves nothing when the bot stops while a move is kept; the stop ends the command with the call", async () => {
     let release!: () => void;
@@ -248,20 +249,6 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
 });
 
 describe("moving a command, against the disk, the database and a stop that takes long", { timeout: 30_000 }, () => {
-  const alive = (pid: number) => {
-    if (process.platform === "win32") return undefined;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const sh = (path: string) => path.replaceAll("\\", "/");
-  const pidOf = async (file: string) => {
-    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
-    return Number(readFileSync(file, "utf8"));
-  };
 
   it("tells the end of a command that ended while its move was kept only once its output file has its output", async () => {
     let release!: () => void;

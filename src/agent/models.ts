@@ -6,6 +6,7 @@ import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { POTS_HOME } from "../core/home.ts";
 import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
+import { unguarded } from "./availability.ts";
 import { withCodexImages } from "./codex-images.ts";
 import { oneOffSessionId } from "./session.ts";
 
@@ -285,7 +286,7 @@ export function tryingKeys(models: Models, provider: string, interaction: AuthIn
       const model = listed.find((item) => item.id === defaultModel) ?? listed[0];
       if (!model) return answer;
       trying?.(`${model.provider}/${model.id}`);
-      if (refusesKey(await modelProblem(models, model, answer, interaction.signal))) throw new KeyRefused();
+      if (refusesKey(await modelProblem(unguarded(models), model, answer, interaction.signal))) throw new KeyRefused();
       return answer;
     },
   };

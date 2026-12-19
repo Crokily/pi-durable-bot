@@ -86,7 +86,7 @@ type WebClientOptions = NonNullable<NonNullable<ConstructorParameters<typeof Gat
 
 export type SlackRequests = Required<Pick<WebClientOptions, "retryConfig" | "timeout">>;
 
-const REQUESTS: SlackRequests = {
+const BOUNDED_REQUESTS: SlackRequests = {
   timeout: 30_000,
   retryConfig: { retries: 5, factor: 2, minTimeout: 1_000, maxTimeout: 15_000, randomize: true, maxRetryTime: 60_000 },
 };
@@ -115,7 +115,7 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
-export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl?: string, requests: SlackRequests = REQUESTS): ChannelAdapter {
+export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl?: string, requests: SlackRequests = BOUNDED_REQUESTS): ChannelAdapter {
   return new SlackChannel(config.id, secretsFile(config), env, apiUrl, requests);
 }
 

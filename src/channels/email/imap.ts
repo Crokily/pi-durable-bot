@@ -28,7 +28,7 @@ export interface Inbox {
 
 const MAX_SOURCE = 40 * 1024 * 1024;
 const MAX_HEADER = 512 * 1024;
-const POLL_MS = 4 * 60_000;
+const DEAD_CONNECTION_POLL_MS = 4 * 60_000;
 
 export class Imap {
   readonly #server: Server;
@@ -48,7 +48,7 @@ export class Imap {
       logger: false,
       clientInfo: { name: "Pots" },
       autoIdleDelay: 1_000,
-      maxIdleTime: POLL_MS,
+      maxIdleTime: DEAD_CONNECTION_POLL_MS,
       connectionTimeout: 30_000,
       greetingTimeout: 20_000,
     } as ConstructorParameters<typeof ImapFlow>[0]);
@@ -91,7 +91,7 @@ export class Imap {
             const timer = setTimeout(() => {
               dirty = true;
               resolve();
-            }, POLL_MS);
+            }, DEAD_CONNECTION_POLL_MS);
             wake = () => {
               clearTimeout(timer);
               resolve();

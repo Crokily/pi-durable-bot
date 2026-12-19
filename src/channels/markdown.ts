@@ -15,28 +15,28 @@ export interface UrlTouch {
 
 export function linkBareUrls(markdown: string, write: (url: string, touch: UrlTouch) => string | undefined): string {
   if (!/https?:\/\//i.test(markdown)) return markdown;
-  const cuts: number[] = [];
+  const urlEnds: number[] = [];
   bareUrls(markdown, (from, to) => {
     for (let i = markdown.indexOf("//", from) + 2; i < to; ) {
-      if (endsUrl(markdown, i)) cuts.push(i);
+      if (endsUrl(markdown, i)) urlEnds.push(i);
       i += markdown.codePointAt(i)! > 0xffff ? 2 : 1;
     }
   });
-  let probe = "";
+  let spaced = "";
   let at = 0;
-  for (const cut of cuts) {
-    probe += `${markdown.slice(at, cut)} `;
+  for (const cut of urlEnds) {
+    spaced += `${markdown.slice(at, cut)} `;
     at = cut;
   }
-  probe += markdown.slice(at);
-  const original = (offset: number) => offset - cuts.filter((cut, k) => cut + k < offset).length;
+  spaced += markdown.slice(at);
+  const original = (offset: number) => offset - urlEnds.filter((cut, k) => cut + k < offset).length;
   const edits: { from: number; to: number; text: string }[] = [];
-  bareUrls(probe, (start, stop, parent) => {
+  bareUrls(spaced, (start, stop, parent) => {
     const from = original(start);
     let end = original(stop);
     // GitHub's Markdown leaves a *, _ or ~ at the end out of a URL: https://github.github.com/gfm/#autolinks-extension-
     const marks = /^[*_~]+/.exec(markdown.slice(end))?.[0];
-    const closes = /^(emphasis|strong|delete)$/.test(parent.type) && /^[*_~]+$/.test(probe.slice(stop, parent.position?.end.offset));
+    const closes = /^(emphasis|strong|delete)$/.test(parent.type) && /^[*_~]+$/.test(spaced.slice(stop, parent.position?.end.offset));
     if (marks && !closes) end += marks.length;
     while (markdown[end - 1] === "|") end--;
     const url = markdown.slice(from, end);

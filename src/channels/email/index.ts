@@ -159,8 +159,8 @@ class EmailChannel implements ChannelAdapter {
   #watching?: Promise<void>;
   #listening?: Promise<void>;
   #heard: Promise<void> = Promise.resolve();
-  readonly #done = new Set<number>();
-  readonly #tries = new Map<number, number>();
+  readonly #storedAboveCursor = new Set<number>();
+  readonly #heldSince = new Map<number, number>();
   readonly #turns = new Map<string, Promise<void>>();
   #lastSource?: { key: string; parsed: Promise<ParsedMail> };
 
@@ -243,10 +243,10 @@ class EmailChannel implements ChannelAdapter {
 
   async #hear(agentmail: AgentMail, messageId: string, at: number): Promise<void> {
     if (this.#kept.ids[messageId] || this.#stopping.signal.aborted) return;
-    const { mail, temporary } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
-    if (temporary || this.#kept.ids[mail.id]) return;
+    const { mail, dkimTempError } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
+    if (dkimTempError || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = await this.#hasParent(mail, conversation);
+    const trim = await this.#logHasWholeParent(mail, conversation);
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
     this.#remember(mail.id, conversation);
     this.#write(this.#kept);
@@ -272,7 +272,7 @@ class EmailChannel implements ChannelAdapter {
         this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
         const ids = Object.fromEntries(Object.entries(this.#kept.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
         this.#write({ ...this.#kept, ids, renumbered: { uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) } });
-        this.#done.clear();
+        this.#storedAboveCursor.clear();
       }
       const end = this.#kept.renumbered!.uid;
       const again = (await inbox.uidsSince((this.#kept.at ?? Date.now()) - 24 * 60 * 60_000)).filter((uid) => uid <= end);
@@ -283,7 +283,7 @@ class EmailChannel implements ChannelAdapter {
       const { renumbered: _, ...rest } = this.#kept;
       this.#write({ ...rest, uidValidity: inbox.uidValidity, uid: end });
     }
-    const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#done.has(uid));
+    const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#storedAboveCursor.has(uid));
     let held = false;
     for (let i = 0; i < uids.length; i += BATCH) {
       let next = this.#kept;
@@ -293,16 +293,16 @@ class EmailChannel implements ChannelAdapter {
         else if (!held) next = { ...this.#kept, uid: message.uid, at: Math.max(next.at ?? 0, message.at) };
       }
       this.#write(held ? this.#kept : { ...this.#kept, uid: next.uid ?? this.#kept.uid, at: next.at ?? this.#kept.at });
-      for (const uid of this.#done) if (uid <= (this.#kept.uid ?? 0)) this.#done.delete(uid);
+      for (const uid of this.#storedAboveCursor) if (uid <= (this.#kept.uid ?? 0)) this.#storedAboveCursor.delete(uid);
     }
   }
 
   async #take(fetched: Fetched, uidValidity: number, again = false): Promise<"stored" | "held"> {
     const key = fetched.uid;
-    const { mail, temporary } = fetched.large ? { mail: await readLarge(fetched.source, fetched.at, fetched.large), temporary: false } : await readMail(fetched.source, fetched.at, this.#resolver);
-    if (temporary && !again) {
-      const first = this.#tries.get(key) ?? Date.now();
-      this.#tries.set(key, first);
+    const { mail, dkimTempError } = fetched.large ? { mail: await readLarge(fetched.source, fetched.at, fetched.large), dkimTempError: false } : await readMail(fetched.source, fetched.at, this.#resolver);
+    if (dkimTempError && !again) {
+      const first = this.#heldSince.get(key) ?? Date.now();
+      this.#heldSince.set(key, first);
       if (Date.now() - first < HOLD_MS) {
         this.#sink?.log("email: a DKIM key could not be looked up; the email waits and is read again", { uid: fetched.uid });
         return "held";
@@ -311,13 +311,13 @@ class EmailChannel implements ChannelAdapter {
     const conversation = this.#conversationOf(mail);
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
-      const trim = await this.#hasParent(mail, conversation);
+      const trim = await this.#logHasWholeParent(mail, conversation);
       const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
     this.#remember(mail.id, conversation, fetched.uid);
-    if (!again) this.#done.add(key);
-    this.#tries.delete(key);
+    if (!again) this.#storedAboveCursor.add(key);
+    this.#heldSince.delete(key);
     return "stored";
   }
 
@@ -520,7 +520,7 @@ class EmailChannel implements ChannelAdapter {
     return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
   }
 
-  async #hasParent(mail: Mail, conversation: string): Promise<boolean> {
+  async #logHasWholeParent(mail: Mail, conversation: string): Promise<boolean> {
     if (mail.inReplyTo === undefined) return false;
     const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
     return parent !== undefined && parent.cut === undefined && !parent.unread;

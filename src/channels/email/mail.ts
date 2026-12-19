@@ -53,11 +53,11 @@ export const HTML_FILE = "email.html";
 
 export type Resolver = (name: string, type: string) => Promise<unknown>;
 
-export async function readMail(source: Buffer, at: number, resolver?: Resolver, own = false): Promise<{ mail: Mail; temporary: boolean }> {
+export async function readMail(source: Buffer, at: number, resolver?: Resolver, own = false): Promise<{ mail: Mail; dkimTempError: boolean }> {
   try {
     return await read(source, at, resolver, own);
   } catch (error) {
-    return { mail: unreadable(source, at, error), temporary: false };
+    return { mail: unreadable(source, at, error), dkimTempError: false };
   }
 }
 
@@ -76,13 +76,13 @@ function unreadable(source: Buffer, at: number, error: unknown): Mail {
   return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [], unread: true };
 }
 
-async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; temporary: boolean }> {
+async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; dkimTempError: boolean }> {
   const parsed = await simpleParser(source, PARSE);
   const html = typeof parsed.html === "string" && parsed.html.trim() && !(own && parsed.text?.trim()) ? parsed.html : undefined;
   const whole = (parsed.text ?? "").replace(/\r\n/g, "\n").trimEnd();
   const text = whole.length > TEXT_LIMIT ? whole.slice(0, TEXT_LIMIT) : whole;
   let signatures: Signature[] = [];
-  let temporary = false;
+  let dkimTempError = false;
   try {
     const checked = await dkimVerify(source, resolver ? { resolver: resolver as never } : {});
     const authors = (checked as { headerFrom?: string[] }).headerFrom ?? [];
@@ -103,9 +103,9 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
       };
     });
     const own = signatures.filter((signature) => signature.aligned);
-    temporary = own.some((signature) => signature.result === "temperror") && !own.some((signature) => signature.result === "pass");
+    dkimTempError = own.some((signature) => signature.result === "temperror") && !own.some((signature) => signature.result === "pass");
   } catch {
-    temporary = true;
+    dkimTempError = true;
   }
   const date = parsed.date?.getTime();
   const references = list(parsed.references);
@@ -136,7 +136,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     ...(["to", "cc"].some((name) => parsed.headerLines.filter((line) => line.key === name).length > 1) ? { repeated: true } : {}),
   };
   if (!mail.from) delete (mail as { from?: Mailbox }).from;
-  return { mail, temporary };
+  return { mail, dkimTempError };
 }
 
 const PARSE = { skipHtmlToText: true, skipTextToHtml: true, skipImageLinks: true, skipTextLinks: true, keepCidLinks: true };

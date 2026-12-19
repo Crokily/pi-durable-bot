@@ -8,7 +8,7 @@ import { expandHome, writeState } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
-import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote, writtenMessageId } from "./mail.ts";
+import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
 type Raw =
   | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean; mail: Mail }
@@ -696,9 +696,7 @@ class EmailChannel implements ChannelAdapter {
         conversation = parsed.conversation;
         id = parsed.message ?? "";
       } else {
-        const written = writtenMessageId(id);
-        if (!written) throw new Error(`"inReplyTo" takes a message address or a Message-ID such as <id@example.com>, not ${JSON.stringify(params.inReplyTo)}`);
-        id = written;
+        id = id.startsWith("<") ? id : `<${id}>`;
         conversation = this.#kept.ids[id]?.[0] ?? conversationKey(id);
       }
       if (!id) throw new Error('"inReplyTo" takes a message address or a Message-ID, not a conversation');

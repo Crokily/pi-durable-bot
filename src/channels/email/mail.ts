@@ -108,10 +108,9 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     dkimTempError = true;
   }
   const date = parsed.date?.getTime();
-  const references = messageIds(fields(parsed.headerLines, "references"));
-  const inReplyTo = messageIds(fields(parsed.headerLines, "in-reply-to"))[0];
+  const references = list(parsed.references);
   const mail: Mail = {
-    id: messageIds(fields(parsed.headerLines, "message-id"))[0] ?? idOf(source),
+    id: parsed.messageId?.trim() || idOf(source),
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
@@ -120,7 +119,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
     references,
     text,
     ...(whole.length > TEXT_LIMIT ? { cut: whole.length } : {}),
@@ -167,9 +166,8 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
 
 async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
-  const inReplyTo = messageIds(fields(parsed.headerLines, "in-reply-to"))[0];
   return {
-    id: messageIds(fields(parsed.headerLines, "message-id"))[0] ?? "",
+    id: parsed.messageId?.trim() ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
     ...returnPath(parsed),
@@ -177,8 +175,8 @@ async function readHead(headers: Buffer, at: number): Promise<Mail> {
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(inReplyTo ? { inReplyTo } : {}),
-    references: messageIds(fields(parsed.headerLines, "references")),
+    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
+    references: list(parsed.references),
     text: "",
     files: [],
     ...automatic(parsed.headers, parsed.headerLines, parsed.from),
@@ -198,98 +196,13 @@ export function plainAddress(address: string): string | undefined {
   return /^[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+@[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+$/.test(value) ? value.toLowerCase() : undefined;
 }
 
-/** mailparser keeps a header line's bytes as a Latin-1 string; header fields may be UTF-8: https://www.rfc-editor.org/rfc/rfc6532#section-3.2 */
 function fields(lines: ParsedMail["headerLines"], name: string): string[] {
-  return lines
-    .filter((each) => each.key === name)
-    .map((each) => Buffer.from(each.line, "latin1").toString("utf8"))
-    .map((line) => line.slice(line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
+  return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
-/**
- * The msg-ids of a Message-ID, In-Reply-To or References field, each as written, and the text around them outside its
- * comments and quoted strings, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4
- * Comments nest, an ID's right part may be a domain literal, and an ID may hold spaces and comments next to its dots
- * and its @, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-3.2.2
- * https://www.rfc-editor.org/rfc/rfc5322#section-3.4.1 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
- */
-function scanMessageIds(value: string): { ids: string[]; rest: string } {
-  const ids: string[] = [];
-  let rest = "";
-  let i = 0;
-  const comment = () => {
-    for (let depth = 0; i < value.length; i++) {
-      if (value[i] === "\\") i++;
-      else if (value[i] === "(") depth++;
-      else if (value[i] === ")" && --depth === 0) {
-        i++;
-        return;
-      }
-    }
-  };
-  const enclosed = (close: string): string | undefined => {
-    const start = i;
-    for (i++; i < value.length; i++) {
-      if (value[i] === "\\") i++;
-      else if (value[i] === close) return value.slice(start, ++i);
-    }
-    return undefined;
-  };
-  const messageId = (): string | undefined => {
-    const start = ++i;
-    let last = "";
-    let gap = false;
-    let valid = true;
-    while (i < value.length) {
-      const c = value[i]!;
-      if (c === ">") {
-        const id = value.slice(start, i++).trim();
-        return valid && last ? `<${id}>` : undefined;
-      }
-      if (c === "<") return undefined;
-      if (c === "(" || /\s/.test(c)) {
-        if (c === "(") comment();
-        else i++;
-        gap = true;
-        continue;
-      }
-      const part = c === '"' ? enclosed('"') : c === "[" ? enclosed("]") : value[i++];
-      if (part === undefined) return undefined;
-      if (gap && last && !/[.@]$/.test(last) && !/^[.@]/.test(part)) valid = false;
-      gap = false;
-      last = part;
-    }
-    return undefined;
-  };
-  while (i < value.length) {
-    const c = value[i]!;
-    if (c === "(") comment();
-    else if (c === '"') rest += enclosed('"') ?? "";
-    else if (c === "<") {
-      const id = messageId();
-      if (id) ids.push(id);
-    } else {
-      rest += c;
-      i++;
-    }
-  }
-  return { ids, rest: rest.trim() };
-}
-
-function messageIds(values: string[]): string[] {
-  const ids = values.flatMap((value) => {
-    const { ids, rest } = scanMessageIds(value);
-    return ids.length ? ids : /^[^\s"<>()@]+@[^\s"<>()@]+$/.test(rest) ? [`<${rest}>`] : [];
-  });
-  return [...new Set(ids)];
-}
-
-/** One msg-id as the agent gives it, with or without its angle brackets, with one @ outside its quoted strings, literals and comments: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
-export function writtenMessageId(text: string): string | undefined {
-  const written = text.trim();
-  const { ids, rest } = scanMessageIds(written.startsWith("<") ? written : `<${written}>`);
-  const id = ids.length === 1 && !rest ? ids[0]! : undefined;
-  return id !== undefined && id.replace(/"(?:[^"\\]|\\.)*"|\[(?:[^\]\\]|\\.)*\]|\((?:[^()\\]|\\.)*\)/g, "").split("@").length === 2 ? id : undefined;
+function list(value: string | string[] | undefined): string[] {
+  const all = (Array.isArray(value) ? value : value ? [value] : []).flatMap((entry) => entry.match(/<[^<>\s]+>/g) ?? []);
+  return [...new Set(all)];
 }
 
 function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[] {
@@ -321,7 +234,7 @@ function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerL
   }
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;
-  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value?.toLowerCase() === "multipart/report") {
+  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value === "multipart/report") {
     return { automatic: `Automatic: a delivery report${type?.params?.["report-type"] ? ` (${type.params["report-type"]})` : ""}` };
   }
   return {};

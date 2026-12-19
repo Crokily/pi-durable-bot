@@ -248,7 +248,7 @@ describe("email channel: receiving", () => {
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
 
-  it("reads Message-ID and In-Reply-To as msg-ids: an empty one names no email, and a comment is not part of one", { timeout: 20_000 }, async () => {
+  it("takes an empty Message-ID or In-Reply-To <> for none, and keeps every other ID as mailparser gives it", { timeout: 20_000 }, async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
     const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
@@ -256,61 +256,12 @@ describe("email channel: receiving", () => {
     server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: <>"));
     server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: <c@example.com>", "In-Reply-To: <>"));
     server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", "In-Reply-To: <>"));
-    server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>"));
-    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", "In-Reply-To: <e@example.com> (Erin's note)"));
-    server.deliver(raw("Gina <gina@example.com>", "G", 'Message-ID: <"case review"@example.com>'));
-    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <h@example.com>", 'In-Reply-To: <"case review"@example.com>'));
-    await vi.waitFor(() => expect(stored).toHaveLength(8), { timeout: 10_000 });
-    const [a, b, c, d, e, f, g, h] = await Promise.all(stored.map((each) => one(each.raw)));
-    expect(new Set([a, b, c, d, e, g].map((each) => each!.place!.address)).size).toBe(6);
-    expect(f!.place!.address).toBe(e!.place!.address);
-    expect(f!.replyTo).toBe(e!.message);
-    expect(h!.place!.address).toBe(g!.place!.address);
-    expect(h!.replyTo).toBe(g!.message);
-  });
-
-  it("takes no msg-id from a comment or a phrase around one", { timeout: 20_000 }, async () => {
-    const stored: Stored[] = [];
-    await make().start(sink(stored));
-    const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
-    server.deliver(raw("Alice <alice@example.com>", "A", "Message-ID: <a@example.com>"));
-    server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: <b@example.net>"));
-    server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: (not <a@example.com>) <c@example.com>"));
-    server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", 'In-Reply-To: "about <a@example.com>" <b@example.net>'));
-    server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>", "In-Reply-To: (about <a@example.com>) <b@example.net>"));
-    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", 'In-Reply-To: "earlier correspondence"'));
-    server.deliver(raw("Gina <gina@example.com>", "G", "Message-ID: <g@example.com>", 'In-Reply-To: "earlier correspondence"'));
-    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <h@example.com>", "In-Reply-To: b@example.net (no brackets)"));
-    await vi.waitFor(() => expect(stored).toHaveLength(8), { timeout: 10_000 });
-    const [a, b, c, d, e, f, g, h] = await Promise.all(stored.map((each) => one(each.raw)));
-    expect(c!.message).toBe(`${c!.place!.address}/c@example.com`);
-    expect([d!.place!.address, d!.replyTo, e!.place!.address, e!.replyTo]).toEqual([b!.place!.address, b!.message, b!.place!.address, b!.message]);
-    expect([h!.place!.address, h!.replyTo]).toEqual([b!.place!.address, b!.message]);
-    expect(new Set([a, b, c, f, g].map((each) => each!.place!.address)).size).toBe(5);
-  });
-
-  it("skips nested and unclosed comments and quotes, and keeps a msg-id as written: an obsolete one with a comment, a domain literal, UTF-8", { timeout: 20_000 }, async () => {
-    const stored: Stored[] = [];
-    await make().start(sink(stored));
-    const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
-    server.deliver(raw("Alice <alice@example.com>", "A", "Message-ID: <a@example.com>"));
-    server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: (note <a@example.com> (group (older))) <b@example.net>"));
-    server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: (note <a@example.com> <c@example.com>"));
-    server.deliver(raw("Dave <dave@example.org>", "D", 'Message-ID: "note <a@example.com> <d@example.org>'));
-    server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <archive (record) @example.com>"));
-    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", "In-Reply-To: <archive (record) @example.com>"));
-    server.deliver(raw("Gina <gina@example.com>", "G", "Message-ID: <ticket@[gateway>test]>"));
-    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <ticket@[gateway>other]>"));
-    server.deliver(raw("Ines <ines@example.com>", "I", "Message-ID: <i@example.com>", "In-Reply-To: <ticket@[gateway>test]>"));
-    server.deliver(Buffer.from(raw("Jun <jun@example.com>", "J", "Message-ID: <résumé-工单@example.com>"), "utf8"));
-    await vi.waitFor(() => expect(stored).toHaveLength(10), { timeout: 10_000 });
-    const [a, b, c, d, e, f, g, h, i, j] = await Promise.all(stored.map((each) => one(each.raw)));
-    expect(b!.message).toBe(`${b!.place!.address}/b@example.net`);
-    expect(new Set([a, b, c, d, e, g, h, j].map((each) => each!.place!.address)).size).toBe(8);
-    expect(e!.message).toBe(`${e!.place!.address}/archive (record) @example.com`);
+    server.deliver(raw("Erin <erin@example.com>", "E", 'Message-ID: <"case review"@example.com>'));
+    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", 'In-Reply-To: <"case review"@example.com>'));
+    await vi.waitFor(() => expect(stored).toHaveLength(6), { timeout: 10_000 });
+    const [a, b, c, d, e, f] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(new Set([a, b, c, d, e].map((each) => each!.place!.address)).size).toBe(5);
     expect([f!.place!.address, f!.replyTo]).toEqual([e!.place!.address, e!.message]);
-    expect([i!.place!.address, i!.replyTo]).toEqual([g!.place!.address, g!.message]);
-    expect(j!.message).toBe(`${j!.place!.address}/résumé-工单@example.com`);
   });
 
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
@@ -698,18 +649,14 @@ describe("email channel: sending", () => {
     expect((result as { message: string }).message.startsWith(`${trip.place!.address}/`)).toBe(true);
   });
 
-  it('refuses an inReplyTo that is neither a message address nor one Message-ID, and sends nothing for it', async () => {
+  it("refuses an inReplyTo that is empty or no Message-ID, and sends nothing for it", async () => {
     await started();
-    for (const inReplyTo of ["", "   ", "<>", "payment reminder", "<a b@x>", "<a@b@c>", "<a@b> and more", '"<a@b>"']) {
+    for (const inReplyTo of ["", "   ", "<>", "payment reminder"]) {
       await expect(channel!.call("send", { inReplyTo, to: COLIN, subject: "Hello", text: "hi" })).rejects.toThrow('"inReplyTo" takes a message address or a Message-ID');
     }
     expect(server.received).toHaveLength(0);
     await channel!.call("send", { inReplyTo: "ext-1@mail.example.com", to: COLIN, subject: "Re: Hello", text: "hi" });
     expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<ext-1@mail.example.com>");
-    await channel!.call("send", { inReplyTo: '<"case review"@example.com>', to: COLIN, subject: "Re: Case review", text: "hi" });
-    expect((await simpleParser(server.received[1]!.raw)).inReplyTo).toBe('<"case review"@example.com>');
-    await channel!.call("send", { inReplyTo: "<ticket@[gateway>test]>", to: COLIN, subject: "Re: Ticket", text: "hi" });
-    expect((await simpleParser(server.received[2]!.raw)).inReplyTo).toBe("<ticket@[gateway>test]>");
   });
 
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {

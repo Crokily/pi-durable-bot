@@ -112,10 +112,14 @@ Tick ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
+\* MAX_DUE_TIMES is 1000 in routines.ts. Use two so three due times cross the cap.
+MaxDueTimes == 2
+
 \* Core routinesDue transaction (timers.ts routinesDue).
 ClaimRoutineAction ==
-    LET times == (now - nextAt) \div Every + 1
-        next  == nextAt + times * Every
+    LET elapsed == (now - nextAt) \div Every + 1
+        next  == nextAt + elapsed * Every
+        times == IF elapsed > MaxDueTimes THEN MaxDueTimes ELSE elapsed
         runId == Len(runs) + 1
     IN  /\ nextAt' = next
         /\ IF RoutineBusy
@@ -314,12 +318,11 @@ PageAddWake(req, dueAt) ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
-\* Cancel a pending standalone wake under lock (timers.ts cancel).
+\* Cancel any pending wake under lock, including a routine note or failure notice (timers.ts cancel).
 CancelWake(k) ==
     /\ gateway = "up"
     /\ LockFree
     /\ k \in 1..Len(timers)
-    /\ timers[k].kind = "wake"
     /\ timers[k].state = "pending"
     /\ timers' = [timers EXCEPT ![k].state = "cancelled", ![k].cancelledAt = now]
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
@@ -483,19 +486,22 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ======================== INVARIANTS ========================
 
-\* Every routine time before next_at is in exactly one run, in order, and next_at is next.
+\* Every routine time before next_at is in exactly one run, regardless of the reported count.
+\* The next due time is the first scheduled time strictly after the claim.
 TimesOnce ==
     Work # "none" =>
         /\ (Len(runs) = 0 => nextAt = Every)
         /\ (Len(runs) > 0 => runs[1].due = Every)
-        /\ \A i \in 1..(Len(runs) - 1) : runs[i].due + runs[i].times * Every = runs[i + 1].due
-        /\ (Len(runs) > 0 => runs[Len(runs)].due + runs[Len(runs)].times * Every = nextAt)
+        /\ \A i \in 1..Len(runs) :
+               LET next == IF i = Len(runs) THEN nextAt ELSE runs[i + 1].due
+               IN  next = (runs[i].started \div Every + 1) * Every
 
-\* A run that starts late accounts for every missed time up to when it started.
+\* The run reports how many times fell due, up to the cap on due_times.
 LateRun ==
     \A i \in 1..Len(runs) :
         /\ runs[i].started >= runs[i].due
-        /\ runs[i].times = (runs[i].started - runs[i].due) \div Every + 1
+        /\ LET count == (runs[i].started - runs[i].due) \div Every + 1
+           IN  runs[i].times = IF count < MaxDueTimes THEN count ELSE MaxDueTimes
 
 \* Next scheduled time is strictly after the last claim.
 NextAfterClaim == (Len(runs) = 0) \/ nextAt > runs[Len(runs)].started
@@ -529,6 +535,7 @@ SkipWhileBusy ==
                    timers[k].kind = "note" /\ timers[k].run < i
                    /\ timers[k].created <= runs[i].started
                    /\ (timers[k].firedAt = 0 \/ timers[k].firedAt >= runs[i].started)
+                   /\ (timers[k].cancelledAt = 0 \/ timers[k].cancelledAt >= runs[i].started)
 
 \* Helper: previous ended runs before i.
 PrevEnded(i) == {j \in 1..(i - 1) : runs[j].result \in EndedResults}
@@ -592,16 +599,14 @@ OneChildStart == [][Len(children') > Len(children) => ~LiveChild]_vars
 AllSettled ==
     <>[](\A k \in 1..MaxTimers : k > Len(timers) \/ timers[k].state \in {"fired", "cancelled"})
 
-\* Every eligible routine run and every non-cancelled standalone wake is eventually taken ONCE.
+\* WakeForRun checks that each eligible run creates its wake. Every wake must be taken
+\* unless cancelled. A cancellation after a lost reply cannot undo an earlier submission.
 AllTaken ==
-    <>[](\A i \in 1..MaxTimers :
-             i > Len(runs)
-             \/ /\ (runs[i].result = "woke" => runWoken[i] = 1)
-                /\ (StartsFailureStreak(i) => runWoken[i] = 1))
-    /\ <>[](\A k \in 1..MaxTimers :
+    <>[](\A k \in 1..MaxTimers :
              k > Len(timers)
-             \/ timers[k].kind # "wake"
              \/ timers[k].state = "cancelled"
-             \/ reqWoken[timers[k].req] = 1)
+             \/ (k \in wakes /\
+                 IF timers[k].kind = "wake" THEN reqWoken[timers[k].req] = 1
+                                            ELSE runWoken[timers[k].run] = 1))
 
 =============================================================================

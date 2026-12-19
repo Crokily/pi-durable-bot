@@ -203,26 +203,87 @@ function fields(lines: ParsedMail["headerLines"], name: string): string[] {
 }
 
 /**
- * The msg-ids of Message-ID, In-Reply-To or References fields as written, skipping the quoted strings and comments around
- * them, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
- * An ID's left part may be a quoted string with spaces, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-4
+ * The msg-ids of a Message-ID, In-Reply-To or References field as written, and the text around them outside its comments
+ * and quoted strings, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4
+ * Comments nest, and an ID may hold spaces and comments next to its dots and its @, in the obsolete syntax a reader must
+ * accept: https://www.rfc-editor.org/rfc/rfc5322#section-3.2.2 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
  */
+function scanMessageIds(value: string): { ids: string[]; rest: string } {
+  const ids: string[] = [];
+  let rest = "";
+  let i = 0;
+  const comment = () => {
+    for (let depth = 0; i < value.length; i++) {
+      if (value[i] === "\\") i++;
+      else if (value[i] === "(") depth++;
+      else if (value[i] === ")" && --depth === 0) {
+        i++;
+        return;
+      }
+    }
+  };
+  const quoted = (): string | undefined => {
+    const start = i;
+    for (i++; i < value.length; i++) {
+      if (value[i] === "\\") i++;
+      else if (value[i] === '"') return value.slice(start, ++i);
+    }
+    return undefined;
+  };
+  const messageId = (): string | undefined => {
+    let id = "";
+    let gap = false;
+    let valid = true;
+    for (i++; i < value.length; ) {
+      const c = value[i]!;
+      if (c === ">") {
+        i++;
+        return valid && id ? `<${id}>` : undefined;
+      }
+      if (c === "<") return undefined;
+      if (c === "(" || /\s/.test(c)) {
+        if (c === "(") comment();
+        else i++;
+        gap = true;
+        continue;
+      }
+      const part = c === '"' ? quoted() : value[i++];
+      if (part === undefined) return undefined;
+      if (gap && id && !/[.@]$/.test(id) && !/^[.@]/.test(part)) valid = false;
+      gap = false;
+      id += part;
+    }
+    return undefined;
+  };
+  while (i < value.length) {
+    const c = value[i]!;
+    if (c === "(") comment();
+    else if (c === '"') rest += quoted() ?? value.slice(i);
+    else if (c === "<") {
+      const id = messageId();
+      if (id) ids.push(id);
+    } else {
+      rest += c;
+      i++;
+    }
+  }
+  return { ids, rest: rest.trim() };
+}
+
 function messageIds(values: string[]): string[] {
-  const tokens = /"(?:[^"\\]|\\.)*"|(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\))|<((?:[^<>\s"]|"(?:[^"\\]|\\.)*")+)>|[^"(<]+|[^]/g;
   const ids = values.flatMap((value) => {
-    const found = [...value.matchAll(tokens)];
-    const bracketed = found.flatMap((token) => (token[2] === undefined ? [] : [`<${token[2]}>`]));
-    if (bracketed.length) return bracketed;
-    const bare = found.filter((token) => token[1] === undefined).map((token) => token[0]).join("").trim();
-    return /^[^\s"<>()@]+@[^\s"<>()@]+$/.test(bare) ? [`<${bare}>`] : [];
+    const { ids, rest } = scanMessageIds(value);
+    return ids.length ? ids : /^[^\s"<>()@]+@[^\s"<>()@]+$/.test(rest) ? [`<${rest}>`] : [];
   });
   return [...new Set(ids)];
 }
 
-/** One msg-id as the agent gives it, with or without its angle brackets: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
+/** One msg-id as the agent gives it, with or without its angle brackets, with one @ outside its quoted strings: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
 export function writtenMessageId(text: string): string | undefined {
-  const id = /^<?((?:[^<>\s"@]+|"(?:[^"\\]|\\.)*")@[^<>\s"@]+)>?$/.exec(text.trim())?.[1];
-  return id === undefined ? undefined : `<${id}>`;
+  const written = text.trim();
+  const { ids, rest } = scanMessageIds(written.startsWith("<") ? written : `<${written}>`);
+  const id = ids.length === 1 && !rest ? ids[0]! : undefined;
+  return id !== undefined && id.replace(/"(?:[^"\\]|\\.)*"/g, "").split("@").length === 2 ? id : undefined;
 }
 
 function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[] {

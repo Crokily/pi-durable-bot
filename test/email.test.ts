@@ -352,6 +352,45 @@ describe("email channel: receiving", () => {
     expect(Buffer.from(bytes as Uint8Array).toString()).toBe("name,price\nbooth,1200\n");
   });
 
+  it("marks a delivery report automatic whatever the case its Content-Type is written in", { timeout: 20_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const types = ["multipart/report", "Multipart/Report", "MULTIPART/REPORT"];
+    for (const [n, type] of types.entries()) {
+      server.deliver(
+        [
+          "From: Mail Delivery System <relay@mx.example.net>",
+          `To: ${BOT}`,
+          "Subject: Undelivered Mail Returned to Sender",
+          `Message-ID: <dsn-${n}@mx.example.net>`,
+          "MIME-Version: 1.0",
+          `Content-Type: ${type}; report-type=delivery-status; boundary="b"`,
+          "",
+          "--b",
+          "Content-Type: text/plain",
+          "",
+          "Your message could not be delivered.",
+          "--b",
+          "Content-Type: message/delivery-status",
+          "",
+          "Reporting-MTA: dns; mx.example.net",
+          "",
+          "Final-Recipient: rfc822; nobody@example.com",
+          "Action: failed",
+          "Status: 5.1.1",
+          "--b--",
+          "",
+        ].join("\r\n"),
+      );
+    }
+    await vi.waitFor(() => expect(stored).toHaveLength(types.length), { timeout: 10_000 });
+    for (const each of stored) {
+      const report = await one(each.raw);
+      expect(report.person).toMatchObject({ bot: true });
+      expect(report.text).toContain("Automatic: a delivery report (delivery-status)");
+    }
+  });
+
   it("reads and parses an email once for all of its files, asked for at once as the gateway asks", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));

@@ -70,7 +70,7 @@ const NESTED_KEPT = ["message_id", "message_thread_id", "is_topic_message", "fro
 
 type TgChat = TelegramChat & { is_forum?: boolean };
 
-/** The bot, from getMe. has_topics_enabled: its private chats have topics. */
+/** getMe gives a BotFullInfo; has_topics_enabled: forum topic mode is on in private chats with the bot (https://core.telegram.org/bots/api#botfullinfo). */
 type TgBot = TelegramUser & { has_topics_enabled?: boolean };
 
 interface ChatMember {
@@ -99,11 +99,11 @@ interface TgFile {
   mime_type?: string;
 }
 
-/** Telegram's limit for the text of a rich message. */
+/** Up to 32768 UTF-8 characters in the rich message text (https://core.telegram.org/bots/api#rich-message-limits). */
 const MAX_RICH = 32768;
-/** Telegram's limit for the text of a plain message, counted after entities parsing. */
+/** sendMessage text: 1-4096 characters after entities parsing (https://core.telegram.org/bots/api#sendmessage). */
 const MAX_TEXT = 4096;
-/** message_reaction comes only when asked for, and only in chats where the bot is an admin. */
+/** message_reaction comes only when allowed_updates names it, and only in chats where the bot is an admin (https://core.telegram.org/bots/api#update). */
 const UPDATES = ["message", "edited_message", "channel_post", "edited_channel_post", "message_reaction", "my_chat_member", "callback_query"];
 const POLL_SECONDS = 50;
 const REMEMBER = 50_000;
@@ -154,7 +154,7 @@ class TelegramChannel implements ChannelAdapter {
   #sdk?: GatewayTelegramAdapter;
   #stopping?: AbortController;
   #polling?: Promise<void>;
-  /** Where messages the bot sends with call are stored: Telegram does not send the bot its own messages. */
+  /** The Bot API sends no update for the bot's own messages, other than some service messages (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L19701-L19733). */
   #sink?: ChannelSink;
   readonly #topics = new Map<string, number>();
   readonly #namedGeneral = new Set<Address>();
@@ -176,7 +176,7 @@ class TelegramChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     this.#token = readSecrets(this.#secrets, SECRET_KEYS).TELEGRAM_BOT_TOKEN!;
     const bot = await this.#api<TgBot>("getMe").catch((error: unknown) => {
-      // Telegram answers a token it does not know with 401 or 404.
+      // The Bot API answers a bad or unknown token with 401 Unauthorized (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/ClientManager.cpp#L73-L85, https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L18359-L18363).
       if (error instanceof TelegramError && (error.code === 401 || error.code === 404)) {
         throw new Error(`Telegram does not know the token in ${this.#secrets} (${error.message}); copy it again from @BotFather`);
       }
@@ -187,7 +187,7 @@ class TelegramChannel implements ChannelAdapter {
     this.#bot = bot;
     this.#sink = sink;
     remember(this.#usernames, bot.username.toLowerCase(), String(bot.id));
-    // getUpdates does not work while a webhook is set. The updates that wait are kept.
+    // getUpdates does not work while a webhook is set (https://core.telegram.org/bots/api#getupdates).
     await this.#api("deleteWebhook", { drop_pending_updates: false });
     const stopping = new AbortController();
     this.#stopping = stopping;
@@ -200,9 +200,9 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * Long polling. Each update is stored before the next getUpdates asks for the ones after it: Telegram takes an update
-   * as confirmed only when getUpdates asks from a higher offset, and keeps one that is not confirmed for up to 24 hours.
-   * So an update that was not stored, because of a crash or a failed store, comes again.
+   * Telegram takes an update as confirmed only when getUpdates asks from a higher offset
+   * (https://core.telegram.org/bots/api#getupdates), and keeps one that was not received for up to 24 hours
+   * (https://core.telegram.org/bots/api#getting-updates).
    */
   async #poll(sink: ChannelSink, signal: AbortSignal): Promise<void> {
     let offset: number | undefined;
@@ -263,7 +263,7 @@ class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  /** The Bot API cannot read history. What was missed comes with the first polls, from up to 24 hours back. */
+  /** Telegram keeps an update that was not received for up to 24 hours (https://core.telegram.org/bots/api#getting-updates). */
   async backfill(): Promise<void> {}
 
   owns(address: Address): boolean {
@@ -297,7 +297,7 @@ class TelegramChannel implements ChannelAdapter {
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
-  /** Telegram sends no event when a message is deleted, so there are no deletes. */
+  /** The Bot API sends no update when a message is deleted (https://github.com/tdlib/telegram-bot-api/issues/286). */
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
     const raw = value as Raw;
@@ -445,8 +445,9 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * The message a reply answers, in the same chat (reply_to_message; a reply to another chat is external_reply). In a
-   * forum topic, Telegram gives a message that answers nothing the topic's first message there: that is no reply.
+   * reply_to_message is for replies in the same chat and thread, external_reply for another chat or topic
+   * (https://core.telegram.org/bots/api#message). In a supergroup's forum topic, a message that answers nothing gets
+   * the topic's first message as its reply_to_message (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L20817-L20845).
    */
   #answered(m: TgMessage): number | undefined {
     const answered = m.reply_to_message;
@@ -534,7 +535,7 @@ class TelegramChannel implements ChannelAdapter {
     const button = `button${label !== undefined ? ` "${label}"` : ""} (callback_data ${data ?? "none"})`;
     return {
       kind: "interaction",
-      // A button press carries no time: it gets the time it was received.
+      // A CallbackQuery has no date field (https://core.telegram.org/bots/api#callbackquery).
       at,
       ...(m ? { place: this.#place(m.chat), message: this.message(String(m.chat.id), m.message_id) } : {}),
       ...(thread ? { thread } : {}),
@@ -625,9 +626,8 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * Telegram's "typing…" in the chat of `at`, in its forum topic when it has one. It lasts at most 5 seconds, and
-   * Telegram clears it when the bot sends there. A channel (one that only posts) shows none. Not tried again when
-   * Telegram says to wait.
+   * A chat action lasts 5 seconds or less, and Telegram clients clear the typing status when a message arrives from the
+   * bot (https://core.telegram.org/bots/api#sendchataction).
    */
   readonly working: WorkingSign = {
     every: 4_000,
@@ -638,21 +638,14 @@ class TelegramChannel implements ChannelAdapter {
     },
   };
 
-  /**
-   * Always undefined: the Bot API cannot read messages, so a sent message cannot be found again. When a crash comes
-   * between Telegram taking a message and the outbox recording it, the message is sent again.
-   */
+  /** The Bot API has no method to get a message by its chat and message ID (https://github.com/tdlib/telegram-bot-api/issues/62). */
   async findSent(): Promise<SentMessage | undefined> {
     return undefined;
   }
 
   /**
-   * Where a send goes: a chat; a reply to a message; or the private chat with a person, which has the person's ID.
-   * Telegram puts a reply in the forum topic of the message it answers. A send to a topic's first message is a message
-   * in the topic, not a reply.
-   * anyway: send also when the message replied to is gone (allow_sending_without_reply). Telegram then sends to the
-   * topic given here, or to the chat's General topic. So only when this adapter knows the message's topic (it saw the
-   * message since the start), or the chat has no topics; otherwise Telegram refuses, and the bot sends elsewhere.
+   * allow_sending_without_reply sends even when the message replied to is not found, and is always False for a reply in
+   * another chat or forum topic (https://core.telegram.org/bots/api#replyparameters).
    */
   async #target(to: Address): Promise<{ chat: string; reply?: number; topic?: number; anyway?: boolean }> {
     const parsed = this.#parse(to);
@@ -676,7 +669,7 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   async #hasTopics(chat: string): Promise<boolean | undefined> {
-    // Only private chats have positive IDs.
+    // Bot API IDs of users are positive; those of chats, supergroups and channels are negative (https://core.telegram.org/api/bots/ids).
     if (!chat.startsWith("-")) return this.#bot?.has_topics_enabled === true;
     let known = this.#chats.get(chat);
     if (!known) {
@@ -695,10 +688,8 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * Person and place addresses in angle brackets become Telegram mentions: @username, or for a person without one, a
-   * link that mentions them; a chat without a username becomes its title. Each line break stays a line break. A bare
-   * URL with text right after it becomes a link to itself: Telegram, and GitHub's Markdown for MarkdownV2, take Chinese
-   * punctuation after a bare URL into it, so "https://…，看看" would link "，看看" too.
+   * GFM takes the non-space characters after a bare URL's domain into the link, so "https://…，看看" would link "，看看" too
+   * (https://github.github.com/gfm/#extended-url-autolink).
    */
   #outgoing(text: string): string {
     const linked = linkBareUrls(text, (url, touch) => (touch.after ? `[${url.replace(/[\\`*_~|[\]$<>]|&(?=#?\w+;)/g, "\\$&")}](${url.replace(/[\\()]|&(?=#?\w+;)/g, "\\$&")})` : undefined));
@@ -724,10 +715,7 @@ class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * Set the bot's reaction on a message. A bot has at most one reaction on a message: a new one takes the place of the
-   * old one, and remove takes it away, whichever emoji it is. A name such as :eyes: becomes its emoji.
-   */
+  /** Bots can set up to one reaction per message (https://core.telegram.org/bots/api#setmessagereaction). */
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
     if (!("chat" in parsed) || parsed.message === undefined) throw new Error(`not a message address: ${message}`);
@@ -754,7 +742,7 @@ class TelegramChannel implements ChannelAdapter {
       return typeof m?.message_id === "number" && m.chat !== undefined && m.from?.id === this.#bot?.id;
     };
     for (const m of (Array.isArray(result) ? result : [result]).filter(isOwn)) {
-      // Two edits in one second have the same edit_date, so an edit is told apart by what it holds.
+      // edit_date is in Unix time, whole seconds, so two edits in one second have the same one (https://core.telegram.org/bots/api#message).
       const edit = m.edit_date ? `:${m.edit_date}:${createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0, 16)}` : "";
       const eventId = `call:${m.chat.id}:${m.message_id}${edit}`;
       await this.#sink?.receive(eventId, { sent: m } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, event: eventId, error: String(error) }));
@@ -763,8 +751,8 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   /**
-   * The content of a file of a message: getFile, then Telegram's file host, with the token in the path as Telegram
-   * wants it. The Bot API gives files of at most 20 MB.
+   * getFile, then the file host at /file/bot<token>/<file_path>; bots can download files of up to 20 MB
+   * (https://core.telegram.org/bots/api#getfile).
    */
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const id = /^telegram-file:(.+)$/.exec(file.url ?? "")?.[1];
@@ -790,7 +778,7 @@ class TelegramChannel implements ChannelAdapter {
         });
       } catch (error) {
         if (signal?.aborted) throw error;
-        // fetch names the host in its cause, never the URL with the token.
+        // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
         throw new Error(`Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const data = (await response.json().catch(() => ({}))) as {
@@ -801,7 +789,7 @@ class TelegramChannel implements ChannelAdapter {
         parameters?: { retry_after?: number; migrate_to_chat_id?: number };
       };
       if (data.ok) return data.result as T;
-      // A group that became a supergroup: Telegram gives the new chat ID only here, not in the description.
+      // A group that became a supergroup: its new ID is in parameters.migrate_to_chat_id (https://core.telegram.org/bots/api#responseparameters).
       const moved = data.parameters?.migrate_to_chat_id;
       const description = (data.description ?? `HTTP ${response.status}`) + (moved !== undefined ? `; its new address is ${this.place(String(moved))}` : "");
       const error = new TelegramError(method, data.error_code ?? response.status, description, data.parameters?.retry_after);
@@ -843,10 +831,10 @@ function fullName(who: { first_name?: string; last_name?: string }): string {
 function files(m: TgMessage): { files?: FileInfo[] } {
   const sticker = m.sticker?.is_video ? ["sticker.webm", "video/webm"] : m.sticker?.is_animated ? ["sticker.tgs", "application/x-tgsticker"] : ["sticker.webp", "image/webp"];
   const all: [TgFile | undefined, string | undefined, string | undefined][] = [
-    // Telegram gives a photo in several sizes, the largest last.
+    // A photo's sizes come in TDLib's order (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L2569-L2573), smallest to largest (https://github.com/tdlib/td/blob/f10611ee1f03f91ddae8185483a1ccfd3d664668/td/telegram/PhotoSize.cpp#L520-L526).
     [m.photo?.at(-1), "photo.jpg", "image/jpeg"],
     [m.animation, "animation.mp4", "video/mp4"],
-    // An animation comes as a document as well.
+    // When animation is set, document is set too (https://core.telegram.org/bots/api#message).
     [m.animation ? undefined : m.document, undefined, undefined],
     [m.audio, undefined, undefined],
     [m.video, "video.mp4", "video/mp4"],
@@ -874,18 +862,14 @@ function tooLong(length: number, limit: number): string | undefined {
   return length > limit ? `Telegram allows at most ${limit} characters in one message; this one has ${length}. Send it in parts.` : undefined;
 }
 
-/**
- * How many characters Telegram counts in a rich message: the text it shows, without Markdown marks and link URLs, in
- * Unicode characters. HTML tags count here too, which is on the safe side.
- */
+/** Telegram counts a rich message's text in UTF-8 characters (https://core.telegram.org/bots/api#rich-message-limits). */
 function richLength(markdown: string): number {
   return Array.from(markdownToPlainText(markdown)).length;
 }
 
 /**
- * Whether an error means that Telegram does not take a rich message for this send, as the SDK reads it
- * (canFallbackFromRichMessage): no sendRichMessage method, rich messages not supported here, rich Markdown it cannot
- * read, or reply parameters it does not take with a rich message. Telegram's error codes may use "_" for spaces.
+ * The errors after which the Chat SDK falls back from a rich message: no sendRichMessage method, rich messages
+ * unsupported, Markdown it cannot parse, or reply_parameters refused (https://github.com/vercel/chat/blob/%40chat-adapter/telegram%404.47.0/packages/adapter-telegram/src/index.ts#L4200-L4222).
  */
 function richNotTaken(error: TelegramError): boolean {
   if (error.code === 404) return true;
@@ -899,11 +883,7 @@ function richNotTaken(error: TelegramError): boolean {
   );
 }
 
-/**
- * How many characters Telegram counts in a MarkdownV2 text: the text it shows, without formatting marks, escapes and
- * link URLs. Counted in UTF-16 code units, as Telegram counts entity offsets; if Telegram counts emoji as one character,
- * this is on the safe side.
- */
+/** Telegram counts entity offsets and lengths in UTF-16 code units (https://core.telegram.org/bots/api#messageentity). */
 function shownLength(text: string): number {
   let length = 0;
   for (let i = 0; i < text.length; i++) {
@@ -937,7 +917,7 @@ function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|~<>]/g, "\\$&");
 }
 
-/** The emoji Telegram expects: a name such as :thumbsup: or eyes as its emoji, without the variation selector (❤️ is ❤). */
+/** Telegram's reaction emoji have no variation selector: ❤, not ❤️ (https://core.telegram.org/bots/api#reactiontypeemoji). */
 function toEmoji(emoji: string): string {
   const given = emoji.trim();
   const name = /^:?([\w+-]+):?$/.exec(given)?.[1];

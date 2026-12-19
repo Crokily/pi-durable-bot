@@ -28,14 +28,17 @@ export class GatewaySlackAdapter extends SlackAdapter {
 
   constructor(config: ConstructorParameters<typeof SlackAdapter>[0]) {
     const retryConfig: RetryOptions = { ...(config?.webClientOptions?.retryConfig ?? retryPolicies.tenRetriesInAboutThirtyMinutes) };
-    // p-retry stops trying when this throws. The Slack SDK passes its retryConfig to p-retry as it is.
+    /*
+     * p-retry stops trying when onFailedAttempt throws (https://github.com/sindresorhus/p-retry/blob/v4.6.2/index.js#L66-L71),
+     * and the Slack SDK passes its retryConfig to p-retry as it is (https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L773).
+     */
     (retryConfig as { onFailedAttempt?: (error: { code?: string }) => void }).onFailedAttempt = (error) => {
       if (pendingMetadata.getStore() && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
     };
     super({ ...config, webClientOptions: { ...config?.webClientOptions, retryConfig } });
-    // The SDK's last step before a post: bare @names to <@name>, then emoji placeholders. Only the emoji are kept.
+    // The SDK's finalize turns bare @names into <@name>, then emoji placeholders: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L346-L348
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
-    // The SDK's reading of a message: its mrkdwn as Markdown, then parsed; here with the CJK rules.
+    // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
     (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) =>
       markdownReader.parse(slackMrkdwnToMarkdown(mrkdwn)) as Message<unknown>["formatted"];
   }
@@ -53,7 +56,7 @@ export class GatewaySlackAdapter extends SlackAdapter {
     try {
       await this.onSocketEvent(body, eventType);
     } catch (error) {
-      // No ack: Slack delivers the event again.
+      // Without an ack, Slack sends the event again: https://docs.slack.dev/apis/events-api/using-socket-mode#events
       this.onSocketError?.(error);
       return;
     }

@@ -36,7 +36,7 @@ interface WxMessage {
   run_id?: string;
 }
 
-/** A CDN reference. aes_key: base64 of 16 bytes, or of 32 hex characters. */
+/** A CDN media reference. aes_key: base64 of 16 bytes, or of 32 hex characters: https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/docs/protocol.md?plain=1#L651 */
 interface WxMedia {
   encrypt_query_param?: string;
   aes_key?: string;
@@ -58,14 +58,14 @@ interface WxItem {
 interface State {
   bot?: string;
   cursor: string;
-  /** The newest context_token of each person, by user ID, and when it came: WeChat needs it to take the bot's messages. */
+  /** A reply passes back the inbound context_token of that conversation: https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/docs/protocol.md?plain=1#L447 */
   tokens: Record<string, { token: string; at: number }>;
 }
 
 const DEFAULT_CDN = "https://novac2c.cdn.weixin.qq.com/c2c";
 /**
- * The openclaw-weixin version whose protocol this follows. Its protocol document asks a program with its own version to
- * send that version first and its own after it, as in 3.0.0/pots-0.8.18.
+ * A host with its own version sends the openclaw-weixin version first and its own after it, as in 3.0.0/pots-0.8.18:
+ * https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/docs/protocol.md?plain=1#L83
  */
 const PROTOCOL_VERSION = [3, 0, 0] as const;
 const CHANNEL_VERSION = `${PROTOCOL_VERSION.join(".")}/pots-${VERSION}`;
@@ -78,10 +78,6 @@ const LOGIN_ENDED = -14;
 const NOT_TAKEN = -2;
 const LOGIN_PAUSE_MS = 60 * 60_000;
 const TICKET_MS = 10 * 60_000;
-/**
- * The longest text one message takes, in bytes of UTF-8: WeChat refused 16,408 bytes and took 16,318 (2026-12-04),
- * with ret -2, as it refuses a message after the reply window.
- */
 const MAX_BYTES = 16_000;
 const ITEM = { text: 1, image: 2, voice: 3, file: 4, video: 5 } as const;
 const MEDIA_HOSTS = new Set(["novac2c.cdn.weixin.qq.com", "res.wx.qq.com", "mmbiz.qpic.cn", "mmbiz.qlogo.cn", "wx.qlogo.cn", "thirdwx.qlogo.cn"]);
@@ -321,7 +317,6 @@ class WeChatChannel implements ChannelAdapter {
       .join("\n");
     const quoted = items.find((item) => item.ref_msg)?.ref_msg;
     const answered = quoted?.svr_id || quoted?.message_item?.msg_id;
-    // A quote that names no message, only what it quotes, as older WeChat apps send it: what it quotes, before the text.
     const inline = answered ? "" : [quoted?.title, quoted?.message_item?.text_item?.text].filter(Boolean).join(" | ");
     const list = items.flatMap((item) => this.#file(item));
     return [
@@ -350,7 +345,6 @@ class WeChatChannel implements ChannelAdapter {
     };
     if (item.type === ITEM.image && item.image_item) {
       const image = item.image_item;
-      // WeChat keeps a picture's own format (PNG, JPEG…), and does not say which.
       return of(image.media, /^[0-9a-f]{32}$/i.test(image.aeskey ?? "") ? image.aeskey!.toLowerCase() : undefined, "image", undefined, image.mid_size);
     }
     if (item.type === ITEM.file && item.file_item) {
@@ -401,15 +395,14 @@ class WeChatChannel implements ChannelAdapter {
     let code = failure(answer);
     let tokenless = false;
     if ((code === NOT_TAKEN || loginEnded(answer)) && token) {
-      // A newer token came meanwhile: that one first. Else once without one, which WeChat sometimes takes, as Tencent's
-      // client sends without one when it has none.
+      // Tencent's client still sends when it has no context token: https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/docs/protocol.md?plain=1#L447
       const newer = given === undefined ? this.#state.tokens[user]?.token : undefined;
       token = newer && newer !== token ? newer : undefined;
       tokenless = token === undefined;
       answer = await post(token);
       code = failure(answer);
     }
-    // -14 also without a context token: the bot's login ended, not the person's context.
+    // -14: the bot's token is stale or expired: https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/src/api/session-guard.ts#L5-L6
     if (loginEnded(answer) && !token) this.#pausedUntil = Date.now() + LOGIN_PAUSE_MS;
     if (code !== undefined) {
       const since = this.#state.tokens[user]?.at;
@@ -431,10 +424,6 @@ class WeChatChannel implements ChannelAdapter {
     return { ...sent, message_id: String(answer.message_id), create_time_ms: Date.now() };
   }
 
-  /**
-   * No message can be looked up again: WeChat has no history. A message a crash cut off from its record goes again with
-   * the same client_id, which WeChat for Windows showed once (2026-12-04).
-   */
   async findSent(): Promise<SentMessage | undefined> {
     return undefined;
   }

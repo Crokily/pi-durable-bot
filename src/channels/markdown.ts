@@ -34,8 +34,7 @@ export function linkBareUrls(markdown: string, write: (url: string, touch: UrlTo
   bareUrls(probe, (start, stop, parent) => {
     const from = original(start);
     let end = original(stop);
-    // GitHub's Markdown leaves a *, _ or ~ at the end out of a URL. It is the URL's, as in "?key=abc_", unless it
-    // closes emphasis, as in "**https://…**".
+    // GitHub's Markdown leaves a *, _ or ~ at the end out of a URL: https://github.github.com/gfm/#autolinks-extension-
     const marks = /^[*_~]+/.exec(markdown.slice(end))?.[0];
     const closes = /^(emphasis|strong|delete)$/.test(parent.type) && /^[*_~]+$/.test(probe.slice(stop, parent.position?.end.offset));
     if (marks && !closes) end += marks.length;

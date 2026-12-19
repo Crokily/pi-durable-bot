@@ -88,7 +88,7 @@ interface State {
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
-/** Feishu's limit for the request body of a post or a card; a text's is 150 KB. */
+/** Feishu's limit for the request body of a post or a card; a text's is 150 KB: https://open.feishu.cn/document/server-docs/im-v1/message/create */
 const MAX_POST_BYTES = 30 * 1024;
 const REMEMBER_MESSAGES = 20_000;
 const REMEMBER_REACTIONS = 5_000;
@@ -201,9 +201,10 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   /**
-   * Get a token and the bot's identity, then open the long connection with the SDK's WSClient. The SDK acks each event
-   * only after the dispatcher's invoke returns, and acks 500 when it throws, so Feishu pushes the event again; invoke
-   * returns once the event is stored.
+   * The SDK acks an event only after the dispatcher's invoke returns, and acks 500 when it throws:
+   * https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/index.ts#L729-L745
+   * Feishu pushes an event again when the handler throws or takes over 3 seconds:
+   * https://open.feishu.cn/document/server-docs/event-subscription-guide/overview
    */
   async start(sink: ChannelSink): Promise<void> {
     const secrets = readSecrets(this.#secrets, SECRET_KEYS);
@@ -266,8 +267,6 @@ export class FeishuChannel implements ChannelAdapter {
         sink.log("long connection dropped; connecting again");
       },
       onReconnected: () => {
-        // Feishu does not say it keeps events for a long connection that is down: read what came meanwhile, from a
-        // minute before the last event before the drop.
         const since = (this.#droppedAt ?? Date.now()) - 60_000;
         this.#droppedAt = undefined;
         sink.log("long connection reconnected");
@@ -317,7 +316,7 @@ export class FeishuChannel implements ChannelAdapter {
       const press = await sink.receive(stored.id, stored.raw, once);
       if (press === "first" && once && id !== undefined) {
         try {
-          // The callback gives only the message ID. Use the card we sent, without a network call in the 3-second ack.
+          // The callback carries the card's message ID, not the card, and must be answered within 3 seconds: https://open.feishu.cn/document/feishu-cards/card-callback-communication
           const [message] = await sink.logged(once.message, "own") as ApiMessage[];
           const card = JSON.parse(message?.body?.content ?? "null");
           const by = click.operator.open_id;
@@ -344,7 +343,7 @@ export class FeishuChannel implements ChannelAdapter {
       case "im.message.receive_v1": {
         const message = e.message as EventMessage;
         this.#learn(fromEvent(e));
-        // Feishu may push one message twice with two event IDs: the message ID is the event ID, also for the backfill.
+        // Feishu may push one message twice, and says to dedupe by message_id, not event_id: https://open.feishu.cn/document/server-docs/im-v1/message/events/receive
         return { id: `message:${message.message_id}`, raw: { source: "event", event } };
       }
       case "im.message.recalled_v1":
@@ -549,7 +548,7 @@ export class FeishuChannel implements ChannelAdapter {
         return [{ kind: "system", at, place: await this.#placeInfo(e.chat_id, e.name), ...(by ? { person: by } : {}), fromMe: false, text: "disbanded the group", raw: e }];
       }
       case "card.action.trigger":
-        // A callback's create_time is in microseconds.
+        // A callback's create_time is in microseconds: https://open.feishu.cn/document/feishu-cards/card-callback-communication
         return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || receivedAt)];
       default:
         return [];
@@ -802,7 +801,7 @@ export class FeishuChannel implements ChannelAdapter {
           const known = (this.#state.chats[chat.chat_id] ??= {});
           if (chat.name !== undefined) known.name = chat.name;
           if (chat.description !== undefined) known.description = chat.description;
-          // The chat list has groups only.
+          // The chat list has no p2p chats: https://open.feishu.cn/document/server-docs/group/chat/list
           known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
           if (chat.chat_mode === "topic") known.topics = true;
         }
@@ -892,7 +891,7 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   async #listMessages(query: Record<string, string | number | undefined>, signal: AbortSignal): Promise<{ items: ApiMessage[]; hasMore: boolean; pageToken?: string }> {
-    // card_msg_content_type: a card as it was sent (its JSON), with its buttons, not Feishu's short form of it.
+    // card_msg_content_type user_card_content gives a card's JSON as it was sent: https://open.feishu.cn/document/server-docs/im-v1/message/list
     const params = Object.fromEntries(Object.entries({ ...query, page_size: PAGE_SIZE, card_msg_content_type: "user_card_content" }).filter(([, value]) => value !== undefined)) as Record<string, string | number>;
     const page = (await this.#api("GET", "/im/v1/messages", params, { signal })) as { items?: ApiMessage[]; has_more?: boolean; page_token?: string };
     if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more messages but gave no page token");
@@ -912,9 +911,9 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   /**
-   * The bot's Markdown as a post with one md element, which Feishu renders as Markdown (tables too). It carries a
-   * uuid made from the send ID: Feishu sends at most one message per uuid within an hour, so a resend after a crash
-   * does not post twice. A text over Feishu's limit is refused, never cut.
+   * A post's md element takes CommonMark and GFM, tables too:
+   * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
+   * Requests with the same uuid send at most one message within an hour: https://open.feishu.cn/document/server-docs/im-v1/message/create
    */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const body = this.#postBody(text);
@@ -954,7 +953,6 @@ export class FeishuChannel implements ChannelAdapter {
     return { msg_type: "post", content: JSON.stringify(content) };
   }
 
-  /** Feishu cannot find a message by its uuid; the uuid keeps a resend within an hour from posting twice. */
   async findSent(): Promise<SentMessage | undefined> {
     return undefined;
   }
@@ -1044,7 +1042,7 @@ export class FeishuChannel implements ChannelAdapter {
   async #storeOwn(verb: string, edited: string | undefined, params: Record<string, unknown>, data: unknown): Promise<void> {
     let message = data as ApiMessage | undefined;
     if (!message?.message_id && edited) {
-      // PATCH answers with no message: what the bot sent is the card.
+      // PATCH on a card answers with empty data: https://open.feishu.cn/document/server-docs/im-v1/message-card/patch
       const chat = this.#state.messages[edited];
       if (!chat) return;
       const now = String(Date.now());
@@ -1052,7 +1050,7 @@ export class FeishuChannel implements ChannelAdapter {
     }
     if (!message?.message_id || !message.chat_id) return;
     if (edited) message = { ...message, updated: true };
-    // Feishu answers a card with a short form of it, without its buttons: the card the bot sent says more.
+    // By default Feishu gives a card in its received shape, not the card JSON that was sent: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
     if (message.msg_type === "interactive" && typeof params.content === "string") message = { ...message, body: { content: params.content } };
     const chat: string = message.chat_id!;
     this.#rememberMessage(message.message_id, chat);
@@ -1150,7 +1148,7 @@ export class FeishuChannel implements ChannelAdapter {
         throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const type = response.headers.get("content-type") ?? "";
-      // A file is the answer as it is, also a JSON file: only a failed download has Feishu's error in it.
+      // A download that answers HTTP 200 is the file, with its type in Content-Type: https://open.feishu.cn/document/server-docs/im-v1/message/get-2
       if (response.ok && (options.download || !type.includes("application/json"))) return response;
       const text = await response.text().catch((error: unknown) => {
         if (signal.aborted || response.ok) throw error;
@@ -1214,10 +1212,7 @@ class Dispatcher extends EventDispatcher {
   }
 }
 
-/**
- * The SDK's HTTP client for the long connection's endpoint, with fetch, as the rest of the channel uses: the same
- * proxy, and errors that never hold the URL (its answer has a ticket).
- */
+/** The long connection's URL from its endpoint can hold a short-lived ticket: https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/index.ts#L223-L224 */
 function fetchInstance(): HttpInstance {
   const request = async (options: HttpRequestOptions<unknown>) => {
     const response = await fetch(options.url!, {
@@ -1355,10 +1350,6 @@ function messageText(type: string, c: any, people: (id: string) => string | unde
   }
 }
 
-/**
- * A text message's text. A message someone edited comes back from Feishu as HTML paragraphs (<p>…</p>): those become
- * lines of plain text. Other text is as written.
- */
 function plainText(text: string): string {
   if (!/^\s*<p>[\s\S]*<\/p>\s*$/.test(text)) return text;
   return text
@@ -1373,7 +1364,7 @@ function postText(c: any, people: (id: string) => string | undefined): string {
   const post = postOf(c);
   const lines: string[] = [];
   if (post.title) lines.push(`**${post.title}**`);
-  // content_v2 keeps the md elements as Markdown; content has them turned into other elements.
+  // content_v2 keeps the md elements as Markdown; content has them turned into other elements: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
   for (const paragraph of (post.content_v2 ?? post.content ?? []) as any[][]) {
     lines.push(
       (paragraph ?? [])
@@ -1384,7 +1375,12 @@ function postText(c: any, people: (id: string) => string | undefined): string {
             case "a":
               return `[${element.text ?? element.href}](${element.href ?? ""})`;
             case "at": {
-              // user_id is the mention's key (@_user_1), which the text's mentions name; a sent post has the open ID.
+              /*
+               * A received post's at has the mention's key (@_user_1) in user_id, named in mentions:
+               * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
+               * A sent post's at takes the user's open_id, union_id or user_id:
+               * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
+               */
               if (element.user_id === "all" || element.user_id === "@_all") return "@all";
               const name = element.user_name || people(element.user_id ?? "");
               return name ? `@${name}` : (element.user_id ?? "@?");
@@ -1417,7 +1413,10 @@ function postOf(c: any): { title?: string; content?: any[][]; content_v2?: any[]
   return c.zh_cn ?? c.en_us ?? c.ja_jp ?? (Object.values(c)[0] as any) ?? {};
 }
 
-/** Card JSON 2.0 takes an object in a callback behavior; older buttons can send a string. */
+/**
+ * A callback behavior's value is an object: https://open.feishu.cn/document/feishu-cards/configuring-card-interactions
+ * The callback's action value can be a string or an object: https://open.feishu.cn/document/feishu-cards/card-callback-communication
+ */
 function onceValue(value: any): string | undefined {
   return onceId(typeof value === "string" ? value : value?.id);
 }
@@ -1459,7 +1458,7 @@ function cardText(c: any): string {
       parts.push(item.content);
       return;
     }
-    // The shape Feishu gives a received card: text, a, button, at… with their text.
+    // A received card has text, a, button and at elements with their text: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
     if (item.tag === "button" && typeof item.text === "string") {
       parts.push(`[button: ${item.text}]`);
       return;
@@ -1520,7 +1519,7 @@ function files(m: Message): { files?: FileInfo[] } {
     return {};
   }
   const url = (key: string, type: "image" | "file") => `feishu-file:${m.id}/${key}?type=${type}`;
-  // Feishu does not say an image's format, only that it is an image.
+  // An image message's content holds only its image_key: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
   const image = (key: string): FileInfo => ({ name: "image.png", type: "image/*", url: url(key, "image") });
   const list: FileInfo[] = [];
   if (m.type === "image" && c.image_key) list.push(image(c.image_key));

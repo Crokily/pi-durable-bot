@@ -67,8 +67,8 @@ interface GraphMessage {
   from?: { user?: { id?: string; displayName?: string } | null; application?: { id?: string; displayName?: string } | null } | null;
   body?: { contentType?: string; content?: string };
   /**
-   * A reply with a quote has the quoted message as one, of contentType messageReference, with that message's ID, and in
-   * its content (JSON) a preview of it and who sent it.
+   * A reply with a quote has the quoted message as an attachment of contentType messageReference, with its ID, and in
+   * its content a preview and the sender (https://learn.microsoft.com/graph/api/chatmessage-replywithquote#response-1).
    */
   attachments?: GraphAttachment[];
   mentions?: { mentioned?: { user?: { id?: string } | null; application?: { id?: string } | null } }[];
@@ -84,8 +84,8 @@ interface Conversation {
   tenant?: string;
   team?: { id?: string; aadGroupId?: string; name?: string };
   /**
-   * The chat that contains the conversation, as its events name it in channelData.chat.id, when that is not the
-   * conversation's own ID: a reply chain is sent to it, as Microsoft asks (agent-chat-threads).
+   * The containing chat, channelData.chat.id: an in-thread reply is sent to its reply chain
+   * (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads#send-an-in-thread-reply).
    */
   chat?: string;
 }
@@ -120,23 +120,19 @@ export interface TeamsOptions {
   port?: number;
 }
 
-/** About 28 KB is the largest message Teams takes (Microsoft Learn: "Send and receive messages"); counted as UTF-8. */
 const MAX_BYTES = 28_000;
 const DEFAULT_SERVICE_URL = "https://smba.trafficmanager.net/teams";
 const GRAPH = "https://graph.microsoft.com/v1.0";
-/** Responses worth trying again, as Microsoft's rate-limit page says: too many requests, and the service busy. */
+/** The statuses Teams says to retry with backoff (https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-retry-guidance). */
 const RETRY_STATUS = new Set([412, 429, 502, 503, 504]);
 const RETRY_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
-/** Where Microsoft 365 Agents Playground sends by default: http://localhost:3978/api/messages. */
+/** Agents Playground sends to http://localhost:3978/api/messages by default (https://learn.microsoft.com/previous-versions/microsoftteams/platform/toolkit/debug-your-agents-playground#understand-agents-playground). */
 const PLAYGROUND_PORT = 3978;
 const PLAYGROUND_PATH = "/api/messages";
 const MAX_PLAYGROUND_BODY = 1024 * 1024;
 const SKIPPED = new Set(["typing"]);
-/**
- * The reactions Teams lets a bot set, by the emoji and the names people give them. Teams takes other reaction IDs as
- * well (as "<code point>_<name>", for example 1f440_eyes), which pass as they are.
- */
+/** Teams reaction IDs, some of them "<code point>_<name>" (https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/teams-reactions-reference). */
 const REACTIONS: Record<string, string> = {
   "👍": "like",
   "❤️": "heart",
@@ -262,7 +258,7 @@ export class TeamsChannel implements ChannelAdapter {
       if (at !== undefined) this.#starts.set(parsed.conversation, at);
     }
     const app = new TeamsApp((activity) => this.#receive(sink, activity), {
-      // A test's token, in place of the secret: the SDK would sign in with a secret first.
+      // Given a client secret, the SDK uses it and not the token (https://github.com/microsoft/teams.ts/blob/v2.2.2/packages/apps/src/token-manager.ts#L268-L275).
       ...(secrets ? { clientId: secrets.CLIENT_ID, tenantId: secrets.TENANT_ID, ...(this.#endpoints.token ? { token: this.#endpoints.token } : { clientSecret: secrets.CLIENT_SECRET }) } : {}),
       logger: quietLogger(sink.log),
       serviceUrl: this.#endpoints.serviceUrl ?? DEFAULT_SERVICE_URL,
@@ -276,7 +272,6 @@ export class TeamsChannel implements ChannelAdapter {
         sink.log(terminal ? "Teams refused the socket, and it will not reconnect" : "socket dropped", { region: geo, ...(error ? { error: error.message } : {}) });
       });
       app.socketMode?.events.on("reconnected", ({ geo }) => {
-        // Teams is not known to keep events while a socket is down: read what came meanwhile, from a minute before the drop.
         const since = (this.#droppedAt.get(geo) ?? Date.now()) - 60_000;
         this.#droppedAt.delete(geo);
         sink.log("socket reconnected", { region: geo });
@@ -418,7 +413,7 @@ export class TeamsChannel implements ChannelAdapter {
     return { status: 200 };
   }
 
-  /** Teams sends the values, not the card. Change the copy we posted, leaving the rest of the message in place. */
+  /** An adaptiveCard/action invoke carries the action, whose data holds the card's input values (https://learn.microsoft.com/adaptive-cards/authoring-cards/universal-action-model#request-format). */
   async #markAnswer(sink: ChannelSink, click: Activity, message: Address, id: string): Promise<void> {
     const [original] = await sink.logged(message, "own") as Activity[];
     if (!original?.attachments) throw new Error("no card in the log");
@@ -457,7 +452,7 @@ export class TeamsChannel implements ChannelAdapter {
   #learn(activity: Activity): void {
     const before = JSON.stringify(this.#state);
     const recipient = activity.recipient as Account | undefined;
-    // Teams gives the bot's ID as 28:<client ID>; Agents Playground gives an ID of its own.
+    // A Teams bot's ID is 28:<its app ID> (https://learn.microsoft.com/microsoftteams/platform/bots/agent-activity-handler-reference#member-changes).
     if (!this.#botId && recipient?.id && (recipient.id.startsWith("28:") || this.#options.playground)) this.#botId = recipient.id;
     const where = whereOf(activity);
     if (where) {
@@ -478,13 +473,12 @@ export class TeamsChannel implements ChannelAdapter {
           ...(data.team.name ? { name: data.team.name } : {}),
         };
       }
-      // channelData.channel is the channel the event is about: a new or renamed one comes in the General channel. The
-      // General channel has the team's ID, and Teams gives it no name.
+      // channelData.channel gives a channel's name only on channel modification events (https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#teams-channel-data).
+      // The General channel's ID is channelData.team.id (https://learn.microsoft.com/microsoftteams/platform/bots/agent-activity-handler-reference#install-update-event).
       const named = data.channel?.id ? (this.#state.conversations[data.channel.id] ??= {}) : undefined;
       if (named && data.channel.name) named.channelName = data.channel.name;
       if (named && data.team && named !== conversation) named.team = { ...conversation.team };
       if (where.conversation === data.team?.id) conversation.channelName ??= "General";
-      // The team's Entra group ID, for Graph, comes with some events only: every channel of the team gets it.
       if (data.team?.id && data.team.aadGroupId) this.#knowTeam(data.team.id, data.team.aadGroupId);
       const from = activity.from as Account | undefined;
       if (conversation.type === "personal" && from?.id && from.id !== this.#botId) {
@@ -670,7 +664,7 @@ export class TeamsChannel implements ChannelAdapter {
     return nestedOf(authors, raw);
   }
 
-  /** The address of a quote's author, from the ID Teams writes in it: 8:orgid:<Entra object ID>, or a Teams ID. */
+  /** A Teams user's raw ID is 8:orgid:<Entra user object ID> (https://learn.microsoft.com/azure/communication-services/concepts/identifiers?pivots=programming-language-rest#microsoft-teams-user-1). */
   #quotedPerson(mri: string | undefined): Address | undefined {
     if (!mri) return undefined;
     const entra = /^8:orgid:(.+)$/.exec(mri)?.[1];
@@ -712,7 +706,7 @@ export class TeamsChannel implements ChannelAdapter {
     };
   }
 
-  /** Reactions: Teams sends them only on the bot's own messages. */
+  /** Teams sends reaction events only for the bot's own messages (https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/agent-reactions#listen-for-reaction-events). */
   #reactions(activity: Activity, where: Where, at: number): Happening[] {
     if (!activity.replyToId) return [];
     const happenings: Happening[] = [];
@@ -786,7 +780,7 @@ export class TeamsChannel implements ChannelAdapter {
           : undefined;
     const html = message.body?.contentType === "html";
     const quote = html ? withoutQuote(message.body?.content ?? "") : { html: message.body?.content ?? "", quoted: undefined };
-    // A reply with a quote, as Graph gives it now: the quoted message as an attachment, and in the body only a tag for it.
+    // Graph gives a reply with a quote as a messageReference attachment and an <attachment id> tag in the body (https://learn.microsoft.com/graph/api/chatmessage-replywithquote#response-1).
     const reference = (message.attachments ?? []).find((file) => file.contentType === "messageReference" && file.id);
     const quoted = quote.quoted ?? reference?.id;
     const shown = (html ? htmlQuote(message.body?.content ?? "") : undefined) ?? referenceQuote(reference?.content);
@@ -872,7 +866,7 @@ export class TeamsChannel implements ChannelAdapter {
     if (account.id !== undefined && account.id === this.#botId) return this.#meAsPerson();
     const id = this.#personId(account);
     const name = account.name || this.#state.people[id]?.name;
-    // Teams IDs: 28: for a bot, 29: for a person.
+    // A Teams bot's ID is 28:<its app ID> (https://learn.microsoft.com/microsoftteams/platform/bots/agent-activity-handler-reference#member-changes).
     const bot = account.id?.startsWith("28:") ? { bot: true } : account.id?.startsWith("29:") ? { bot: false } : {};
     return { person: { address: this.person(id), ...(name ? { name } : {}), ...bot } };
   }
@@ -883,7 +877,7 @@ export class TeamsChannel implements ChannelAdapter {
     return known ?? account.id!;
   }
 
-  /** Where a message that Graph gives is: replyToId is the root of a channel's thread; a chat message is in no thread. */
+  /** replyToId is the parent or thread root of a channel message, and does not apply in chats (https://learn.microsoft.com/graph/api/resources/chatmessage#properties). */
   #graphWhere(conversation: string, message: GraphMessage): Where {
     const channel = placeKind(conversation, this.#state.conversations[conversation]?.type) === "channel";
     return { conversation, ...(channel && message.replyToId ? { root: message.replyToId } : {}) };
@@ -951,10 +945,8 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * A channel's messages changed after since, from Graph: root messages with their replies. Graph gives the roots
-   * newest first by the last change in the whole thread, its replies included, and filters nothing by time: read pages
-   * until one has no thread changed after since. Graph gives no such order for a thread's replies, so every page of the
-   * replies of each root read is read.
+   * Graph sorts a channel's messages by the last change of the whole reply chain and takes only $top and $expand
+   * (https://learn.microsoft.com/graph/api/channel-list-messages).
    */
   async #channelHistory(channel: string, since: number): Promise<GraphMessage[]> {
     const team = await this.#teamGroup(channel);
@@ -1016,10 +1008,6 @@ export class TeamsChannel implements ChannelAdapter {
     return refusal(this.#outgoing(text).text);
   }
 
-  /**
-   * Post the text. Teams keeps no field of ours on a message, so a sent message cannot be found again by its send ID:
-   * a crash between Teams taking it and Pots recording it posts it twice. A text over Teams' limit is refused, never cut.
-   */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const { text: content, entities } = this.#outgoing(text);
     const refused = refusal(content);
@@ -1027,8 +1015,7 @@ export class TeamsChannel implements ChannelAdapter {
     const target = await this.#target(to);
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
-    // A reply in a chat's thread goes to its reply chain, in the chat that contains the conversation (agent-chat-threads);
-    // one in a channel's, as it always did.
+    // An in-thread reply goes to /replyChains/<root> of the containing chat (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads#send-an-in-thread-reply).
     const chat = this.#state.conversations[target.conversation]?.chat ?? target.conversation;
     const path = target.chain ? `${chat}/replyChains/${target.chain}` : `${conversationId}/activities`;
     await this.#sink?.sending(this.place(target.conversation));
@@ -1045,10 +1032,7 @@ export class TeamsChannel implements ChannelAdapter {
     return { message: this.#messageAt(target, answer.id), place: this.place(target.conversation), raw: { source: "sent", sendId, markdown: text, activity: sent } satisfies Raw };
   }
 
-  /**
-   * A "typing" activity in the conversation of `at`, in its thread in a channel. Teams shows it about 3 seconds. It
-   * counts toward the conversation's rate limits as a message does, so it is not tried again.
-   */
+  /** Clients show a typing activity for three seconds (https://github.com/microsoft/botframework-sdk/blob/ed8adc25069b8f94c18ff34cf834741f993dc360/specs/botframework-activity/botframework-activity.md#typing-activity). */
   readonly working: WorkingSign = {
     every: 3_000,
     show: async (at) => {
@@ -1063,9 +1047,9 @@ export class TeamsChannel implements ChannelAdapter {
   }
 
   /**
-   * The text as Teams takes it (#rendered), with each bare URL that has text right after it in angle brackets first:
-   * the converter, as GitHub's Markdown, ends a bare URL only at a space, so "https://…，看看" would link "，看看" too.
-   * Not when that makes the text too long.
+   * The converter parses GitHub's Markdown (https://github.com/vercel/chat/blob/chat%404.47.0/packages/chat/src/markdown.ts#L480-L481),
+   * where a bare URL runs to the next space or < (https://github.github.com/gfm/#extended-url-autolink), so
+   * "https://…，看看" would link "，看看" too.
    */
   #outgoing(text: string): { text: string; entities: Record<string, unknown>[] } {
     const linked = linkBareUrls(text, (url, touch) => (touch.after ? `<${url.replaceAll(">", "%3E")}>` : undefined));
@@ -1151,12 +1135,7 @@ export class TeamsChannel implements ChannelAdapter {
     await this.#fetch("bot", remove ? "DELETE" : "PUT", `${this.#serviceUrl(parsed.conversation)}/v3/conversations/${conversationId}/activities/${parsed.message}/reactions/${encodeURIComponent(type)}`);
   }
 
-  /**
-   * The content of a file of a message. A file in a DM comes with a download link of its own, which needs no token; an
-   * image pasted in a message is read with the bot token, only at the address of Teams' Bot Connector that Teams' own
-   * events gave (as Chat SDK does: no other host gets the token). A file in a channel or a group chat is a SharePoint
-   * link, which needs Graph file permissions that only an admin can give: it is not read.
-   */
+  /** A pasted image comes with an authenticated download URL (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/agents-inline-images#receive-inline-images). */
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const url = new URL(file.url ?? "");
     let headers: Record<string, string> = {};
@@ -1216,11 +1195,7 @@ export class TeamsChannel implements ChannelAdapter {
     return this.#endpoints.timeouts?.request ?? REQUEST_TIMEOUT_MS;
   }
 
-  /**
-   * The bot's token for Teams, or the app's token for Graph; never one in playground mode. The SDK and MSAL take no
-   * signal, so a getting that a request stops waiting for goes on: the requests of the next minute (as long as a
-   * request is tried) wait for the same one rather than begin more, and what it gives after stop goes nowhere.
-   */
+  /** The SDK's getAppToken takes no AbortSignal (https://github.com/microsoft/teams.ts/blob/v2.2.2/packages/apps/src/token-provider.ts#L23). */
   #token(kind: "bot" | "graph"): Promise<string | undefined> {
     const app = this.#app;
     if (!app) throw new TeamsError(`channel ${this.id} is not started`);
@@ -1300,10 +1275,7 @@ function whereOf(activity: Activity): Where | undefined {
   return { conversation: conversation!, ...(channel ? { root: chain } : { chain }) };
 }
 
-/**
- * An activity's event ID. An activity Teams sends again has the same one. An edit is one event per edit time; an
- * activity without an ID is known by its content.
- */
+/** An activity's id allows de-duplication, and not every activity has one (https://github.com/microsoft/botframework-sdk/blob/ed8adc25069b8f94c18ff34cf834741f993dc360/specs/botframework-activity/botframework-activity.md#id). */
 function activityEventId(activity: Activity): string {
   const where = whereOf(activity) ?? { conversation: "" };
   const id = activity.id ?? createHash("sha256").update(JSON.stringify(activity)).digest("hex").slice(0, 32);
@@ -1321,7 +1293,6 @@ function messageKey(where: Where, id: string): string {
   return where.root && where.root !== id ? `${where.conversation}/${where.root}/${id}` : `${where.conversation}/${id}`;
 }
 
-/** A message ID of Teams is the time it was made, in Unix ms. */
 function messageTime(id: string | undefined): number | undefined {
   return id && /^\d{12,14}$/.test(id) ? Number(id) : undefined;
 }
@@ -1456,7 +1427,7 @@ function activityFiles(activity: Activity): { files?: FileInfo[] } {
     if (type === "application/vnd.microsoft.teams.file.download.info" && attachment.content?.downloadUrl) {
       files.push({ ...(attachment.name ? { name: attachment.name } : {}), ...(attachment.content.fileType ? { type: mimeOf(attachment.content.fileType) } : {}), url: attachment.content.downloadUrl });
     } else if (type.startsWith("image/") && attachment.contentUrl) {
-      // "image/*" for a pasted image, whose format Teams does not say: still an image.
+      // Teams gives a pasted image the content type "image/*" (https://devblogs.microsoft.com/microsoft365dev/working-with-files-in-your-microsoft-teams-bot/).
       files.push({ ...(attachment.name ? { name: attachment.name } : {}), type, url: attachment.contentUrl });
     } else if (type === "reference" && attachment.contentUrl) {
       files.push({ ...(attachment.name ? { name: attachment.name } : {}), url: attachment.contentUrl });
@@ -1590,7 +1561,7 @@ function notConnected(error: unknown): boolean {
   return connectFailure((error as { cause?: unknown } | undefined)?.cause);
 }
 
-/** A failure to connect; Node gives an AggregateError when it tried several addresses, and each one failed. */
+/** When every address it tried fails, Node emits one AggregateError (https://nodejs.org/docs/latest-v24.x/api/net.html#socketconnectoptions-connectlistener). */
 function connectFailure(error: unknown): boolean {
   if (error instanceof AggregateError) return error.errors.length > 0 && error.errors.every(connectFailure);
   const code = (error as { code?: unknown } | undefined)?.code;

@@ -224,7 +224,6 @@ class WhatsAppChannel implements ChannelAdapter {
     const rest = address.slice(this.id.length + 1);
     if (/^@[^/]+$/.test(rest)) return { kind: "person", user: rest.slice(1) };
     if (rest.startsWith("#")) {
-      // A wamid is base64 and may hold a "/": everything after the second one is the message.
       const [, phone, user, message] = /^#(\d+)\/([^/]+)(?:\/(.+))?$/.exec(rest) ?? [];
       if (!phone || !user) throw new Error(`not a ${this.id} address: ${address}`);
       return message === undefined ? { kind: "place", phone, user } : { kind: "message", phone, user, message };
@@ -292,9 +291,7 @@ class WhatsAppChannel implements ChannelAdapter {
       const previous = this.#reacted(address, message.id, emoji, at);
       if (previous === undefined) return [];
       const happenings: Happening[] = [];
-      // WhatsApp keeps one reaction per person and message: a new emoji replaces the old one and the webhook sends no
-      // removal for it, and an empty emoji takes it away. The log keeps one reaction per emoji, so the old one is taken
-      // away here, as a removal its reducer can match.
+      // When the person takes a reaction away, the webhook leaves out emoji: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/reaction
       if (previous && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
       if (emoji) happenings.push({ ...base, kind: "reaction_added", message: address, text: emoji });
       else if (!previous) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
@@ -417,7 +414,6 @@ class WhatsAppChannel implements ChannelAdapter {
     return numbers.size === 1 && only ? only : this.#phoneNumberId!;
   }
 
-  /** WhatsApp cannot look a message up by an ID of the bot's own: the Cloud API has no such search. */
   async findSent(_to: Address, _sendId: string, _since: number): Promise<SentMessage | undefined> {
     return undefined;
   }
@@ -443,8 +439,7 @@ class WhatsAppChannel implements ChannelAdapter {
       return this.#graph(query ? `${path}${path.includes("?") ? "&" : "?"}${query}` : path, undefined, "GET");
     }
     const phone = /^\/(\d+)\/messages$/.exec(path.split("?")[0]!)?.[1];
-    // The person, as a place names them: the BSUID of the phone number in "to" when it is known, the phone number as
-    // digits, or the BSUID in "recipient". WhatsApp takes "to" when both are given.
+    // WhatsApp takes "to" over "recipient" when both are given: https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids#send-message-requests
     const named = [params.to, params.recipient].find((value): value is string => typeof value === "string" && /^[^/]+$/.test(value));
     const phoneLike = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : undefined;
     const to = phoneLike ? (this.#userOf(phoneLike) ?? phoneLike) : named;
@@ -482,7 +477,7 @@ class WhatsAppChannel implements ChannelAdapter {
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
 
-  /** The typing indicator: WhatsApp marks the person's message read and shows the sign for 25 seconds. */
+  /** One request marks the person's message read and shows typing, until the reply or for 25 seconds: https://developers.facebook.com/documentation/business-messaging/whatsapp/typing-indicators */
   readonly working = {
     every: TYPING_MS - 5_000,
     show: async (at: Address, signal?: AbortSignal): Promise<void> => {
@@ -512,14 +507,12 @@ class WhatsAppChannel implements ChannelAdapter {
       for (const change of entry.changes ?? []) {
         if (change.field !== "messages") continue;
         const phoneNumberId = change.value?.metadata?.phone_number_id ?? this.#phoneNumberId!;
-        // A Meta app may have several numbers, and its callback gets the messages of each one that has no callback of
-        // its own. They are kept, and answered from the number they came to, which their address holds: Meta sends them
-        // nowhere else.
+        // A number with no callback of its own, and none on its account, sends its webhooks to the app's callback: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/override
         if (phoneNumberId !== this.#phoneNumberId && !this.#others.has(phoneNumberId)) {
           this.#others.add(phoneNumberId);
           this.#sink?.log("whatsapp messages for another number of the Meta app come here too; give that number a callback of its own for another bot", { phoneNumberId });
         }
-        // Stored before the answer: Meta sends the event again when it does not get a 200, for up to 7 days.
+        // Meta sends the event again when it does not get a 200, for up to 7 days: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview#webhook-delivery-failure
         const contacts = change.value?.contacts ?? [];
         for (const message of change.value?.messages ?? []) {
           const contact =
@@ -556,7 +549,7 @@ class WhatsAppChannel implements ChannelAdapter {
         index % 2 === 1
           ? part
           : part
-              // *italic* first, as WhatsApp would show it bold; a bullet ("* ") and arithmetic ("2 * 3") are not italic.
+              // WhatsApp shows *text* bold and _text_ italic: https://faq.whatsapp.com/539178204879377/?cms_platform=web
               .replace(/(^|[^*\w])\*(?![\s*])([^*\n]+?)(?<![\s*])\*(?![*\w])/gm, "$1_$2_")
               .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
               .replace(/\*\*(.+?)\*\*/g, "*$1*")

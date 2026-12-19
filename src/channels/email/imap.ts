@@ -69,7 +69,7 @@ export class Imap {
         closed = true;
         wake();
       });
-      // An error also closes the connection; the close is what the loop acts on.
+      // imapflow closes the connection after it emits 'error': https://github.com/postalsys/imapflow/blob/v2.12.2/src/imap-flow.ts#L1102-L1104
       client.on("error", () => {});
       const stop = () => {
         wake();
@@ -179,8 +179,8 @@ export class Imap {
   }
 
   /**
-   * Send a message as built, to the envelope's recipients, through SMTP. The answer's Message-ID when the server gave
-   * the message one of its own, as Amazon SES (AgentMail) and Microsoft do.
+   * Amazon SES and Microsoft give a sent message a Message-ID of their own and name it in the SMTP reply:
+   * https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/smtp-connection/server-message-id.ts#L1-L12
    */
   async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; refused: string[] }> {
     const transport = transportOf(smtp);
@@ -236,7 +236,7 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
       for (const group of groups(present, (uid) => (large(uid) ? MAX_HEADER : sizes.get(uid)!), MAX_SOURCE)) {
         const small = group.filter((uid) => !large(uid));
         const big = group.filter(large);
-        // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
+        // A FETCH response also comes by the server's own decision, such as a flag update: https://www.rfc-editor.org/rfc/rfc9051.html#section-7.5.2
         const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
         const starts = big.length ? await client.fetchAll(big.join(","), { uid: true, source: { maxLength: MAX_HEADER }, internalDate: true }, { uid: true }) : [];
         const found = new Map<number, Fetched>();

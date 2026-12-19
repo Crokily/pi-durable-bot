@@ -63,7 +63,7 @@ interface ApiMessage {
   id: string;
   channel_id: string;
   guild_id?: string;
-  /** Sent only in gateway events. */
+  /** Only in gateway events: https://docs.discord.com/developers/events/gateway-events#message-create-message-create-extra-fields */
   channel_type?: number;
   type?: number;
   content?: string;
@@ -74,12 +74,12 @@ interface ApiMessage {
   mention_roles?: string[];
   attachments?: ApiAttachment[];
   embeds?: { type?: string; title?: string; description?: string; url?: string; provider?: { name?: string }; fields?: { name: string; value: string }[] }[];
-  /** On a pin's system message: the message that was pinned. On a reply: the message it answers. type 1: a forward. */
+  /** On a pin's system message: the message that was pinned. On a reply: the message it answers. type 1: a forward. https://docs.discord.com/developers/resources/message#message-reference-content-attribution https://docs.discord.com/developers/resources/message#message-reference-types */
   message_reference?: { message_id?: string; type?: number };
-  /** In a server, on gateway events: the author as a member, with the nickname people there see. */
+  /** On gateway events in a server: the author as a member. https://docs.discord.com/developers/events/gateway-events#message-create-message-create-extra-fields */
   member?: { nick?: string | null };
   message_snapshots?: { message: { content?: string; attachments?: ApiAttachment[] } }[];
-  /** On a reply: the message it answers, whole; null when it was deleted. */
+  /** On a reply: the message it answers; null when it was deleted. https://docs.discord.com/developers/resources/message#message-object-message-structure */
   referenced_message?: ApiMessage | null;
 }
 
@@ -127,7 +127,7 @@ const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
   [MessageType.PollResult]: () => "a poll ended",
 };
 
-/** Discord counts a message's length in Unicode code points. */
+/** Discord counts a message's length in Unicode code points: https://github.com/discord/discord-api-docs/issues/1315#issuecomment-577461770 */
 const MAX_LENGTH = 2000;
 const CACHE_TTL_MS = 60 * 60_000;
 const DISCORD_EPOCH = 1420070400000n;
@@ -146,10 +146,7 @@ const STORED = new Set([
 const KEPT = new Set(["READY", "GUILD_CREATE", "GUILD_DELETE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "THREAD_LIST_SYNC"]);
 const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
-/**
- * The Chat SDK's Markdown converter, without one step: it turns a plain "@name" into "<@name>", which Discord shows
- * as it is, and so it also breaks "@here" and "@everyone". Mentions come from person addresses instead.
- */
+/** The Chat SDK's Markdown converter turns any plain "@name", "@everyone" too, into "<@name>": https://github.com/vercel/chat/blob/%40chat-adapter/discord%404.47.0/packages/adapter-discord/src/markdown.ts#L65-L67 */
 const converter = new DiscordFormatConverter();
 (converter as unknown as { convertMentionsToDiscord(text: string): string }).convertMentionsToDiscord = (text) => text;
 
@@ -177,7 +174,7 @@ export class DiscordChannel implements ChannelAdapter {
   #typingRest?: REST;
   #sink?: ChannelSink;
   #botUserId?: string;
-  /** The gateway session, for event IDs: a dispatch is unique by its session and sequence number. */
+  /** A resume names a dispatch by its gateway session and sequence number: https://docs.discord.com/developers/events/gateway#preparing-to-resume */
   #session?: string;
   #readies = 0;
   #lastEventAt = 0;
@@ -211,11 +208,7 @@ export class DiscordChannel implements ChannelAdapter {
     return this.#client.rest;
   }
 
-  /**
-   * Connect to the Discord gateway. discord.js resumes short drops itself, and Discord then sends the missed events
-   * again. When a new session starts instead, events in between are lost, so a READY after the first one runs the
-   * backfill again.
-   */
+  /** Only a resumed gateway session gets the events it missed: https://docs.discord.com/developers/events/gateway#resuming */
   async start(sink: ChannelSink): Promise<void> {
     const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, SECRET_KEYS);
     const lastAlive = sink.lastAlive();
@@ -258,7 +251,7 @@ export class DiscordChannel implements ChannelAdapter {
       }
       throw error;
     }
-    // The token as login() made it, without a "Bot " prefix: the REST client adds its own.
+    // login() takes a "Bot " prefix off the token, and the REST client adds its own: https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/Client.js#L218 https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/utils/constants.ts#L20 https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/REST.ts#L316
     this.#typingRest = new REST({ api: this.#api, retries: 0, rejectOnRateLimit: () => true, hashSweepInterval: 0, handlerSweepInterval: 0 }).setToken(client.token ?? token!);
     this.#botUserId ??= client.user?.id;
     if (!this.#botUserId) throw new Error("Discord did not say who the bot is");
@@ -281,7 +274,7 @@ export class DiscordChannel implements ChannelAdapter {
     this.#lastEventAt = Date.now();
     if (!(STORED.has(t) || KEPT.has(t))) return;
     try {
-      // A copy, taken now: discord.js changes the packet's data when it handles it after this.
+      // discord.js handles the packet after the raw event and can change its data, as GUILD_CREATE sets shardId: https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/websocket/WebSocketManager.js#L233-L236 https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/websocket/handlers/GUILD_CREATE.js#L22
       const d = structuredClone(packet.d);
       switch (t) {
         case "READY":
@@ -308,7 +301,7 @@ export class DiscordChannel implements ChannelAdapter {
           this.#store(sink, `${t}:${d.id}:${d.joined_at}`, { source: "gateway", at: Date.now(), t, d: Object.fromEntries(Object.entries(d).filter(([, value]) => !Array.isArray(value))) });
           return;
         case "GUILD_DELETE":
-          // Unavailable is an outage; otherwise the bot was removed.
+          // Unavailable is an outage; otherwise the bot left or was removed: https://docs.discord.com/developers/events/gateway-events#guild-delete
           if (d.unavailable) return;
           this.#servers.delete(d.id);
           this.#store(sink, `${t}:${this.#session}:${packet.s}`, { source: "gateway", at: Date.now(), t, d });
@@ -328,7 +321,7 @@ export class DiscordChannel implements ChannelAdapter {
           return;
       }
       if (!STORED.has(t)) return;
-      // One event per edit: a later update of an edited message (a link preview, for example) has the same edit time.
+      // A link preview's update of an edited message does not change its edited_timestamp: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
       const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${d.edited_timestamp}` : `${t}:${this.#session}:${packet.s}`;
       const parent = this.#parentOf(d.channel_id);
       const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
@@ -534,8 +527,7 @@ export class DiscordChannel implements ChannelAdapter {
         return [{ kind: "leave", at, ...this.#meAsPerson(), fromMe: false, text: `removed from the server ${name ? `"${name}" ` : ""}(ID ${d.id})`, raw: d }];
       }
       case "INTERACTION_CREATE":
-        // Autocomplete comes at every keystroke in a command's option and wants choices within 3 seconds, which the bot
-        // cannot give; the command itself comes when it is sent. Not an event.
+        // Autocomplete interactions come as a user types, and need an answer within 3 seconds: https://docs.discord.com/developers/interactions/application-commands#autocomplete https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-callback
         if (d.type === 4) return [];
         return [await this.#interaction(d, at, parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined), raw.form)];
       default:
@@ -650,7 +642,7 @@ export class DiscordChannel implements ChannelAdapter {
     ];
   }
 
-  /** Discord does not say who deleted a message, or whose it was. */
+  /** A message delete event has only the message, channel and server IDs: https://docs.discord.com/developers/events/gateway-events#message-delete-message-delete-event-fields */
   async #deleted(message: string, channel: string, guildId: string | undefined, at: number, raw: unknown, parent: string | undefined): Promise<Happening> {
     const where = await this.#locate(channel, undefined, parent);
     return {
@@ -897,7 +889,7 @@ export class DiscordChannel implements ChannelAdapter {
     }
     const known = new Set(channels.map((channel) => channel.id));
     const failed = new Set<string>();
-    // A thread that got messages while the gateway was down may be archived by now, and then it is not active.
+    // A thread archives after a while without activity, and an archived thread is not active: https://docs.discord.com/developers/topics/threads#active-%26-archived-threads
     for (const parent of parents) {
       const start = startOf(parent.id);
       if (!start) continue;
@@ -971,7 +963,7 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /** The public threads of a channel archived at or after a time, in Unix ms. Discord lists the last archived first. */
+  /** Discord lists a channel's public archived threads by archive_timestamp, last first: https://docs.discord.com/developers/resources/channel#list-public-archived-threads */
   async #archivedSince(channel: string, since: number): Promise<ApiChannel[]> {
     const found: ApiChannel[] = [];
     for (let before: string | undefined; ; ) {
@@ -1001,9 +993,8 @@ export class DiscordChannel implements ChannelAdapter {
   }
 
   /**
-   * Post the text. It carries a nonce made from the send ID, with enforce_nonce: Discord then returns the message
-   * already sent with that nonce in the last few minutes instead of making a new one, so a resend after a crash does
-   * not post twice. A text over Discord's limit is refused, never cut.
+   * With a nonce and enforce_nonce, Discord returns the message the same author sent with that nonce in the past few
+   * minutes instead of making a new one: https://docs.discord.com/developers/resources/message#create-message-json/form-params
    */
   send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     return explained(this.#send(to, text, sendId));
@@ -1027,10 +1018,7 @@ export class DiscordChannel implements ChannelAdapter {
     return { message: this.#messageAt(target, message.id), place: this.place(target.place), raw };
   }
 
-  /**
-   * Discord's "<bot> is typing…" line, in the channel or thread of `at`. It lasts 10 seconds; Discord has no call to
-   * stop it, so it fades. Not tried again: a rate limit fails at once, and never makes a send wait.
-   */
+  /** Discord's typing indicator expires after 10 seconds: https://docs.discord.com/developers/resources/channel#trigger-typing-indicator */
   readonly working: WorkingSign = { every: 8_000, show: (at, signal) => explained(this.#typing(at, signal)) };
 
   readonly #typingIn = new Map<Address, string>();
@@ -1049,7 +1037,7 @@ export class DiscordChannel implements ChannelAdapter {
     await rest.post(`/channels/${channel}/typing`);
   }
 
-  /** Discord's API does not give nonces back when it lists messages, so a sent message cannot be found by its send ID. */
+  /** A message's nonce comes only in its MESSAGE_CREATE event, not when it is fetched: https://github.com/discordjs/discord-api-types/blob/0.38.57/payloads/v10/message.ts#L125-L130 */
   async findSent(_to: Address, _sendId: string, _since: number): Promise<SentMessage | undefined> {
     return undefined;
   }
@@ -1090,17 +1078,14 @@ export class DiscordChannel implements ChannelAdapter {
   async #react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
     if (!("channel" in parsed) || !parsed.message) throw new Error(`not a message address: ${message}`);
-    // A forum post's first message is in the post's thread.
+    // The first message of a forum post has the same ID as the post's thread: https://docs.discord.com/developers/topics/threads#creating-threads-in-forum-and-media-channels
     const channel = parsed.thread ?? (FORUMS.has((await this.#channel(parsed.channel)).type) ? parsed.message : parsed.channel);
     const route = `/channels/${channel}/messages/${parsed.message}/reactions/${encodeURIComponent(reactionEmoji(emoji))}/@me` as const;
     if (remove) await this.#rest.delete(route);
     else await this.#rest.put(route);
   }
 
-  /**
-   * The content of a file of a message. Discord's file URLs are signed and need no token; only Discord's own file
-   * hosts are fetched.
-   */
+  /** Discord's attachment URLs carry their own signature: https://docs.discord.com/developers/reference#signed-attachment-cdn-urls */
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const url = new URL(file.url ?? "");
     if (url.protocol !== "https:" || !CDN_HOSTS.has(url.hostname)) throw new Error(`not a Discord file URL: ${url.origin}`);
@@ -1133,7 +1118,7 @@ export class DiscordChannel implements ChannelAdapter {
   }
 }
 
-/** A button can also sit in a section in a Components V2 message. Keep its layout and any unrelated controls. */
+/** A button sits in an action row or in a section's accessory: https://docs.discord.com/developers/components/reference#button */
 function answeredComponents(d: any): unknown[] {
   const user = d.member?.user ?? d.user;
   const name = d.member?.nick || user.global_name || user.username || user.id;
@@ -1170,14 +1155,11 @@ function findComponent(components: unknown, id: string): Record<string, any> | u
   return findComponent(item.components, id) ?? findComponent(item.accessory, id) ?? findComponent(item.component, id);
 }
 
-/**
- * A Discord error with what Discord answered: the HTTP status, Discord's error code, its message and the fields it
- * refused. Never the request's URL, which for an interaction's answer holds its token.
- */
+/** The URL of an interaction's answer holds the interaction's token: https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-callback */
 function discordError(error: unknown): Error {
   if (error instanceof DiscordAPIError) return new Error(`Discord answered ${error.status}, code ${error.code}: ${error.message}`, { cause: error });
   if (error instanceof HTTPError) return new Error(`Discord answered ${error.status} ${error.message}`, { cause: error });
-  // A request that a REST client with rejectOnRateLimit did not wait for. Its message is empty.
+  // @discordjs/rest throws a RateLimitError, named "RateLimitError[route]" with an empty message, when rejectOnRateLimit says so: https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/utils/utils.ts#L146-L157 https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/errors/RateLimitError.ts#L39-L58
   if (error instanceof Error && error.name.startsWith("RateLimitError")) {
     const { retryAfter, route } = error as Error & { retryAfter?: number; route?: string };
     return new Error(`Discord rate limited ${route ?? "the request"}; retry after ${retryAfter ?? "?"} ms`, { cause: error });
@@ -1193,12 +1175,6 @@ async function explained<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-/**
- * The text as Discord gets it: person and place addresses in angle brackets become mentions, also when written with an
- * extra @ (<@discord:@1500>), then Markdown is converted. A bare URL with text right after it goes in angle brackets:
- * Discord ends a bare URL only at a space or <, so "https://…，看看" would link "，看看" too. In brackets it shows no
- * preview, which Discord does not show for such a URL either. Not when the brackets would make the text too long.
- */
 function outgoing(id: string, text: string): string {
   const prefix = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const convert = (markdown: string) => {
@@ -1217,7 +1193,7 @@ function refusal(content: string): string | undefined {
   return length > MAX_LENGTH ? `Discord allows at most ${MAX_LENGTH} characters in one message; this one has ${length}. Send it in parts.` : undefined;
 }
 
-/** A thread that started or changed, in words. Discord does not say who changed a thread. */
+/** A thread update event is the thread's channel object, which does not say who changed it: https://docs.discord.com/developers/events/gateway-events#thread-update */
 function threadText(t: string, thread: ApiChannel): string {
   const name = `"${thread.name ?? thread.id}"`;
   if (t === "THREAD_CREATE") return `started the thread ${name}`;

@@ -532,8 +532,8 @@ class EmailChannel implements ChannelAdapter {
   }
 
   /**
-   * The email an automatic reply answers, and where it goes: its Return-Path. Not to email no person wrote just now
-   * (Auto-Submitted other than "no", a list's, a bulk sender's, a bounce), nor to a null Return-Path (RFC 3834 §2).
+   * An automatic reply goes to the Return-Path (https://www.rfc-editor.org/rfc/rfc3834.html#section-4), not to email with
+   * Auto-Submitted other than "no" nor to a null Return-Path (https://www.rfc-editor.org/rfc/rfc3834.html#section-2).
    */
   async #autoReplyTo(answering: Address): Promise<{ mail: Mail; conversation: string; returnPath: string } | { why: string }> {
     const parsed = this.owns(answering) ? this.#parse(answering) : undefined;

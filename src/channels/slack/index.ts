@@ -196,14 +196,13 @@ class SlackChannel implements ChannelAdapter {
       if (press === "first") {
         void this.#markAnswer(stored, button).catch((error: unknown) => sink.log("buttons not changed", { error: slackError(error).message }));
       }
-      // Slack takes a form only within 3 seconds of the click, so it opens now, while the click is acked.
+      // A trigger_id, which opens a form, expires three seconds after the click: https://docs.slack.dev/interactivity/handling-user-interaction#modal_responses
       open?.();
     };
     sdk.onSocketError = (error) => sink.log("event not stored, Slack will deliver it again", { error: String(error) });
     const chat = new Chat({ userName: this.#env.botName, adapters: { slack: sdk }, state: createMemoryState(), logger: "warn" });
     await chat.initialize();
-    // The SDK only warns when auth.test fails: without the bot's own user ID, findSent cannot tell its sends from
-    // another bot's, so the channel is not usable.
+    // The SDK only warns when auth.test fails: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/index.ts#L1502-L1518
     const botUserId = sdk.botUserId;
     if (!botUserId) {
       await sdk.disconnect().catch(() => {});
@@ -339,8 +338,10 @@ class SlackChannel implements ChannelAdapter {
       return [await this.#messageHappening({ ...raw.message, channel: raw.channel })];
     }
     if (raw.source === "form-failed") return [await this.#formFailed(raw)];
-    // The options of an external select come at every keystroke, and Slack wants them in the ack, which the bot cannot
-    // give. Not an event.
+    /*
+     * Slack asks for an external select's options as the user types (https://docs.slack.dev/reference/block-kit/block-elements/select-menu-element#external_select_setup),
+     * and over Socket Mode wants them in the ack (https://docs.slack.dev/apis/events-api/using-socket-mode#menu).
+     */
     if ("body" in raw && raw.body.type === "block_suggestion") return [];
     if ("body" in raw) return [await this.#interaction(raw)];
     const event = raw.envelope.event;
@@ -953,7 +954,7 @@ class SlackChannel implements ChannelAdapter {
     if (!slack && !fake) throw new Error(`not a Slack file URL: ${url.origin}`);
     const response = await fetch(url, { headers: { authorization: `Bearer ${this.#botToken}` }, signal });
     if (!response.ok || !response.body) throw new Error(`Slack answered ${response.status} ${response.statusText}`);
-    // Without files:read, Slack answers with its sign-in page instead of the file.
+    // Without files:read, Slack answers with an HTML page instead of the file: https://github.com/slackapi/node-slack-sdk/issues/308#issuecomment-782969739
     if (response.headers.get("content-type")?.startsWith("text/html") && !file.type?.startsWith("text/html")) {
       await response.body.cancel();
       throw new Error("Slack sent a web page instead of the file; the app may not have the files:read scope");
@@ -986,7 +987,7 @@ function slackError(error: unknown): Error {
   const data = (error as { data?: unknown } | undefined)?.data;
   if (!(error instanceof Error) || !data || typeof data !== "object") return error instanceof Error ? error : new Error(String(error));
   const { ok: _ok, ...answer } = data as Record<string, unknown>;
-  // The Slack SDK adds an empty response_metadata when Slack sent none.
+  // The Slack SDK adds an empty response_metadata when Slack sent none: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L930-L932
   if (answer.response_metadata && typeof answer.response_metadata === "object" && Object.keys(answer.response_metadata).length === 0) delete answer.response_metadata;
   return new Error(`${error.message}. Slack's answer: ${JSON.stringify(answer)}`, { cause: error });
 }

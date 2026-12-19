@@ -1,19 +1,13 @@
 import { TelegramAdapter, TelegramFormatConverter, type TelegramMessage } from "@chat-adapter/telegram";
 import type { Logger, Message } from "chat";
 
-/**
- * The Chat SDK Telegram adapter, used only to translate: a Telegram message to text (entities as Markdown, a sticker as
- * its emoji, a location as a line) and whether it addresses the bot. The channel does the rest itself: it polls, so an
- * update is stored before Telegram forgets it (the SDK keeps its progress in memory), and it posts, so no text is cut
- * (the SDK cuts a text over Telegram's limit).
- */
 export class GatewayTelegramAdapter extends TelegramAdapter {
   constructor(token: string, me: { id: number; username: string }, logger: Logger) {
     super({ botToken: token, userName: me.username, mentionOnReply: true, logger });
     this._botUserId = String(me.id);
   }
 
-  /** A Telegram message as text, with whether it mentions the bot. Not cached, unlike the SDK's parseMessage. */
+  /** The SDK's parseMessage caches the message it parses (https://github.com/vercel/chat/blob/%40chat-adapter/telegram%404.47.0/packages/adapter-telegram/src/index.ts#L2853-L2859). */
   translate(message: TelegramMessage): Message<TelegramMessage> {
     return this.parseTelegramMessage(message, this.encodeThreadId({ chatId: String(message.chat.id), messageThreadId: message.message_thread_id }));
   }

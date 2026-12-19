@@ -92,7 +92,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
       const keys = (result as { signingHeaders?: { keys?: string } }).signingHeaders?.keys ?? "";
       const domain = (result as { signingDomain?: string }).signingDomain?.toLowerCase();
       return {
-        // A signature of only the start of the body (l=) passes with text anyone added after it.
+        // A DKIM signature with l= covers only the start of the body, so text appended after it still passes: https://www.rfc-editor.org/rfc/rfc6376.html#section-8.2
         result: status?.underSized ? "partial" : (status?.result ?? "none"),
         ...(domain ? { domain } : {}),
         aligned: author !== undefined && domain !== undefined && (author === domain || author.endsWith(`.${domain}`)),
@@ -145,10 +145,7 @@ function idOf(source: Buffer): string {
   return `<${createHash("sha256").update(source).digest("hex").slice(0, 32)}@pots.invalid>`;
 }
 
-/**
- * The HTML part as a file: its text in UTF-8, as mailparser decoded it from the email's charset, after a byte order
- * mark, which a browser follows before a <meta charset> in the HTML that names the charset the email was sent in.
- */
+/** A browser takes the encoding from a byte order mark before a <meta charset>: https://html.spec.whatwg.org/multipage/parsing.html#encoding-sniffing-algorithm */
 function htmlFile(html: string): Buffer {
   return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(html, "utf8")]);
 }
@@ -220,11 +217,11 @@ function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[
 }
 
 /**
- * Headers that mark email no person wrote just now: RFC 3834's Auto-Submitted, a list's (RFC 2369 and 2919), a bulk
- * sender's, a bounce. Each field of a name counts, as written: a header may have one twice.
+ * An automatic reply may skip email with Auto-Submitted other than "no", a Precedence or List-* field, or a MAILER-DAEMON
+ * sender: https://www.rfc-editor.org/rfc/rfc3834.html#section-2
  */
 function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerLines"], from: AddressObject | undefined): { automatic?: string } {
-  // Auto-Submitted: a keyword, then perhaps parameters and comments; only "no" is a person's.
+  // Auto-Submitted is a keyword, then perhaps parameters and comments; only "no" marks a person's email: https://www.rfc-editor.org/rfc/rfc3834.html#section-5
   for (const value of fields(lines, "auto-submitted")) {
     const keyword = value.replace(/\([^()]*\)/g, " ").split(";")[0]!.trim().toLowerCase();
     if (keyword !== "no") return { automatic: `Auto-Submitted: ${value}` };

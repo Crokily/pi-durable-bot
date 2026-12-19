@@ -7,28 +7,21 @@ import { BOTS_DIR } from "../core/home.ts";
 import type { Language } from "../core/language.ts";
 import { BOT_ID, DEFAULT_JUDGE } from "./definition.ts";
 
-// A new bot: its folder, and what it is told at its first start. pots init and pots bot new make one in the command
-// line's process; the setup page makes one in the gateway's. The gateway starts a folder once it has a bot.json.
-
 export interface NewBot {
   id: string;
   name: string;
   model: string;
   judge?: string;
-  /** The one-sentence definition from pots init. The bot turns it into its AGENTS.md and responsibilities. */
   about?: string;
-  /** What the bot is told when it starts for the first time. */
   firstWake?: string;
 }
 
-/** The languages a new bot greets in: the language's name in English, and the question once the setup is done. */
 const GREETING: Record<Language, { name: string; firstQuestion: string }> = {
   en: { name: "English", firstQuestion: "Let's talk a little: what do you want me to do for you?" },
   zh: { name: "Simplified Chinese", firstQuestion: "我们简单聊聊吧：你希望我帮你做些什么？" },
   pt: { name: "Brazilian Portuguese", firstQuestion: "Vamos conversar um pouco: o que você quer que eu faça por você?" },
 };
 
-/** A free bot ID from a name: "Pots" → "pots", a second "Pots" → "pots-2". */
 export function idFor(name: string, botsDir: string = BOTS_DIR): string {
   const base = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "") || "bot";
   let id = base;
@@ -36,16 +29,13 @@ export function idFor(name: string, botsDir: string = BOTS_DIR): string {
   return id;
 }
 
-/** The IDs of the bots of this computer: the folders with a bot.json. */
 export function listBots(botsDir: string = BOTS_DIR): string[] {
   if (!existsSync(botsDir)) return [];
-  // A folder or a link to one: what has a bot.json in it.
   return readdirSync(botsDir)
     .filter((name) => BOT_ID.test(name) && existsSync(join(botsDir, name, "bot.json")))
     .sort();
 }
 
-/** The name in a bot's bot.json, or its ID when the file has none or cannot be read. */
 export function nameOf(id: string, botsDir: string = BOTS_DIR): string {
   try {
     const name = (JSON.parse(readFileSync(join(botsDir, id, "bot.json"), "utf8")) as { name?: unknown }).name;
@@ -55,12 +45,6 @@ export function nameOf(id: string, botsDir: string = BOTS_DIR): string {
   }
 }
 
-/**
- * Who makes a new bot: another bot of this computer, when the command runs in its shell ($POTS_BOT), or else the
- * person at this computer, in a terminal or through an AI agent that works for them. page: pots init's setup page made
- * it, and the person waits there, in this computer's browser (local) or on another device, through a link for this
- * local network (lan) or for anywhere (public).
- */
 export type Maker = { bot: string; name: string } | { person: string; command: "pots init" | "pots bot new"; page?: "local" | "lan" | "public" };
 
 export function makerOf(command: "pots init" | "pots bot new"): Maker {
@@ -69,12 +53,6 @@ export function makerOf(command: "pots init" | "pots bot new"): Maker {
   return { person: userInfo().username, command };
 }
 
-/**
- * What a new bot is told at its first start: who made it and where they are, then the setup to finish with them first
- * (the screen, then the chat app with who decides on group messages), then learning what they want it to do. language:
- * the language the person set the bot up in (the setup page's), or else this computer's, which pots init and pots
- * chat speak, for a bot that a person made.
- */
 export function firstWake(bot: { id: string; about?: string }, maker: Maker, others: readonly string[], options: { language?: Language; platform?: NodeJS.Platform } = {}): string {
   const platform = options.platform ?? process.platform;
   const address = `terminal:@${terminalPerson()}`;
@@ -145,10 +123,6 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
   return lines.join("\n");
 }
 
-/**
- * Write a new bot's folder: its files first, bot.json last, as the gateway starts a folder once it has one. Every bot
- * can talk in its terminal from the start. Throws with a line for the person when the ID is wrong or taken.
- */
 export function createBot(bot: NewBot, botsDir: string = BOTS_DIR): string {
   if (!BOT_ID.test(bot.id)) throw new Error(`bad bot ID ${JSON.stringify(bot.id)}: use lowercase letters, digits, "_" and "-"`);
   const dir = join(botsDir, bot.id);
@@ -158,7 +132,6 @@ export function createBot(bot: NewBot, botsDir: string = BOTS_DIR): string {
   writeFileSync(join(dir, "notes.md"), "");
   if (bot.firstWake) writeFileSync(join(dir, "first-wake.md"), bot.firstWake);
   const definition = { name: bot.name, model: bot.model, thinking: "medium", judge: bot.judge ?? DEFAULT_JUDGE, channels: [{ id: "terminal", type: "terminal" }] };
-  // Whole or not at all: a bot.json is what tells that the bot was made.
   writeState(join(dir, "bot.json"), definition, 2);
   return dir;
 }

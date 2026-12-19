@@ -4,22 +4,14 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { POTS_HOME } from "../core/home.ts";
 
-// POTS_HOME/settings.json: what every bot of this POTS_HOME shares: the page server's port and public address, and the
-// pi extensions whose model providers Pots loads.
-
-/** ~/.pots/settings.json. */
 export const SETTINGS_FILE = join(POTS_HOME, "settings.json");
 
 export interface HostSettings {
-  /** The address people open page links at, such as a Tailscale Funnel or a domain. Unset: a Cloudflare Quick Tunnel. */
   publicUrl?: string;
-  /** The page server's port on 127.0.0.1, chosen once and kept. */
   pagePort?: number;
-  /** pi extensions for Pots alone, as pi's -e takes them: paths (relative to POTS_HOME) or package sources. */
   extensions?: string[];
 }
 
-/** Read settings.json; a missing file is no settings. Throws with a message a person can act on when it is not valid. */
 export function readSettings(file = SETTINGS_FILE): HostSettings {
   if (!existsSync(file)) return {};
   let value: unknown;
@@ -49,7 +41,6 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
   return result;
 }
 
-/** An http(s) address without a trailing slash, so a link is the address and /p/<token>/. */
 function publicUrl(value: unknown, file: string): string {
   let url: URL;
   try {
@@ -63,10 +54,6 @@ function publicUrl(value: unknown, file: string): string {
   return url.href.replace(/\/+$/, "");
 }
 
-/**
- * Set one setting and keep the others, as they are in the file. Written whole: to a part file first, then renamed, so no
- * reader sees it half written. A file that is not valid JSON is not overwritten.
- */
 export async function writeSetting(key: keyof HostSettings, value: HostSettings[keyof HostSettings], file = SETTINGS_FILE): Promise<void> {
   readSettings(file);
   const current = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};

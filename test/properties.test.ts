@@ -11,12 +11,8 @@ import { Timers } from "../src/gateway/timers.ts";
 import { Waker } from "../src/gateway/waker.ts";
 import { advance, logHappening, MemoryChannel, message, SETTINGS, settle, withCore } from "./support/core.ts";
 
-// Properties of the gateway core, checked on many random cases with fast-check. Each case runs the real Effect services
-// on an in-memory database and Effect's TestClock.
-
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(Layer.mergeAll(TestClock.layer()))));
 const RUNS = { numRuns: 60 };
-// Each test runs 60 random cases; on a slow CI machine that can take longer than the 5 s default.
 vi.setConfig({ testTimeout: 30_000 });
 
 const sink: ChannelSink = {
@@ -33,21 +29,12 @@ const sink: ChannelSink = {
   log: () => {},
 };
 
-// ---- Debounce ----
-
 interface Arrival {
   readonly place: number;
-  /** Milliseconds after the previous arrival. */
   readonly gap: number;
-  /** It mentions the bot. */
   readonly mention: boolean;
 }
 
-/**
- * The grouping rule, written plainly: per place, a group takes every event until it is due, at debounceMs after its
- * last event or debounceMaxMs after its first, whichever comes first. An event at the due time starts the next group.
- * A mention ends its group when it comes, with itself in it.
- */
 function expectedGroups(arrivals: readonly { place: number; at: number; index: number; mention: boolean }[]) {
   const groups: { place: number; events: number[]; at: number }[] = [];
   const open = new Map<number, { first: number; last: number; events: number[] }>();
@@ -71,10 +58,6 @@ function expectedGroups(arrivals: readonly { place: number; at: number; index: n
   return groups.sort((a, b) => a.at - b.at || a.place - b.place);
 }
 
-/**
- * People talk in bursts. A burst is a pause, then messages with gaps; gaps under 3 s keep a group open, so long bursts
- * run into the 20-second limit. The exact edges (2999, 3000 and 3001 ms) come up often. Two places talk at once.
- */
 const burst = fc.record({
   pause: fc.oneof(fc.integer({ min: 0, max: 25_000 }), fc.constantFrom(2_999, 3_000, 3_001, 20_000)),
   gaps: fc.array(fc.oneof({ arbitrary: fc.integer({ min: 0, max: 2_999 }), weight: 5 }, { arbitrary: fc.constantFrom(2_999, 3_000, 3_001), weight: 1 }), {
@@ -90,7 +73,6 @@ const timeline = fc.array(burst, { minLength: 1, maxLength: 3 }).map((bursts) =>
   }
   return times;
 });
-/** About one event in five mentions the bot. */
 const conversations = fc.tuple(timeline, fc.option(timeline, { nil: [] }), fc.array(fc.integer({ min: 0, max: 4 }), { maxLength: 90 })).map(([first, second, kinds]) => {
   const merged = [...first.map((at) => ({ place: 0, at })), ...second.map((at) => ({ place: 1, at }))].sort((a, b) => a.at - b.at || a.place - b.place);
   return merged.map((arrival, index): Arrival => ({ place: arrival.place, gap: arrival.at - (merged[index - 1]?.at ?? 0), mention: kinds[index] === 0 }));
@@ -112,7 +94,6 @@ describe("debounce grouping", () => {
                 const event = yield* logHappening(message(`place-${place}`, mention ? `@bot ${index}` : `${index}`));
                 ids[index] = event.id;
                 yield* waker.add(event);
-                // A mention is decided now, before the clock moves on.
                 yield* settle;
               }
               yield* advance(SETTINGS.debounceMaxMs);
@@ -130,8 +111,6 @@ describe("debounce grouping", () => {
     );
   });
 });
-
-// ---- Send IDs ----
 
 type Crash = "none" | "before the platform" | "after the platform";
 
@@ -160,7 +139,6 @@ describe("send IDs", () => {
                   if (Exit.isSuccess(exit)) results.set(sendId, [...(results.get(sendId) ?? []), exit.value.message]);
                 });
               for (const { id, crash } of sends) yield* attempt(`send-${id}`, crash);
-              // After the crashes, every send ID is sent once more without one.
               for (const id of new Set(sends.map((item) => item.id))) yield* attempt(`send-${id}`, "none");
               return results;
             }),
@@ -168,7 +146,6 @@ describe("send IDs", () => {
         );
         for (const sendId of new Set(sends.map((item) => `send-${item.id}`))) {
           expect(channel.platform.filter((record) => record.sendId === sendId)).toHaveLength(1);
-          // Every answer for one send ID names the same message.
           expect(new Set(results.get(sendId))).toEqual(new Set([`mem:#general/${channel.platform.find((record) => record.sendId === sendId)!.id}`]));
         }
       }),
@@ -177,14 +154,9 @@ describe("send IDs", () => {
   });
 });
 
-// ---- Send order ----
-
-/** How the platform ends a post: it takes the message, refuses it, or takes it but its answer is lost. */
 type Post = "posted" | "refused" | "lost";
 
-/** A platform whose posts wait until the test ends each one, in any order, as a real platform's posts take their time. */
 class HeldChannel extends MemoryChannel {
-  /** The posts on their way, in the order they reached the platform. */
   readonly held: { sendId: string; place: Address; end: (post: Post) => void }[] = [];
 
   override async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
@@ -218,14 +190,12 @@ describe("send order", () => {
               const outbox = yield* Outbox;
               yield* (yield* Channels).connect([channel], () => sink);
               const exits: Exit.Exit<unknown, unknown>[] = [];
-              // All at once, in this order, as the send calls of one answer.
               for (const [index, { place }] of sends.entries()) {
                 yield* Effect.forkChild(
                   Effect.flatMap(Effect.exit(outbox.send(`send-${index}`, `mem:#${place}`, `text ${index}`)), (exit) => Effect.sync(() => (exits[index] = exit))),
                   { startImmediately: true },
                 );
               }
-              // In each place, the post on its way is the first send there that has not ended, and only that one.
               const onTheirWay = () => ["a", "b"].map((place) => channel.held.filter((post) => post.place === `mem:#${place}`).map((post) => post.sendId));
               const expected = () =>
                 ["a", "b"].map((place) => {
@@ -236,7 +206,6 @@ describe("send order", () => {
                 for (let tries = 0; tries < 50 && JSON.stringify(onTheirWay()) !== JSON.stringify(expected()); tries++) yield* settle;
                 expect(onTheirWay()).toEqual(expected());
                 if (channel.held.length === 0) break;
-                // The platform ends one of the posts on their way, any of them.
                 const post = channel.held[picks[step % picks.length]! % channel.held.length]!;
                 post.end(sends[Number(post.sendId.slice("send-".length))]!.post);
               }
@@ -255,8 +224,6 @@ describe("send order", () => {
     );
   });
 });
-
-// ---- Timers ----
 
 const MINUTE = 60_000;
 
@@ -278,7 +245,6 @@ describe("timers", () => {
               yield* timers.start;
               const added: { id: number; due: number; cancelled: boolean }[] = [];
               const check = Effect.gen(function* () {
-                // Pots sets no wake of its own: what is pending is what was added and is not fired or cancelled.
                 const open = added.filter((timer) => !timer.cancelled && !recorder.timers.some((fired) => fired.timer.id === timer.id));
                 expect((yield* timers.pending).map((timer) => timer.id).sort((a, b) => a - b)).toEqual(open.map((timer) => timer.id).sort((a, b) => a - b));
               });
@@ -301,10 +267,8 @@ describe("timers", () => {
               }
               yield* advance(91 * MINUTE, MINUTE);
               const fired = recorder.timers.filter((entry) => entry.timer.set_by === "agent");
-              // On time: each at its due time. In order of due time.
               for (const entry of fired) expect(entry.at).toBe(entry.timer.due_at);
               expect(fired.map((entry) => entry.at)).toEqual([...fired.map((entry) => entry.at)].sort((a, b) => a - b));
-              // Once each, all that were not cancelled, none that were.
               expect(fired.map((entry) => entry.timer.id).sort((a, b) => a - b)).toEqual(
                 added.filter((timer) => !timer.cancelled).map((timer) => timer.id).sort((a, b) => a - b),
               );
@@ -316,8 +280,6 @@ describe("timers", () => {
     );
   });
 });
-
-// ---- Routines ----
 
 type RoutineOp =
   | { kind: "routine"; everyMinutes: number; run: boolean }
@@ -370,13 +332,11 @@ describe("routines", () => {
                 const starts = routine.run
                   ? recorder.commands.filter((command) => command.env.POTS_FROM === routine.name).map((command) => ({ at: command.at, ended: command.endedAt ?? Infinity }))
                   : recorder.timers.filter((entry) => entry.timer.source === routine.name).map((entry) => ({ at: entry.at, ended: entry.at }));
-                // Each time is one of the routine's times, after the one before.
                 for (const [index, start] of starts.entries()) {
                   expect((start.at - routine.created) % routine.every).toBe(0);
                   expect(start.at).toBeGreaterThan(index === 0 ? routine.created : starts[index - 1]!.at);
                   if (index > 0) expect(start.at).toBeGreaterThanOrEqual(starts[index - 1]!.ended);
                 }
-                // A time with no run came while the last run still ran: never two runs at once, and none left out.
                 for (let time = routine.created + routine.every; time <= end; time += routine.every) {
                   if (starts.some((start) => start.at === time)) continue;
                   const before = starts.filter((start) => start.at < time).at(-1);
@@ -391,8 +351,6 @@ describe("routines", () => {
     );
   });
 });
-
-// ---- Inbox ----
 
 describe("inbox", () => {
   it("logs each event once, in the order it first came, however often the platform delivers it", async () => {

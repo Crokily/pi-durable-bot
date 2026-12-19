@@ -3,7 +3,7 @@
 How pi-durable-bot is tested and checked, and how to see what a running bot did. For what the bot is and how the layers fit together, read the [README](../README.md) first.
 
 ```sh
-npm run check                              # type check and unused code
+npm run check                              # type check, unused code and comments
 npx vitest run --changed origin/main       # the tests your change touches
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
@@ -13,6 +13,8 @@ npm run tla                                # all TLA+ models: CI runs the ones y
 ```
 
 `npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
+
+The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, the last step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
 
 Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
 
@@ -38,7 +40,7 @@ noVNC, which the desktop page loads in the browser, is not a dependency, and Dep
 
 ## Tests
 
-`npm test` runs [Vitest](https://vitest.dev) with [@effect/vitest](https://www.npmjs.com/package/@effect/vitest) on Node 24 or newer. Most test files start with a comment that says what they check. The fakes they run against, such as the fake platforms and the fake model, are in `test/support/`.
+`npm test` runs [Vitest](https://vitest.dev) with [@effect/vitest](https://www.npmjs.com/package/@effect/vitest) on Node 24 or newer. The fakes they run against, such as the fake platforms and the fake model, are in `test/support/`.
 
 The tests do not depend on who runs them, also from a bot's own shell. `test/support/environment.ts` gives them an environment of their own before they start. The tests' gateways use the fake model, `test/support/fake-model.ts`, through `PI_CODING_AGENT_DIR`, so your own `~/.pi/agent` is not used.
 
@@ -96,7 +98,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 pots start
 
 ## The system prompt and the prompt cache
 
-The system prompt is made of sections (`src/bot/bot.ts`). pi-durable renders them before each request and sends only the ones that changed, at the end of the conversation; on a model that takes system text only at the start, a change rewrites the start of every request, and the cache misses. The comment above the sections says what a section may hold and where a new one goes. `src/agent/retention.ts`, `src/agent/warming.ts` and `src/bot/idle-cache.ts` say how Pots keeps the cache between wakes.
+The system prompt is made of sections (`src/bot/bot.ts`). pi-durable renders them before each request and sends only the ones that changed, at the end of the conversation; on a model that takes system text only at the start, a change rewrites the start of every request, and the cache misses. So a section holds only facts that stay the same; what changes from one wake to the next (the time, the context use) goes in the wake. A new section goes at the end, before the memory, and every section but the memory always has a text. A section's name stays once it ships: the context section is still named `memory`, since a new name would send it again in every conversation. `src/agent/retention.ts`, `src/agent/warming.ts` and `src/bot/idle-cache.ts` say how Pots keeps the cache between wakes.
 
 To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1) answers have `usage.cacheWrite1h` above 0 when they wrote the cache; a child's have 0.
 

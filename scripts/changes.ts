@@ -1,6 +1,3 @@
-// node scripts/changes.ts origin/main | --all
-// What CI runs for a change: the tests, unless it changes only pages that no code reads, and TLC on each configuration
-// of a model whose spec, configuration or code changed. scripts/spec.ts checks that the models keep in step.
 import { appendFileSync } from "node:fs";
 import { changedPaths, git, models, read } from "./checks.ts";
 
@@ -12,7 +9,6 @@ const changed = all ? new Set<string>() : changedPaths(base);
 function pagesOnly(): boolean {
   const page = /^(?:LICENSE|(?:README(?:\.[\w-]+)?|CONTRIBUTING|SECURITY|CHANGELOG)\.md|docs\/(?:[^/]+\.md|media\/[^/]+\.(?:png|jpe?g|gif|webp|svg|mp4|webm|mov)))$/;
   if (![...changed].every((p) => page.test(p))) return false;
-  // Both new URL("../../docs/page.md", ...) and join(root, "docs", "page.md") name a page in this repository.
   const sources = git("ls-files", "-z", "src", "test", "scripts").split("\0").filter((p) => p && p !== "scripts/changes.ts");
   return !sources.some((file) => {
     const text = read(file);

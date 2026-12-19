@@ -1,20 +1,15 @@
-// node scripts/fails-on-base.ts origin/main [report.md]
-// How each test case this change adds does on the code before the change: evidence for the reviewer, not a gate. It
-// fails only when it cannot make the report.
 import { execSync } from "node:child_process";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { git, root } from "./checks.ts";
-import { type Case, type Report, vitest } from "./test-cases.ts";
+import { type Case, type Report, vitestInOwnProcess } from "./test-cases.ts";
 
 const [base, out] = process.argv.slice(2);
 if (!base) throw new Error("usage: node scripts/fails-on-base.ts <base> [report.md]");
 const id = (test: Pick<Case, "file" | "names">) => JSON.stringify([test.file, ...test.names]);
 const title = (test: Pick<Case, "file" | "names">) => `\`${[test.file, ...test.names].join(" > ")}\``;
 const plural = (n: number) => `${n} ${n === 1 ? "case" : "cases"}`;
-// Collected: not skipped by it.skip, it.todo or it.runIf on another system. Run: also not skipped by itself, unless an
-// error around it kept it from running.
 const runs = (test: Case) => test.state !== "skipped";
 const ran = (test: Case) => runs(test) || test.errors.length + test.around.length > 0;
 
@@ -24,8 +19,7 @@ function byId(cases: Case[]) {
   return tests;
 }
 
-// The results of the cases of one name, which run together.
-function told(cases: Case[]): string {
+function describeResults(cases: Case[]): string {
   const states = new Map<string, number>();
   for (const { state, errors, around } of cases) {
     const [first] = [...errors, ...around];
@@ -40,7 +34,6 @@ function told(cases: Case[]): string {
   return cases.length === 1 ? [...states.keys()][0] : [...states].map(([what, n]) => `${n} ${what}`).join("; ");
 }
 
-// The files that make a test run as it does: those in test/ and Vitest's configuration.
 const config = /^vite(st)?\.config\.[cm]?[jt]s$/;
 const harness = (dir: string) => [
   ...readdirSync(dir).filter((f) => config.test(f)),
@@ -49,7 +42,6 @@ const harness = (dir: string) => [
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/")),
 ];
 const content = (dir: string, path: string) => (existsSync(join(dir, path)) ? readFileSync(join(dir, path)) : undefined);
-// What npm ci installs: the lock file without the package's own version.
 function dependencies(dir: string) {
   const lock = JSON.parse(content(dir, "package-lock.json")?.toString() ?? "{}");
   delete lock.version;
@@ -57,7 +49,7 @@ function dependencies(dir: string) {
   return JSON.stringify(lock);
 }
 
-const collected = vitest(root, "collect");
+const collected = vitestInOwnProcess(root, "collect");
 const broken = [...collected.errors, ...Object.entries(collected.files).flatMap(([f, errors]) => errors.map((e) => `${f}: ${e}`))];
 if (broken.length) throw new Error(`Cannot list the tests here:\n${broken.join("\n")}`);
 const head = byId(collected.cases);
@@ -70,7 +62,6 @@ const notes = [
 try {
   const mergeBase = git("merge-base", base, "HEAD").trim();
   git("worktree", "add", "--quiet", "--detach", old, mergeBase);
-  // The old code with its own dependencies.
   if (dependencies(root) === dependencies(old)) symlinkSync(join(root, "node_modules"), join(old, "node_modules"), "junction");
   else {
     console.log(`package-lock.json changed: installing the old one in ${old}.`);
@@ -79,12 +70,10 @@ try {
   }
   const script = join(old, ".fails-on-base-cases.ts");
   copyFileSync(join(root, "scripts", "test-cases.ts"), script);
-  const before = vitest(old, "collect", script);
+  const before = vitestInOwnProcess(old, "collect", script);
   if (before.errors.length) throw new Error(`Cannot list the old tests on the old code:\n${before.errors.join("\n")}`);
   const was = byId(before.cases);
 
-  // A case that skips itself while it runs (context.skip()) is collected as one that runs. In the test files this
-  // change changes, run the old tests on the old code first, to see which ones did.
   const changed = (path: string) => {
     const [now, then] = [content(root, path), content(old, path)];
     return !now || !then || !now.equals(then);
@@ -99,12 +88,11 @@ try {
   const ranBefore = new Map<string, Case[]>();
   if (both.length) {
     console.log(`Running ${plural(both.flatMap(([t]) => was.get(id(t)) ?? []).length)} with the old tests on ${mergeBase}.`);
-    const run = vitest(old, { only: both.map(([t]) => t) }, script);
+    const run = vitestInOwnProcess(old, { only: both.map(([t]) => t) }, script);
     for (const [key, cases] of byId(run.cases)) ranBefore.set(key, cases);
     notes.push(...run.errors.map((e) => `- With the old tests on the old code, ${e}. A case that skipped itself there may be missing here.`));
   }
 
-  // New: more cases of a name than the old tests have, or more that run (it.skip removed, skip() taken out).
   const groups = [...head.values()].flatMap((cases) => {
     const o = was.get(id(cases[0])) ?? [];
     const listed = Math.max(cases.length - o.length, cases.filter(runs).length - o.filter(runs).length, 0);
@@ -114,7 +102,6 @@ try {
   });
   let run: Report | undefined;
   if (groups.length) {
-    // This change's tests and test helpers, as they are here, committed or not, on the old code.
     for (const path of harness(old).filter((f) => config.test(f))) rmSync(join(old, path));
     rmSync(join(old, "test"), { recursive: true, force: true });
     const outside = groups.map(({ cases: [t] }) => t.file).filter((f) => !f.startsWith("test/"));
@@ -122,7 +109,7 @@ try {
       if (existsSync(join(root, path))) cpSync(join(root, path), join(old, path), { recursive: true });
     }
     console.log(`Running ${plural(groups.flatMap((g) => g.cases).length)} on ${mergeBase}.`);
-    run = vitest(old, { only: groups.map(({ cases: [t] }) => t) }, script);
+    run = vitestInOwnProcess(old, { only: groups.map(({ cases: [t] }) => t) }, script);
   }
   const results = byId(run?.cases ?? []);
   const failed: string[] = [];
@@ -133,8 +120,6 @@ try {
   for (const { cases, listed, maybe, ranThere } of groups) {
     const [test] = cases;
     const got = results.get(id(test));
-    // A case that skipped itself on the old code is new only when this change's tests run it there. Without a result
-    // there, as when the file did not load, it is not shown to skip itself: it counts as new.
     const added = got ? Math.max(listed, Math.min(maybe, got.filter(ran).length - ranThere)) : maybe;
     if (maybe > added) {
       const [them, it] = maybe - added === 1 ? ["a case of this name skips itself", "it"] : [`${maybe - added} cases of this name skip themselves`, "them"];
@@ -146,7 +131,7 @@ try {
       unloaded.set(test.file, (unloaded.get(test.file) ?? 0) + added);
       continue;
     }
-    const what = got ? told(got) : `no result${run?.errors.length ? `: ${run.errors[0]}` : ""}`;
+    const what = got ? describeResults(got) : `no result${run?.errors.length ? `: ${run.errors[0]}` : ""}`;
     const name =
       cases.length === 1 ? title(test)
       : added === cases.length ? `${title(test)}, ${cases.length} cases with this name, which ran together`

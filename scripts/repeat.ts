@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { type Report, vitest } from "./test-cases.ts";
+import { type Report, vitestInOwnProcess } from "./test-cases.ts";
 
 const { FILE: file, NAME: pattern = "", TIMES, GITHUB_STEP_SUMMARY } = process.env;
 const times = Number(TIMES);
@@ -15,13 +15,11 @@ let empty = 0;
 for (let i = 1; i <= times; i++) {
   let report: Report;
   try {
-    report = vitest(process.cwd(), { file, pattern });
+    report = vitestInOwnProcess(process.cwd(), { file, pattern });
   } catch (error) {
     report = { cases: [], files: {}, errors: [(error as Error).message] };
   }
   const { cases, files, errors } = report;
-  // Each error of a failed test, and each error outside a test: a file that did not load, a hook, an unhandled error,
-  // the teardown, a test process that ended without a report.
   const problems = [
     ...Object.entries(files).flatMap(([f, list]) => list.map((e) => `${f}: ${e}`)),
     ...cases.filter((t) => t.state === "failed").flatMap((t) => (t.errors.length ? t.errors : ["failed"]).map((e) => `${t.names.join(" > ")}: ${e}`)),

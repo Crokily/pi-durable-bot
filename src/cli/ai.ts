@@ -9,25 +9,15 @@ import { runningGateway } from "../core/home.ts";
 import { userError } from "./control.ts";
 import { type Words, words } from "./words.ts";
 
-// Step 1 of pots init, and pots login: give the bot an AI. Logins, keys and endpoints are pi's own (~/.pi/agent, or
-// PI_CODING_AGENT_DIR), so the pi command line and every bot on this machine share them.
-
-/** What a person chose in the first list: an AI that is ready, a subscription, the other subscriptions, a key or a server, or Done. */
 type Choice = { ready: string; signedIn: boolean } | { subscription: string } | "more" | "keyOrLocal" | "done";
 
-/** What one way of getting an AI gave: a model to think with, the judges of a provider that has only judges, or why it failed. */
 type Outcome = { model: string } | { judges: string[] } | { failed: string };
 
-/**
- * Ask which AI the bot thinks with, set that up, and return the chosen model as "provider/modelId". The AIs pi can use
- * already come first. When it fails, say why and ask again.
- */
 export const setUpModel = (models: Models) =>
   Effect.gen(function* () {
     const w = words();
     for (;;) {
       const choice = yield* chooseAI(models, true, w.whichAI);
-      // Not offered here: the bot needs a model.
       if (choice === "done") continue;
       const outcome = yield* setUp(models, choice);
       if ("model" in outcome) return outcome.model;
@@ -35,11 +25,6 @@ export const setUpModel = (models: Models) =>
     }
   });
 
-/**
- * pots login: sign in with subscriptions, add API keys or local servers, one after another, until the person chooses
- * Done. After each, say what can be used with it, or why it failed: a model, chosen and tried as pots init does, or
- * the judges of a provider that has only judges, such as TypeSafe's Jev, tried with one message.
- */
 export const signIn = (models: Models) =>
   Effect.gen(function* () {
     const w = words();
@@ -53,10 +38,6 @@ export const signIn = (models: Models) =>
     }
   });
 
-/**
- * The first list: for pots init, the providers pi can use already, marked, then the subscriptions most people pay for,
- * the others, and a key or a local server; for pots login, the same without the ready ones, and Done.
- */
 const chooseAI = (models: Models, offerReady: boolean, message: string) =>
   Effect.gen(function* () {
     const w = words();
@@ -71,10 +52,6 @@ const chooseAI = (models: Models, offerReady: boolean, message: string) =>
     return yield* Prompt.run(Prompt.Select<Choice>({ message, maxPerPage: 15, choices }));
   });
 
-/**
- * Set up what was chosen in the first list, asking what more it needs: which other subscription, or a key or a server.
- * A failure is told, not an end, and so is Ctrl+C in one of its prompts: the person chooses again.
- */
 const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
   attempt(
     Effect.gen(function* () {
@@ -85,7 +62,6 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
           Effect.catchTag("UserError", (error) => Effect.succeed({ failed: error.message })),
         );
         if (typeof chosen === "string") return { model: chosen };
-        // A sign-in that expired or lost its access: sign in again.
         if (!choice.signedIn) return chosen;
         yield* Console.log(`${chosen.failed} ${w.signInAgain}`);
         return yield* signInTo(models, choice.ready, "oauth");
@@ -118,10 +94,6 @@ const setUp = (models: Models, choice: Exclude<Choice, "done">) =>
     }),
   );
 
-/**
- * Sign in to a provider, or take its API key, and name what can be used with it: a model, chosen and tried, or the
- * judges of a provider that has only judges, the first one tried.
- */
 const signInTo = (models: Models, chosen: string, way: AuthType) =>
   Effect.gen(function* () {
     const w = words();
@@ -131,7 +103,6 @@ const signInTo = (models: Models, chosen: string, way: AuthType) =>
       yield* Console.log(w.addingAgy(PI_AGY.source));
       const added = yield* Effect.tryPromise({ try: () => addExtension(models, PI_AGY.source), catch: (error) => userError(`pi-agy could not be added: ${error instanceof Error ? error.message : String(error)}`) });
       if (!added.includes(PI_AGY.provider)) return { failed: w.agyNoProvider(PI_AGY.provider) } satisfies Outcome;
-      // A gateway that runs loads it from settings.json by itself; one that starts later loads it at its start.
       yield* Console.log(runningGateway() === undefined ? w.added : w.addedRunning);
       providerId = PI_AGY.provider;
     }
@@ -141,13 +112,11 @@ const signInTo = (models: Models, chosen: string, way: AuthType) =>
     if (chat.length > 0) return { model: yield* chooseModel(models, chat, yield* Effect.promise(async () => (await piModels()).piDefaultModel(providerId))) } satisfies Outcome;
     const judges = (yield* Effect.promise(() => models.getAvailableOfType("classifier", providerId))).map((model) => `${model.provider}/${model.id}`);
     if (judges.length === 0) return { failed: w.nothingForLogin } satisfies Outcome;
-    // As with a model: better to learn here than on the bot's first group message that the key is wrong.
     yield* Console.log(w.trying(judges[0]!));
     const judgeError = yield* tryJudge(models, judges[0]!);
     return (judgeError === undefined ? { judges } : { failed: w.judgeFailed(judges[0]!, judgeError) }) satisfies Outcome;
   });
 
-/** An outcome for each way it can end: Ctrl+C in a prompt, or an error meant for the person, is a failure with its reason. */
 const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnType<typeof userError>, R>) =>
   setUp.pipe(
     Effect.catchTags({
@@ -156,15 +125,17 @@ const attempt = <R>(setUp: Effect.Effect<Outcome, Terminal.QuitError | ReturnTyp
     }),
   );
 
-/** The models and judges pi can use on this computer: those whose provider has a login, a key or a local server. */
 export const usable = (models: Models) =>
   Effect.promise(async () => ({
-    // Not getAvailable(), which can answer from an older list (aiChoices says why).
+    /*
+     * pi's ModelRuntime.getAvailable() with no provider returns the list of its last refresh that was not overtaken:
+     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L361
+     * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
+     */
     models: (await models.getAvailableOfType("chat")).map((model) => `${model.provider}/${model.id}`),
     judges: (await models.getAvailableOfType("classifier")).map((model) => `${model.provider}/${model.id}`),
   }));
 
-/** Fail unless pi can use this model on this computer, so a bot is never made with a model it cannot use. */
 export const checkModel = (models: Models, model: string) =>
   Effect.gen(function* () {
     const slash = model.indexOf("/");
@@ -185,11 +156,6 @@ export const checkModel = (models: Models, model: string) =>
     return yield* Effect.fail(userError(`${model} cannot be used: "${provider}" has no model "${id}". It has: ${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}`));
   });
 
-/**
- * Ask for one of these models, and try the chosen one: a login does not unlock every model of its provider (a ChatGPT
- * account cannot use every OpenAI model), and it is better to learn that here than on the bot's first wake. pi's
- * default model for the provider comes first, marked recommended, when it answers with this login.
- */
 const chooseModel = (models: Models, available: readonly Model<Api>[], piDefault?: string) =>
   Effect.gen(function* () {
     const w = words();
@@ -222,22 +188,15 @@ const chooseModel = (models: Models, available: readonly Model<Api>[], piDefault
     }
   });
 
-/** pi's model layer, loaded when it is needed, so pots starts fast. */
 const piModels = () => import("../agent/models.ts");
 
-/** Ask the model for a word. The reason it cannot answer, or undefined when it can. */
 const tryModel = (models: Models, model: Model<Api>) => Effect.promise(async () => (await piModels()).modelProblem(models, model));
 
-/**
- * Run pi's login flow for a provider in this terminal. Why it failed, or undefined when it worked; Ctrl+C in one of its
- * prompts fails with the prompt's QuitError.
- */
 const tryLogin = (models: Models, providerId: string, type: AuthType) =>
   Effect.gen(function* () {
     const terminal = yield* Effect.context<Prompt.Environment>();
     const pi = yield* Effect.promise(piModels);
     const deviceId = yield* Effect.promise(() => pi.piDeviceId());
-    // A typed API key is tried before pi gets it: one the provider refuses is never saved.
     const interaction =
       type === "api_key"
         ? pi.tryingKeys(models, providerId, terminalInteraction(terminal), yield* Effect.promise(() => pi.piDefaultModel(providerId).catch(() => undefined)), (model) => console.log(words().trying(model)))
@@ -250,8 +209,11 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     );
     if (error === undefined) {
       yield* Console.log(words().signInDone);
-      // pi updates the provider's stored model list only; a provider that learns its models from the new login, such as
-      // the models of the account, gives them now.
+      /*
+       * After a login pi refreshes the provider's models with allowNetwork: false:
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L880-L881
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L615
+       */
       yield* Effect.promise(() => models.refresh({ providers: [providerId] }).catch(() => undefined));
       return undefined;
     }
@@ -260,10 +222,8 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     return error instanceof Error ? error.message : String(error);
   });
 
-/** Fail unless the judge given with --judge can answer, so a bot is never made with a judge it cannot use. */
 export const checkJudge = (models: Models, judge: string, mainModel: string) =>
   Effect.gen(function* () {
-    // main is the bot's model, which checkModel has tried.
     if (judge === "off" || judge === "main") return judge;
     if (judge.indexOf("/") <= 0) return yield* Effect.fail(userError(`--judge must be "off", "main" or "provider/modelId", for example typesafe/jev-latest`));
     const provider = judge.slice(0, judge.indexOf("/"));
@@ -275,15 +235,13 @@ export const checkJudge = (models: Models, judge: string, mainModel: string) =>
     return error === undefined ? judge : yield* Effect.fail(userError(`${judge} cannot be used as the judge: ${error}`));
   });
 
-/** Ask the judge about one message. The reason it cannot answer, or undefined when it can. mainModel: the bot's, for "main". */
 const tryJudge = (models: Models, judge: string, mainModel = "") => Effect.promise(async () => (await piModels()).judgeProblem(models, judge, mainModel));
 
 /**
- * pi's login callbacks, answered with prompts in this terminal. They use the same terminal as the other prompts: a
- * second one would let the first switch raw mode off a moment later, and the arrow keys would print as ^[[B.
+ * Each effect Terminal switches raw mode off 10 ms after its own last key reader is done:
+ * https://github.com/Effect-TS/effect/blob/effect@4.2.1/packages/platform/node-shared/src/NodeTerminal.ts#L101-L104
  */
 const terminalInteraction = (terminal: Context.Context<Prompt.Environment>): AuthInteraction => ({
-  // The login can withdraw a prompt, such as "paste the redirect URL" once the browser has called back.
   prompt: (prompt: AuthPrompt) =>
     Effect.runPromiseWith(terminal)(
       Prompt.run(toPrompt(prompt)).pipe(Effect.onInterrupt(() => Console.log(""))),
@@ -308,7 +266,10 @@ function toPrompt(prompt: AuthPrompt): Prompt.Prompt<string> {
     case "select":
       return Prompt.Select({ message: prompt.message, choices: prompt.options.map((option) => ({ title: option.label, value: option.id, description: option.description })) });
     case "secret":
-      // pi saves an empty key as it is, over the key it had, and then counts the provider as not signed in.
+      /*
+       * pi's key login saves the key as typed, even empty, and an empty stored key does not resolve:
+       * https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/helpers.ts#L12-L22
+       */
       return Prompt.Password({
         message: prompt.message,
         validate: (value) => (value.trim() === "" ? Effect.fail(words().emptyKey) : Effect.succeed(value)),
@@ -319,19 +280,14 @@ function toPrompt(prompt: AuthPrompt): Prompt.Prompt<string> {
 }
 
 /**
- * Open a page. xdg-open reads $BROWSER itself; macOS's open and Windows's start do not, so there pots reads it: on macOS
- * as xdg-open does, a list of commands, which can have arguments, split by ":"; on Windows as one program. When none of
- * the commands in $BROWSER starts, it says why; the caller prints the link in any case.
+ * xdg-open reads $BROWSER as a list of commands split by ":":
+ * https://gitlab.freedesktop.org/xdg/xdg-utils/-/blob/v1.2.1/scripts/xdg-open.in#L428-455
  */
 export function openBrowser(url: string): void {
   const { commands, own } = browserCommands(url);
   openWithFirst(commands, own ? (reason) => console.error(words().browserFailed(process.env.BROWSER!.trim(), reason)) : () => {});
 }
 
-/**
- * How a command is started: the program, its arguments, and whether Windows gets them as they are. missing: the program
- * that was looked for and not found, so nothing is started.
- */
 export interface Launch {
   command: string;
   args: string[];
@@ -339,7 +295,6 @@ export interface Launch {
   missing?: string;
 }
 
-/** The commands that open the URL, the first that starts wins; own: they are the person's, from $BROWSER. */
 export function browserCommands(url: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { commands: Launch[]; own: boolean } {
   const browser = env.BROWSER?.trim() ?? "";
   const listed =
@@ -352,8 +307,8 @@ export function browserCommands(url: string, env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Node starts a .cmd or .bat file on Windows only through cmd.exe, which starts even when the file is not there and says
- * so only on its own screen: so the file is looked for first, where cmd.exe looks for it.
+ * On Windows Node starts a .bat or .cmd file only through cmd.exe:
+ * https://nodejs.org/docs/latest-v24.x/api/child_process.html#spawning-bat-and-cmd-files-on-windows
  */
 function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Launch {
   if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) return { command, args };
@@ -363,8 +318,8 @@ function launch(command: string, args: string[], env: NodeJS.ProcessEnv, platfor
 }
 
 /**
- * A command line for cmd.exe, given to it as it is: with /s it takes off only the outer quotes, and & and | inside a
- * word in double quotes stay part of the word.
+ * cmd /s strips only the first and last quotes of the command, and & and | in double quotes are plain text:
+ * https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd
  */
 function throughCmd(line: string, env: NodeJS.ProcessEnv): Launch {
   return { command: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], verbatim: true };
@@ -372,7 +327,7 @@ function throughCmd(line: string, env: NodeJS.ProcessEnv): Launch {
 
 const quoted = (word: string) => `"${word}"`;
 
-/** A program as cmd.exe finds it: a path as it is, a bare name in the current folder and then in PATH. */
+/** cmd.exe looks in the current folder before PATH: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/path */
 function findProgram(command: string, env: NodeJS.ProcessEnv): string | undefined {
   if (/[\\/]/.test(command)) return existsSync(command) ? command : undefined;
   const folders = [process.cwd(), ...(env.PATH ?? env.Path ?? "").split(";").filter(Boolean)];
@@ -380,8 +335,8 @@ function findProgram(command: string, env: NodeJS.ProcessEnv): string | undefine
 }
 
 /**
- * Run the first of the commands that starts. Node refuses some at once, by throwing, and says of others later that they
- * did not start: both go on to the next one, as one whose program is missing does, and failed gets the last reason.
+ * Node's spawn emits 'error' later for EACCES, EAGAIN, EMFILE, ENFILE and ENOENT, and throws any other error at once:
+ * https://github.com/nodejs/node/blob/v24.22.1/lib/internal/child_process.js#L449-L487
  */
 export function openWithFirst(commands: readonly Launch[], failed: (reason: string) => void): void {
   const [first, ...rest] = commands;
@@ -397,10 +352,6 @@ export function openWithFirst(commands: readonly Launch[], failed: (reason: stri
   }
 }
 
-/**
- * Add an OpenAI-compatible endpoint to pi's models.json, the same file the pi command line reads, in the format pi
- * documents. pi itself has no prompts for this; its documentation has people write the file.
- */
 const setUpLocal = (models: Models) =>
   Effect.gen(function* () {
     const w = words();
@@ -425,7 +376,6 @@ const setUpLocal = (models: Models) =>
     });
     const name = `${provider}/${modelId}`;
     yield* Console.log(w.addedTo(name, modelsFile));
-    // As with a login: better to learn here than on the bot's first wake that the server is not running.
     if (!added) return yield* Effect.fail(userError(w.notFoundIn(name, modelsFile)));
     for (;;) {
       yield* Console.log(w.trying(name));
@@ -437,5 +387,4 @@ const setUpLocal = (models: Models) =>
     }
   });
 
-/** The labels of a yes-or-no question in the person's language; the keys stay y and n. */
 export const confirmWords = (w: Words) => ({ label: { confirm: w.yes, deny: w.no } });

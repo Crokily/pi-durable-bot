@@ -9,38 +9,19 @@ import type { Print } from "../gateway/config.ts";
 import type { OwnVnc, VncUse } from "../windows/ultravnc.ts";
 import { canResize, desktopDisplays, desktopGeometry, type DesktopGeometry, type Display } from "./displays.ts";
 import { type Bound, ENDED, type LinkWakes, Links, MISSING, refused, type StartedRow } from "./links.ts";
-import { type Channel, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
+import { type Channel, CLIENT_INIT_SHARED, connectVnc, type DesktopLayout, Reader, readDesktopLayout, readServerInit, readVncSecret, restoreDesktopLayout, sizeText, VncError, type VncTarget } from "./rfb.ts";
 
-// Desktop pages: one-time links with which a person sees and controls the bot's screen in their browser, through the
-// VNC server that shows it on this computer. Pots signs in to that server itself and carries the browser's WebSocket to
-// it, so the VNC password never leaves this process. Nothing streams before the person presses Start; the first browser
-// that presses Start keeps the link (a cookie), and may open it again until it ends. While it is started, the person has
-// the bot's screen lease, so no agent drives the screen under their hands. The link ends when they hand the desktop
-// back (done, or "I can't do it"), when it expires, or when the bot takes it back; then Pots sets the desktop's size back
-// to what it was at Start, gives the screen back, and wakes the bot, once.
-
-/** A desktop link that nobody started stops working after this long. */
 export const DESKTOP_UNOPENED_MS = 3_600_000;
-/** How long a desktop link works after Start, unless the bot gives another number. */
 const DESKTOP_MINUTES = 15;
 const DESKTOP_MAX_MINUTES = 60;
-/** What a step can ask the person to type, so their page offers the right field. */
 const INPUT_KINDS = ["password", "code", "text"] as const;
 type InputKind = (typeof INPUT_KINDS)[number];
-/**
- * After the last connection of a started link closed, the desktop's size is set back after restoreAfterMs, unless the
- * browser came back. The server pings each connection every pingMs, so proxies keep it, and ends one that stops
- * answering. For tests: change them.
- */
 const desktopTimes = { restoreAfterMs: 20_000, pingMs: 25_000 };
-/** The name of the cookie that binds a link to the browser that pressed Start. */
 export const DESKTOP_COOKIE = "pots_desktop";
 
 const MAX_TEXT = 2_000;
 const MAX_NOTE = 1_000;
-/** How long Pots waits for the VNC server: to sign in and read the desktop, or to set its size back. */
 const VNC_TIMEOUT_MS = 10_000;
-/** Bytes waiting for the browser above which Pots stops reading the VNC server until they are sent. */
 const HIGH_WATER = 8 * 1024 * 1024;
 
 const SCHEMA = `
@@ -70,18 +51,14 @@ type Stored = "open" | "started" | "done" | "cannot" | "expired" | "revoked";
 interface DesktopRow extends StartedRow {
   text: string;
   input: InputKind | null;
-  /** The area to show first, [x, y, width, height] in the desktop's pixels, as JSON. */
   area: string | null;
   minutes: number;
   state: Stored;
-  /** The desktop's layout when the link was made, and again at Start: what Pots sets back at the end. */
   layout: string | null;
-  /** What the person wrote when they handed the desktop back. */
   note: string | null;
   restored_at: number | null;
 }
 
-/** A desktop link as its page and pots page list see it. */
 export interface DesktopView {
   readonly id: string;
   readonly state: Stored;
@@ -91,13 +68,9 @@ export interface DesktopView {
   readonly minutes: number;
   readonly expiresAt: number;
   readonly startedAt: number | null;
-  /** Whether the desktop can take the shape of the person's screen. */
   readonly resizable: boolean;
-  /** The desktop's size at Start (before it, when the link was made). */
   readonly size: { width: number; height: number } | null;
-  /** Only for the browser using this desktop, when the displays match its framebuffer. */
   readonly displays?: Display[];
-  /** This browser pressed Start. */
   readonly mine: boolean;
   readonly madeFor: string | null;
 }
@@ -106,35 +79,25 @@ export type StartResult = { ok: true; secret: string; view: DesktopView } | { ok
 
 export interface DesktopOptions {
   readonly sql: Sql;
-  /** The bot's folder: the holder of its screen lease. */
   readonly dir: string;
   readonly name: () => string;
-  /** bot.json's vnc, read at each use. */
   readonly vnc: () => VncSetting | undefined;
-  /** Pots' own VNC server, for a bot.json without vnc: on Windows. */
   readonly ownVnc?: () => OwnVnc | undefined;
   readonly secretsDir: string;
-  /** The bot's screen, whose lease the person holds while a link is started. */
   readonly screen: () => Screen | undefined;
-  /** The screen leases; by default the one store of this process. */
   readonly leases?: () => ScreenLeases;
-  /** How the bot is woken when a link ends. */
   readonly wakes: LinkWakes;
   readonly print: Print;
   readonly clock?: () => number;
 }
 
-/** A link that is open or started, in this process. */
 interface Live {
   restoreTimer?: ReturnType<typeof setTimeout>;
   streams: Set<Stream>;
   lease?: { done(): void };
-  /** Pots' own VNC server, kept running while the link is started. */
   vnc?: Promise<VncUse | undefined>;
-  /** Share the lookup (also a failed one) across state polls. A new connection may see a different size. */
-  displays?: ReturnType<typeof desktopDisplays>;
+  displaysLookup?: ReturnType<typeof desktopDisplays>;
   framebuffer?: { width: number; height: number };
-  /** Restores and new connections, one after another. */
   queue: Promise<unknown>;
 }
 
@@ -142,28 +105,21 @@ interface Stream {
   close(code: number, reason: string): void;
 }
 
-/**
- * The Starts of this process, one after another: between the check that nobody uses the screen and the binding, a
- * Start waits for the VNC server, and two links must not both pass the check meanwhile.
- */
-let starting: Promise<unknown> = Promise.resolve();
+let startQueue: Promise<unknown> = Promise.resolve();
 
 const linkId = (row: { id: number }) => `D${row.id}`;
 const madeFor = (person: string | null) => person ?? "anyone";
 
-/** bot.json's VNC password file: a bare file name is in the secrets folder. */
 export function vncPasswordPath(passwordFile: string, secretsDir: string): string {
   return isAbsolute(expandHome(passwordFile)) ? expandHome(passwordFile) : join(secretsDir, passwordFile);
 }
 
-/** The desktop links of one bot, in its bot.sqlite, and their connections. */
 export class BotDesktop {
   readonly #options: DesktopOptions;
   readonly #sql: Sql;
   readonly #clock: () => number;
   readonly #links: Links<DesktopRow>;
   readonly #live = new Map<number, Live>();
-  /** The links whose end is being finished now, so a retry does not finish one twice at once. */
   readonly #settling = new Set<number>();
   #stopped = false;
 
@@ -183,10 +139,6 @@ export class BotDesktop {
     return this.#options.leases?.() ?? ScreenLeases.shared();
   }
 
-  /**
-   * Work with the VNC server: bot.json's, with its password read now, or without one, Pots' own, which runs at least
-   * while the work does.
-   */
   async #withTarget<T>(work: (target: VncTarget) => Promise<T>): Promise<T> {
     const vnc = this.#options.vnc();
     if (vnc) {
@@ -208,14 +160,10 @@ export class BotDesktop {
     }
   }
 
-  // ---- Links ----
-
-  /** pots page desktop --layout: the same coordinates as a link, without making one or opening a tunnel. */
   async layout(): Promise<DesktopGeometry> {
     return desktopGeometry(await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS)));
   }
 
-  /** pots page desktop: check that the VNC server answers, then make a link, written before it is given out. */
   async create(input: { text: string; input?: string; area?: string; minutes?: number; person?: string }): Promise<DesktopGeometry & { id: string; token: string; expiresAt: number }> {
     const text = input.text.trim();
     if (!text) throw new Error("--text is required: what the person should do on your screen, and when to press Done");
@@ -226,7 +174,6 @@ export class BotDesktop {
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > DESKTOP_MAX_MINUTES) throw new Error(`bad --minutes: a whole number from 1 to ${DESKTOP_MAX_MINUTES}`);
     const person = input.person?.trim() || null;
     if (person && (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person))) throw new Error("bad --for: a person's address, on one line");
-    // A link to a desktop that Pots cannot reach would only fail in the person's hands.
     const layout = await this.#withTarget((target) => readDesktopLayout(target, VNC_TIMEOUT_MS));
     const geometry = await desktopGeometry(layout);
     if (area) {
@@ -261,8 +208,7 @@ export class BotDesktop {
     const live = mine && this.#state(row) === "started" ? this.#live.get(row.id) : undefined;
     let displays: Display[] | undefined;
     if (live && layout) {
-      const found = await (live.displays ??= desktopDisplays(layout));
-      // The link may have ended or reconnected at another size while the lookup was running.
+      const found = await (live.displaysLookup ??= desktopDisplays(layout));
       const size = live.framebuffer ?? layout;
       if (this.#live.get(row.id) === live && size.width === layout.width && size.height === layout.height) displays = found;
     }
@@ -284,7 +230,6 @@ export class BotDesktop {
     };
   }
 
-  /** The link with this token, for its page; undefined when there is none. Looking never starts or uses it. */
   async view(token: string, secret?: string): Promise<DesktopView | undefined> {
     const row = await this.#row(token);
     if (!row) return undefined;
@@ -292,11 +237,6 @@ export class BotDesktop {
     return this.#view(row, secret);
   }
 
-  /**
-   * The person pressed Start. The first browser to do so keeps the link: it gets a new secret for its cookie. The same
-   * browser may press it again (the page reloaded, or it was opened again), and keeps its secret. Before the link is
-   * bound, Pots checks that it reaches the desktop, and reads the desktop's layout to set back at the end.
-   */
   async start(token: string, secret: string | undefined): Promise<StartResult> {
     const row = await this.#row(token);
     if (!row) return MISSING;
@@ -308,14 +248,13 @@ export class BotDesktop {
       return { ok: true, secret: again.secret, view: await this.#view(row, secret) };
     }
     if (state !== "open") return ENDED(state);
-    const turn = starting.then(() => this.#bind(row, secret));
-    starting = turn.catch(() => {});
+    const turn = startQueue.then(() => this.#bind(row, secret));
+    startQueue = turn.catch(() => {});
     const bound = await turn;
     if (!bound.ok) return bound;
     return { ok: true, secret: bound.secret, view: await this.#view(bound.row, bound.secret) };
   }
 
-  /** The rest of a Start, alone among the Starts of this process. */
   async #bind(row: DesktopRow, secret: string | undefined): Promise<Bound<DesktopRow>> {
     const busy = await this.#busy(row.id);
     if (busy) return refused(409, "busy", `Someone is using this desktop through another link (${busy}).`);
@@ -340,7 +279,6 @@ export class BotDesktop {
     return bound;
   }
 
-  /** Another link that a person uses on this screen now, of this bot or another one; undefined when there is none. */
   async #busy(id: number): Promise<string | undefined> {
     const other = await this.#sql.get<{ id: number }>("SELECT id FROM bot_desktop_links WHERE state = 'started' AND expires_at > ? AND id != ?", this.#clock(), id);
     if (other) return linkId(other);
@@ -356,7 +294,6 @@ export class BotDesktop {
     return undefined;
   }
 
-  /** The person handed the desktop back: done, or they could not do the step. */
   async end(token: string, secret: string | undefined, how: "done" | "cannot", note: string): Promise<{ ok: true; restored: boolean } | { ok: false; status: number; error: string }> {
     const row = await this.#row(token);
     if (!row) return { ok: false, status: 404, error: "This link does not work." };
@@ -367,7 +304,6 @@ export class BotDesktop {
     return { ok: true, restored: restored === "set" };
   }
 
-  /** pots page unlink: by link ID (D3) or token. The link ID, or undefined when it is not a desktop link of this bot. */
   async revoke(link: string): Promise<string | undefined> {
     const row = await this.#links.find(link);
     if (!row || row.state === "revoked") return undefined;
@@ -375,7 +311,6 @@ export class BotDesktop {
     return linkId(row);
   }
 
-  /** For pots page list: the links of the last 7 days. */
   async list(): Promise<
     {
       link: string;
@@ -405,8 +340,6 @@ export class BotDesktop {
     }));
   }
 
-  // ---- Ends ----
-
   #liveOf(id: number): Live {
     let live = this.#live.get(id);
     if (!live) {
@@ -416,17 +349,10 @@ export class BotDesktop {
     return live;
   }
 
-  /** End the live links whose time has come. The timers call it; tests that move the clock call it too. */
   async checkExpiry(): Promise<void> {
     for (const row of await this.#links.due()) await this.#finish(row.id, "expired", null);
   }
 
-  /**
-   * End a link: its new state goes into the table first, so a crash after it finishes the rest at the next start. A
-   * link nobody started wakes the bot in the same transaction; a started one only once the desktop's size is set back.
-   * Then its connections close, the size is set back to the one at Start, the screen lease goes, and the bot is woken,
-   * but not for a link it took back itself. The result of setting the size back, when the link was started.
-   */
   async #finish(id: number, state: "done" | "cannot" | "expired" | "revoked", note: string | null): Promise<string | undefined> {
     const ended = await this.#links.end(id, state, { note }, (row) =>
       row.started_at === null && state !== "revoked" ? { note: this.#endNote(row, undefined), requestId: `desktop:${linkId(row)}` } : undefined,
@@ -442,10 +368,6 @@ export class BotDesktop {
     return this.#settle(ended, live);
   }
 
-  /**
-   * The steps after a link ended: set the size back, give the screen back, then, in one transaction, record the size
-   * and wake the bot. A crash before that transaction sets the size back and wakes the bot at the next start.
-   */
   async #settle(row: DesktopRow, live: Live | undefined): Promise<string | undefined> {
     this.#settling.add(row.id);
     try {
@@ -498,7 +420,6 @@ export class BotDesktop {
     return `desktop page: ${link} ended at ${formatTime(row.expires_at)}, ${row.minutes} minutes after Start, and nobody pressed Done.${yours}`;
   }
 
-  /** Set the desktop back to its layout at Start. What happened, in words, or undefined when there was nothing to do. */
   async #restore(row: DesktopRow): Promise<string | undefined> {
     const layout = row.layout ? (JSON.parse(row.layout) as DesktopLayout) : undefined;
     if (!layout?.screens) return undefined;
@@ -513,18 +434,13 @@ export class BotDesktop {
     }
   }
 
-  // ---- The screen ----
-
-  /** The person takes the bot's screen lease, also from an agent that holds it. */
   #hold(id: number): void {
     const live = this.#liveOf(id);
-    // Pots' own VNC server keeps running while the person uses the desktop.
     if (!live.vnc && !this.#options.vnc()) {
       const own = this.#options.ownVnc?.();
       if (own) {
         const held: Promise<VncUse | undefined> = own.acquire().catch((error: unknown) => {
           this.#options.print("desktop page could not start Pots' VNC server", { link: `D${id}`, error: error instanceof Error ? error.message : String(error) });
-          // The next connection of the page tries again.
           if (live.vnc === held) live.vnc = undefined;
           return undefined;
         });
@@ -552,7 +468,6 @@ export class BotDesktop {
     const held = live?.lease !== undefined;
     live?.lease?.done();
     if (live) live.lease = undefined;
-    // A bot with no screen never opened the lease file; it need not open it now.
     if (!held && this.#options.screen()?.key === undefined) return;
     try {
       this.#leases().release(this.#options.dir, desktopHolder(`D${id}`));
@@ -561,12 +476,6 @@ export class BotDesktop {
     }
   }
 
-  // ---- Connections ----
-
-  /**
-   * Carry a browser's WebSocket to the VNC server, for a started link of this browser. A new connection takes the place
-   * of the one before (another tab, or the page loaded again). False when the link does not take it.
-   */
   async attach(token: string, secret: string | undefined, ws: WebSocket): Promise<boolean> {
     const row = await this.#row(token);
     if (!row || this.#state(row) !== "started" || !this.#mine(row, secret) || this.#stopped) {
@@ -595,7 +504,6 @@ export class BotDesktop {
     live.streams.add(stream);
     const forget = () => {
       if (!live.streams.delete(stream)) return;
-      // The browser may come back; if it does not, the desktop gets its size back after a while.
       if (live.streams.size === 0 && this.#live.get(row.id) === live && !this.#stopped) {
         clearTimeout(live.restoreTimer);
         live.restoreTimer = setTimeout(() => {
@@ -613,7 +521,6 @@ export class BotDesktop {
       forget();
     });
 
-    // What the browser sends before the bridge is ready waits in a reader.
     const fromBrowser = new Reader();
     const early = (data: RawData) => fromBrowser.push(bytesOf(data));
     ws.on("message", early);
@@ -623,13 +530,11 @@ export class BotDesktop {
     if (closed) return true;
     let vnc: Awaited<ReturnType<typeof connectVnc>>;
     try {
-      // Pots' own VNC server keeps running while the link is started; one it could not start, it starts again now.
       if (!live.vnc) this.#hold(row.id);
       vnc = await this.#withTarget((target) => connectVnc(target, VNC_TIMEOUT_MS));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.#options.print("desktop page lost the desktop", { link, error: reason });
-      // The person waits on a page that tries again by itself; the bot may be able to bring the server back.
       await this.#links
         .wakeNow(
           `desktop page: the person on link ${link} (made for ${madeFor(row.made_for)}) lost your desktop: Pots could not reach it: ${reason}. Their page tries again by itself until the link ends.`,
@@ -646,7 +551,6 @@ export class BotDesktop {
         return true;
       }
       vnc.socket.once("close", () => stream.close(4002, "the VNC server closed the connection"));
-      // The browser signs in with no password: Pots has signed in already.
       const browser: Channel = { read: (n) => fromBrowser.read(n), write: (data) => ws.send(data) };
       browser.write(Buffer.from("RFB 003.008\n", "latin1"));
       const version = (await browser.read(12)).toString("latin1");
@@ -654,13 +558,11 @@ export class BotDesktop {
       browser.write(Buffer.from([1, 1]));
       if ((await browser.read(1))[0] !== 1) throw new Error("the browser chose a sign-in Pots did not offer");
       browser.write(Buffer.alloc(4));
-      // ClientInit: whatever the browser asks, the desktop stays shared with its other viewers.
       await browser.read(1);
-      vnc.write(Buffer.from([1]));
+      vnc.write(CLIENT_INIT_SHARED);
       const init = await readServerInit(vnc);
       live.framebuffer = { width: init.width, height: init.height };
       browser.write(init.bytes);
-      // From here on, bytes go both ways as they come.
       ws.off("message", early);
       const rest = fromBrowser.take();
       if (rest.length > 0) vnc.write(rest);
@@ -684,7 +586,6 @@ export class BotDesktop {
           }, 50);
         }
       });
-      // Pings keep proxies from closing a quiet connection, and find one whose browser has gone.
       let answered = true;
       ws.on("pong", () => (answered = true));
       const ping = setInterval(() => {
@@ -706,26 +607,15 @@ export class BotDesktop {
     return true;
   }
 
-  // ---- Start and stop ----
-
-  /**
-   * At a start, before the agents run: a person who had a started link keeps the screen, as before the stop. The
-   * page connects again by itself.
-   */
   async holdScreens(): Promise<void> {
     const rows = await this.#sql.all<DesktopRow>("SELECT * FROM bot_desktop_links WHERE state = 'started' AND expires_at > ?", this.#clock());
     for (const row of rows) this.#hold(row.id);
   }
 
-  /**
-   * After a start: end the links whose time came while Pots was stopped, finish ends a stop or a crash cut off (the
-   * size, the screen, the wake), and set the timers of the others.
-   */
   async resume(): Promise<void> {
     await this.#links.resume();
   }
 
-  /** The links whose time came end, and ends left unfinished finish: at a start, and again after a step failed. */
   async #finishAll(): Promise<void> {
     await this.checkExpiry();
     const unfinished = await this.#sql.all<DesktopRow>(
@@ -734,7 +624,6 @@ export class BotDesktop {
     for (const row of unfinished) if (!this.#settling.has(row.id)) await this.#settle(row, undefined);
   }
 
-  /** The gateway stops: close the connections, and set the desktop's size back. The links stay; after the start they go on. */
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#links.stop();
@@ -754,7 +643,6 @@ export class BotDesktop {
     this.#live.clear();
   }
 
-  /** Forget desktop links 7 days after they were made, once they ended. */
   async cleanup(): Promise<void> {
     await this.#links.forget("state NOT IN ('open', 'started') AND (started_at IS NULL OR restored_at IS NOT NULL) AND (state = 'revoked' OR woken_at IS NOT NULL)");
   }
@@ -766,7 +654,6 @@ function bytesOf(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
-/** --area x,y,width,height: whole numbers, in the desktop's pixels. */
 function parseArea(text: string): [number, number, number, number] {
   const parts = text.split(",").map((part) => part.trim());
   const numbers = parts.map(Number);

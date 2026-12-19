@@ -10,7 +10,6 @@ import { type JudgeInput, JudgeRefused } from "../src/core/judge.ts";
 
 const INPUT: JudgeInput = { name: "Probe", responsibilities: "Pots", now: "2026-12-02 10:14", place: { name: "dev", kind: "channel" }, placeView: [], events: [] };
 
-/** A classifier judge whose service answers with this status and error, as pi gives them. */
 function failingJudge(status: number | undefined, errorMessage: string) {
   const models = {
     getModelOfType: () => ({ type: "classifier", id: "jev-latest", provider: "typesafe", api: "typesafe-system-one", input: ["text", "image"] }),
@@ -45,7 +44,6 @@ describe("a judge that fails", () => {
   });
 });
 
-/** A solid PNG of this size. */
 function png(width: number, height: number): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const length = Buffer.alloc(4);
@@ -73,18 +71,32 @@ function crc32(bytes: Buffer): number {
   return ~crc >>> 0;
 }
 
-/** An uncompressed RGB TIFF of this size, little-endian, one strip. */
+// TIFF tags (https://www.loc.gov/preservation/digital/formats/content/tiff_tags.shtml).
+const TIFF_TAG = {
+  imageWidth: 256,
+  imageLength: 257,
+  bitsPerSample: 258,
+  compression: 259,
+  photometricInterpretation: 262,
+  stripOffsets: 273,
+  samplesPerPixel: 277,
+  rowsPerStrip: 278,
+  stripByteCounts: 279,
+} as const;
+const SHORT = 3;
+const LONG = 4;
+
 function tiff(width: number, height: number): Buffer {
   const entries: [number, number, number, number][] = [
-    [256, 3, 1, width],
-    [257, 3, 1, height],
-    [258, 3, 3, 0], // bits per sample: offset filled below
-    [259, 3, 1, 1],
-    [262, 3, 1, 2],
-    [273, 4, 1, 0], // strip offset: filled below
-    [277, 3, 1, 3],
-    [278, 3, 1, height],
-    [279, 4, 1, width * height * 3],
+    [TIFF_TAG.imageWidth, SHORT, 1, width],
+    [TIFF_TAG.imageLength, SHORT, 1, height],
+    [TIFF_TAG.bitsPerSample, SHORT, 3, 0],
+    [TIFF_TAG.compression, SHORT, 1, 1],
+    [TIFF_TAG.photometricInterpretation, SHORT, 1, 2],
+    [TIFF_TAG.stripOffsets, LONG, 1, 0],
+    [TIFF_TAG.samplesPerPixel, SHORT, 1, 3],
+    [TIFF_TAG.rowsPerStrip, SHORT, 1, height],
+    [TIFF_TAG.stripByteCounts, LONG, 1, width * height * 3],
   ];
   const ifdAt = 8;
   const ifdSize = 2 + entries.length * 12 + 4;
@@ -100,14 +112,19 @@ function tiff(width: number, height: number): Buffer {
     out.writeUInt16LE(tag, at);
     out.writeUInt16LE(type, at + 2);
     out.writeUInt32LE(count, at + 4);
-    const v = tag === 258 ? bitsAt : tag === 273 ? dataAt : value;
-    if (type === 3 && count === 1) out.writeUInt16LE(v, at + 8);
+    const v = tag === TIFF_TAG.bitsPerSample ? bitsAt : tag === TIFF_TAG.stripOffsets ? dataAt : value;
+    if (type === SHORT && count === 1) out.writeUInt16LE(v, at + 8);
     else out.writeUInt32LE(v, at + 8);
   });
   out.writeUInt32LE(0, ifdAt + 2 + entries.length * 12);
   for (let i = 0; i < 3; i++) out.writeUInt16LE(8, bitsAt + i * 2);
   return out;
 }
+
+const APP1_ORIENTATION_6 = Buffer.from([
+  0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00,
+  0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+]);
 
 const size = (data: string) => {
   const bytes = Buffer.from(data, "base64");
@@ -131,7 +148,6 @@ describe("the images the judge is given", () => {
       await file("big.png", png(3136, 1000)),
       await file("ok.png", png(400, 300)),
       await file("small.png", png(100, 100)),
-      // Fitted into 1568 a side, it is 1568 x 156: under 280 on one side.
       await file("thin.png", png(4000, 400)),
       await file("scan.tiff", tiff(320, 300)),
       await file("broken.jpg", Buffer.from("not an image")),
@@ -148,7 +164,6 @@ describe("the images the judge is given", () => {
   });
 
   it("decodes nothing whose header says it has more than MAX_PIXELS pixels, and converts no format it cannot measure", async () => {
-    // Only the headers: a decoder would fail on them, so it is the size that refuses them.
     const huge = png(1, 1);
     huge.writeUInt32BE(20_000, 16);
     huge.writeUInt32BE(20_000, 20);
@@ -171,7 +186,6 @@ describe("the images the judge is given", () => {
     job.fit(png(400, 300), 400, 300, 1);
     const plain = Buffer.from(job.jpeg(90)!);
     job.close();
-    // Any number of 0xff may come before a marker.
     const padded = Buffer.concat([plain.subarray(0, 2), Buffer.from([0xff, 0xff, 0xff]), plain.subarray(2)]);
     expect(imageSize(padded)).toEqual({ width: 400, height: 300 });
     const sof = padded.indexOf(Buffer.from([0xff, 0xc0]));
@@ -193,13 +207,8 @@ describe("the images the judge is given", () => {
     job.fit(png(400, 300), 400, 300, 1);
     const plain = Buffer.from(job.jpeg(90)!);
     job.close();
-    // APP1 "Exif\0\0", little-endian TIFF, one IFD entry: orientation 6 (turned a quarter to the right).
-    const app1 = Buffer.from([
-      0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00,
-      0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ]);
     const path = join(dir, "turned.jpg");
-    await writeFile(path, Buffer.concat([plain.subarray(0, 2), app1, plain.subarray(2)]));
+    await writeFile(path, Buffer.concat([plain.subarray(0, 2), APP1_ORIENTATION_6, plain.subarray(2)]));
     const [turned] = await judgeImages([{ path }]);
     expect(turned?.image.mimeType).toBe("image/jpeg");
     expect([turned!.width, turned!.height]).toEqual([300, 400]);
@@ -211,7 +220,6 @@ describe("the images the judge is given", () => {
     expect(fitsModel("a".repeat(3_000), [], 0)).toBe(true);
     expect(fitsModel("a".repeat(3_000), [], 8_192)).toBe(true);
     expect(fitsModel("字".repeat(3_000), [], 8_192)).toBe(true);
-    // A quarter of a window this small is left for the answer.
     expect(fitsModel("字".repeat(5_500), [], 8_192)).toBe(true);
     expect(fitsModel("字".repeat(6_000), [], 8_192)).toBe(false);
     expect(fitsModel("a", [image], 8_192)).toBe(true);
@@ -228,17 +236,11 @@ describe("the images the judge is given", () => {
       () => "",
     )!;
     expect(await classifier.fits!({ ...INPUT, placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "hi" }] })).toBe(true);
-    // A chat model with a small window leaves at most a quarter of it.
     expect(fitsModel("a".repeat(6_000), [], 4_096)).toBe(true);
   });
 
   it("reads a JPEG's EXIF orientation, so the image is given upright", () => {
-    // SOI, then APP1 "Exif\0\0" with a little-endian TIFF header and one IFD entry: orientation 6.
-    const exif = Buffer.from([
-      0xff, 0xd8, 0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03,
-      0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ]);
-    expect(exifOrientation(exif)).toBe(6);
+    expect(exifOrientation(Buffer.concat([Buffer.from([0xff, 0xd8]), APP1_ORIENTATION_6]))).toBe(6);
     expect(exifOrientation(png(10, 10))).toBe(1);
     expect(exifOrientation(Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 2]))).toBe(1);
   });

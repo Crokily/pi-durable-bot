@@ -9,9 +9,6 @@ import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
 import { gatewayCommand, gatewayPipe } from "../src/core/home.ts";
 
-// The pots command line from outside: what each command prints and does, against a real gateway with one bot. Only
-// the output, the exit status, the test platform and the bot's log are checked.
-
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 let model: FakeModel;
 let gateway: TestGateway;
@@ -27,7 +24,6 @@ afterAll(async () => {
   await model?.close();
 });
 
-/** A command that works: its output. */
 const pots = async (...args: string[]) => {
   const result = await gateway.run(args);
   expect(result.stderr).toBe("");
@@ -35,7 +31,6 @@ const pots = async (...args: string[]) => {
   return result.stdout;
 };
 
-/** A command that fails: the message it gives. */
 const fails = async (...args: string[]) => {
   const result = await gateway.run(args);
   expect(result.status).toBe(1);
@@ -62,12 +57,10 @@ describe("pots", { timeout: 120_000 }, () => {
         req.end();
       });
     expect(await ask("GET", "/version")).toEqual({ status: 200, body: { ok: true, result: { version } } });
-    // A route this gateway does not have: what an older gateway answers a newer pots command.
     expect((await ask("POST", "/no-such-route")).status).toBe(404);
   });
 
   it.skipIf(process.platform === "win32")("says to restart a gateway from before the setup page, which has no control socket, and pots init --link asks for no terminal", async () => {
-    // A gateway of an earlier version: it runs (pots start), started a minute ago, and has no gateway.sock.
     const home = join(gateway.home, "older-home");
     mkdirSync(home, { recursive: true });
     const older = join(home, "pots.mjs");
@@ -91,8 +84,6 @@ describe("pots", { timeout: 120_000 }, () => {
   });
 
   it("ends when a command is done, after all its output, also when something left a connection open", async () => {
-    // A browser sign-in in pi leaves the browser's spare connection to pi's callback server open. Here a server stays
-    // open, 1 MiB is more than a pipe takes at once, and a process that does not end by itself stops after 10 seconds.
     const held = join(gateway.home, "held.mjs");
     writeFileSync(
       held,
@@ -173,7 +164,6 @@ describe("pots", { timeout: 120_000 }, () => {
     const again = JSON.parse(await pots("wake", "--in", "45m", "--note", "new mail", "--from", "inbox-watch", "--id", "mail-1")) as Record<string, unknown>;
     expect(again).toEqual({ ...first, state: "pending", repeated: true });
 
-    // $POTS_FROM, as a routine's command has it, unless --from says otherwise.
     const run = async (args: string[], env: Record<string, string>) => JSON.parse((await gateway.run(args, { env })).stdout) as { id: number; source: string | null };
     const fromEnv = await run(["wake", "--in", "30m", "--note", "from the routine"], { POTS_FROM: "nightly" });
     const fromFlag = await run(["wake", "--in", "30m", "--from", "other"], { POTS_FROM: "nightly" });
@@ -185,16 +175,11 @@ describe("pots", { timeout: 120_000 }, () => {
       [fromFlag.id, "other"],
     ]);
     expect(await fails("wake", "--from", "two words")).toBe('ERROR\n  bad --from "two words": use letters, digits, "-" and "_", at most 64 characters');
-    // Only the page server's wakes may say that an answer came from a page.
     expect(await fails("wake", "--from", "pages")).toContain("--from pages is kept for the answers that come from your pages");
-    // Nor may anything but Pots say it set a wake before the prompt cache runs out.
     expect(await fails("wake", "--from", "prompt-cache")).toContain("--from prompt-cache and request IDs that start with \"prompt-cache:\" are kept for Pots' own wakes");
     expect(await fails("wake", "--id", "prompt-cache:1")).toContain("are kept for Pots' own wakes");
     for (const item of list) await pots("wake", "--cancel", String(item.id));
 
-    // $POTS_CHILD, as a child's commands have it, goes only to that child's own bot ($POTS_BOT): another bot's child
-    // that hands this bot something is not one of this bot's children. To another bot, the wake comes from the calling
-    // bot, unless --from or $POTS_FROM says otherwise, and from no bot whose ID the gateway does not take as a source.
     const fromChild = async (bot: string, ...args: string[]) => {
       const result = await gateway.run(["wake", "--bot", "coworker", "--in", "30m", "--note", "handed over", ...args], { env: { POTS_BOT: bot, POTS_CHILD: "c7" } });
       expect(result.stderr).toBe("");
@@ -212,7 +197,6 @@ describe("pots", { timeout: 120_000 }, () => {
     ]);
     for (const item of [own, other, named, reserved]) await pots("wake", "--cancel", String(item.id));
 
-    // A child stops only children it started, in its own bot.
     for (const stop of [["--stop", "c1"], ["--stop-all"]]) {
       const result = await gateway.run(["children", "--bot", "coworker", ...stop], { env: { POTS_BOT: "coly", POTS_CHILD: "c7" } });
       expect(result.status).toBe(1);
@@ -221,13 +205,11 @@ describe("pots", { timeout: 120_000 }, () => {
   });
 
   it("adds, lists, replaces and removes routines", async () => {
-    /** The output with each time as <time>. */
     const plain = (text: string) => text.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \w+ \([^)]*\)/g, "<time>");
     expect(await pots("routine", "list")).toBe("No routines added.\n");
 
     const standup = await pots("routine", "add", "standup", "--cron", "0 9 * * 1-5", "--note", "prepare the standup");
     expect(plain(standup)).toBe('Added routine standup: cron "0 9 * * 1-5", wakes the bot with the note "prepare the standup"\n  next: <time>\n');
-    // In this computer's time zone.
     expect(standup).toMatch(/next: \d{4}-\d{2}-\d{2} 09:00:00 (Monday|Tuesday|Wednesday|Thursday|Friday) /);
     expect(plain(await pots("routine", "add", "backup", "--every", "1d", "--run", "./backup.sh", "--timeout", "30m"))).toBe(
       'Added routine backup: every 1d, runs "./backup.sh" (timeout 30m)\n  next: <time>\n',
@@ -267,7 +249,6 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(await fails("routine", "add", "x", "--cron", "every morning", "--note", "hi")).toBe('ERROR\n  bad cron expression "every morning": Invalid number of segments in cron expression');
     expect(await fails("routine", "add", "x", "--every", "3q", "--note", "hi")).toBe('ERROR\n  bad duration "3q"; use for example 90s, 30m, 2h or 1d');
     expect(await fails("routine", "add", "no/slash", "--every", "1h", "--note", "hi")).toBe('ERROR\n  bad routine name "no/slash": use letters, digits, "-" and "_", at most 64 characters');
-    // A child's model and thinking level are checked as the task tool checks them.
     const list = 'a codemode script lists the models you can use with models.getAvailableOfType("chat").';
     expect(await fails("routine", "add", "x", "--every", "1h", "--child", "hi", "--model", "fake/nope")).toBe(`ERROR\n  unknown model fake/nope; ${list}`);
     expect(await fails("routine", "add", "x", "--every", "1h", "--child", "hi", "--model", "nope")).toBe('ERROR\n  the model must be "provider/modelId", not "nope".');
@@ -323,7 +304,6 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(answer).toBe("Coworker: ack: [wake] DM\n");
     await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE channel = 'terminal' AND text = 'are you there?'").length === 1, { what: "the message in the log" });
 
-    // What the bot sends there after pots chat -m has ended comes first in the next one, and only once.
     const person = userInfo().username.toLowerCase().replace(/[^\w-]+/g, "-") || "you";
     await pots("send", `terminal:@${person}`, "the build is done");
     expect(await pots("chat", "--message", "thanks", "--timeout", "60")).toBe("Coworker: the build is done\nCoworker: ack: [wake] DM\n");
@@ -346,7 +326,6 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(readFileSync(file, "utf8")).toBe("SLACK_APP_TOKEN=xapp-hidden-1\nSLACK_BOT_TOKEN=xoxb-hidden-2\n");
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
 
-    // The bot gets a message that names the keys; the values reach neither the bot's log nor the model.
     await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE channel = 'terminal' AND text LIKE '(pots chat: wrote %'").length === 1, { what: "the answer in the log" });
     expect(gateway.query("SELECT 1 FROM gw_events WHERE text LIKE '%hidden%' OR raw LIKE '%hidden%'")).toEqual([]);
     expect(JSON.stringify(model.requests)).not.toContain("hidden");
@@ -360,7 +339,6 @@ describe("pots", { timeout: 120_000 }, () => {
   });
 
   it("says what went wrong also when its code did not expect it, not ending without a word", async () => {
-    // A Pots folder whose bots folder is a file: listing the bots throws.
     const home = join(gateway.home, "bots-is-a-file");
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, "bots"), "");
@@ -375,7 +353,6 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(mistyped).toEqual({ status: 1, stdout: "", stderr: expect.any(String) });
     expect(mistyped.stderr.trim()).toBe(`ERROR\n  Unknown subcommand "bots" for "pots"\n\n  Did you mean this?\n    pots bot new Ada --about 'our team'\\''s helper'`);
     expect(await fails("bot", "lst")).toBe('ERROR\n  Unknown subcommand "lst" for "pots bot"\n\n  Did you mean this?\n    pots bot list');
-    // With no close match, the help and the error, as before.
     const unknown = await gateway.run(["nothing-like-it"]);
     expect(unknown.status).toBe(1);
     expect(unknown.stdout).toContain("SUBCOMMANDS");
@@ -388,7 +365,6 @@ describe("pots", { timeout: 120_000 }, () => {
     mkdirSync(broken);
     try {
       const errorFile = join(broken, "bot.json.error");
-      // Not JSON, JSON that is not an object, and an object that is not a bot definition.
       for (const text of ["{", "null", '{"name":"Broken","model":"fake/coworker","channels":"typo"}']) {
         rmSync(errorFile, { force: true });
         writeFileSync(join(broken, "bot.json"), text);
@@ -415,7 +391,6 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
       channels: [{ id: "terminal", type: "terminal" }],
     });
     expect(readFileSync(join(dir, "responsibilities.md"), "utf8")).toBe("helps with releases\n");
-    // Its first start: who made it and where they talk with it, what it is for, and that another bot may share its screen.
     const wake = readFileSync(join(dir, "first-wake.md"), "utf8");
     expect(wake).toContain(`This is your first start. ${userInfo().username} just created you with pots bot new on this computer`);
     expect(wake).toContain("pots chat --bot second-bot");
@@ -432,7 +407,6 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect((await pots("status")).trim().split("\n").slice(1)).toEqual(
       expect.arrayContaining(["gateway: not running", "coworker: not running", "second-bot: not running", "second-bot-2: not running"]),
     );
-    // With no gateway to write bot.json.error, the reason is JSON's.
     const broken = join(gateway.home, "bots", "broken");
     mkdirSync(broken);
     writeFileSync(join(broken, "bot.json"), "{");
@@ -444,7 +418,6 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
       }
     })() as string;
     expect((await pots("bot", "list")).split("\n")[0]).toBe(`broken\t\t\tnot running; bot.json is not valid: ${reason} (${join(broken, "bot.json")})`);
-    // The same check as the gateway's: JSON that is not an object, or not a bot definition.
     for (const [text, why] of [
       ["null", /^broken\t\t\tnot running; bot.json is not valid: .+ \(.+bot\.json\)$/],
       ['{"name":"Broken","model":"fake/coworker","channels":"typo"}', /^broken\t\t\tnot running; bot.json is not valid: "channels" must be a list \(.+bot\.json\)$/],
@@ -463,7 +436,6 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
   it("does not take a gateway.pid left by a crash, whose process is another program now, for a running gateway", async () => {
     await gateway.stop();
     const status = async () => (await pots("status")).split("\n")[1];
-    // This test's own process is alive and is not a gateway; nor is one that has "pots start" in one argument.
     writeFileSync(join(gateway.home, "gateway.pid"), `${process.pid}\n`);
     expect(await status()).toBe("gateway: not running");
     const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "pots start"], { stdio: "ignore" });
@@ -473,21 +445,18 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     } finally {
       other.kill();
     }
-    // A gateway started with a global option before start is one.
     await gateway.start(["--log-level", "debug", "start"]);
     try {
       expect(await status()).toMatch(/^gateway: running \(process \d+\)$/);
     } finally {
       await gateway.stop();
     }
-    // The arguments of a gateway as systemd, launchd, the Windows task and a terminal run it, and of others.
     expect(gatewayCommand(["/usr/bin/node", "/usr/lib/node_modules/pi-durable-bot/dist/cli/pots.js", "start"])).toBe(true);
     expect(gatewayCommand(["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\a\\pots\\dist\\cli\\pots.js", "start"])).toBe(true);
     expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "--log-level", "debug", "start"])).toBe(true);
     expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "status"])).toBe(false);
     expect(gatewayCommand(["node", "/home/a/.local/bin/pots", "send", "test:#general", "start"])).toBe(false);
     expect(gatewayCommand(["node", "-e", "", "pots start"])).toBe(false);
-    // As macOS's ps gives that one: the arguments joined with spaces, then split.
     expect(gatewayCommand(["node", "-e", "", "pots", "start"])).toBe(false);
     expect(gatewayCommand(["node", "pots.js", "start"])).toBe(true);
     expect(gatewayCommand(["node", "/home/a/spots", "start"])).toBe(false);
@@ -517,7 +486,6 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(await init("fake/nope")).toEqual({ status: 1, error: 'ERROR\n  fake/nope cannot be used: "fake" has no model "nope". It has: coworker' });
     expect(await init("coworker")).toEqual({ status: 1, error: 'ERROR\n  --model must be "provider/modelId", for example anthropic/claude-opus-5-5' });
     expect(existsSync(join(gateway.home, "bots", "third"))).toBe(false);
-    // Listed, but it does not answer: a server that is not there.
     const dead = join(gateway.home, "pi-dead");
     mkdirSync(dead, { recursive: true });
     writeFileSync(join(dead, "models.json"), JSON.stringify({ providers: { dead: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: [{ id: "m", contextWindow: 32_768 }] } } }));

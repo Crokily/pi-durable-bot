@@ -1,5 +1,3 @@
-// Read-only SQL on a bot's database, for checks by hand.
-//   node scripts/log.ts <bot id> "<sql>"
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BOTS_DIR } from "../src/core/home.ts";

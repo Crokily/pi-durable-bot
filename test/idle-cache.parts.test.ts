@@ -5,17 +5,10 @@ import { IDLE_CACHE_SOURCE, isIdleCacheWake, renderIdleCacheNote, renderTimerWak
 import { formatClock } from "../src/core/time.ts";
 import type { DueTimer } from "../src/gateway/timers.ts";
 
-// The idle cache wake on its own, with a fake clock: when it looks, when it wakes, and what its note says. The gateway
-// test in pi.test.ts shows the same from outside, with a real gateway and the fake model.
-
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const START = Date.UTC(2026, 11, 14, 1, 0, 0);
 
-/**
- * An hour's entry of a 312k context (300k prompt, 12k answer), priced at $8 a long cache write and $0.20 a cache read
- * per million: the wake reads the prompt and writes the answer, after the entry the next wake writes all of it.
- */
 const entry = (data: Partial<CacheEntry> = {}): CacheEntry => ({
   at: START,
   lifetimeMs: HOUR,
@@ -24,18 +17,14 @@ const entry = (data: Partial<CacheEntry> = {}): CacheEntry => ({
   cost: { wake: 0.156, again: 2.496, cacheWrite: true },
   ...data,
 });
-/** The request ID of the wake for an entry from START: when the entry ends. */
 const idOf = (at = START, lifetimeMs = HOUR) => `${IDLE_CACHE_SOURCE}:${at + lifetimeMs}`;
 
-/** A host whose entry, work and last wake the test sets; the wakes it set. */
 function host(state: {
   entry?: CacheEntry;
   busy?: "run" | "held";
   ours?: boolean;
   paid?: { subscription: string } | "key";
-  /** Runs while pi's sign-in is checked, as other things may happen then. */
   checking?: () => void | Promise<void>;
-  /** Runs before the entry is given, as a close may come then. */
   reading?: () => void | Promise<void>;
 }) {
   const wakes: { note: string; requestId: string }[] = [];
@@ -65,7 +54,6 @@ describe("the idle cache wake", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  /** Let the clock run on to `at`, with the looks it starts. */
   const until = async (watch: IdleCacheWatch, at: number) => {
     await vi.advanceTimersByTimeAsync(at - Date.now());
     await watch.looked;
@@ -81,7 +69,6 @@ describe("the idle cache wake", () => {
     expect(wakes).toHaveLength(1);
     expect(wakes[0]!.requestId).toBe(idOf());
     expect(wakes[0]!.note).toContain("no model request for 50 min, and its context is about 312k tokens");
-    // A look again in the same stretch sets it again with the same request ID, which the timers take once.
     watch.look();
     await watch.looked;
     expect(new Set(wakes.map((wake) => wake.requestId)).size).toBe(1);
@@ -95,7 +82,6 @@ describe("the idle cache wake", () => {
     await until(watch, START + 70 * MIN);
     expect(small.wakes).toEqual([]);
 
-    // A gateway that starts 59 minutes after the request: the wake would not reach the model in time.
     vi.setSystemTime(START + 59 * MIN);
     const late = host({ entry: entry() });
     const lateWatch = new IdleCacheWatch(late.fake);
@@ -103,7 +89,6 @@ describe("the idle cache wake", () => {
     await lateWatch.looked;
     expect(late.wakes).toEqual([]);
 
-    // One that starts 55 minutes after it still wakes, at once.
     vi.setSystemTime(START + 55 * MIN);
     const soon = host({ entry: entry() });
     const soonWatch = new IdleCacheWatch(soon.fake);
@@ -120,20 +105,17 @@ describe("the idle cache wake", () => {
     watch.look();
     await until(watch, START + 50 * MIN);
     expect(wakes).toEqual([]);
-    // The run ends: the bot looks again.
     state.busy = undefined;
     watch.look();
     await watch.looked;
     expect(wakes).toHaveLength(1);
 
-    // The agent kept its context: the wake's run made the last request, and no other wake came since.
     state.entry = entry({ at: START + 51 * MIN });
     state.ours = true;
     watch.look();
     await until(watch, START + 110 * MIN);
     expect(wakes).toHaveLength(1);
 
-    // Another wake came, and its run made the last request: a new stretch.
     state.entry = entry({ at: START + 111 * MIN });
     state.ours = false;
     watch.look();
@@ -147,7 +129,6 @@ describe("the idle cache wake", () => {
     const watch = new IdleCacheWatch(fake);
     watch.look();
     await watch.looked;
-    // The clock moves to 52 minutes with no timer run, as after a sleep: the next check, half a minute later at most, wakes.
     vi.setSystemTime(START + 52 * MIN);
     await vi.advanceTimersByTimeAsync(30_000);
     await watch.looked;
@@ -156,7 +137,6 @@ describe("the idle cache wake", () => {
   });
 
   it("looks again shortly while only a hold that clears by itself is in the way, until the wake would be late", async () => {
-    // Another bot's provider wait holds the shared model from minute 49 to 51: no run of this bot ends to look again.
     const state: Parameters<typeof host>[0] = { entry: entry(), busy: "held" };
     const { fake, wakes } = host(state);
     const watch = new IdleCacheWatch(fake);
@@ -168,7 +148,6 @@ describe("the idle cache wake", () => {
     expect(wakes).toHaveLength(1);
     watch.close();
 
-    // A hold that lasts past the wake's last minute: no wake, and no timer left.
     vi.setSystemTime(START + 50 * MIN);
     const held = host({ entry: entry(), busy: "held" });
     const heldWatch = new IdleCacheWatch(held.fake);
@@ -210,7 +189,6 @@ describe("the idle cache wake", () => {
       expect(wakes).toEqual([]);
       watch.close();
     }
-    // Nor once the entry is nearly gone, when the check took that long.
     vi.setSystemTime(START + 58 * MIN);
     const state: Parameters<typeof host>[0] = { entry: entry(), checking: () => void vi.setSystemTime(START + 59 * MIN) };
     const { fake, wakes } = host(state);
@@ -247,7 +225,6 @@ describe("the idle cache wake's note", () => {
 
   it("gives the facts with API prices and the subscription they count toward", () => {
     const note = renderIdleCacheNote(entry(), now, { subscription: "Anthropic (Claude Pro/Max)" });
-    // The wake's own request keeps the entry another hour from now.
     expect(note).toContain(
       `Your main conversation has had no model request for 52 min, and its context is about 312k tokens. Its prompt cache (1 hour) would have run out at about ${formatClock(START + HOUR, now)}; this wake's request keeps it until about ${formatClock(now + HOUR, now)}, and Pots does not wake you for it again. `,
     );

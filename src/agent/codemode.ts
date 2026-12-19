@@ -3,24 +3,14 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import type { PromptInput, ToolRegistration } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 
-// pi's code mode, as pi-durable gives it: the codemode tool, whose JavaScript scripts call the agent's other tools and
-// the MCP servers' tools in a QuickJS sandbox and survive a restart, and the codemode section, which lists the tools
-// scripts can call. Every agent of the bot has it from its first request, also without an MCP server, so the tools
-// declared to the model stay the same for the bot's whole life.
-
-/** A script's memory, as in pi. */
 const MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
-/** One sandbox for every bot of the process; it starts a worker thread for each script. */
 let sandbox: CodemodeSandbox | undefined;
 
 export interface Codemode {
-  /** The codemode tool first, then the tools behind the models.* of scripts, which only scripts call. */
   tools: readonly ToolRegistration[];
-  /** The codemode section, tagged as pi tags it. Undefined without the request's input, which it lists the tools of. */
   section(input?: PromptInput, context?: Context): Promise<string | undefined>;
 }
 
-/** The namespaces of scripts' tools (the MCP servers) come from the extensions that bring them (`Extension.namespace`). */
 export function createCodemode(): Codemode {
   const extension = createCodemodeExtension({
     get sandbox() {

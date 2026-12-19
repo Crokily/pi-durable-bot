@@ -4,10 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { imageSize } from "../src/agent/judge-images.ts";
 import { type Chrome, chromeEnv, chromePath, kitPage, startChrome } from "./support/chrome.ts";
-
-// The page kit's moving parts (kit/pots-ui.js), its layout (kit/pots.css) and pots.js's answer forms in headless Chrome,
-// and the pages skill's screenshot script. Skipped where no Chrome or Chromium is installed.
 
 const path = chromePath();
 
@@ -23,7 +21,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
   it("draws a line chart whose values are huge and equal, with a few ticks", async () => {
     const page = await chrome.open(kitPage(""));
     try {
-      // 1e16 + 1 is 1e16: a tick step of 1 never moved on.
       const ticks = await page.eval<number>(
         `const t = document.createElement("table");
          t.setAttribute("data-pots-chart", "line");
@@ -58,7 +55,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       );
       expect(drawn.paths).toBe(3);
       expect(drawn.points).toBeLessThanOrEqual(2000);
-      // A spike in the middle stays.
       const top = await page.eval<number>(`Math.min(...[...document.querySelector(".pots-linebox path").getAttribute("d").matchAll(/[ML][\\d.]+ ([\\d.]+)/g)].map((m) => +m[1]))`);
       expect(top).toBeLessThan(20);
     } finally {
@@ -80,9 +76,7 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       };
       expect(await column(0)).toEqual(["Apple 2", "Bear 3", "Zebra 1"]);
       expect(await column(1)).toEqual(["Bear 3", "Zebra 1", "Apple 2"]);
-      // −12 is negative.
       expect(await column(2)).toEqual(["Zebra 1", "Bear 3", "Apple 2"]);
-      // On an English page "€1,50" is not a number (it was 150), so the column sorts as text: "€1,50", "€2", "€10".
       expect(await column(3)).toEqual(["Zebra 1", "Bear 3", "Apple 2"]);
     } finally {
       await page.close();
@@ -199,7 +193,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       );
       expect(a11y).toEqual({ named: [true, true, true], tabindex: ["0", "0", null] });
       await page.eval(`document.querySelector("[role=tab]").focus()`);
-      // Right to left, the next tab is on the left.
       await page.key("ArrowLeft", "ArrowLeft", 37);
       expect(await page.eval(`document.activeElement.textContent`)).toBe("Two");
       await page.key("ArrowRight", "ArrowRight", 39);
@@ -246,7 +239,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       );
       expect(seen.scroll).toBe(seen.inner);
       const [end, middle, start] = seen.names;
-      // At the ends, inside the bar; in the middle, centred over its line.
       expect(end!.right).toBeLessThanOrEqual(seen.track.right + 0.5);
       expect(start!.left).toBeGreaterThanOrEqual(seen.track.left - 0.5);
       expect(Math.abs((middle!.left + middle!.right) / 2 - seen.lines[1]!.left)).toBeLessThan(2);
@@ -313,7 +305,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
     const state = `({ bg: getComputedStyle(document.body).backgroundColor, theme: document.documentElement.getAttribute("data-pots-theme"),
       kept: localStorage.getItem("pots-theme"), buttons: document.querySelectorAll(".pots-theme").length,
       icon: document.querySelector(".pots-theme")?.getAttribute("data-icon"), pressed: document.querySelector(".pots-theme")?.getAttribute("aria-pressed") })`;
-    // pots.js and pots-ui.js together make one switch.
     const both = kitPage("<p>Hi</p>").replace("</head>", '<script src="../../__pots/kit/pots.js" defer></script></head>');
     let page = await chrome.open(both, { media: dark });
     try {
@@ -325,7 +316,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
     } finally {
       await page.close();
     }
-    // Another page of the host starts light; back to dark is the system's own choice, so nothing is kept.
     page = await chrome.open(kitPage("<p>Hi</p>"), { media: dark });
     try {
       expect(await page.eval(state)).toMatchObject({ bg: "rgb(255, 255, 255)", theme: "light", icon: "moon" });
@@ -336,8 +326,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // A page with one look gets no switch, and keeps its colour scheme also when the reader chose dark on another page:
-    // dark on a page that set only dark text would hide it.
     page = await chrome.open('<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><p>Hi</p></body></html>', {
       media: { "prefers-color-scheme": "light" },
       before: `localStorage.setItem("pots-theme", "dark")`,
@@ -364,14 +352,12 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
     try {
       await page.eval("localStorage.clear()");
       expect(await page.eval(state)).toEqual({ bg: "rgb(250, 250, 247)", scheme: "", buttons: 1, icon: "moon", kitIcon: null, position: "absolute", top: "8px", width: "32px", colour: "rgb(34, 34, 34)" });
-      // The choice sets color-scheme on <html>, so the page's light-dark() colours follow it.
       expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(16, 16, 16)", scheme: "dark", icon: "sun", colour: "rgb(238, 238, 238)" });
       expect(await page.eval(`document.querySelector(".pots-theme").click(); ${state}`)).toMatchObject({ bg: "rgb(250, 250, 247)", scheme: "", icon: "moon" });
     } finally {
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // The page's own rule for the switch wins over its plain look; pots-ui.js alone makes the same switch.
     page = await chrome.open(own(".pots-theme { top: 40px; width: 44px; }").replace("pots.js", "pots-ui.js"));
     try {
       expect(await page.eval(state)).toMatchObject({ buttons: 1, icon: "moon", position: "absolute", top: "40px", width: "44px" });
@@ -390,7 +376,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
     await chrome?.stop();
   });
 
-  /** A page with CSS of its own and pots.js, and a form of four questions. */
   const formPage = ({ lang = "en", css = "", between = "", script = "" } = {}) =>
     `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; } fieldset, section, label { display: block; margin: 0 0 16px; } ${css}</style>
@@ -408,10 +393,8 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
   <label data-pots-question="pin">PIN <input type="password" name="pin"></label>
   <button type="submit">Send</button>
 </form>${script}</main></body></html>`;
-  /** Sets a field's value as typing does. */
   const set = (selector: string, value: string) =>
     `(() => { const f = document.querySelector(${JSON.stringify(selector)}); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event("input", { bubbles: true })); f.dispatchEvent(new Event("change", { bubbles: true })); })()`;
-  /** Waits in the page until the expression is true, at most 3 seconds. */
   const until = (expression: string) =>
     `(async () => { for (let i = 0; i < 60; i++) { if (${expression}) return true; await new Promise((r) => setTimeout(r, 50)); } throw new Error("never: " + ${JSON.stringify(expression)}); })()`;
   const drafts = `Object.keys(localStorage).filter((k) => k.startsWith("pots-draft:"))`;
@@ -421,7 +404,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       sent: [...document.querySelectorAll("[data-pots-sent]")].map((q) => q.getAttribute("data-pots-question") + " " + q.getAttribute("data-pots-sent")) }; })()`;
 
   it("keeps what a person filled per link, encrypted, puts it back after a reload, and deletes it when all is sent", async () => {
-    // A script of the page's own hears the draft come back as it hears typing.
     const html = formPage({ script: `<script>window.heard = 0; document.addEventListener("change", () => window.heard++);</script>` });
     let page = await chrome.open(html, { width: 390 });
     const url = await page.eval<string>("location.href");
@@ -432,7 +414,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await page.eval(set('textarea[name="step-comment"]', "Try it on test first"));
       await page.eval(set('input[name="pin"]', "4711"));
       await page.eval(until(`${drafts}.length === 1 && localStorage.getItem(${drafts}[0]).length > 100`));
-      // Other pages of the host share the browser's storage: they see a name and a sealed value, not the answers or the link.
       const kept = await page.eval<{ name: string; value: string }>(`({ name: ${drafts}[0], value: localStorage.getItem(${drafts}[0]) })`);
       expect(kept.name).toMatch(/^pots-draft:[0-9a-f]{32}$/);
       expect(Object.keys(JSON.parse(kept.value)).sort()).toEqual(["at", "data", "iv"]);
@@ -448,14 +429,12 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await page.close();
     }
 
-    // Another tab of the same link has the draft; another link to the same page has its own.
     page = await chrome.openUrl(url, { width: 390 });
     const other = await chrome.open(html, { width: 390 });
     try {
       await page.eval(until(`document.querySelector('input[value="prod"]').checked`));
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(await other.eval(`document.querySelector('input[value="prod"]').checked || document.querySelector("textarea").value`)).toBe("");
-      // All of it sent: the draft goes, and a reload gives the form as the page wrote it.
       const before = chrome.submitted.length;
       await page.eval(`document.querySelector('button[type="submit"]').click()`);
       await page.eval(until(`document.querySelector("form").getAttribute("data-pots-state") === "done"`));
@@ -484,7 +463,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await first.eval(until(`${drafts}.length === 1`));
       await second.reload();
       await new Promise((resolve) => setTimeout(resolve, 300));
-      // The other page neither shows the first one's draft nor drops it.
       expect(await second.eval(`document.querySelector('input[value="prod"]').checked`)).toBe(false);
       expect(await second.eval(`${drafts}.length`)).toBe(1);
       await second.eval(`document.querySelector('input[value="test"]').click()`);
@@ -510,7 +488,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
     } finally {
       await plain.close();
     }
-    // The same file, its name encoded as another link to it may have it.
     const encoded = await chrome.openUrl(chrome.serveFile(url, "Q%26A.html", html), { width: 390 });
     try {
       await encoded.eval(until(`document.querySelector('input[value="prod"]').checked`));
@@ -523,12 +500,10 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
     const page = await chrome.open(formPage({ between: '<div style="height: 900px">Read this first.</div>' }), { width: 390, height: 700 });
     try {
       await page.eval("localStorage.clear()");
-      // Nothing filled: no bar yet.
       expect(await page.eval(bar)).toMatchObject({ shown: false });
       await page.eval(`document.querySelector('input[value="test"]').click()`);
       await page.eval(until(`!document.querySelector(".pots-partial").hidden`));
       expect(await page.eval(bar)).toEqual({ shown: true, text: "1/4 filled", disabled: false, inView: true, nearBottom: true, position: "sticky", sent: [] });
-      // Further down the form, it is still at the bottom of the screen.
       await page.eval("scrollTo(0, 1200)");
       expect(await page.eval(bar)).toMatchObject({ inView: true, nearBottom: true });
 
@@ -540,7 +515,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       ]);
       expect(await page.eval(bar)).toMatchObject({ text: "1/4 filled · 1 sent", disabled: true, sent: ["target ✓ Sent"] });
 
-      // A changed answer is not what Pots has: its mark goes, and the next send takes it with the new ones.
       await page.eval(`document.querySelector('input[value="prod"]').click()`);
       await page.eval(set("textarea", "Check the backup"));
       await page.eval(until(`!document.querySelector(".pots-partial button").disabled`));
@@ -550,12 +524,10 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await page.eval(until(`document.querySelectorAll("[data-pots-sent]").length === 2`));
       expect(Object.keys(chrome.submitted[before]!.body.answers)).toEqual(["target", "step"]);
 
-      // What was sent is part of the draft.
       await page.reload();
       await page.eval(until(`document.querySelectorAll("[data-pots-sent]").length === 2`));
       expect(await page.eval(bar)).toMatchObject({ text: "2/4 filled · 2 sent", disabled: true });
 
-      // A send Pots refused says so in the bar, and can be tried again.
       chrome.answerWith(400);
       await page.eval(`document.querySelector('input[value="sales"]').click()`);
       await page.eval(until(`!document.querySelector(".pots-partial button").disabled`));
@@ -564,7 +536,6 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       expect(await page.eval(bar)).toMatchObject({ disabled: false, sent: ["target ✓ Sent", "step ✓ Sent"] });
       chrome.answerWith(200);
 
-      // The full send takes everything, and the bar and the marks go.
       before = chrome.submitted.length;
       await page.eval(`document.querySelector('button[type="submit"]').click()`);
       await page.eval(until(`document.querySelector("form").getAttribute("data-pots-state") === "done"`));
@@ -591,20 +562,18 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // overflow-x: hidden on both html and body makes the body a box that clips and does not scroll: sticky stays put.
+    // body's overflow goes to the viewport only when html's overflow is visible (https://www.w3.org/TR/css-overflow-3/#overflow-propagation).
     page = await chrome.open(formPage({ css: "html, body { overflow-x: hidden; }", between: '<div style="height: 900px"></div>' }), { width: 390, height: 700 });
     try {
       await page.eval(`document.querySelector('input[value="test"]').click()`);
       await page.eval(until(`!document.querySelector(".pots-partial").hidden`));
       expect(await page.eval(bar)).toMatchObject({ shown: true, position: "fixed", inView: true, nearBottom: true });
-      // Past the end of the form, it goes.
       await page.eval(`document.body.insertAdjacentHTML("beforeend", '<div style="height: 1500px"></div>'); document.querySelector('button[type="submit"]').scrollIntoView({ block: "start" })`);
       await page.eval(until(`document.querySelector(".pots-partial").hidden`));
     } finally {
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // One question has no part to send first.
     page = await chrome.open(`<!doctype html><html><head><script src="../../__pots/kit/pots.js"></script></head><body><form data-pots><label data-pots-question="a">A <input name="a"></label><button>Send</button></form></body></html>`);
     try {
       await page.eval(set('input[name="a"]', "x"));
@@ -631,7 +600,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
   it("takes a phone-width page at that width, not a crop of a wider one", async () => {
     const url = chrome.serve(kitPage(`<p id="w">width</p><script>document.getElementById("w").textContent = innerWidth;</script>`));
     const png = join(out, "phone.png");
-    // Not spawnSync: the page comes from this process.
+    // spawnSync blocks this process's event loop until the child exits (https://nodejs.org/api/child_process.html#synchronous-process-creation).
     const stdout = await new Promise<string>((resolve, reject) =>
       execFile(process.execPath, [fileURLToPath(new URL("../skills/pages/shot.mjs", import.meta.url)), url, "390", png, "dark"], { env: { ...chromeEnv(), CHROME: path }, timeout: 30_000 }, (error, out, err) =>
         error ? reject(new Error(`${error.message}\n${err}`)) : resolve(out),
@@ -639,8 +608,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     );
     const report = JSON.parse(stdout);
     expect(report).toMatchObject({ width: 390, innerWidth: 390, scrollsSideways: false, errors: [] });
-    // The PNG's width, from its header.
-    expect(readFileSync(png).readUInt32BE(16)).toBe(390);
+    expect(imageSize(readFileSync(png))?.width).toBe(390);
   }, 40_000);
 
   it("takes a page taller than 16000px in parts that cover all of it", async () => {
@@ -653,8 +621,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     );
     const report = JSON.parse(stdout);
     expect(report.files).toEqual([png, join(out, "long-2.png")]);
-    // The heights, from the PNG headers, add up to the page's.
-    const heights = report.files.map((f: string) => readFileSync(f).readUInt32BE(20));
+    const heights = report.files.map((f: string) => imageSize(readFileSync(f))!.height);
     expect(heights[0]).toBe(16000);
     expect(heights[0] + heights[1]).toBe(report.height);
   }, 40_000);

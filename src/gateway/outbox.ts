@@ -8,42 +8,20 @@ import { MessageLog, type OutageNotice } from "./log.ts";
 
 export interface SendResult {
   readonly message: Address;
-  /** The place the message is in. */
   readonly place?: Address;
-  /** True when a crash left the send unclear and the message was found on the platform instead of sent again. */
   readonly recovered?: boolean;
-  /** True when this send ID was already sent before. */
   readonly repeated?: boolean;
 }
 
 export interface OutboxHooks {
-  /** Test hook: runs after the platform accepted a send and before the outbox records it. */
   afterPlatformSend?: (sendId: string) => void;
 }
 
 export type SendError = BadSend | LogError | ChannelError | NoChannelForAddress;
 
-/**
- * Sends once per send ID, across crashes:
- * - the outbox says sent → return that message;
- * - the outbox says sending (a crash in the middle) → look on the platform for a message with this send ID, and only
- *   send when there is none ("check, then send");
- * - otherwise record "sending", send, record "sent".
- * A sent message goes into the inbox as an event, so the log gets it the same way as every other message.
- *
- * Sends to one place go out in the order they came, each once the one before it has ended (posted, or failed): a
- * platform orders messages by when their posts reach it, so posts made at the same time can land out of order. Sends
- * to other places do not wait. The line is in memory: after a crash, pi-durable runs the unfinished send calls again,
- * in the order of their calls, and they line up again.
- */
 export class Outbox extends Context.Service<
   Outbox,
   {
-    /**
-     * The send's span is a child of `parent` (the agent's tool call) and links to `wakes`, the spans of the wakes the
-     * agent works on, looked up when the send's turn comes. Without a parent, as from the command line, it is a child of
-     * the first wake. The send takes its place in its place's line when the effect starts.
-     */
     send(
       sendId: string,
       to: Address,
@@ -51,7 +29,6 @@ export class Outbox extends Context.Service<
       wakes?: Effect.Effect<readonly Tracer.AnySpan[]>,
       parent?: Tracer.AnySpan,
     ): Effect.Effect<SendResult, SendError>;
-    /** A notice waits with the agent's sends. Only at its turn do we check whether to post it, and under which ID. */
     postLine(notice: OutageNotice, wakes: Effect.Effect<readonly Tracer.AnySpan[]>): Effect.Effect<void, SendError>;
     readonly hooks: OutboxHooks;
   }
@@ -64,7 +41,6 @@ export class Outbox extends Context.Service<
       const inbox = yield* Inbox;
       const { print } = yield* GatewayConfig;
       const hooks: OutboxHooks = {};
-      // Per place, the end of the last send in its line: it settles once that send and every send before it ended.
       const lines = new Map<Address, Promise<void>>();
       const inLine = <A, E, R>(key: Address, effect: Effect.Effect<A, E, R>) =>
         Effect.acquireUseRelease(
@@ -72,7 +48,6 @@ export class Outbox extends Context.Service<
             const before = lines.get(key);
             let release!: () => void;
             const mine = new Promise<void>((resolve) => (release = resolve));
-            // A send stopped while it waits must not let the next one pass the send before it.
             const end = before ? before.then(() => mine) : mine;
             lines.set(key, end);
             void end.then(() => {
@@ -86,7 +61,6 @@ export class Outbox extends Context.Service<
 
       const lineOf = (to: Address) => placeOf(channels.list(), to).place ?? to;
 
-      /** A send, or the destination of the send ID's first call when that is in another line: the send goes there. */
       const send = (sendId: string, to: Address, text: string, line?: AutomaticLine) =>
         Effect.gen(function* () {
           if (!text.trim()) return yield* Effect.fail(new BadSend({ message: "text is empty" }));
@@ -96,7 +70,6 @@ export class Outbox extends Context.Service<
             yield* Effect.annotateCurrentSpan({ result: "repeated", message: record.message! });
             return { message: record.message!, ...placeOf(channels.list(), record.message!), repeated: true };
           }
-          // A send ID is bound to its first call: a call again with it sends that text, to that destination, in its line.
           if (record && lineOf(record.to_address) !== lineOf(to)) return { elsewhere: record.to_address };
           const adapter = yield* channels.adapterFor(record?.to_address ?? to);
           if (record) {

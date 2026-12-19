@@ -6,8 +6,6 @@ import { afterAll, describe, expect, it } from "vitest";
 import { ControlServer } from "../src/bot/control.ts";
 import { socketAddress } from "../src/core/home.ts";
 
-// A control endpoint on its own: where its socket goes, who may use it, and what a failed start leaves.
-
 const dirs: string[] = [];
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });

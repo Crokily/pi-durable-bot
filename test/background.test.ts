@@ -7,19 +7,11 @@ import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// The main agent stays able to answer while its own command runs: a person's message that waits behind a bash or
-// screen command of the main agent that has run 10 s (1 s here) moves the command to the background, where it runs on,
-// and its end comes back later as "[command ended]"; a person's message ends the main agent's task wait at once. The
-// main agent that does not answer, a command stopped for a message, or an end told twice or never, would show only as a
-// confused bot, so these are checked from outside: the platform, the model requests, the bot's log and the processes.
-
-/** POTS_TEST_TIME_SCALE: the 10 s before a command moves are 1 s. */
 const SCALE = 0.1;
 const MOVE_MS = 10_000 * SCALE;
 
 let model: FakeModel;
 let gateway: TestGateway;
-/** The model's answer to a request that names it waits until the test lets it go. */
 let held: Promise<void> | undefined;
 
 afterEach(async () => {
@@ -28,19 +20,9 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
 
-/** A command that says it started, runs until a person puts the file `name` in the workspace, and says it ended. */
 const until = (name: string) => `echo $$ > ${name}.pid; echo before; until [ -e ${name} ]; do sleep 0.2; done; echo after; echo > ${name}.done`;
 const SECRET = "sk-live-0123456789ABCDEFghij";
 
-/**
- * The main agent: for "please run slow" a command that runs until go (with "with a limit", 6 s at most), for "please run
- * other" one that runs until go2, for "please run quick" one that ends at once, for "please run secret" one that prints
- * a secret in two parts around go, for "please run on screen" a screen command until go, for "please run in a script" a
- * codemode script whose bash runs until go. For "please wait for a child" it starts c1 on "wait for go" and waits for it;
- * for "please nest" c1 starts c2 on "wait for go" and waits for it. For "please stop the command" it reads the moved
- * command's output file, then runs the stop the move gave. Any other message it answers in its place; the end of a
- * command it tells in #general.
- */
 async function script(request: FakeRequest): Promise<FakeReply> {
   const last = request.messages.at(-1);
   if (isChild(request)) {
@@ -97,27 +79,22 @@ async function script(request: FakeRequest): Promise<FakeReply> {
     const log = /^Its whole output goes to (.*)\.$/m.exec(movedResults(request).at(-1) ?? "")?.[1];
     return log ? { call: { name: "read", arguments: { path: log } } } : { text: "no log" };
   }
-  // A wake from a place: an answer there.
   const place = /^Place: .* \((test:#[\w-]+),/m.exec(text)?.[1];
   const said = /^ {2}Text: (.*)$/m.exec(text)?.[1] ?? "?";
   return place ? { call: { name: "send", arguments: { to: place, text: `answer: ${said}` } } } : { text: "nothing to do" };
 }
 
-/** The main agent's requests. */
 const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
-/** The tool results of moved calls in a request. */
 const movedResults = (request: FakeRequest) => request.messages.filter((message) => message.role === "tool" && message.content.startsWith("Still running, not finished")).map((message) => message.content);
-/** Every tool result the main agent got, once each. */
 const toolResults = () => [...new Set(mainRequests().flatMap((request) => request.messages.filter((message) => message.role === "tool").map((message) => message.content)))];
 const moves = () => toolResults().filter((text) => text.startsWith("Still running, not finished"));
-/** Every input the main agent got, once each. */
 const inputs = () => [...new Set(mainRequests().flatMap((request) => request.messages.filter((message) => message.role === "user").map((message) => message.content)))];
 const ends = () => inputs().filter((text) => text.startsWith("[command ended]"));
 const sent = (start: string) => gateway.sent().filter((record) => record.text?.startsWith(start));
 const workspace = (file: string) => join(gateway.botDir, "workspace", file);
 const put = (file: string) => writeFileSync(workspace(file), "");
 const started = (name = "go") => waitFor(() => existsSync(workspace(`${name}.pid`)) && readFileSync(workspace(`${name}.pid`), "utf8").trim() !== "", { what: `the command until ${name}` });
-/** Whether the command until go runs: on Windows, Git Bash's process IDs are not Windows', so undefined there. */
+// Git Bash's process IDs are Cygwin's, not the Windows ones: https://cygwin.com/cygwin-ug-net/ps.html
 const runs = (name = "go") => {
   if (process.platform === "win32") return undefined;
   try {
@@ -128,7 +105,6 @@ const runs = (name = "go") => {
   }
 };
 const commandWakes = () => gateway.query<{ id: string; place: string | null; text: string }>("SELECT id, place, text FROM bot_wakes WHERE reason = 'command'");
-/** Drop the output lines of the test's own failures, which afterEach would count. */
 const forgetFailures = () => gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => !/failed/i.test(String(line.message))));
 
 async function setUp(options: { timeScale?: number; env?: Record<string, string>; definition?: Record<string, unknown>; files?: string[] } = {}): Promise<void> {
@@ -148,7 +124,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await setUp();
     gateway.say("general", "alice", `@${ME} please run slow`);
     await started();
-    // No mention: a message in the place the bot works on, as on 12-18.
     gateway.say("general", "alice", "hello?");
     await waitFor(() => sent("answer: hello?").length === 1, { what: "the answer while the command runs" });
     expect(runs()).not.toBe(false);
@@ -161,8 +136,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     const log = /^Its whole output goes to (\S+)\.$/m.exec(move!)![1]!;
     expect(readFileSync(log, "utf8")).toBe("before\n");
 
-    // Another command runs while the first one ends: the end is not a person's, so it moves nothing, and it comes right
-    // after that command's result, in the same run, as a steer.
     gateway.say("general", "alice", `@${ME} please run other`);
     await started("go2");
     put("go");
@@ -177,7 +150,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     const [end] = ends();
     expect(end).toMatch(new RegExp(`^\\[command ended\\] background command ${task} \\(bash\\) ended after \\d+ s: exit code 0\\.\\nNow: .*\\nCommand: echo \\$\\$ > go\\.pid;.*\\nStarted: .*, moved to the background after \\d+ s\\nStarted while you worked on: test:#general\\nOutput \\(also in ${log.replace(/[.\\]/g, "\\$&")}\\):\\n {2}before\\n {2}after\\n`));
     expect(readFileSync(log, "utf8")).toBe("before\nafter\n");
-    // Told once, for no place.
     await pause(1_000);
     expect(ends()).toHaveLength(1);
     expect(commandWakes()).toEqual([expect.objectContaining({ id: `command-end:${task}`, place: null })]);
@@ -201,11 +173,9 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
   });
 
   it("moves a command that ran past the 10 s at once, and never moves one no person waits behind", async () => {
-    // 5 s before a move, so that at once and after the wait are far apart.
     await setUp({ timeScale: 0.5 });
     gateway.say("general", "alice", `@${ME} please run slow`);
     await started();
-    // No default time limit, and no move without a person.
     await pause(6_000);
     expect(moves()).toHaveLength(0);
     expect(runs()).not.toBe(false);
@@ -239,7 +209,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     expect(sent("answer: a question")[0]!.place).toBe("dm-bob");
     expect(runs()).not.toBe(false);
     expect(moves()).toHaveLength(1);
-    // It joined the run: its wake is right after the moved result, in the request that has it.
     const request = mainRequests().find((each) => movedResults(each).length > 0)!;
     expect(request.messages.at(-1)!.content).toMatch(/^\[wake\] DM\n/);
     put("go");
@@ -265,7 +234,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await started();
     gateway.say("general", "alice", `@${ME} please stop the command`);
     await waitFor(() => ends().length === 1, { what: "the end", timeout: 30_000 });
-    // It read the file, then ran the stop.
     expect(toolResults()).toContain("before\n");
     expect(ends()[0]).toMatch(/^\[command ended\] background command \d+ \(bash\) ended after \d+ s: exit code [1-9]\d*\./);
     expect(runs()).not.toBe(true);
@@ -342,12 +310,10 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await waitFor(() => moves().length === 1, { what: "the move" });
     put("go");
     await waitFor(() => ends().length === 1, { what: "the end" });
-    // The file starts with the tail so far, which joins what a color code split.
     const log = /^Its whole output goes to (\S+)\.$/m.exec(moves()[0]!)![1]!;
     expect(readFileSync(log, "utf8")).toMatch(/^pre \[secret\]\n/);
     expect(ends()[0]).not.toContain(SECRET);
     for (const request of model.requests) expect(JSON.stringify(request)).not.toContain(SECRET);
-    // Not checked here: what pi keeps of a running call's output joins it too, as for any command (not this change's).
   });
 
   it("keeps a moved command's environment: bash without the screen's variables", async () => {
@@ -361,7 +327,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await waitFor(() => ends().length === 1, { what: "the end" });
   });
 
-  // A display of its own, so the machine's lease file has a screen no other Pots uses.
   it.runIf(process.platform === "linux")("moves a screen command with the screen's environment, and it keeps the screen until it ends", async () => {
     await setUp({ definition: { screen: { DISPLAY: ":4242" } } });
     const lease = () => {
@@ -378,7 +343,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     await waitFor(() => sent("answer: hello?").length === 1, { what: "the answer" });
     expect(moves()[0]).toContain("\nYou keep the screen until it ends.\n");
     expect(moves()[0]).toContain("\nOutput so far:\ndisplay :4242\nbefore\n");
-    // The run that moved it ended: the screen stays the main agent's while the command runs.
     await pause(1_500);
     expect(lease()).toEqual({ running: 1 });
     put("go");
@@ -457,7 +421,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
         expect(ends()[0]).toMatch(
           /^\[command ended\] background command \d+ \(bash\): Pots restarted before its end was recorded\.( It still ran, and Pots stopped its scope at this start\.| It may still run: process \d+, which Pots started at .*\.)? Check whether it did its work before you run it again\.\n/,
         );
-        // Its scope stopped on Linux with a user manager.
         if (/It still ran/.test(ends()[0]!)) await waitFor(() => runs() === false, { what: "the command's end" });
       }
       await pause(2_000);
@@ -493,7 +456,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     expect(toolResults().some((text) => text.includes("script got exit 0"))).toBe(true);
     expect(moves()).toHaveLength(0);
 
-    // A child's command: the main agent is free, and the child's command does not move.
     writeFileSync(workspace("go.pid"), "");
     rmSync(workspace("go"));
     gateway.say("general", "alice", `@${ME} please probe`);
@@ -530,7 +492,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
   });
 
   it("runs a command on when its output file cannot be made, and says so", async () => {
-    // Under a file, so that no one can make the folder.
     const file = join(tmpdir(), `pots-not-a-folder-${randomUUID()}`);
     writeFileSync(file, "");
     onTestFinished(() => rmSync(file, { force: true }));
@@ -539,7 +500,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     gateway.say("general", "alice", `@${ME} please run slow`);
     await started();
     gateway.say("general", "alice", "hello?");
-    // The move does not wait for the disk: it names the file, and the end says it could not be made.
     await waitFor(() => moves().length === 1, { what: "the move" });
     const log = /\nIts whole output goes to (\S+)\.\n/.exec(moves()[0]!)![1]!;
     put("go");
@@ -557,7 +517,6 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     put("go");
     await waitFor(() => ends().length === 1, { what: "the end" });
     expect(ends()[0]).toMatch(/\n {2}before\n {2}after\nIts output file \S+ is incomplete: the test broke it\. The end gives the last of the output\.\n/);
-    // A file that misses output is not called the whole of it.
     expect(ends()[0]).not.toContain("also in");
     forgetFailures();
   });

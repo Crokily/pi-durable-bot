@@ -1,12 +1,5 @@
 import { type Language, language } from "../core/language.ts";
 
-// What pots init, pots login and pots chat say to people, in the languages Pots speaks, chosen by the language of this
-// computer. Each language says the same things in its own words, written to ASD-STE100 (Simplified Technical English,
-// and the same rules in Chinese and Portuguese): short sentences, one thing in each, the reader's own words. Names of
-// products and commands stay as they are. What only a coding agent or a script reads, such as the errors of flags and
-// pots login --list, is English.
-
-/** A reason as a sentence: its own end mark when it has one (such as a question mark), else this one. */
 const ended = (reason: string, mark: string): string => (/[.?!。？！]$/.test(reason.trim()) ? reason.trim() : reason.trim() + mark);
 
 export interface Words {
@@ -81,7 +74,6 @@ export interface Words {
   setupLeft: (name: string) => string;
   leave: string;
   running: (name: string) => string;
-  /** What a new bot asks once its setup is done, to learn what the person wants it to do. */
   you: string;
   edited: string;
   reacted: (name: string, emoji: string) => string;
@@ -94,32 +86,20 @@ export interface Words {
   asksForSecrets: (name: string, keys: string, file: string) => string;
   couldNotSave: (error: string) => string;
   answeredElsewhere: string;
-  /** What an answer to a request for secrets did, in pots chat or on the chat page. */
   secretsAnswered: (saved: string, skipped: string) => string;
-  /** The setup page, from pots init. */
   serviceFirst: (kind: string) => string;
   oldGateway: (version: string) => string;
-  /** The gateway does not serve the page yet: it is starting. */
   serviceStarting: string;
   serviceDidNotStart: (seconds: number) => string;
   serviceDoesNotAnswer: (seconds: number) => string;
-  /** The gateway that ran when pots init began has stopped, and pots init did not start the service. */
   gatewayGone: string;
-  /** Without a terminal to ask in: what makes an older service serve the setup page. */
   restartOld: string;
-  /** --no-service, and no Pots service runs to serve the setup page. */
   noServicePage: string;
-  /** The service could not be installed or started for the page: the bot is made without it. */
   noServiceAfter: (reason: string) => string;
-  /** While a new Quick Tunnel starts for a link. */
   tunnelStarting: string;
-  /** What a setup link through a Quick Tunnel means for what is typed on the page, and the way around it. */
   tunnelSetupNote: string;
-  /** The same for a chat link, whose page takes the keys the bot asks for. */
   tunnelChatNote: string;
-  /** What a link over the local network means: plain HTTP. */
   lanNote: string;
-  /** pots init stops waiting: the gateway cannot say what happens to the link any more. */
   pageLost: (reason: string) => string;
   restartService: string;
   inTerminal: string;
@@ -130,7 +110,6 @@ export interface Words {
   openingPage: string;
   openingChat: string;
   ifNotOpened: (url: string) => string;
-  /** The browser that $BROWSER names did not start. */
   browserFailed: (browser: string, reason: string) => string;
   openOnDevice: string;
   linkFailed: (error: string) => string;
@@ -138,9 +117,7 @@ export interface Words {
   pageWaiting: string;
   pageMade: (name: string) => string;
   pageEnded: string;
-  /** The chat page, from pots chat. */
   chatOnDevice: string;
-  /** The bot's state, as the chat page shows it too. */
   waitingModel: (name: string, cause: string) => string;
   modelHeld: (name: string, model: string, why: string) => string;
   helpers: (name: string, count: number) => string;
@@ -519,5 +496,4 @@ const pt: Words = {
 
 export const WORDS: Record<Language, Words> = { en, zh, pt };
 
-/** The words in the language of this computer. */
 export const words = (): Words => WORDS[language()];

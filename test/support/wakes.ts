@@ -1,9 +1,5 @@
 import type { LinkWakes } from "../../src/pages/links.ts";
 
-/**
- * Wakes as the timers keep them: one per request ID, seen in woke once the link's transaction committed. failing: how
- * many of the next wakes fail, as a database that is busy; the transaction of the change they belong to fails with them.
- */
 export function recordWakes(woke: { note: string; requestId: string }[], failing: { failWakes: number } = { failWakes: 0 }): LinkWakes {
   const seen = new Set(woke.map((wake) => wake.requestId));
   let waiting: { note: string; requestId: string }[] = [];

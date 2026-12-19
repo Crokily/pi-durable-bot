@@ -15,11 +15,6 @@ import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem } f
 import { type LinkWakes, Links, newToken } from "./links.ts";
 import { BotLogins, type LoginOptions } from "./login.ts";
 
-// A bot's pages and links, in its own bot.sqlite: each link is written before it is given out, so it works after a
-// restart; it goes with its page, or with the bot. A link is to one folder: when that folder is deleted, or another
-// folder takes its name, the link is dead for good. Secret values never come here: a password page's link keeps only
-// its file, its key names, its times and the ID of the submission that claimed it.
-
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS bot_pages (
   name TEXT PRIMARY KEY,
@@ -54,18 +49,14 @@ CREATE TABLE IF NOT EXISTS bot_secret_links (
 );
 `;
 
-/** Columns that came after the tables, added to a bot.sqlite from before them. */
 const ADDED_COLUMNS = [
   ["bot_page_links", "folder", "TEXT"],
   ["bot_secret_links", "claim", "TEXT"],
 ] as const;
 
 const DAY_MS = 86_400_000;
-/** A page under pages/, not pages/keep/, that nobody opened or linked and nothing changed for this long is deleted with its links. */
 export const PAGE_DAYS = 30;
-/** A password link that was not submitted stops working after this long. */
 export const SECRET_LINK_MS = 3_600_000;
-/** An open is written at most this often per page: a page loads many files, and a live page asks for its version often. */
 const OPEN_WRITE_MS = 60_000;
 
 const SECRET_FILE = /^\w[\w.-]{0,99}$/;
@@ -80,7 +71,6 @@ interface PageRow {
   opened_at: number | null;
 }
 
-/** A page with the time its newest link was made, which counts as activity for the cleanup. */
 const PAGE_ACTIVITY = "SELECT p.*, (SELECT MAX(l.created_at) FROM bot_page_links l WHERE l.page = p.name) AS linked_at FROM bot_pages p";
 
 interface LinkRow {
@@ -89,7 +79,6 @@ interface LinkRow {
   page: string;
   made_for: string | null;
   created_at: number;
-  /** The identity of the page folder the link was made for (device and inode). */
   folder: string | null;
 }
 
@@ -106,11 +95,9 @@ interface SecretRow {
   claimed_at: number | null;
   used_at: number | null;
   woken_at: number | null;
-  /** The ID of the submission that claimed the link, also in a comment line of the file it wrote. */
   claim: string | null;
 }
 
-/** A page link someone opened: what the page server needs to serve it and to tell the bot. */
 export interface OpenedLink {
   readonly id: string;
   readonly page: string;
@@ -145,61 +132,42 @@ export interface PageListing {
 
 export interface BotPagesOptions {
   readonly id: string;
-  /** The bot's folder: pages/ is in it. */
   readonly dir: string;
   readonly sql: Sql;
-  /** Where password pages write their files. */
   readonly secretsDir: string;
-  /** The bot's name, for the password page. */
   readonly name: () => string;
-  /** How the bot is woken when a link is used or ends: in the link's transaction. */
   readonly wakes: LinkWakes;
   readonly print: Print;
-  /** The wall clock; tests move it. */
   readonly clock?: () => number;
-  /** For desktop pages: bot.json's vnc and screen, read at each use, and the screen leases (by default this process's). */
   readonly desktop?: {
     readonly vnc: () => VncSetting | undefined;
     readonly screen: () => Screen | undefined;
     readonly leases?: () => ScreenLeases;
-    /** Pots' own VNC server, for a bot.json without vnc: on Windows. */
     readonly ownVnc?: () => OwnVnc | undefined;
   };
-  /** For login pages: pi's models of this process, and how a login is tried. Without it, no login link can be made. */
   readonly login?: Omit<LoginOptions, "sql" | "wakes" | "print" | "clock">;
-  /** For chat pages: the bot's status, as facts, and the folder of its terminal channel now (undefined: it has none). */
   readonly chat?: { readonly status: () => Promise<StatusFacts>; readonly terminal?: () => string | undefined };
 }
 
-/** "made for X", for the notes and the page: who a link was made for, never who used it. */
 const madeFor = (person: string | null) => person ?? "anyone";
 
 const linkId = (row: { id: number }) => `L${row.id}`;
 const secretId = (row: { id: number }) => `S${row.id}`;
 
-/** The pages and links of one bot. */
 export class BotPages {
   readonly id: string;
   readonly dir: string;
-  /** The bot's desktop pages. */
   readonly desktop: BotDesktop;
-  /** The bot's login pages. */
   readonly login: BotLogins;
-  /** The bot's chat pages: its terminal DM in a browser. */
   readonly chat: BotChats;
   readonly #sql: Sql;
   readonly #options: BotPagesOptions;
   readonly #clock: () => number;
-  /** The password links: no Start, and no timer, as a link past its time only reads as expired. */
   readonly #secrets: Links<SecretRow>;
-  /** The password links whose submission runs in this process now, between its steps. */
   readonly #submitting = new Set<number>();
   #cleaning: ReturnType<typeof setInterval> | undefined;
-  /** The cleanup that runs now, which a stop waits for, so it never runs on a closed database. */
   #cleanup: Promise<void> = Promise.resolve();
-  /** One change at a time per page: making or opening a link waits while a cleanup deletes the page, and the reverse. */
   readonly #locks = new Map<string, Promise<void>>();
-  /** Test hooks: a crash between the steps of a password page's submission. */
   readonly crashTests = { beforeSecretWrite: () => {}, afterSecretWrite: () => {}, afterSecretUsed: () => {} };
 
   private constructor(options: BotPagesOptions, desktop: BotDesktop, login: BotLogins, chat: BotChats) {
@@ -251,7 +219,6 @@ export class BotPages {
     return new BotPages(options, desktop, login, chat);
   }
 
-  /** Run work alone for this page, in this process: the one gateway is the only process that serves and cleans. */
   async #withPage<T>(page: string, work: () => Promise<T>): Promise<T> {
     const before = this.#locks.get(page) ?? Promise.resolve();
     const run = before.then(work);
@@ -267,11 +234,6 @@ export class BotPages {
     }
   }
 
-  /**
-   * The identity of the page's folder now, after the links of a folder that is gone, or that another folder of the same
-   * name replaced, are taken back for good; a link from before folders were recorded takes the folder it finds. Run
-   * under #withPage.
-   */
   async #settle(page: string): Promise<string | undefined> {
     const folder = await pageFolder(this.dir, page);
     const current = folder ? await identity(folder) : undefined;
@@ -291,11 +253,6 @@ export class BotPages {
     return this.#options.name();
   }
 
-  /**
-   * After a start: finish what a stop or a crash cut off between the steps of a password page's submission. A link
-   * claimed whose file was written is marked used, with its wake; one whose file was not is open again, so the person
-   * can send it again. A link used whose wake an earlier version had not set wakes the bot now, once.
-   */
   async resume(): Promise<void> {
     await this.desktop.resume();
     await this.login.resume();
@@ -303,13 +260,10 @@ export class BotPages {
     await this.#secrets.resume();
   }
 
-  /** What a failure, a stop or a crash left unfinished of password pages: at a start, and again after a step failed. */
   async #finishSecrets(): Promise<void> {
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
-      // A submission of this process is between its steps: it finishes them itself.
       if (this.#submitting.has(row.id)) continue;
-      // Only the claim's own line in the file shows that its write happened: a file with the keys may be an older one.
-      if (await this.#written(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
+      if (await this.#hasClaimLine(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
       else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
     }
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND woken_at IS NULL")) {
@@ -320,12 +274,9 @@ export class BotPages {
         this.#wakeFailed(row, error);
       }
     }
-    // A used link whose claim line may still be in its file: a crash came before the line went, or an earlier version
-    // left it there.
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND claim IS NOT NULL")) await this.#removeClaim(row);
   }
 
-  /** Delete old pages now, and then once a day, on the wall clock. */
   startCleanup(): void {
     const clean = () => {
       this.#cleanup = this.#cleanup
@@ -344,12 +295,10 @@ export class BotPages {
     return this.#cleanup;
   }
 
-  // ---- Links ----
-
   async createLink(page: string, person?: string): Promise<{ id: string; token: string }> {
     const problem = pageNameProblem(page);
     if (problem) throw new Error(problem);
-    const forPerson = personProblem(person);
+    const forPerson = validPerson(person);
     return this.#withPage(page, async () => {
       const folder = await this.#settle(page);
       if (!folder) throw new Error(`there is no page folder pages/${page}/ (or it is a symbolic link); write pages/${page}/index.html first`);
@@ -371,12 +320,11 @@ export class BotPages {
     if (new Set(input.keys).size !== input.keys.length) throw new Error("a key is given twice");
     const text = input.text ?? "";
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
-    const forPerson = personProblem(input.person);
+    const forPerson = validPerson(input.person);
     const made = await this.#secrets.make({ file: input.file, keys: JSON.stringify(input.keys), text, made_for: forPerson }, this.#clock() + SECRET_LINK_MS);
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
 
-  /** Revoke a link by its ID (L3, S2, D1, G1, C1) or its token. The link ID, or undefined when there is no such link. */
   async revoke(link: string): Promise<string | undefined> {
     const desktop = await this.desktop.revoke(link);
     if (desktop) return desktop;
@@ -401,7 +349,6 @@ export class BotPages {
             ? undefined
             : await tx.get<SecretRow>("SELECT * FROM bot_secret_links WHERE token = ? AND state != 'revoked'", link);
       if (!secret) return undefined;
-      // A link being used or used stays as it is: its file is written, and its wake goes out.
       if (secret.state === "open") await tx.run("UPDATE bot_secret_links SET state = 'revoked' WHERE id = ?", secret.id);
       return secretId(secret);
     });
@@ -447,13 +394,6 @@ export class BotPages {
     };
   }
 
-  // ---- Serving ----
-
-  /**
-   * The page link with this token, when it is not revoked and its page folder is still the one it was made for; the
-   * page counts as opened now. Alone for its page, so a cleanup either sees the open and keeps the page, or deleted the
-   * page and its links before it. A link whose folder is gone or replaced is taken back here.
-   */
   async openLink(token: string): Promise<OpenedLink | undefined> {
     const found = await this.#sql.get<LinkRow>("SELECT * FROM bot_page_links WHERE token = ? AND revoked_at IS NULL", token);
     if (!found) return undefined;
@@ -469,12 +409,10 @@ export class BotPages {
     });
   }
 
-  /** The page's version now; a change since the last look counts as the page's last change. */
   version(page: string): Promise<string | undefined> {
     return this.#observe(page);
   }
 
-  /** Someone sent answers on a page, all of them or a part with more to come: wake the bot, once per submission ID. */
   async answer(link: OpenedLink, submission: string, version: string, answers: Record<string, unknown>, partial = false): Promise<void> {
     const note = `page answer${partial ? " (partial: some answers now, more may follow)" : ""}: someone used link ${link.id} (made for ${madeFor(link.madeFor)}) on page ${link.page} (version ${version}): ${JSON.stringify(answers)}`;
     await this.#sql.transaction((tx) => this.#options.wakes.add(tx, note, `page:${link.id}:${submission}`));
@@ -482,18 +420,12 @@ export class BotPages {
     this.#options.print("page answer", { link: link.id, page: link.page, ...(partial ? { partial } : {}) });
   }
 
-  /** A password link, for its page: undefined when there is none or it was revoked. A GET never uses it up. */
   async secretLink(token: string): Promise<SecretView | undefined> {
     const row = await this.#sql.get<SecretRow>("SELECT * FROM bot_secret_links WHERE token = ? AND state != 'revoked'", token);
     if (!row) return undefined;
     return { id: secretId(row), file: row.file, keys: JSON.parse(row.keys) as string[], text: row.text, expiresAt: row.expires_at, state: secretState(row, this.#clock()) };
   }
 
-  /**
-   * Someone sent a password page. The first submission of an open link that has every value wins: it claims the link,
-   * writes the values to the file, marks the link used and wakes the bot, each step recorded, so resume() finishes the
-   * sequence after a crash. The values are only in this call.
-   */
   async submitSecret(token: string, form: URLSearchParams): Promise<SecretResult> {
     const now = this.#clock();
     const claim = randomBytes(12).toString("hex");
@@ -516,12 +448,10 @@ export class BotPages {
     }
   }
 
-  /** The claimed link's values go into its file, then the link is used with the bot's wake. */
   async #write(claimed: SecretRow, form: URLSearchParams, claim: string): Promise<SecretResult> {
     const keys = JSON.parse(claimed.keys) as string[];
     this.crashTests.beforeSecretWrite();
     try {
-      // The claim's line goes in the same write as the values: after a crash, it alone shows the write happened.
       writeSecrets(join(this.#options.secretsDir, claimed.file), Object.fromEntries(keys.map((key) => [key, form.get(key)!.trim()])), claim);
     } catch (error) {
       await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ? AND state = 'writing'", claimed.id);
@@ -531,8 +461,6 @@ export class BotPages {
     try {
       await this.#used(claimed);
     } catch (error) {
-      // The values are in the file with the claim's line, so the person is done: Pots marks the link used and wakes the
-      // bot in a while, or at the next start.
       this.#wakeFailed(claimed, error);
       return "saved";
     }
@@ -546,7 +474,6 @@ export class BotPages {
     this.#secrets.later();
   }
 
-  /** The link's file is written: the link is used, and the bot's wake set, in one transaction. */
   async #used(row: SecretRow): Promise<void> {
     await this.#sql.transaction(async (tx) => {
       await tx.run("UPDATE bot_secret_links SET state = 'used', used_at = ? WHERE id = ?", this.#clock(), row.id);
@@ -556,10 +483,6 @@ export class BotPages {
     this.#options.print("secret page used", { link: secretId(row), file: row.file, keys: JSON.parse(row.keys) as string[] });
   }
 
-  /**
-   * The link is marked used: its claim's line has done its work, and goes, then the claim in the table. A line that
-   * could not go is only a comment, and the next start tries again.
-   */
   async #removeClaim(row: SecretRow): Promise<void> {
     try {
       removeClaim(join(this.#options.secretsDir, row.file), row.claim!);
@@ -570,19 +493,12 @@ export class BotPages {
     await this.#sql.run("UPDATE bot_secret_links SET claim = NULL WHERE id = ?", row.id);
   }
 
-  /** Whether a claimed link's file was written by its claim: the file has the claim's own comment line. */
-  async #written(row: SecretRow): Promise<boolean> {
+  async #hasClaimLine(row: SecretRow): Promise<boolean> {
     if (!row.claim) return false;
     const text = await readFile(join(this.#options.secretsDir, row.file), "utf8").catch(() => "");
     return text.split("\n").includes(`${CLAIM_LINE}${row.claim}`);
   }
 
-  // ---- Age ----
-
-  /**
-   * Look at a page's files now: a page seen for the first time, or whose version changed since the last look, counts as
-   * changed now. Its version, or undefined when its folder is not there.
-   */
   async #observe(page: string): Promise<string | undefined> {
     const folder = await pageFolder(this.dir, page);
     const version = folder ? await folderVersion(folder) : undefined;
@@ -597,14 +513,6 @@ export class BotPages {
     return version;
   }
 
-  /**
-   * Delete each page under pages/ (not pages/keep/) that nobody opened or linked and nothing changed for PAGE_DAYS days, with its
-   * links; the records of a page whose folder is gone go by the same rule. Each page is looked at again right before it
-   * is deleted, alone for that page until it is gone, so one opened, linked or changed meanwhile stays, and no link is
-   * made to it while it goes. Password, desktop and login links are deleted 7 days after they were made, once they ended. For tests, hooks.beforeDelete
-   * runs between the first look and the second, and hooks.beforeRemove after the second, before the folder is removed.
-   * The names of the deleted pages.
-   */
   async cleanup(hooks: { beforeDelete?: (page: string) => Promise<void>; beforeRemove?: (page: string) => Promise<void> } = {}): Promise<string[]> {
     for (const name of await listPageNames(this.dir)) await this.#observe(name);
     type Activity = PageRow & { linked_at: number | null };
@@ -618,8 +526,6 @@ export class BotPages {
         const row = await this.#sql.get<Activity>(`${PAGE_ACTIVITY} WHERE p.name = ?`, candidate.name);
         if (!row || !stale(row, this.#clock())) return false;
         await hooks.beforeRemove?.(candidate.name);
-        // Only a plain folder in pages/: never what a link points to. The records go once the folder is gone; when its
-        // removal fails, they stay, and the next cleanup tries again.
         const folder = await pageFolder(this.dir, candidate.name);
         if (folder) await rm(folder, { recursive: true, force: true });
         await this.#sql.transaction(async (tx) => {
@@ -650,14 +556,12 @@ function secretState(row: SecretRow, now: number): "open" | "used" | "expired" {
   return row.expires_at <= now ? "expired" : "open";
 }
 
-/** The person a link is made for, as given, or null for anyone. */
-function personProblem(person: string | undefined): string | null {
+function validPerson(person: string | undefined): string | null {
   if (person === undefined || person === "") return null;
   if (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person)) throw new Error("bad --for: a person's address, on one line");
   return person;
 }
 
-/** Why the form's values cannot be written, or undefined: every key needs a value on one line. */
 function valuesProblem(keys: readonly string[], form: URLSearchParams): string | undefined {
   for (const key of keys) {
     const value = form.get(key)?.trim();
@@ -667,7 +571,6 @@ function valuesProblem(keys: readonly string[], form: URLSearchParams): string |
   return undefined;
 }
 
-/** The crash test files of a bot folder: with one there, the process dies at that point, once. */
 export function secretCrashTests(dir: string, print: Print): BotPages["crashTests"] {
   const crash = (file: string, message: string) => () => {
     const path = join(dir, file);

@@ -11,12 +11,9 @@ import { desktopHeaders, isLongText, pickLang, renderDesktopEnded, renderDesktop
 import { renderSecretForm } from "../src/pages/secret-page.ts";
 import { Reader, readDesktopLayout, readVncSecret, restoreDesktopLayout, type VncTarget } from "../src/pages/rfb.ts";
 import type { OwnVnc } from "../src/windows/ultravnc.ts";
-import { FakeVnc } from "./support/vnc.ts";
+import { FakeVnc, SECURITY_ARD, SECURITY_NONE, SECURITY_TIGHT, SECURITY_VENCRYPT, SECURITY_VNC } from "./support/vnc.ts";
 import { waitFor } from "./support/gateway.ts";
 import { recordWakes } from "./support/wakes.ts";
-
-// The desktop page's parts on their own: Pots' side of the VNC protocol against a VNC server of the test's own, and a
-// bot's desktop links on a clock the test moves, with a screen lease file of the test's own.
 
 const dirs: string[] = [];
 const temp = () => {
@@ -44,12 +41,11 @@ describe("signing in to a VNC server", () => {
     expect(readVncSecret(join(dir, "vnc.env"))).toEqual({ password: Buffer.from("longer-than-eight") });
     writeFileSync(join(dir, "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
     expect(readVncSecret(join(dir, "mac.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
-    // A byte order mark, as some Windows editors write, does not hide VNC_USER on the first line.
     writeFileSync(join(dir, "bom.env"), "\uFEFFVNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
     expect(readVncSecret(join(dir, "bom.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
     writeFileSync(join(dir, "empty-user.env"), "VNC_USER=\nVNC_PASSWORD=pw\n");
     expect(() => readVncSecret(join(dir, "empty-user.env"))).toThrow("missing VNC_USER");
-    // TigerVNC 1.16's vncpasswd -f for "testpw12" (16 bytes: the password, then the view-only one).
+    // TigerVNC 1.16's vncpasswd -f for "testpw12" twice: the password, then the view-only one (https://github.com/TigerVNC/tigervnc/blob/v1.16.0/unix/vncpasswd/vncpasswd.cxx#L80-L95).
     writeFileSync(join(dir, "passwd"), Buffer.from("f977efe6a9b36c4ef977efe6a9b36c4e", "hex"));
     expect(readVncSecret(join(dir, "passwd"))).toEqual({ password: Buffer.from("testpw12") });
     writeFileSync(join(dir, "bad"), "PASSWORD=x\n");
@@ -63,9 +59,8 @@ describe("signing in to a VNC server", () => {
       expect(await readDesktopLayout(target(server, "secret"))).toEqual({ width: 1024, height: 768 });
       expect(server.connections.at(-1)).toMatchObject({ signedIn: true, shared: true });
     }
-    // None when the server offers it, also with VncAuth: no password is needed then.
     for (const version of ["003.007", "003.008"]) {
-      const server = await vnc({ version, security: [2, 1] });
+      const server = await vnc({ version, security: [SECURITY_VNC, SECURITY_NONE] });
       expect(await readDesktopLayout(target(server))).toEqual({ width: 1280, height: 800 });
     }
   });
@@ -73,36 +68,31 @@ describe("signing in to a VNC server", () => {
   it("signs in as the user with Apple Remote Desktop's sign-in (30) when it has a user name and the server offers it", async () => {
     const mac = { user: "Ana Lima", password: "a long Mac password" };
     const withUser = (server: FakeVnc, user: string, password: string): VncTarget => ({ port: server.port, user, password: Buffer.from(password), passwordFile: "vnc.env" });
-    // Apple's own order: 30 before VncAuth, and the full password, not its first 8 bytes.
-    const server = await vnc({ version: "003.889", security: [30, 33, 36, 2, 35], ...mac, width: 1512, height: 982 });
+    const server = await vnc({ version: "003.889", security: [SECURITY_ARD, 33, 36, SECURITY_VNC, 35], ...mac, width: 1512, height: 982 });
     expect(await readDesktopLayout(withUser(server, mac.user, mac.password))).toEqual({ width: 1512, height: 982 });
-    expect(server.connections.at(-1)).toMatchObject({ type: 30, signedIn: true, shared: true });
-    // With a user name, 30 also before None.
-    const open = await vnc({ security: [1, 30], ...mac });
+    expect(server.connections.at(-1)).toMatchObject({ type: SECURITY_ARD, signedIn: true, shared: true });
+    const open = await vnc({ security: [SECURITY_NONE, SECURITY_ARD], ...mac });
     await readDesktopLayout(withUser(open, mac.user, mac.password));
-    expect(open.connections.at(-1)?.type).toBe(30);
+    expect(open.connections.at(-1)?.type).toBe(SECURITY_ARD);
     await expect(readDesktopLayout(withUser(server, mac.user, "a wrong password"))).rejects.toThrow(
       `the VNC server at 127.0.0.1:${server.port}: it refused the user name and password in vnc.env: Authentication failed`,
     );
     await expect(readDesktopLayout(withUser(server, "someone else", mac.password))).rejects.toThrow("it refused the user name and password in vnc.env");
     expect(server.connections.at(-1)?.signedIn).toBe(false);
-    // Without a user name: VncAuth, as before.
-    const vncOnly = await vnc({ security: [30, 2], ...mac, password: "a long M" });
+    const vncOnly = await vnc({ security: [SECURITY_ARD, SECURITY_VNC], ...mac, password: "a long M" });
     await readDesktopLayout(target(vncOnly, "a long Mac password"));
-    expect(vncOnly.connections.at(-1)).toMatchObject({ type: 2, signedIn: true });
-    // A server without 30 gets VncAuth, also with a user name.
+    expect(vncOnly.connections.at(-1)).toMatchObject({ type: SECURITY_VNC, signedIn: true });
     const tiger = await vnc({ password: "secret" });
     await readDesktopLayout(withUser(tiger, mac.user, "secret"));
-    expect(tiger.connections.at(-1)).toMatchObject({ type: 2, signedIn: true });
-    // A server that offers only 30 needs the user name.
-    const only = await vnc({ security: [30], ...mac });
+    expect(tiger.connections.at(-1)).toMatchObject({ type: SECURITY_VNC, signedIn: true });
+    const only = await vnc({ security: [SECURITY_ARD], ...mac });
     await expect(readDesktopLayout(target(only, mac.password))).rejects.toThrow("it asks for a user name and password (Apple Remote Desktop, 30), and vnc.env has no VNC_USER");
     await expect(readDesktopLayout(withUser(only, "x".repeat(64), mac.password))).rejects.toThrow("the user name in VNC_USER is 64 bytes");
   });
 
   it("signs in with the 4096-bit group and generator 5 of recent macOS without holding the event loop", async () => {
     const mac = { user: "Ana Lima", password: "a long Mac password" };
-    const server = await vnc({ version: "003.889", security: [30, 2], ...mac, dhGroup: "modp16-g5" });
+    const server = await vnc({ version: "003.889", security: [SECURITY_ARD, SECURITY_VNC], ...mac, dhGroup: "modp16-g5" });
     let last = performance.now();
     let longest = 0;
     const beat = setInterval(() => {
@@ -117,8 +107,7 @@ describe("signing in to a VNC server", () => {
     } finally {
       clearInterval(beat);
     }
-    expect(server.connections.at(-1)).toMatchObject({ type: 30, signedIn: true });
-    // createDiffieHellman with this prime held it for seconds.
+    expect(server.connections.at(-1)).toMatchObject({ type: SECURITY_ARD, signedIn: true });
     expect(longest).toBeLessThan(250);
   });
 
@@ -126,7 +115,7 @@ describe("signing in to a VNC server", () => {
     const server = await vnc({ password: "secret" });
     await expect(readDesktopLayout(target(server, "wrong"))).rejects.toThrow(`the VNC server at 127.0.0.1:${server.port}: it refused the password in vnc.env: Authentication failed`);
     await expect(readDesktopLayout(target(server))).rejects.toThrow(`it asks for a password, and bot.json's "vnc" has no "passwordFile"`);
-    const tls = await vnc({ security: [19, 16] });
+    const tls = await vnc({ security: [SECURITY_VENCRYPT, SECURITY_TIGHT] });
     await expect(readDesktopLayout(target(tls))).rejects.toThrow("it offers only these ways to sign in: 19 (VeNCrypt), 16 (Tight). Pots signs in with None (1), VncAuth (2)");
     const closed = await vnc({ security: [] });
     await expect(readDesktopLayout(target(closed))).rejects.toThrow("it refused the connection: no way in");
@@ -145,7 +134,6 @@ describe("signing in to a VNC server", () => {
     expect(await restoreDesktopLayout(target(server, "pw"), layout)).toBe("set");
     expect([server.width, server.height]).toEqual([1280, 800]);
     expect(server.connections.at(-1)!.resizes).toEqual([{ width: 1280, height: 800 }]);
-    // A desktop that cannot change size says nothing about its layout; there is nothing to set back.
     const fixed = await vnc({ password: "pw" });
     const plain = await readDesktopLayout(target(fixed, "pw"));
     expect(plain).toEqual({ width: 1280, height: 800 });
@@ -153,8 +141,6 @@ describe("signing in to a VNC server", () => {
   });
 
   it("asks for the whole framebuffer, also where (0,0) is on no display and a request for it gets no answer", async () => {
-    // Two displays whose top edges are not aligned, as macOS Screen Sharing serves them: one framebuffer, and its
-    // top-left corner on neither display.
     const displays = [
       { x: 0, y: 563, width: 2560, height: 1440 },
       { x: 2560, y: 0, width: 2560, height: 1440 },
@@ -164,7 +150,6 @@ describe("signing in to a VNC server", () => {
     expect(layout).toEqual({ width: 5120, height: 2003, screens: expect.any(String) });
     expect(server.connections.at(-1)!.requests[0]).toEqual({ incremental: false, x: 0, y: 0, width: 5120, height: 2003 });
     expect(await restoreDesktopLayout(target(server, "pw"), layout, 5_000)).toBe("same");
-    // Without ExtendedDesktopSize: one update, and no layout.
     const fixed = await vnc({ password: "pw", width: 5120, height: 2003, displays });
     expect(await readDesktopLayout(target(fixed, "pw"), 5_000)).toEqual({ width: 5120, height: 2003 });
   });
@@ -178,11 +163,9 @@ describe("signing in to a VNC server", () => {
     } finally {
       read.mockRestore();
     }
-    // The reader keeps only what comes after the bytes it lets go.
     const reader = new Reader();
     const skipped = reader.skip(10);
     reader.push(Buffer.alloc(4, 1));
-    // Nothing is held while the skip still waits for bytes.
     expect(reader.take()).toHaveLength(0);
     reader.push(Buffer.alloc(4, 2));
     reader.push(Buffer.from([3, 3, 9, 8]));
@@ -191,7 +174,6 @@ describe("signing in to a VNC server", () => {
   });
 
   it("reads a desktop too wide for a server that closes the connection on a raw row over 30,000 bytes, as x11vnc does", async () => {
-    // 7680 pixels at the server's 32 bits are 30,720 bytes a row: Pots asks for 16-bit pixels on its own connections.
     const server = await vnc({ password: "pw", resizable: true, width: 7680, height: 2160, displays: [{ x: 0, y: 0, width: 7680, height: 2160 }], rawRowLimit: 30_000 });
     const layout = await readDesktopLayout(target(server, "pw"), 5_000);
     expect(layout).toEqual({ width: 7680, height: 2160, screens: expect.any(String) });
@@ -286,7 +268,7 @@ describe("desktop links", () => {
   afterEach(async () => {
     await f.desktop.stop();
     await f.sql.close();
-    // Windows does not delete a database file that is still open.
+    // Windows does not delete a file that another handle has open (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew).
     f.leases.close();
   });
 
@@ -309,7 +291,7 @@ describe("desktop links", () => {
   });
 
   it("sign in as the VNC_USER of bot.json's password file where the server asks for a user", async () => {
-    const mac = await vnc({ version: "003.889", security: [30], user: "Ana Lima", password: "a long Mac password" });
+    const mac = await vnc({ version: "003.889", security: [SECURITY_ARD], user: "Ana Lima", password: "a long Mac password" });
     writeFileSync(join(f.dir, "secrets", "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
     f.vnc = { port: mac.port, passwordFile: "mac.env" };
     const link = await f.desktop.create({ text: "Sign in" });
@@ -346,7 +328,6 @@ describe("desktop links", () => {
 
   it("bind to the first browser that presses Start, which holds the screen until the link ends", async () => {
     const link = await f.desktop.create({ text: "Sign in" });
-    // Looking does not start it.
     expect((await f.desktop.view(link.token))?.state).toBe("open");
     expect(f.leases.holder("x11:local:91")).toBeUndefined();
     const first = await f.desktop.start(link.token, undefined);
@@ -354,17 +335,14 @@ describe("desktop links", () => {
     expect(first.view).toMatchObject({ state: "started", mine: true, expiresAt: f.now + 15 * 60_000 });
     expect(await f.desktop.start(link.token, "another browser")).toMatchObject({ ok: false, status: 409, code: "elsewhere" });
     expect(await f.desktop.start(link.token, first.secret)).toMatchObject({ ok: true, secret: first.secret });
-    // The person comes first: an agent that held the screen loses it, and is told why when it tries.
     const lease = f.leases.holder("x11:local:91")!;
     expect(lease).toMatchObject({ bot: f.dir, conversation: "desktop:D1", agent: "a person, through desktop page link D1" });
     const busy = renderBusy({ key: "x11:local:91", label: "DISPLAY=:91", env: {} }, lease, f.leases.idleMs, f.dir);
     expect(busy).toContain("Not run: DISPLAY=:91 is in use by a person, through your desktop page link D1, since");
     expect(busy).toContain("pots page unlink D1 ends it now.");
     expect(f.leases.take("x11:local:91", { bot: f.dir, name: "Coworker", agent: "the main agent", conversation: "0" }).ok).toBe(false);
-    // A second link cannot start while one is in use.
     const second = await f.desktop.create({ text: "Another step" });
     expect(await f.desktop.start(second.token, undefined)).toMatchObject({ ok: false, status: 409, code: "busy" });
-    // Only the browser that started it hands it back.
     expect(await f.desktop.end(link.token, "another browser", "done", "")).toMatchObject({ ok: false, status: 403 });
     expect(await f.desktop.end(link.token, first.secret, "done", "  the code went\nto my email  ")).toEqual({ ok: true, restored: false });
     expect(await f.desktop.end(link.token, first.secret, "done", "")).toMatchObject({ ok: false, status: 410 });
@@ -422,7 +400,6 @@ describe("desktop links", () => {
     const link = await f.desktop.create({ text: "Sign in", person: "test:@bob" });
     const started = await f.desktop.start(link.token, undefined);
     if (!started.ok) throw new Error(started.error);
-    // The person's page took the phone's shape.
     server.width = 500;
     server.height = 1082;
     expect(await f.desktop.end(link.token, started.secret, "cannot", "")).toEqual({ ok: true, restored: true });
@@ -432,7 +409,6 @@ describe("desktop links", () => {
       requestId: "desktop:D1",
     });
 
-    // Taken back by the bot: the size goes back, and no wake.
     const other = await f.desktop.create({ text: "Again" });
     expect((await f.desktop.start(other.token, undefined)).ok).toBe(true);
     server.width = 600;
@@ -503,7 +479,6 @@ describe("desktop links after a stop or a crash", () => {
     const ends = await first.desktop.create({ text: "Ends while Pots is down", minutes: 1 });
     const started = await first.desktop.start(live.token, undefined);
     if (!started.ok) throw new Error(started.error);
-    // A crash: no stop, no wake, no size set back.
     await first.sql.run("UPDATE bot_desktop_links SET state = 'started', started_at = ?, layout = (SELECT layout FROM bot_desktop_links WHERE id = 1), expires_at = ? WHERE id = 2", first.now, first.now + 60_000);
     server.width = 500;
     leases.release(first.dir);
@@ -518,7 +493,6 @@ describe("desktop links after a stop or a crash", () => {
     expect((await second.desktop.view(ends.token))?.state).toBe("expired");
     expect(second.woke.map((wake) => wake.requestId)).toEqual(["desktop:D2"]);
     expect(server.width).toBe(1280);
-    // The browser that started it goes on.
     expect((await second.desktop.start(live.token, started.secret)).ok).toBe(true);
     await second.desktop.resume();
     expect(second.woke).toHaveLength(1);
@@ -582,7 +556,6 @@ describe("the desktop page", () => {
     expect(html).not.toContain("style=");
     expect(renderDesktopPage(view, "Ada", { lang: "en", quickTunnel: false, remote: "linux" })).not.toContain("Cloudflare");
     expect(renderDesktopEnded("done", "Ada", "zh")).toContain("已交还给 Ada");
-    // The bot's name with the English possessive: a name that ends in s takes the apostrophe alone.
     const pots = renderDesktopPage(view, "Pots", { lang: "en", quickTunnel: false, remote: "linux" });
     expect(pots).toContain("<title>Pots&#39; desktop</title>");
     expect(pots).toContain("When you start, Pots&#39; desktop takes the shape of your screen");
@@ -604,7 +577,6 @@ describe("the desktop page", () => {
         '<p class="step"><span class="n">2)</span><span>X</span></p><p class="gap"></p><p class="step"><span class="n">③</span><span>点 Done</span></p>' +
         '<p class="step"><span class="n">-</span><span>the code</span></p><p class="step"><span class="n">（1）</span><span>密码</span></p>',
     );
-    // Not a step: a number that goes on, a time, a dash in a word.
     expect(textHtml("1.5 GB are free\n12:30 is the time\n-5 degrees")).toBe("<p>1.5 GB are free</p><p>12:30 is the time</p><p>-5 degrees</p>");
     expect(isLongText("Solve the CAPTCHA, then press Done")).toBe(false);
     expect(isLongText("登录谷歌 crokily@gmail.com，完成后点 Done。")).toBe(false);

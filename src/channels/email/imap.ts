@@ -2,49 +2,33 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
 
-// The mailbox, through IMAP (imapflow) and SMTP (nodemailer). Only mechanics: watch INBOX, read messages by UID, look
-// in Sent, send. INBOX is opened read-only (EXAMINE) and read with BODY.PEEK, so the channel never marks a message
-// seen or changes it: people who use the same mailbox see it as they left it.
-
-/** Where a server is and how to sign in. secure: TLS from the start (993, 465); else STARTTLS, which must work. */
 export interface Server {
   readonly host: string;
   readonly port: number;
   readonly secure: boolean;
   readonly user: string;
   readonly pass: string;
-  /** Plain TCP without TLS: only for a server on this computer, for tests. */
   readonly plain?: boolean;
 }
 
-/** A message in INBOX: its source, its UID and when the mailbox got it. */
 export interface Fetched {
   readonly uid: number;
   readonly at: number;
-  /** The whole message, or, when it is larger than the limit, only its header. */
   readonly source: Buffer;
-  /** Only the header was read: the message has this many bytes, more than MAX_SOURCE. */
   readonly large?: number;
 }
 
-/** INBOX as one watch sees it. */
 export interface Inbox {
   readonly uidValidity: number;
   readonly uidNext: number;
-  /** The UIDs from this one on, in order. */
   uidsFrom(uid: number): Promise<number[]>;
-  /** The UIDs of messages the mailbox got on or after this day. */
   uidsSince(at: number): Promise<number[]>;
-  /** The messages with these UIDs, in order, a few at a time; one over the size limit comes with its header only, and its size. */
   fetch(uids: readonly number[]): AsyncIterable<Fetched>;
 }
 
-/** Messages larger than this are read only as far as their header. */
 const MAX_SOURCE = 40 * 1024 * 1024;
-/** Of a message larger than MAX_SOURCE, at most this much of its start is read, for its header. */
 const MAX_HEADER = 512 * 1024;
-/** How often INBOX is read again when no IDLE news came, so a connection that died quietly is found. */
-const POLL_MS = 4 * 60_000;
+const DEAD_CONNECTION_POLL_MS = 4 * 60_000;
 
 export class Imap {
   readonly #server: Server;
@@ -59,23 +43,17 @@ export class Imap {
       host: server.host,
       port: server.port,
       secure: server.plain ? false : server.secure,
-      // STARTTLS where the connection does not start with TLS: the password never goes in clear.
       ...(server.secure && !server.plain ? {} : { doSTARTTLS: !server.plain }),
       auth: { user: server.user, pass: server.pass },
       logger: false,
       clientInfo: { name: "Pots" },
       autoIdleDelay: 1_000,
-      maxIdleTime: POLL_MS,
+      maxIdleTime: DEAD_CONNECTION_POLL_MS,
       connectionTimeout: 30_000,
       greetingTimeout: 20_000,
     } as ConstructorParameters<typeof ImapFlow>[0]);
   }
 
-  /**
-   * Watch INBOX until the signal ends it: connect, open INBOX read-only, call pull, then call it again when the server
-   * says new mail came (IDLE), every few minutes, and after each new connection. A failed connection or pull is told
-   * to onError and tried again, the waits growing to 5 minutes until a pull works. onConnected: each time INBOX is open.
-   */
   async watch(pull: (inbox: Inbox) => Promise<void>, signal: AbortSignal, onConnected: () => void, onError: (error: unknown) => void): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
@@ -91,9 +69,8 @@ export class Imap {
         closed = true;
         wake();
       });
-      // An error also closes the connection; the close is what the loop acts on.
+      // imapflow closes the connection after it emits 'error': https://github.com/postalsys/imapflow/blob/v2.12.2/src/imap-flow.ts#L1102-L1104
       client.on("error", () => {});
-      // A stop ends a connection that is still being made, too.
       const stop = () => {
         wake();
         client.close();
@@ -107,7 +84,6 @@ export class Imap {
           if (dirty) {
             dirty = false;
             await pull(inboxOf(client, Number(mailbox.uidValidity), () => Number(client.mailbox && client.mailbox.uidNext)));
-            // Only a pull that worked ends the backoff: a server that opens INBOX but refuses each search waits longer.
             failures = 0;
             continue;
           }
@@ -115,7 +91,7 @@ export class Imap {
             const timer = setTimeout(() => {
               dirty = true;
               resolve();
-            }, POLL_MS);
+            }, DEAD_CONNECTION_POLL_MS);
             wake = () => {
               clearTimeout(timer);
               resolve();
@@ -136,7 +112,6 @@ export class Imap {
     }
   }
 
-  /** A short connection of its own, for work beside the watch: Sent, a file, a message's header. */
   async session<T>(work: (client: ImapFlow) => Promise<T>): Promise<T> {
     const client = this.#client();
     client.on("error", () => {});
@@ -148,7 +123,6 @@ export class Imap {
     }
   }
 
-  /** The source of a message in INBOX, by UID, if INBOX still has that UIDVALIDITY. */
   async source(uidValidity: number, uid: number): Promise<Buffer> {
     return this.session(async (client) => {
       const mailbox = await client.mailboxOpen("INBOX", { readOnly: true });
@@ -159,7 +133,6 @@ export class Imap {
     });
   }
 
-  /** The Sent folder: the one marked \Sent, else one named so. */
   async #sent(client: ImapFlow): Promise<string | undefined> {
     const folders = await client.list();
     return (
@@ -168,10 +141,6 @@ export class Imap {
     );
   }
 
-  /**
-   * The message in Sent, sent on or after `since`, with this Message-ID or this value in a header field: its source. A
-   * search the server refuses fails, so a send is not taken as lost when it could not be looked for.
-   */
   async findSent(since: number, wanted: { messageId: string; field: [name: string, value: string] }): Promise<Buffer | undefined> {
     return this.session(async (client) => {
       const sent = await this.#sent(client);
@@ -191,7 +160,6 @@ export class Imap {
     });
   }
 
-  /** Sign in to the SMTP server, to find a wrong password or server before the first send. A stop ends the try. */
   async verifySmtp(smtp: Server, signal: AbortSignal): Promise<void> {
     const transport = transportOf(smtp);
     const stop = () => transport.close();
@@ -211,13 +179,12 @@ export class Imap {
   }
 
   /**
-   * Send a message as built, to the envelope's recipients, through SMTP. The answer's Message-ID when the server gave
-   * the message one of its own, as Amazon SES (AgentMail) and Microsoft do.
+   * Amazon SES and Microsoft give a sent message a Message-ID of their own and name it in the SMTP reply:
+   * https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/smtp-connection/server-message-id.ts#L1-L12
    */
   async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; refused: string[] }> {
     const transport = transportOf(smtp);
     try {
-      // nodemailer fails when the server takes no recipient, and names the ones it refused when it takes some.
       const info = (await transport.sendMail({ envelope, raw })) as { response?: string; serverMessageId?: string; rejected?: (string | { address?: string })[] };
       const named = /<([^<>\s@]+@[^<>\s]+)>/.exec(String(info.response ?? ""))?.[0];
       const serverId = info.serverMessageId ?? named;
@@ -229,7 +196,6 @@ export class Imap {
   }
 }
 
-/** nodemailer's SMTP transport for a server: TLS from the start, or STARTTLS that must work. */
 function transportOf(smtp: Server) {
   return nodemailer.createTransport({
     host: smtp.host,
@@ -261,19 +227,16 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
     },
     fetch: async function* (uids) {
       if (uids.length === 0) return;
-      // A message deleted since the search has no size, and is left out.
       const sizes = new Map<number, number>();
       for (const message of await client.fetchAll(uids.join(","), { uid: true, size: true }, { uid: true })) {
         if (uids.includes(message.uid) && typeof message.size === "number") sizes.set(message.uid, message.size);
       }
-      // A few at a time, up to 40 MB of source together, so a batch of large messages is not all in memory at once. Of
-      // a message over the limit only the start is read, up to its header's end.
       const large = (uid: number) => sizes.get(uid)! > MAX_SOURCE;
       const present = [...sizes.keys()].sort((a, b) => a - b);
       for (const group of groups(present, (uid) => (large(uid) ? MAX_HEADER : sizes.get(uid)!), MAX_SOURCE)) {
         const small = group.filter((uid) => !large(uid));
         const big = group.filter(large);
-        // Only rows with what was asked for: the server may send a row of flags alone for the same message meanwhile.
+        // A FETCH response also comes by the server's own decision, such as a flag update: https://www.rfc-editor.org/rfc/rfc9051.html#section-7.5.2
         const whole = small.length ? await client.fetchAll(small.join(","), { uid: true, source: true, internalDate: true }, { uid: true }) : [];
         const starts = big.length ? await client.fetchAll(big.join(","), { uid: true, source: { maxLength: MAX_HEADER }, internalDate: true }, { uid: true }) : [];
         const found = new Map<number, Fetched>();
@@ -293,7 +256,6 @@ function inboxOf(client: ImapFlow, uidValidity: number, uidNext: () => number): 
   };
 }
 
-/** The UIDs in order, in groups whose sizes add up to no more than `most`; a larger one is a group of its own. */
 function groups(uids: readonly number[], size: (uid: number) => number, most: number): number[][] {
   const all: number[][] = [];
   let total = 0;
@@ -313,14 +275,12 @@ function timeOf(value: Date | string | undefined): number {
   return Number.isFinite(time) ? time : Date.now();
 }
 
-/** The first header field of this name (lower case) of a message's header lines, unfolded. */
 function fieldOf(headers: Buffer, name: string): string | undefined {
   const lines = headers.toString("utf8").replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
   const line = lines.find((each) => each.slice(0, each.indexOf(":")).trim().toLowerCase() === name);
   return line?.slice(line.indexOf(":") + 1).trim();
 }
 
-/** The Message-ID of a message's header lines. */
 function messageIdOf(headers: Buffer): string | undefined {
   return /^message-id:[ \t]*(<[^<>\s]+>)/im.exec(headers.toString("utf8").replace(/\r?\n[ \t]+/g, " "))?.[1];
 }

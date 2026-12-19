@@ -2,27 +2,18 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
 
-// A small Slack on this computer, for the Slack channel's tests: the Web API over HTTP, Socket Mode over a WebSocket,
-// and a file host. Answers and events are shaped as Slack's docs show them.
-
 export const APP_TOKEN = "xapp-1-A0TEST-1-app-token-that-must-not-leak";
 export const BOT_TOKEN = "xoxb-1-bot-token-that-must-not-leak";
-/** Slack's legacy verification token, which rides along in every envelope. */
 export const VERIFICATION_TOKEN = "verification-token-that-must-not-be-stored";
 export const BOT = { user_id: "UBOT", bot_id: "BBOT", user: "pots", team_id: "T0LAB", app_id: "A0TEST" };
 
-/** A Web API call the fake got. */
 export interface Call {
   method: string;
-  /** The form fields as sent, without the token. Slack's SDK sends an object or a list as JSON text. */
   params: Record<string, string>;
-  /** The token: from the Authorization header, or the token field. */
   auth: string | undefined;
-  /** The files of a multipart body, by field name. */
   files: Record<string, { name: string; text: string }>;
 }
 
-/** A request to the file host. */
 export interface FileRequest {
   path: string;
   auth: string | undefined;
@@ -30,41 +21,23 @@ export interface FileRequest {
 
 export type SlackMessage = Record<string, any> & { ts: string };
 
-/** An answer to a Web API call. undefined: the next route answers, or the fake's own answer. A promise: a slow Slack. */
 type Answer = (params: Record<string, string>, call: Call) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
 
-/** A file on the file host: its content and type, or a redirect to another URL. */
 type HostedFile = { content: string; type: string } | { redirect: string };
 
-/**
- * Slack for the tests. The Web API is under /api/, with the methods the channel uses: messages are kept per
- * conversation, so a post shows in conversations.history and conversations.replies, with its metadata only when
- * include_all_metadata asks for it. apps.connections.open gives a WebSocket URL; on connect the fake says hello, and
- * tests send envelopes with `event`. The client's acks are recorded by envelope ID. Tokens are checked: the app token
- * only for apps.connections.open, the bot token for the rest. A test can answer a method itself with `route`.
- */
 export class FakeSlack {
   readonly calls: Call[] = [];
-  /** Envelope IDs the client acked, in order, with the payload of the ack. */
   readonly acks: { envelope_id: string; payload?: unknown }[] = [];
   readonly fileRequests: FileRequest[] = [];
-  /** Files on the file host, by path, for example /files-pri/T0LAB-F1/plan.png. */
   readonly files = new Map<string, HostedFile>();
-  /** Bytes uploaded to an upload URL, by file ID. */
   readonly uploads = new Map<string, string>();
-  /** Conversations the bot is in, by ID, as conversations.info gives them. */
   readonly conversations = new Map<string, Record<string, any>>();
-  /** People, by ID, as users.info gives them. */
   readonly users = new Map<string, Record<string, any>>();
-  /** Reactions of the bot, as "<channel>/<ts>/<name>". */
   readonly reactions = new Set<string>();
-  /** How many times a client connected to the socket. */
   connections = 0;
-  /** How long the file host takes to answer an upload, in ms, as a slow link would. */
   uploadDelay = 0;
   readonly #messages = new Map<string, SlackMessage[]>();
   readonly #routes: { method: string; answer: Answer }[] = [];
-  /** Methods whose next calls fail: see `fail`. */
   readonly #failures = new Map<string, { status: number | "silent" | "taken" | "dropped"; left: number; retryAfter?: number }>();
   readonly #server: Server;
   readonly #socketServer: WebSocketServer;
@@ -92,21 +65,14 @@ export class FakeSlack {
     return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
   }
 
-  /** The Web API's base URL, as the Slack SDK's slackApiUrl takes it. */
   get api(): string {
     return `${this.origin}/api/`;
   }
 
-  /** Answer a method. A later route goes before an earlier one. */
   route(method: string, answer: Answer): void {
     this.#routes.unshift({ method, answer });
   }
 
-  /**
-   * Fail the next `times` calls of a method before any answer, as Slack's servers do at times: with an HTTP status such
-   * as 408 or 503 and no body, or "silent", with no answer until the client gives up. Or after Slack did the call, as
-   * when its answer is lost: "taken", with no answer, or "dropped", with the connection closed. The calls are recorded.
-   */
   fail(method: string, status: number | "silent" | "taken" | "dropped", times = Number.POSITIVE_INFINITY, retryAfter?: number): void {
     this.#failures.set(method, { status, left: times, ...(retryAfter === undefined ? {} : { retryAfter }) });
   }
@@ -115,7 +81,6 @@ export class FakeSlack {
     return this.calls.filter((call) => call.method === method);
   }
 
-  /** Put a message into a conversation's history, as if it was posted while no one listened. */
   post(channel: string, message: SlackMessage): SlackMessage {
     const list = this.#messages.get(channel) ?? [];
     list.push({ type: "message", ...message });
@@ -124,10 +89,6 @@ export class FakeSlack {
     return message;
   }
 
-  /**
-   * Send an event in an events_api envelope, as Socket Mode does. Returns the envelope ID and the event ID. A
-   * delivery again gives the same event_id and a retry_attempt, in a new envelope.
-   */
   event(event: Record<string, unknown>, options: { event_id?: string; event_time?: number; retry_attempt?: number } = {}): { envelope_id: string; event_id: string } {
     const event_id = options.event_id ?? `Ev0TEST${String(++this.#events).padStart(4, "0")}`;
     const envelope_id = this.#send("events_api", {
@@ -146,7 +107,6 @@ export class FakeSlack {
     return { envelope_id, event_id };
   }
 
-  /** Send a slash command or an interaction (a button, a shortcut) in its envelope. Returns the envelope ID. */
   send(type: "slash_commands" | "interactive", payload: Record<string, unknown>): string {
     return this.#send(type, { token: VERIFICATION_TOKEN, ...payload }, {});
   }
@@ -198,7 +158,7 @@ export class FakeSlack {
       } else if (file && header === `Bearer ${BOT_TOKEN}`) {
         response.writeHead(200, { "content-type": file.type }).end(file.content);
       } else {
-        // Without a token that may read the file, Slack answers with its sign-in page.
+        // Without a token that may read the file, Slack answers with an HTML page (https://github.com/slackapi/deno-slack-sdk/issues/285).
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<!DOCTYPE html><title>Slack</title>Sign in");
       }
       return;
@@ -246,7 +206,7 @@ export class FakeSlack {
       return;
     }
     const result = await this.#answer(call);
-    // The Web API answers 200 also for an error, with ok false.
+    // A Web API error is a JSON object with ok false (https://docs.slack.dev/apis/web-api/#responses).
     response.writeHead(200, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(result));
   }
 
@@ -358,7 +318,6 @@ export class FakeSlack {
     }
   }
 
-  /** A message as history shows it: a thread's first message with its replies counted, metadata only when asked. */
   #shown(channel: string, message: SlackMessage, params: Record<string, string>): SlackMessage {
     const { metadata, ...rest } = message;
     const shown: SlackMessage = { ...rest, ...(metadata && params.include_all_metadata === "true" ? { metadata } : {}) };
@@ -369,7 +328,6 @@ export class FakeSlack {
   }
 }
 
-/** A page of a list, by the limit and the cursor, as Slack's cursor pagination gives it. */
 function page<T>(all: T[], params: Record<string, string>, key: string): Record<string, unknown> {
   const start = Number(params.cursor || 0);
   const limit = Number(params.limit || 100);
@@ -377,7 +335,6 @@ function page<T>(all: T[], params: Record<string, string>, key: string): Record<
   return { [key]: all.slice(start, end), has_more: end < all.length, response_metadata: { next_cursor: end < all.length ? String(end) : "" } };
 }
 
-/** Whether a ts is within oldest and latest, each left out unless inclusive. */
 function inRange(ts: string, params: Record<string, string>): boolean {
   const inclusive = params.inclusive === "true" || params.inclusive === "1";
   if (params.oldest && (inclusive ? compareTs(ts, params.oldest) < 0 : compareTs(ts, params.oldest) <= 0)) return false;
@@ -385,7 +342,6 @@ function inRange(ts: string, params: Record<string, string>): boolean {
   return true;
 }
 
-/** Slack timestamps compared exactly, as microseconds. */
 function compareTs(a: string, b: string): number {
   const micros = (ts: string) => {
     const [seconds, fraction = ""] = ts.split(".");

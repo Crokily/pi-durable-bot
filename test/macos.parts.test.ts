@@ -8,13 +8,12 @@ import { writeSecrets } from "../src/core/env-file.ts";
 import { isScreenSharing, MacLock } from "../src/macos/lock.ts";
 import { KEYSYM } from "../src/pages/rfb.ts";
 import { waitFor } from "./support/gateway.ts";
-import { FakeVnc } from "./support/vnc.ts";
+import { FakeVnc, SECURITY_ARD, SECURITY_NONE, SECURITY_VNC } from "./support/vnc.ts";
 
-// The real RFB client and a server of the test's own. No connection to this computer's screen, even on a Mac.
 const holder = { bot: "/bots/ada", name: "Ada", agent: "the main agent", conversation: "1" };
 const user = userInfo().username.toUpperCase();
 const password = "aB!7é好";
-const login = { user, password, security: [30, 2, 1], version: "003.889" };
+const login = { user, password, security: [SECURITY_ARD, SECURITY_VNC, SECURITY_NONE], version: "003.889" };
 
 describe("Mac lock screen", () => {
   let home: string;
@@ -76,7 +75,7 @@ describe("Mac lock screen", () => {
 
   it("requires the Apple account sign-in, with no fallback, and checks the connected server before it gets credentials", async () => {
     for (const version of ["003.003", "003.008"]) {
-      const other = await FakeVnc.start({ ...login, security: [2, 1], version });
+      const other = await FakeVnc.start({ ...login, security: [SECURITY_VNC, SECURITY_NONE], version });
       try {
         expect(await lock.beforeScreen({ ...vnc, port: other.port }, held)).toContain("could not unlock");
         expect(other.connections[0]).toMatchObject({ signedIn: false, keys: [] });

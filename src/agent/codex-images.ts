@@ -2,13 +2,9 @@ import type { AssistantImages, ImageApi, ImageModel, ImagesContext, ImagesOption
 import { providerHeadersToRecord } from "@earendil-works/pi-ai/utils/headers";
 import { getIdentityHeaders } from "@earendil-works/pi-ai/utils/identity";
 
-/**
- * Image generation with the ChatGPT subscription signed in to pi (provider openai-codex), as the Codex CLI does it:
- * gpt-image-2 through the Codex images endpoint (openai/codex: codex-rs/codex-api/src/endpoint/images.rs and
- * codex-rs/ext/image-generation/src/tool.rs). pi keeps the login and refreshes it; this only adds the image model and
- * its requests to pi's own provider. When pi's provider can make images itself, it is left as it is.
- */
+// The Codex images endpoint as the Codex CLI calls it: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/codex-api/src/endpoint/images.rs#L63-L83
 const CODEX_IMAGES_API = "openai-codex-images";
+const PAID_BY_SUBSCRIPTION = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   type: "image",
@@ -19,15 +15,13 @@ export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   baseUrl: "https://chatgpt.com/backend-api",
   input: ["text", "image"],
   output: ["image"],
-  // Paid by the subscription's Codex usage, not per token.
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: PAID_BY_SUBSCRIPTION,
 };
 
-/** The Codex CLI accepts at most this many images to edit in one request. */
+// The Codex CLI accepts at most this many images to edit in one request: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/ext/image-generation/src/tool.rs#L75
 const MAX_EDIT_IMAGES = 5;
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 
-/** pi's openai-codex provider, with gpt-image-2 and its image requests. */
 export function withCodexImages(provider: Provider): Provider {
   if (provider.generateImages) return provider;
   const all = () => provider.getAllModels?.() ?? provider.getModels();
@@ -41,7 +35,6 @@ export function withCodexImages(provider: Provider): Provider {
   };
 }
 
-/** One image from the prompt, or an edit of the images given with it. Never rejects. */
 export async function generateCodexImages(model: ImageModel<ImageApi>, context: ImagesContext, options?: ImagesOptions): Promise<AssistantImages> {
   const result: AssistantImages = { api: model.api, provider: model.provider, model: model.id, output: [], stopReason: "stop", timestamp: Date.now() };
   try {
@@ -82,13 +75,12 @@ export async function generateCodexImages(model: ImageModel<ImageApi>, context: 
   }
 }
 
-/** The Codex root of a base URL, which pi takes ending in /backend-api, /codex or /codex/responses (its resolveCodexUrl). */
+// pi-ai takes a Codex base URL ending in /backend-api, /codex or /codex/responses: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-codex-responses.ts#L673-L679
 function codexRoot(baseUrl: string): string {
   const url = baseUrl.replace(/\/+$/, "").replace(/\/responses$/, "");
   return url.endsWith("/codex") ? url : `${url}/codex`;
 }
 
-/** The ChatGPT account of a login, which the Codex endpoints need with its token. */
 function accountId(token: string): string {
   try {
     const payload = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as Record<string, { chatgpt_account_id?: unknown } | undefined>;

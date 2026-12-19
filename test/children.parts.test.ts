@@ -2,9 +2,6 @@ import type { InboxState, LiveState, TaskId } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { type CallTask, type ChildInfo, childActivity, describeChild, shownChildren } from "../src/agent/children.ts";
 
-// How a working child is described from its conversation's live state, on its own: the gateway tests in
-// children.test.ts show the same lines from outside, for a command that hangs.
-
 const NOW = 1_800_000_000_000;
 const task = (id: number) => id as TaskId;
 const child: ChildInfo = { id: "c5", title: "Remote desktop", conversationId: "7", place: "slack:#C1", thinking: "xhigh", startedAt: NOW - 9_720_000, since: NOW - 9_720_000 };

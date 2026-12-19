@@ -7,33 +7,19 @@ import { CLAIM_LINE, removeClaim, writeSecrets } from "../../core/env-file.ts";
 import { appendRecordSync, platformFile } from "../test/index.ts";
 import { type SecretRequest, secretRequest, TERMINAL_BOT, terminalChannel, terminalPerson } from "./index.ts";
 
-// The person's side of a bot's terminal DM: the lines of platform.jsonl in the folder of the bot's terminal channel.
-// pots chat and the chat page are two clients of it, side by side: both write the person's messages here and read the
-// bot's, so they show one conversation, and the bot sees one channel. Only this file knows the file's format: the
-// clients get facts (who wrote, the message, its edits, deletes and reactions, its files, requests for secrets and
-// their answers) and an opaque cursor.
-
-/** A line of the DM, as facts: a message, or an edit, a delete or a reaction about one. */
 export interface DmLine {
-  /** The message's ID, of the channel. */
   id: string;
   type: string;
   at: number;
   from: "bot" | "you";
   text?: string;
-  /** The message an edit, a delete or a reaction is about. */
   message?: string;
-  /** A reaction: the emoji itself. */
   emoji?: string;
-  /** Files the person sent with a message: their name, type and path in the terminal folder. */
   files?: FileInfo[];
-  /** A bot message that asks for secrets. */
   secret?: SecretRequest;
-  /** The answer to a request for secrets: the request's ID, and the keys saved and skipped. */
   answers?: string;
   saved?: string[];
   skipped?: string[];
-  /** A message as it is now (history): when it was last edited, whether it was deleted, its reactions. */
   edited?: number;
   deleted?: boolean;
   reactions?: string[];
@@ -41,12 +27,9 @@ export interface DmLine {
 
 export type SecretAnswer = { saved: string[]; skipped: string[]; path: string } | "answered" | "missing";
 
-/** The longest file name an upload keeps. */
 const MAX_NAME = 120;
-/** A claim on a request for secrets this old whose answer is not in the DM was cut off by a crash. For tests: change it. */
 export const dmTimes = { staleClaimMs: 30_000 };
 
-/** A line of the file, as the channel writes it. */
 interface Raw {
   id: string;
   type: string;
@@ -63,7 +46,6 @@ interface Raw {
   skipped?: string[];
 }
 
-/** What a claim file says: which answer took the request, and what it writes. */
 interface Claim {
   claim: string;
   path: string;
@@ -72,7 +54,6 @@ interface Claim {
   by: string;
 }
 
-/** The emoji of a reaction the bot named, such as white_check_mark: ✅. */
 function emojiOf(name: string): string {
   const plain = /^:?([\w+-]+):?$/.exec(name.trim())?.[1];
   if (!plain) return name;
@@ -81,17 +62,14 @@ function emojiOf(name: string): string {
 }
 
 export class TerminalDm {
-  /** The terminal channel's folder. */
   readonly dir: string;
   readonly file: string;
   readonly person: string;
   readonly place: string;
-  /** The messages so far, as they are now, read once and then only what was added. */
   readonly #messages = new Map<string, DmLine>();
   readonly #answered = new Set<string>();
   #indexed = 0;
 
-  /** dir: the folder of the bot's terminal channel (terminalChannel). */
   constructor(dir: string, person: string = terminalPerson()) {
     this.dir = dir;
     this.file = platformFile(this.dir);
@@ -99,13 +77,11 @@ export class TerminalDm {
     this.place = `dm-${person}`;
   }
 
-  /** The DM of the bot's terminal channel in these channels of its bot.json, or undefined when it has none. */
   static of(botDir: string, channels: readonly { id: string; type: string; dir?: unknown }[], person?: string): TerminalDm | undefined {
     const channel = terminalChannel(botDir, channels);
     return channel && new TerminalDm(channel.dir, person);
   }
 
-  /** The person writes a message; answers: the request for secrets it answers; id: the line's ID, else a new one. */
   say(text: string, options: { answers?: string; saved?: string[]; skipped?: string[]; files?: FileInfo[]; id?: string } = {}): DmLine {
     mkdirSync(this.dir, { recursive: true });
     const raw: Raw = {
@@ -122,26 +98,19 @@ export class TerminalDm {
     return this.#fact(raw);
   }
 
-  /** The cursor at the end of the DM now. */
   end(): string {
     return String(this.#index());
   }
 
-  /** Whether the DM has more than it had at this cursor: one look at the file's size. */
   changedSince(cursor: string): boolean {
     return size(this.file) > offsetOf(cursor);
   }
 
-  /** The lines of this DM added after cursor (from its start without one), and the cursor after them. */
   read(cursor?: string): { lines: DmLine[]; cursor: string } {
     const { lines, offset } = this.#readFrom(cursor === undefined ? 0 : offsetOf(cursor));
     return { lines: lines.map((raw) => this.#fact(raw)), cursor: String(offset) };
   }
 
-  /**
-   * The last messages of the DM as they are now, with their edits, deletes and reactions, and the cursor after them.
-   * Each request for secrets still open is in it, also when it is older.
-   */
   history(count: number): { lines: DmLine[]; cursor: string } {
     const offset = this.#index();
     const all = [...this.#messages.values()];
@@ -150,13 +119,11 @@ export class TerminalDm {
     return { lines: all.filter((line) => last.has(line)).map((line) => ({ ...line, ...(line.reactions ? { reactions: [...line.reactions] } : {}) })), cursor: String(offset) };
   }
 
-  /** Whether the DM has a line with this ID. */
   has(id: string): boolean {
     this.#index();
     return this.#messages.has(id);
   }
 
-  /** The bot's requests for secrets that are not deleted and that no line answers yet, oldest first. */
   openRequests(): DmLine[] {
     this.#index();
     return this.#open();
@@ -166,27 +133,17 @@ export class TerminalDm {
     return [...this.#messages.values()].filter((line) => line.from === "bot" && line.secret && !line.deleted && !this.#answered.has(line.id));
   }
 
-  /** The bot's request for secrets with this ID, as it is now; undefined when there is none or it was deleted. */
   request(id: string): DmLine | undefined {
     this.#index();
     const line = this.#messages.get(id);
     return line?.from === "bot" && line.secret && !line.deleted ? line : undefined;
   }
 
-  /** Whether a line answers this request for secrets. */
   answered(id: string): boolean {
     this.#index();
     return this.#answered.has(id);
   }
 
-  /**
-   * Answer one request for secrets: the values go only to its file in the secrets folder, through writeSecrets; empty
-   * keys are skipped; then a line tells the bot which keys came, never their values. A request is answered once, also
-   * when pots chat and the chat page answer it at the same moment: the first to take it wins, the other gets
-   * "answered". The claim is a file made only if it is not there; the secrets file names the claim in the same write,
-   * so after a crash recover() finishes an answer whose values were written, and opens the request again otherwise.
-   * by: who answered, for the line ("pots chat", "the chat page").
-   */
   answerSecret(request: string, values: Record<string, string>, by: string, secretsDir: string): SecretAnswer {
     this.recover();
     const asked = this.request(request);
@@ -204,7 +161,6 @@ export class TerminalDm {
     try {
       fd = openSync(claimFile, "wx", 0o600);
     } catch (error) {
-      // Only a claim that is there means another answer took the request; any other failure is a failure.
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return "answered";
       throw error;
     }
@@ -213,7 +169,6 @@ export class TerminalDm {
     } finally {
       closeSync(fd);
     }
-    // The other answer may have finished between the look above and the claim.
     if (this.answered(request)) {
       rmSync(claimFile, { force: true });
       return "answered";
@@ -221,7 +176,6 @@ export class TerminalDm {
     try {
       if (given.length > 0) writeSecrets(path, Object.fromEntries(given.map((key) => [key, values[key]!.trim()])), claim.claim);
     } catch (error) {
-      // Not written: the request stays open.
       rmSync(claimFile, { force: true });
       throw error;
     }
@@ -229,7 +183,6 @@ export class TerminalDm {
     return { saved: given, skipped, path };
   }
 
-  /** The line that tells the bot an answer came, once, then the claim's line in the secrets file and its file go. */
   #finish(request: string, claim: Claim): void {
     if (!this.answered(request)) {
       const text = [claim.saved.length > 0 ? `wrote ${claim.saved.join(", ")} to ${claim.path}` : "", claim.skipped.length > 0 ? `skipped ${claim.skipped.join(", ")}` : ""].filter(Boolean).join("; ");
@@ -243,11 +196,6 @@ export class TerminalDm {
     return join(this.dir, "answered", request.replace(/[^\w-]/g, "_"));
   }
 
-  /**
-   * Finish what a crash cut off in an answer to a request for secrets: a claim older than dmTimes.staleClaimMs whose
-   * values are in the secrets file gets its line to the bot; one whose values are not is taken back, so the request is
-   * open again.
-   */
   recover(): void {
     const folder = join(this.dir, "answered");
     let names: string[];
@@ -268,7 +216,6 @@ export class TerminalDm {
         claim = undefined;
       }
       const request = [...this.#messages.keys()].find((id) => id.replace(/[^\w-]/g, "_") === name);
-      // A claim cut off before it said what it writes wrote nothing.
       if (!claim || !request || typeof claim.claim !== "string" || !Array.isArray(claim.saved)) {
         rmSync(file, { force: true });
         continue;
@@ -279,10 +226,6 @@ export class TerminalDm {
     }
   }
 
-  /**
-   * Keep a file the person sends, for a message: in the terminal folder, where the channel reads it. Its name is kept
-   * as a plain file name. The file as a message's files name it: its url has "/" on every system.
-   */
   saveFile(name: string, type: string, bytes: Uint8Array): FileInfo & { size: number } {
     const plain = basename(name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f/]/g, "").trim().slice(-MAX_NAME) || "file";
     const folder = randomUUID();
@@ -291,16 +234,11 @@ export class TerminalDm {
     return { name: plain, type: type || "application/octet-stream", url: posix.join("uploads", folder, plain), size: bytes.length };
   }
 
-  /** Remove a file saveFile kept, which no message names. */
   removeFile(url: string): void {
     const folder = /^uploads\/([\w-]+)\/[^/]+$/.exec(url)?.[1];
     if (folder) rmSync(join(this.dir, "uploads", folder), { recursive: true, force: true });
   }
 
-  /**
-   * How far pots chat has shown the bot's messages: kept in the terminal folder; when it is missing, or does not point
-   * to the end of a line of the file as it is now, the end of the person's last message.
-   */
   shownUntil(): string {
     if (!existsSync(this.file)) return "0";
     const file = readFileSync(this.file);
@@ -308,7 +246,6 @@ export class TerminalDm {
       const offset = Number(readFileSync(join(this.dir, "shown"), "utf8").trim());
       if (Number.isInteger(offset) && offset > 0 && offset <= file.length && file[offset - 1] === 0x0a) return String(offset);
     } catch {
-      // Not written yet.
     }
     let after = 0;
     for (let start = 0, end = file.indexOf(0x0a); end >= 0; start = end + 1, end = file.indexOf(0x0a, start)) {
@@ -323,11 +260,9 @@ export class TerminalDm {
       mkdirSync(this.dir, { recursive: true });
       writeFileSync(join(this.dir, "shown"), `${offsetOf(cursor)}\n`);
     } catch {
-      // Only a convenience: without it, the next pots chat -m starts after the person's last message.
     }
   }
 
-  /** The lines of this place after offset, read from the file between offset and its last whole line. */
   #readFrom(offset: number): { lines: Raw[]; offset: number } {
     const total = size(this.file);
     if (total <= offset) return { lines: [], offset: Math.min(offset, total) };
@@ -353,11 +288,9 @@ export class TerminalDm {
     return { lines, offset: offset + end + 1 };
   }
 
-  /** Read what was added since the last look into the messages as they are now; the offset after it. */
   #index(): number {
     const total = size(this.file);
     if (total < this.#indexed) {
-      // The file was replaced: read it again.
       this.#messages.clear();
       this.#answered.clear();
       this.#indexed = 0;
@@ -423,7 +356,6 @@ function parse(text: string): Raw | undefined {
     const raw = JSON.parse(text) as Raw;
     return raw && typeof raw === "object" && typeof raw.id === "string" ? raw : undefined;
   } catch {
-    // A line a crash cut short: not a line of the channel.
     return undefined;
   }
 }

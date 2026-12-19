@@ -2,17 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-// The page kit (kit/pots.js) in Node, without a browser: its plain functions, run as a browser runs the file, in a
-// context of its own with no document. What needs a page (reading a form, the status line, reloading) is left to a
-// browser.
-
 const source = readFileSync(new URL("../kit/pots.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../kit/pots.css", import.meta.url), "utf8");
 const ui = readFileSync(new URL("../kit/pots-ui.js", import.meta.url), "utf8");
-// What the kit keeps in the browser in the clear: the reader's light or dark choice, under its one key.
 const withoutTheme = (js: string) => js.replace(/localStorage\.(getItem|removeItem)\(KEY\)|localStorage\.setItem\(KEY, v\)/g, "");
 
-/** The kit is plain JavaScript, with no types. */
 type Kit = any;
 
 function loadKit(): Kit {
@@ -28,7 +22,6 @@ interface Call {
   body: { submission: string; version: string; partial?: boolean; answers: unknown };
 }
 
-/** A fake Pots: each try takes the next of the given results, a status or "throw" (no connection). */
 function fakeIo(results: (number | "throw")[], version: () => Promise<string> = async () => "v3") {
   const calls: Call[] = [];
   const sleeps: number[] = [];
@@ -147,12 +140,9 @@ describe("the page kit", () => {
       notes: { question: "Anything else?", answer: "", comment: "Call me" },
     };
     expect(kit.unsent(now, {}).ids).toEqual(["target", "notify", "notes"]);
-    // Only what the person filled: a box the page checked for them waits for the full send.
     expect(kit.unsent(now, {}, { target: true, notes: true })).toEqual({ answers: { target: now.target, notes: now.notes }, ids: ["target", "notes"] });
-    // What Pots has, as the person left it, is not sent again; a new question text alone is no change.
     const sent = { target: kit.fingerprint({ question: "Where first?", answer: { value: "prod", label: "Production" } }), notes: kit.fingerprint(now.notes) };
     expect(kit.unsent(now, sent, { target: true, notes: true }).ids).toEqual([]);
-    // A changed answer goes again; one emptied after it was sent goes as it is now.
     const changed = { ...now, target: { question: "Where?", answer: { value: "test", label: "Test" } }, notes: { question: "Anything else?", answer: "" } };
     expect(kit.unsent(changed, sent, { target: true }).answers).toEqual({ target: changed.target, notes: { question: "Anything else?", answer: "" } });
   });
@@ -176,7 +166,6 @@ describe("the page kit", () => {
   it("takes the version Pots sent with the HTML file, from the page's own load entry", () => {
     const load = (serverTiming: unknown) => [{ entryType: "navigation", serverTiming }];
     expect(kit.servedVersion(load([{ name: "cache", description: "hit" }, { name: "pots-version", description: "0a1b2c3d4e5f6a7b" }]))).toBe("0a1b2c3d4e5f6a7b");
-    // A browser without Server-Timing, or a page that changed while Pots sent it: the kit asks __pots/info.
     expect(kit.servedVersion(load([]))).toBeNull();
     expect(kit.servedVersion(load(undefined))).toBeNull();
     expect(kit.servedVersion([])).toBeNull();
@@ -184,7 +173,6 @@ describe("the page kit", () => {
   });
 
   it("reads the page's version once, when it loads, and never again later", async () => {
-    /** A fake __pots/info: each read takes the next result, a version, a status or "throw" (no connection). */
     const info = (results: (string | number | "throw")[]) => {
       const sleeps: number[] = [];
       let reads = 0;
@@ -206,8 +194,6 @@ describe("the page kit", () => {
     const ok = info(["v7"]);
     expect(await kit.readVersion("/p/tok/", ok.io)).toBe("v7");
 
-    // A failed first read is final: the page may change while the kit waits, so a second read could stamp the old
-    // answers with the new version.
     const flaky = info(["throw", "v8"]);
     await expect(kit.readVersion("/p/tok/", flaky.io)).rejects.toEqual({ status: 0 });
     expect(flaky.reads()).toBe(1);
@@ -223,8 +209,6 @@ describe("the page kit", () => {
   });
 
   it("never sends answers with a version read after the page loaded", async () => {
-    // The page could not read its version when it loaded; the page has changed since, to v2. The kit keeps the failed
-    // read, so nothing goes out, and the person is asked to reload; asking now would stamp the old answers with v2.
     const failedAtLoad = Promise.reject({ status: 0 });
     failedAtLoad.catch(() => {});
     let asked = 0;
@@ -257,7 +241,6 @@ describe("the page kit", () => {
 
   it("keeps in the browser only the light or dark choice and each form's draft, sealed, and writes no HTML from text", () => {
     expect(source).toContain('KEY = "pots-theme"');
-    // Drafts are kept through storage(), and the one write of a draft is the value sealDraft encrypted (AES-GCM).
     const rest = withoutTheme(source).replace("return window.localStorage || null;", "");
     for (const word of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"])
       expect(rest, word).not.toContain(word);
@@ -268,14 +251,12 @@ describe("the page kit", () => {
   });
 
   it("styles light and dark, and loads nothing from elsewhere", () => {
-    // Every colour is a light-dark() pair, so the reader's switch (color-scheme) changes all of them.
     expect(css).toMatch(/color-scheme: light dark;/);
     expect(css).toMatch(/:root\[data-pots-theme="light"\] \{\s*color-scheme: light;/);
     expect(css).toMatch(/:root\[data-pots-theme="dark"\] \{\s*color-scheme: dark;/);
     expect(css).not.toMatch(/prefers-color-scheme/);
     expect(css).toMatch(/--pots-bg: light-dark\(/);
     expect(css).not.toMatch(/@import/);
-    // Icons and the flow's arrowheads are data: URLs, drawn from the stylesheet itself; the one font is in the kit, with its licence.
     expect(css).not.toMatch(/url\((?!"data:image\/svg\+xml,|"fonts\/InterVariable-latin\.woff2")/);
     expect(existsSync(new URL("../kit/fonts/InterVariable-latin.woff2", import.meta.url))).toBe(true);
     expect(readFileSync(new URL("../kit/fonts/Inter-LICENSE.txt", import.meta.url), "utf8")).toContain("SIL Open Font License");
@@ -299,14 +280,12 @@ describe("the page kit", () => {
     for (const name of ["pots-tabbar", "pots-off", "pots-chart", "pots-hbars", "pots-fill", "pots-mark", "pots-stackbar", "pots-legend", "pots-data", "pots-sort", "pots-hide", "pots-toc", "pots-cols", "pots-stats", "pots-wide", "pots-scroll"])
       expect(css, name).toContain(`.${name}`);
     for (const name of ["pots-tabbar", "pots-off", "pots-chart", "pots-hbars", "pots-fill", "pots-mark", "pots-stackbar", "pots-legend", "pots-data", "pots-sort", "pots-hide", "pots-scroll"]) expect(ui, name).toContain(name);
-    // The first stylesheet made a choice a flex row, which squeezed a title and its explanation into columns.
     expect(css).toMatch(/label:has\(> input\[type="radio"\]\)[^{]*\{[^}]*display: block;/);
     expect(css).toMatch(/> :is\(small, \.pots-muted\) \{\s*display: block;/);
   });
 });
 
 describe("the page helper", () => {
-  /** pots-ui.js run as a browser runs it, before the page has loaded, with only what it touches at once. */
   function loadUi(lang: string) {
     const context: Record<string, unknown> = {
       document: { documentElement: { lang }, readyState: "loading", addEventListener: () => {} },

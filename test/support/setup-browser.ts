@@ -1,5 +1,3 @@
-// The person's browser on the setup page, for a test of pots init: it opens the link that pots init opened (through
-// its redirect file in POTS_HOME/setup), agrees, tries the model and makes the bot. Prints what it did.
 import { readdirSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";

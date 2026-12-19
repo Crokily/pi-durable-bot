@@ -12,8 +12,6 @@ import { Gateway } from "../src/gateway/gateway.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { FILES_DIR, MemoryChannel, SETTINGS } from "./support/core.ts";
 
-// The Gateway class as the bot uses it: promises in, promises out.
-
 const target: WakeTarget = { name: "Coworker", isWorkingOn: () => false, deliver: async () => ({ submission: "submission" }), responsibilities: async () => "" };
 
 async function until(check: () => boolean): Promise<void> {
@@ -53,7 +51,6 @@ describe("Gateway", () => {
   it("starts without a channel that is still connecting, and connects it in the background", async () => {
     const { sql, gateway, prints } = await openGateway();
     const channel = new MemoryChannel();
-    // A channel whose connect does not end, as when its connection is stuck, until the test lets it.
     const stuck = new MemoryChannel();
     let connect: (() => void) | undefined;
     Object.assign(stuck, { id: "stuck", start: () => new Promise<void>((resolve) => (connect = resolve)), owns: (address: string) => address.startsWith("stuck:") });
@@ -92,7 +89,6 @@ describe("Gateway", () => {
     }
     await gateway.removeChannel("mem");
     const before = stops;
-    // The start ends after the removal, as a slow Telegram start could: the adapter is stopped then.
     connect!();
     await until(() => stops > before);
     await gateway.stop();
@@ -102,7 +98,6 @@ describe("Gateway", () => {
   it("keeps the events a channel left from before a restart until it connects, then applies them", async () => {
     const { sql, gateway } = await openGateway();
     await sql.run("INSERT INTO gw_inbox (channel, event_id, received_at, raw) VALUES (?, ?, ?, ?)", "mem", "e1", Date.now(), JSON.stringify({ id: "e1", place: "general", text: "from before", person: "alice" }));
-    // Like the real adapters, this one translates only once started, and its start takes longer than connect waits.
     const channel = new MemoryChannel();
     let connect: (() => void) | undefined;
     let started = false;
@@ -124,7 +119,6 @@ describe("Gateway", () => {
       vi.useRealTimers();
     }
     const state = async () => (await sql.all<{ state: string }>("SELECT state FROM gw_inbox WHERE event_id = 'e1'"))[0]!.state;
-    // Before the fix it was applied while the channel could not translate it, and stayed an error.
     expect(await state()).toBe("new");
     connect!();
     let applied = false;
@@ -150,7 +144,6 @@ describe("Gateway", () => {
       expect(await first.gateway.forms.add("deploy", view)).toMatchObject({ replaced: true });
       expect(await first.gateway.forms.add("ask", modal)).toMatchObject({ replaced: false, form: { name: "ask", form: modal } });
       await expect(first.gateway.forms.add("bad name", view)).rejects.toThrow('bad form name "bad name"');
-      // The gateway keeps a form as it is: the adapter whose button opens it checks it.
       expect(await first.gateway.forms.add("blocks", { blocks: [] })).toMatchObject({ replaced: false });
       await expect(first.gateway.forms.add("list", [view])).rejects.toThrow("a form is a JSON object");
       await channel.sink!.formOpened("opening-1", opening);
@@ -210,7 +203,6 @@ describe("Gateway", () => {
     await gateway.start(target, [channel]);
     await expect(gateway.send("id-1", "mem:#general", "too long")).rejects.toThrow("at most 5 characters in a message; this one has 8");
     expect(await sql.all("SELECT * FROM gw_outbox")).toEqual([]);
-    // The same send ID with a shorter text goes out.
     expect(await gateway.send("id-1", "mem:#general", "short")).toMatchObject({ place: "mem:#general" });
     expect(channel.platform.map((m) => m.text)).toEqual(["short"]);
     await gateway.stop();
@@ -228,11 +220,9 @@ describe("Gateway", () => {
     channel.failBeforeSend = true;
     const line = { ...notice, sendId: "stuck:1:mem:#general", answering: "mem:#general/m1" };
     await expect(gateway.postLine(line)).rejects.toThrow("the platform is down");
-    // Another attempt at the same line, even with a new ID, retries the original send.
     await expect(gateway.postLine({ ...line, sendId: "stuck:2:mem:#general" })).rejects.toThrow("the platform is down");
     expect(await sql.all("SELECT send_id, state, answering FROM gw_outbox")).toEqual([{ send_id: line.sendId, state: "sending", answering: "mem:#general/m1" }]);
     channel.failBeforeSend = false;
-    // Even when the retry no longer names the message, the outbox remembers which one the line answers.
     await gateway.postLine({ ...line, answering: undefined });
     await gateway.send("plain", "mem:#general", "hello");
     expect(channel.platform.map(({ text, answering }) => ({ text, answering }))).toEqual([{ text: "I am stuck", answering: "mem:#general/m1" }, { text: "hello", answering: undefined }]);
@@ -253,7 +243,6 @@ describe("Gateway", () => {
     try {
       const notice = { sendId: "ended:1:mem:#general", place: "mem:#general", text: "I stopped", since: Date.now() };
       const reply = gateway.send("reply", "mem:#general/m1", "answer");
-      // The notice only learns where to go when the reply is already in the outbox line.
       await Promise.all([reply, gateway.postLine(notice)]);
       expect(await sql.all("SELECT * FROM gw_messages")).toEqual([]);
       expect(await sql.all("SELECT send_id FROM gw_outbox")).toEqual([{ send_id: "reply" }]);
@@ -336,7 +325,6 @@ describe("Gateway", () => {
     ]);
     expect(JSON.parse(wake.attributes)).toMatchObject({ reason: "mention", place: "mem:#general", submission: "submission-1" });
     expect(JSON.parse(trace.find((span) => span.name === "send")!.attributes)).toMatchObject({ send: "tool:1", result: "sent" });
-    // The wake links to the span that logged its event.
     const [link] = JSON.parse(wake.links) as { span_id: string }[];
     expect(spans.find((span) => span.span_id === link!.span_id)?.name).toBe("inbox.apply");
     expect(trace.every((span) => span.status === "ok")).toBe(true);
@@ -409,7 +397,6 @@ describe("Gateway", () => {
       const exported = received.flatMap((batch) => batch.spans);
       expect(received[0]?.resource).toMatchObject({ "service.name": "pots", "pots.bot": "coworker" });
       const stored = await sql.all<{ name: string; trace_id: string; span_id: string; parent_id: string | null }>("SELECT name, trace_id, span_id, parent_id FROM gw_spans");
-      // The same spans, with the same IDs and parents, in both places.
       const key = (name: string, traceId: string, spanId: string, parent: string | null | undefined) => `${name} ${traceId} ${spanId} ${parent || "-"}`;
       expect(new Set(exported.map((span) => key(span.name, span.traceId, span.spanId, span.parentSpanId)))).toEqual(
         new Set(stored.map((span) => key(span.name, span.trace_id, span.span_id, span.parent_id))),

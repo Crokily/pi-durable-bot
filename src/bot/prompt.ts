@@ -18,25 +18,17 @@ import type { Machine } from "./machine.ts";
 import { type LoadedIndex, today } from "./memory.ts";
 import { MODEL_NOTES_DATE, type NotedModel } from "./model-notes.ts";
 
-/** The page of Pots' docs, which the npm package ships, with the outage lines' keys and defaults. */
 const OUTAGE_DOC = fileURLToPath(new URL("../../docs/when-the-model-cannot-answer.md", import.meta.url));
-
-// Everything the agent is told. Facts and mechanisms only; the judgment is the agent's. The sections are the start of
-// every request, so they hold only facts that stay the same; what changes is in the wake.
 
 export interface PromptFacts {
   id: string;
   name: string;
   paths: BotPaths;
-  /** The folder with every bot's folder. */
   botsDir: string;
-  /** Full path of the pots command. */
   pots: string;
   machine: Machine;
   secretsDir: string;
-  /** The memory all bots of this computer share. */
   sharedMemory: string;
-  /** Where each command runs in a systemd scope of its own: the slice of this Pots home and the start of the bot's scopes. */
   scopes?: { slice: string; prefix: string };
 }
 
@@ -44,7 +36,6 @@ export function identitySection(facts: PromptFacts): string {
   return `# Who you are\nYou are ${facts.name}. Who you are beyond your name, and how you talk, is in your AGENTS.md (${facts.paths.agents}), with the project instructions below.`;
 }
 
-/** noted: the signed-in models Pots has notes on, with their notes. */
 export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {
   return `# How you work
 - You are a coworker on a team. You listen to every message in the places you were invited to (channels, DMs, group chats). Every event goes into the message log: messages that do not mention you, edits, deletions, reactions, people joining, and your own messages.
@@ -96,7 +87,6 @@ ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by defa
 ${computerSection(facts)}`;
 }
 
-/** What every agent of the bot knows about the computer it runs on. */
 function computerSection(facts: PromptFacts): string {
   const windows = facts.machine.os.startsWith("Windows");
   return `# This computer
@@ -115,17 +105,11 @@ function scopesLine({ slice, prefix }: { slice: string; prefix: string }): strin
   return `- Each command you run with bash or screen, and each command of your routines, runs in a systemd scope of its own, ${prefix}-<process ID>-<id>.scope, in ${slice}. When memory runs out, what the system stops is the command that uses the most, not Pots. What a command leaves running when it returns, such as a browser, a server or a nohup job, stays in its scope and runs on, also when Pots restarts; a command that Pots still waits on when it stops is stopped, with what it started. When Pots' service is stopped on purpose (systemctl stop, pots service uninstall), everything in ${slice} stops. systemctl --user list-units '${prefix}-*' lists your scopes, systemctl --user status <scope> shows what runs in one, and systemctl --user stop <scope> stops it. After Pots starts again, your next wake lists the scopes your commands left running.`;
 }
 
-/** A note of Pots on models, with the signed-in models it is about. */
 export interface ModelNotes {
   note: string;
   models: readonly NotedModel[];
 }
 
-/**
- * Pots' notes on the models signed in on this computer, as a bullet with one line per note, or "" when none is signed
- * in. How each is paid: which subscription, since the same model can come through several, each with limits of its own
- * that every bot shares; or its price, since an API key costs money per token.
- */
 export function modelNotes(noted: readonly ModelNotes[]): string {
   if (noted.length === 0) return "";
   const all = noted.flatMap(({ models }) => models);
@@ -146,7 +130,6 @@ ${lines.join("\n")}
 `;
 }
 
-/** What the bot's commands left running when the gateway started, for the next wake. */
 export function renderLeftScopes(scopes: readonly LeftScope[], now: number): string {
   const lines = scopes.map((scope) => {
     const processes = `${scope.processes} ${scope.processes === 1 ? "process" : "processes"}`;
@@ -159,10 +142,6 @@ export function renderLeftScopes(scopes: readonly LeftScope[], now: number): str
   ].join("\n");
 }
 
-/**
- * The start of a child's prompt. Only facts it needs and a line about how its work comes back; nothing else that
- * limits how it works. The same for every child, so children share the start of their requests.
- */
 export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {
   return `# Who you are
 You are a child agent of ${facts.name}, the bot whose folder is ${facts.paths.dir}. ${facts.name}'s main agent talks with people, and it, one of its routines or another child started you for a piece of work: your first message is the brief, with your ID and who gives it, and more messages from them may follow. You start with only the brief; what people said is in the message log.
@@ -188,7 +167,6 @@ ${LOG_SCHEMA}
 - Tables that start with pi_ are your conversation storage (pi-durable).`;
 }
 
-/** child: for a child, which has no call tool, so not how to ask people for secrets. */
 export function folderSection(facts: PromptFacts, child = false): string {
   const paths = facts.paths;
   const secrets = child
@@ -224,31 +202,23 @@ export function contextSection(facts: PromptFacts): string {
 - Pots added a default routine named ${LOOK.name} to each bot once: a --child routine that, ${LOOK_TIMES}, starts a child that looks, unasked, for what the people you work for would want to know or have done, and wakes you only when it finds something; you decide whether, when and how to tell them. It may since have been changed or removed, and Pots does not add it again; pots routine list says what runs now. When people want such looks at other times or not at all, change or remove the routine that does them.`;
 }
 
-/** When the look comes unless people change it: every 3 hours from 8:00 to 22:00, in this computer's time zone. */
 const LOOK_TIMES = "at 8:00, 11:00, 14:00, 17:00 and 20:00";
 
-/**
- * The look: a routine Pots adds to each bot once, which starts a child that looks around unasked. The child finds what
- * is worth people's attention; the main agent decides whether and when to tell them.
- */
 export const LOOK = {
   name: "look",
   cron: "0 8-22/3 * * *",
   child: `Nobody asked for this look; your routine starts it at its times. Look for what the people you work for would want to know or have done now, unasked, with what you have: the memory, the message log, your tools and the logins on this computer. The log shows what was said before and how people took it. When you find something worth their attention now, wake the main agent with it and where you found it (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.`,
 } as const;
 
-/** The MEMORY.md of both memory folders, as they are loaded, and what does not match between each and its files. */
 export interface MemoryIndexes {
   own: LoadedIndex;
   shared: LoadedIndex;
 }
 
-/** A memory folder's MEMORY.md in a section: "Contents of <path> (...):", then its status line when asked, then the text. */
 function indexBlock(folder: string, about: string, index: LoadedIndex, empty: string, status = false): string {
   return `Contents of ${folder}/MEMORY.md (${about}):\n\n${status && index.status ? `${index.status}\n\n` : ""}${index.text || (index.unreadable ? `Could not be read: ${index.unreadable}.` : empty)}`;
 }
 
-/** What does not match between a folder's MEMORY.md and its memory files, as facts; "" when all match. */
 function indexCheck(folder: string, index: LoadedIndex): string {
   const facts = [
     ...(index.unreadable && index.text ? [`Could not be read: ${index.unreadable}.`] : []),
@@ -258,19 +228,11 @@ function indexCheck(folder: string, index: LoadedIndex): string {
   return facts.length > 0 ? `\n\nIn ${folder}/: ${facts.join(" ")}` : "";
 }
 
-/** What memory is for, the same for the main agent and its children. */
 const MEMORY_FOR =
   "Memory keeps facts and pointers that must outlast a page: how to reach a machine, where something is, people's details, key dates, and decisions with who made them, when, and where they are recorded.";
 
-/** How long each record lasts, the same for the main agent and its children. */
 const LIFETIMES = "notes.md is replaced each time the page turns. memory/ stays until someone changes it. The message log keeps everything that was said.";
 
-/**
- * The main agent's memory section: what memory is for, how long each record lasts, the file format, then both indexes
- * with a status line each, and what does not match between each index and its files. Facts, no procedure: with rules and a type for
- * "feedback", bots wrote one remark down as a standing rule of their own, often credited to the wrong person (Colin,
- * 2026-11-26). Pinned: the indexes are as the page began.
- */
 export function memorySection(facts: PromptFacts, indexes: MemoryIndexes): string {
   const own = facts.paths.memory;
   const shared = facts.sharedMemory;
@@ -304,7 +266,6 @@ ${indexBlock(own, "your memory, as it was when this page began", indexes.own, "Y
 ${indexBlock(shared, "the memory every bot of this computer shares, as it was when this page began", indexes.shared, "This MEMORY.md is empty.", true)}${indexCheck(shared, indexes.shared)}`;
 }
 
-/** A child's memory section: what memory is for, and both indexes as they were when the child started. */
 export function childMemorySection(facts: PromptFacts, indexes: MemoryIndexes): string {
   return `# Memory
 
@@ -315,10 +276,6 @@ ${indexBlock(facts.paths.memory, `the memory of ${facts.name}, as it was when yo
 ${indexBlock(facts.sharedMemory, "the memory every bot of this computer shares, as it was when you started", indexes.shared, "This MEMORY.md is empty.")}`;
 }
 
-/**
- * The extraction pass's message: Claude Code's, with what to save as the main agent's memory section says it.
- * messages: how many messages since the last pass; files: the "## Existing memory files" list.
- */
 export function renderExtraction(messages: number, files: string, folders: MemoryFolders): string {
   const list = files ? `\n\n## Existing memory files\n\n${files}\n\nCheck this list before writing — update an existing file rather than creating a duplicate.` : "";
   return [
@@ -336,10 +293,6 @@ export function renderExtraction(messages: number, files: string, folders: Memor
   ].join("\n");
 }
 
-/**
- * The tidy's message. It only takes away and corrects: with more, the dream added rules nobody said and merged
- * memories into summaries (Colin, 2026-11-27). Facts and the task; the status lines and the expired files are as now.
- */
 export function renderTidy(facts: PromptFacts, progress: MemoryProgress, indexes: MemoryIndexes): string {
   const own = facts.paths.memory;
   const shared = facts.sharedMemory;
@@ -376,10 +329,6 @@ Tools: read; bash with only ls, find, grep, cat, stat, wc, head and tail, also j
 Answer with a short summary: what you deleted and corrected, and the memories that read as rules or preferences. If nothing changed, say so.`;
 }
 
-/**
- * Claude Code's note after a memory pass or a tidy changed files, in the main agent's next wake, with the tidy's
- * summary. inContext: the changed files whose copy the main agent has, MEMORY.md in its memory section and files it read.
- */
 export function renderMemoryNote(note: MemoryNote, inContext: readonly string[]): string {
   const changed = [...note.written, ...note.deleted];
   const memories = (paths: readonly string[]) => paths.filter((path) => basename(path) !== "MEMORY.md").length;
@@ -408,7 +357,6 @@ export function renderContext(status: ContextStatus): string {
   return `Context: about ${k(status.used)} tokens used, window ${k(status.window)}; pi compacts automatically at about ${k(status.compactAt)}.`;
 }
 
-/** For people (pots context), not for wakes: the agent cannot steer the provider's cache. */
 export function renderCacheUse(use: CacheUse): string {
   if (use.requests === 0) return "Prompt cache: no model requests in this context yet.";
   const k = (tokens: number) => `${Math.round(tokens / 1000)}k`;
@@ -435,12 +383,10 @@ const KINDS: Record<string, string> = {
 
 const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum" } as const;
 
-/** A labelled text under an event: later lines indented, so the text cannot look like the next line of the wake. */
 function block(label: string, text: string): string {
   return `  ${label}: ${text.replace(/\r?\n/g, "\n    ")}`;
 }
 
-/** A size in words: "512 bytes", "40 KB", "12.5 MB". */
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -474,13 +420,11 @@ function renderEvent(event: WakeEvent): string {
   return lines.join("\n");
 }
 
-/** The children that work now, with how long each has run and what each does now. */
 function renderChildren(children: readonly ChildInfo[], label: string, now = Date.now()): string[] {
   const working = children.filter((child) => child.since !== undefined && child.stoppedAt === undefined);
   return working.length === 0 ? [] : [`${label} (${working.length}):`, ...working.map((child) => `- ${describeChild(child, now)}`)];
 }
 
-/** The main agent's commands that run in the background, as working children are listed. */
 function renderCommands(commands: readonly RunningCommand[], now = Date.now()): string[] {
   if (commands.length === 0) return [];
   const lines = [`Your commands running in the background (${commands.length}):`];
@@ -494,11 +438,6 @@ function renderCommands(commands: readonly RunningCommand[], now = Date.now()): 
   return lines;
 }
 
-/**
- * A command the main agent moved to the background ended, or a restart came before Pots could tell it: what Pots knows,
- * and no more. restarted: this process did not see the command run. scopeStopped: whether its scope was among those
- * this start stopped, when it had one.
- */
 export function renderCommandEnded(
   record: CommandRecord,
   how: { restarted: boolean; scopeStopped?: boolean },
@@ -539,7 +478,6 @@ export function renderCommandEnded(
   if (record.places.length > 0) lines.push(`Started while you worked on: ${record.places.join(", ")}`);
   if (outcome) {
     const tail = outcome.tail.replace(/\n$/, "");
-    // A file that misses output is not the whole of it: its note says what it misses.
     const log = outcome.logNote === undefined ? record.log : undefined;
     if (tail === "") lines.push(`Output: (none)${log === undefined ? "" : `. Output file: ${log}`}`);
     else {
@@ -555,10 +493,6 @@ export function renderCommandEnded(
   return lines.join("\n");
 }
 
-/**
- * me: the bot's own person in the place's channel account, once it is connected. children: those that work for the place.
- * commands: the main agent's commands that run in the background.
- */
 export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: PersonInfo, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
   let why: string;
   switch (wake.reason) {
@@ -599,10 +533,6 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
   return lines.join("\n");
 }
 
-/**
- * A timed wake or a routine's wake. A wake set with pots wake makes no claim about who set it:
- * a script's note can hold outside text, such as an email's subject. child: the child whose commands set it.
- */
 export function renderTimerWake(timer: DueTimer, status: ContextStatus, children: readonly ChildInfo[] = [], child?: ChildInfo, commands: readonly RunningCommand[] = []): string {
   const now = Date.now();
   const lines: string[] = [];
@@ -620,7 +550,6 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
     lines.push(`[wake] ${why}`, `Now: ${formatTime(now)}`, `Due: ${formatTime(timer.due_at)}`);
     const run = timer.run;
     if (run?.due_at != null) {
-      // Late as delivered now: the wake may have waited, after its run, for the bot or a stopped gateway.
       const due = { at: run.due_at, times: run.due_times ?? 1, started: now };
       if (isLate(due)) lines.push(`Late: ${renderLate(due)}`);
     }
@@ -632,23 +561,16 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
   return lines.join("\n");
 }
 
-/**
- * Where an idle cache wake comes from, as a timed wake names it (pots wake --from): Pots itself, which the wake says. Its
- * request IDs start with it and a colon. Kept for Pots: pots wake and routines may not use either.
- */
 export const IDLE_CACHE_SOURCE = "prompt-cache";
 
-/** The request ID of the idle cache wake for an entry: one wake per idle stretch. It holds when the entry ends. */
 export function idleCacheRequestId(entry: Pick<CacheEntry, "at" | "lifetimeMs">): string {
   return `${IDLE_CACHE_SOURCE}:${entry.at + entry.lifetimeMs}`;
 }
 
-/** Whether a timer is an idle cache wake that Pots set: by its source and its request ID, which nothing else may use. */
 export function isIdleCacheWake(timer: Pick<Timer, "set_by" | "source" | "request_id" | "child">): boolean {
   return timer.set_by === "agent" && timer.child === null && timer.source === IDLE_CACHE_SOURCE && timer.request_id?.startsWith(`${IDLE_CACHE_SOURCE}:`) === true;
 }
 
-/** Why an idle cache wake came, as true when it reaches the agent as when Pots set it: a crash can deliver it later. */
 function renderIdleCacheWhy(timer: Pick<Timer, "request_id" | "created_at">, now: number): string {
   const ends = Number(timer.request_id!.slice(IDLE_CACHE_SOURCE.length + 1));
   const set = `Pots set this wake at ${formatTime(timer.created_at)}`;
@@ -657,12 +579,6 @@ function renderIdleCacheWhy(timer: Pick<Timer, "request_id" | "created_at">, now
   return `${set}, as your main conversation's prompt cache was to run out at about ${formatClock(ends, now)}; it reached you only after that, so the cache is gone and the note's facts are as of then`;
 }
 
-/**
- * The note of an idle cache wake: how long the main conversation has had no model request, how large its context is,
- * when its prompt cache entry would have ended and how long this wake's request keeps it, and what the next wake costs
- * after that, against this one, as far as Pots knows.
- * paid: how the model's provider is paid here, when Pots can tell.
- */
 export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { subscription: string } | "key"): string {
   const hours = entry.lifetimeMs / 3_600_000;
   const lifetime = Number.isInteger(hours) ? `${hours} hour${hours === 1 ? "" : "s"}` : age(entry.lifetimeMs);
@@ -674,7 +590,6 @@ export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { sub
   const cost = entry.cost;
   if (cost) {
     const usd = (value: number) => `$${value.toFixed(2)}`;
-    // With an API key, the prices are what it pays; on a subscription and when Pots cannot tell, they are API prices.
     const prices = paid === "key" ? "" : " at API prices";
     lines.push(
       `After it runs out, your next wake sends all of it again ${cost.cacheWrite ? "at the cache-write price" : "at the full input price"} (about ${usd(cost.again)}${prices}); this wake reads it from the cache and writes only your last answer after it (about ${usd(cost.wake)}).`,
@@ -685,18 +600,15 @@ export function renderIdleCacheNote(entry: CacheEntry, now: number, paid?: { sub
   return lines.join(" ");
 }
 
-/** A run that makes up its routine's time: how late, and for how many of its times. */
 function renderLate(due: RoutineDue): string {
   const times = due.times > 1 ? `, once for the ${due.times}${due.times >= MAX_DUE_TIMES ? " or more" : ""} times that passed` : "";
   return `${age(due.started - due.at)}. Pots could not run it at its time (the computer slept, or the gateway was stopped or held up), so it runs now${times}.`;
 }
 
-/** A --child routine's brief, and, when the run is late, when it was due. */
 export function routineBrief(brief: string, due: RoutineDue): string {
   return isLate(due) ? `${brief}\n\nThis run was due at ${formatTime(due.at)}. Late: ${renderLate(due)}` : brief;
 }
 
-/** A routine's run failed: how, and the last lines of its output, indented so they cannot look like the wake's lines. */
 function renderRoutineFailure(timer: DueTimer, now: number): string[] {
   const { routine, run } = timer;
   const name = timer.source ?? "?";
@@ -716,7 +628,6 @@ function renderRoutineFailure(timer: DueTimer, now: number): string[] {
   return lines;
 }
 
-/** A child could not go on: why, and what it did last. */
 export function renderChildFailure(failure: ChildFailure, status: ContextStatus, now = Date.now(), commands: readonly RunningCommand[] = []): string {
   const child = failure.child;
   const ran = child.since === undefined ? "" : `, ran ${age(now - child.since)}`;
@@ -731,13 +642,10 @@ export function renderChildFailure(failure: ChildFailure, status: ContextStatus,
   return lines.join("\n");
 }
 
-/** A line Pots posted for the bot while its model could not answer. */
 export interface PostedLine {
   place: string;
-  /** The place's name, when the log has it. */
   name: string | null;
   text: string;
-  /** "sent", or "sending" when the chat app has not taken it. */
   state: string;
   at: number;
 }
@@ -752,21 +660,14 @@ const FAILED_BECAUSE: Record<Failing["cause"], string> = {
 
 const clipError = (text: string) => (text.length > 300 ? `${text.slice(0, 300)}…` : text).replace(/\s+/g, " ");
 
-/** A child that stopped for its model and waits for a message, with that model ("provider/modelId"). */
 export interface StoppedChild {
   child: ChildInfo;
   model: string;
 }
 
-/** A stopped child in a line: who, for where, when it stopped and why. */
 const stoppedChild = ({ child }: StoppedChild) =>
   `${child.id} "${child.title}"${child.place ? `, for ${child.place}` : ""}, stopped at ${formatTime(child.endedAt ?? child.startedAt)}${child.failed ? ` (${clipError(child.failed).replace(/\.$/, "")})` : ""}`;
 
-/**
- * The note the main agent reads with the first request its model answers after it failed for a while: from when to
- * when, why, whether runs ended, which children stopped for their model, and what Pots posted for it. Facts only: what
- * to do is the agent's.
- */
 export function renderModelBack(failing: Failing, posted: readonly PostedLine[], now: number, status: ContextStatus, children: readonly StoppedChild[] = []): string {
   const requests = `${failing.failures} request${failing.failures === 1 ? "" : "s"} failed`;
   const until = failing.until === undefined ? "" : `, until ${formatTime(failing.until)}`;
@@ -775,12 +676,10 @@ export function renderModelBack(failing: Failing, posted: readonly PostedLine[],
     `Now: ${formatTime(now)}`,
     `Your model's requests failed from ${formatTime(failing.since)} to ${formatTime(failing.last)}: ${FAILED_BECAUSE[failing.cause]}${until}. ${requests}; the last error: ${clipError(failing.error)}`,
   ];
-  // An error's own full stop goes, so the sentence does not end in ".).".
   const end = (each: Failing["ended"][number]) => `${formatTime(each.at)} (${clipError(each.error).replace(/\.$/, "")})`;
   const count = failing.ended.length;
   if (count === 0) lines.push("Your work waited, and goes on where it stopped.");
   else if (count === 1) lines.push(`A run ended without an answer: ${end(failing.ended[0]!)}. The wakes of that run are earlier in this conversation, with no answer.`);
-  // Many runs, such as one for each message while the model was held: the first and the last.
   else if (count > 3) lines.push(`${count} runs ended without an answer, the first at ${end(failing.ended[0]!)}, the last at ${end(failing.ended.at(-1)!)}. The wakes of those runs are earlier in this conversation, with no answer.`);
   else lines.push(`${count} runs ended without an answer: ${failing.ended.map(end).join("; ")}. The wakes of those runs are earlier in this conversation, with no answer.`);
   if (children.length > 0) lines.push("Your children that stopped for their model meanwhile, and wait for a message:", ...children.map((each) => `- ${stoppedChild(each)}`));
@@ -793,7 +692,6 @@ export function renderModelBack(failing: Failing, posted: readonly PostedLine[],
   return lines.join("\n");
 }
 
-/** A model that children stopped for answers again: a wake for the main agent, which decides whether they go on. */
 export function renderModelReturn(children: readonly StoppedChild[], now: number, status: ContextStatus): string {
   const models = [...new Set(children.map((each) => each.model))];
   const lines = [`[wake] ${models.join(", ")} ${models.length === 1 ? "answers" : "answer"} again`, `Now: ${formatTime(now)}`];

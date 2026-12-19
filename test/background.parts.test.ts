@@ -8,11 +8,6 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { describe, expect, it } from "vitest";
 
-// The parts of moving the main agent's commands to the background, on their own: the move against a command that ends
-// while the move is kept, pi-durable's field that gives a command's process, and the texts. background.test.ts shows the
-// same from outside, with a real gateway.
-
-// The 10 s before a move are 0.2 s here. Read when the modules load, so they are loaded after this.
 process.env.POTS_TEST_TIME_SCALE = "0.02";
 const background = await import("../src/agent/background.ts");
 const { BackgroundCommands, commandPid, stopHint } = background;
@@ -22,7 +17,6 @@ type CommandRecord = import("../src/agent/background.ts").CommandRecord;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STATUS = { used: 12_000, window: 128_000, compactAt: 100_000 };
 
-/** A bash call of the main agent, with the document of moved commands in memory; its moves wait for `gate`. */
 function setUp(
   gate: Promise<void> = Promise.resolve(),
   abort = new AbortController(),
@@ -81,7 +75,6 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
     const { background, state, ended, run } = setUp(new Promise((resolve) => (release = resolve)));
     background.setWaiting(true);
     const result = run("echo before; sleep 0.6; echo after");
-    // The move starts after 0.2 s and waits for its commit; the command ends meanwhile.
     await pause(1_500);
     expect(ended).toEqual([]);
     release();
@@ -118,7 +111,6 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
     const [running] = background.running();
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });
     expect(running!.lastOutput).toBeTypeOf("number");
-    // Made just after the move, which does not wait for the disk.
     for (let tries = 0; tries < 50 && !existsSync(running!.log!); tries++) await pause(20);
     expect(existsSync(running!.log!)).toBe(true);
     await pause(1_500);
@@ -127,23 +119,23 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
   });
 });
 
+// Git Bash's process IDs are Cygwin's, not the Windows ones: https://cygwin.com/cygwin-ug-net/ps.html
+const alive = (pid: number) => {
+  if (process.platform === "win32") return undefined;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const sh = (path: string) => path.replaceAll("\\", "/");
+const pidOf = async (file: string) => {
+  for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
+  return Number(readFileSync(file, "utf8"));
+};
+
 describe("moving a command, against a stop and an abort", { timeout: 30_000 }, () => {
-  // On Windows, Git Bash's process IDs are not Windows', so whether it runs is not known there.
-  const alive = (pid: number) => {
-    if (process.platform === "win32") return undefined;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  // Git Bash takes a Windows path with forward slashes.
-  const sh = (path: string) => path.replaceAll("\\", "/");
-  const pidOf = async (file: string) => {
-    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
-    return Number(readFileSync(file, "utf8"));
-  };
 
   it("moves nothing when the bot stops while a move is kept; the stop ends the command with the call", async () => {
     let release!: () => void;
@@ -153,14 +145,12 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     background.setWaiting(true);
     const result = run(`echo $$ > ${sh(file)}; sleep 30`);
     const pid = await pidOf(file);
-    // The move waits for its commit; the stop begins meanwhile, then the commit lands, and the stop waits for it.
     await pause(400);
     const closed = background.close();
     await pause(200);
     release();
     await closed;
     expect(state.commands).toEqual({});
-    // Then pi-durable aborts the call, as the harness does when it closes, and the command ends with it.
     abort.abort();
     await expect(result).rejects.toBeDefined();
     await pause(200);
@@ -200,7 +190,6 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     const pid = await pidOf(file);
     gated = true;
     const closed = background.close();
-    // Its record is not written yet, and the command has ended already.
     await pause(500);
     expect(state.commands["41"]).not.toHaveProperty("stoppedByPots");
     expect(alive(pid)).not.toBe(true);
@@ -247,7 +236,6 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     expect(whole.startsWith("start\n")).toBe(true);
     expect(whole.endsWith("last\n")).toBe(true);
     expect(whole.length).toBeGreaterThan(200_000);
-    // Pots' own file has what came before pi's spill began, then where the whole output is.
     const mine = readFileSync(own, "utf8");
     expect(mine.startsWith("start\n")).toBe(true);
     expect(mine.endsWith(`\n[The whole output, from its start, goes on in ${record.log}.]\n`)).toBe(true);
@@ -261,20 +249,6 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
 });
 
 describe("moving a command, against the disk, the database and a stop that takes long", { timeout: 30_000 }, () => {
-  const alive = (pid: number) => {
-    if (process.platform === "win32") return undefined;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const sh = (path: string) => path.replaceAll("\\", "/");
-  const pidOf = async (file: string) => {
-    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
-    return Number(readFileSync(file, "utf8"));
-  };
 
   it("tells the end of a command that ended while its move was kept only once its output file has its output", async () => {
     let release!: () => void;
@@ -327,11 +301,9 @@ describe("moving a command, against the disk, the database and a stop that takes
     const result = run(`echo $$ > ${sh(join(dir, "pid"))}; sleep 7; touch ${sh(join(dir, "did"))}`);
     const pid = await pidOf(join(dir, "pid"));
     await pause(400);
-    // The stop waits 5 s for the move, which is kept only after that.
     await background.close();
     release();
     await pause(100);
-    // Then pi-durable aborts the call, as the harness does when it closes.
     abort.abort();
     await expect(result).rejects.toBeDefined();
     await pause(300);
@@ -350,7 +322,6 @@ describe("moving a command, against the disk, the database and a stop that takes
     });
     background.setWaiting(true);
     await run("echo work-done; sleep 0.3");
-    // The end's first commit fails; the stop comes while it waits to try again.
     for (let tries = 0; tries < 100 && fails > 0; tries++) await pause(10);
     await background.close();
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "work-done\n" });
@@ -394,7 +365,6 @@ describe("moving a command, against the disk, the database and a stop that takes
   it("does not call Pots' file the whole output when the tail dropped its start before the move", async () => {
     const { background, state, run } = setUp();
     background.setWaiting(true);
-    // 30,000 bytes that are not UTF-8: below pi's 50 KB, so pi does not spill, but 90,000 bytes in the tail.
     await run(`node -e "process.stdout.write('HEAD\\n'); process.stdout.write(Buffer.alloc(30000, 0xff)); process.stdout.write('\\nTAIL\\n')"; sleep 0.6; echo AFTER`);
     await pause(1_200);
     const record = state.commands["41"]!;
@@ -404,7 +374,6 @@ describe("moving a command, against the disk, the database and a stop that takes
 });
 
 describe("the process of a command", () => {
-  // pi-durable keeps it in a field its types call private: this fails when a new version moves it.
   it("is in the environment while the command runs, and leads its process group", async () => {
     const env = new NodeExecutionEnv({ cwd: process.cwd() });
     const stop = new AbortController();
@@ -417,7 +386,6 @@ describe("the process of a command", () => {
     expect(pid).toBeTypeOf("number");
     expect(() => process.kill(pid!, 0)).not.toThrow();
     if (process.platform === "win32") stop.abort();
-    // As the stop a move gives: the whole group.
     else process.kill(-pid!, "SIGTERM");
     const ended = await result;
     expect(ended.ok ? ended.value.exitCode : ended.error.code).not.toBe(0);
@@ -468,7 +436,6 @@ describe("what the agent reads about a moved command", () => {
     expect(renderCommandEnded(record, { restarted: true, scopeStopped: false }, STATUS, [], [], NOW).split("\n")[0]).toBe(
       `[command ended] background command 48211 (bash): Pots restarted before its end was recorded. It no longer ran. ${check}`,
     );
-    // This start could not look at the scopes: it says so, and no more.
     expect(renderCommandEnded(record, { restarted: true }, STATUS, [], [], NOW).split("\n")[0]).toBe(
       `[command ended] background command 48211 (bash): Pots restarted before its end was recorded. Pots could not look at its scope ${record.unit} at this start: it may still run. ${check}`,
     );

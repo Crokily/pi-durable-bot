@@ -1,14 +1,8 @@
-// The judge's view of a place, as a person sees it in the chat app when the new events come: the place's main view (its
-// own messages in the order they were posted, each thread's replies expanded under its first message, the lines between
-// them) and the open thread (the newest event's thread, its first message and all replies). Every new message carries the
-// "new" mark wherever it is; messages that came after the bot last saw the place are unread. Facts from the log only:
-// who wrote what and when, quotes, forwards, mentions, files, link previews, reactions, edits. Nothing is guessed.
 import type { Address } from "../core/channel.ts";
 import type { AuthorKind, JudgeEvent, JudgeFile, JudgeImageFile, JudgeInput, JudgeItem, JudgeMessage, JudgeNotice, JudgePreview, JudgeThread } from "../core/judge.ts";
 import { localMinute } from "../core/time.ts";
 import type { LoggedMessage, LoggedNotice, LoggedPerson, LoggedReaction, RootlessThread } from "./log.ts";
 
-/** A new event, with the logged message it is, or is about, as it is now. */
 export interface NewEvent {
   readonly id?: number;
   readonly kind: string;
@@ -21,45 +15,30 @@ export interface NewEvent {
   readonly message?: LoggedMessage;
 }
 
-/** An image of a new message that the judge may look at: the message, which of its files, and where it is saved. */
 export interface NewImage extends JudgeImageFile {
   readonly message: Address;
   readonly file: number;
 }
 
-/** How much of a quoted message's text the line above a reply shows. */
 const QUOTE_CHARS = 80;
 
-/** The open thread: the thread of the newest event that is in one, in the log's order (time, then event ID). */
 export function openThread(events: readonly NewEvent[]): Address | undefined {
   return [...events].sort((a, b) => b.at - a.at || (b.id ?? 0) - (a.id ?? 0)).find((event) => event.thread !== null)?.thread ?? undefined;
 }
 
-/** A message the place's main view shows itself: in no thread, the first of one, or a reply also sent to the place. */
 export function inPlaceView(m: LoggedMessage): boolean {
   return m.thread === null || m.thread === m.address || m.also_in_place === 1;
 }
 
-/** The messages replies answer, by address, that the input shows a quote line for and that are not among `have`. */
 export function answeredNeeded(messages: readonly LoggedMessage[]): Address[] {
   const have = new Set(messages.map((m) => m.address));
   return [...new Set(messages.flatMap((m) => (m.reply_to && !have.has(m.reply_to) ? [m.reply_to] : [])))];
 }
 
-/** The people the messages mention, by address. */
 export function mentionedPeople(messages: readonly LoggedMessage[]): Address[] {
   return [...new Set(messages.flatMap((m) => addressList(m.mentions)))];
 }
 
-/**
- * The judge's input. top: the place's own messages (LogService.placeMessages), rootless: its threads whose first message
- * the log does not have; replies: the replies of every thread shown; root: the open thread's first message when it is
- * not among top; answered: the messages replies answer that are not shown; deleted: of those the log has no row of,
- * the ones it knows were deleted; unread: the messages that came after the bot
- * last saw the place; images: images of the new messages the judge may look at, each shown where its file is.
- * The place view always has the messages the new events are, or are about, and the threads they are in (top and
- * rootless must have them), and the last `limit` items. me: the bot's own person in the place's channel account.
- */
 export function judgeInput(args: {
   readonly bot: { readonly name: string; readonly responsibilities: string; readonly me?: Address | undefined };
   readonly now: number;
@@ -70,7 +49,6 @@ export function judgeInput(args: {
   readonly replies: readonly LoggedMessage[];
   readonly root?: LoggedMessage | undefined;
   readonly answered: readonly LoggedMessage[];
-  /** Messages replies answer that the log has no row of, but knows were deleted. */
   readonly deleted?: ReadonlySet<Address>;
   readonly notices: readonly LoggedNotice[];
   readonly events: readonly NewEvent[];
@@ -96,11 +74,8 @@ export function judgeInput(args: {
   }
   const live = (thread: Address) => (repliesOf.get(thread) ?? []).filter((m) => m.deleted_at === null);
   const lastActivity = (m: LoggedMessage) => Math.max(m.at, ...(m.thread === m.address ? live(m.address).map((r) => r.at) : []));
-  // A deleted message stays where the app keeps a mark of it: a line in its place, or replies left.
   const visible = (m: LoggedMessage) => m.deleted_at === null || m.deleted_text !== null || (m.thread === m.address && live(m.address).length > 0);
 
-  // The place view's items: the place's messages and the threads that have no first message in the log, in the order
-  // the app lists them. Those of the new events, and the threads they are in, always; and the last `limit`.
   type Top = { readonly kind: "message"; readonly m: LoggedMessage; readonly at: number } | { readonly kind: "thread"; readonly t: RootlessThread; readonly at: number };
   const topMessages = new Map<Address, LoggedMessage>();
   for (const m of args.top) if (visible(m) && !topMessages.has(m.address)) topMessages.set(m.address, m);
@@ -119,7 +94,6 @@ export function judgeInput(args: {
   ].sort((a, b) => a.at - b.at || (a.kind === "message" && b.kind === "message" ? a.m.seq - b.m.seq : 0));
   const tops = sorted.filter((top, index) => index >= sorted.length - args.limit || needed.has(keyOf(top)));
 
-  // Ids in reading order: each item, then the replies expanded under it; then the open thread.
   const ids = new Map<Address, string>();
   const threadIds = new Map<Address, string>();
   const idOf = (m: LoggedMessage) => {
@@ -156,7 +130,6 @@ export function judgeInput(args: {
     if (!of) reactions.set(reaction.message, (of = {}));
     (of[reaction.emoji] ??= []).push(nameOf(reaction.person, reaction.from_me === 1, reaction.person_name));
   }
-  // The images the judge is given: those whose file the view shows, in the order it shows them.
   const images: NewImage[] = [];
   const imageOf = (message: Address, file: number) => {
     const image = (args.images ?? []).find((each) => each.message === message && each.file === file);
@@ -176,7 +149,6 @@ export function judgeInput(args: {
     };
   };
   const noticeOf = (n: LoggedNotice): JudgeNotice => ({ time: localMinute(n.at), notice: noticeText(n, nameOf(n.person, n.from_me === 1, n.person_name)) });
-  // A thread's lines in order: its replies and its notices.
   const threadLines = (thread: Address): JudgeItem[] =>
     [
       ...(repliesOf.get(thread) ?? []).map((r) => ({ at: r.at, item: view(r, true) })),
@@ -190,14 +162,12 @@ export function judgeInput(args: {
     const marks = { ...(isNew.has(m.address) ? { new: true as const } : args.unread.has(m.address) ? { unread: true as const } : {}) };
     const starts = !inThread && m.thread === m.address;
     const replies = starts ? summary(m.address, m.address === open) : undefined;
-    // A thread's lines show also when no reply is left but the lines in their place.
     const expanded = starts && m.address !== open ? threadLines(m.address) : undefined;
     const thread = {
       ...(replies ? { replies } : {}),
       ...(expanded?.length ? { threadReplies: expanded } : {}),
     };
     if (m.deleted_at !== null) {
-      // Where the app draws a line in its place, it names who wrote it ("Alice recalled a message").
       const line = m.deleted_text ? { author: nameOf(m.person, m.from_me === 1, m.person_name), notice: m.deleted_text } : {};
       return { id, ...marks, deleted: true, time: localMinute(m.at), ...line, ...thread };
     }
@@ -233,10 +203,6 @@ export function judgeInput(args: {
     };
   }
 
-  /**
-   * The line above a reply. The answered message is gone when the platform or the log says so; else the part the reply
-   * quotes, or the message as the log has it now, edits included; a message the log does not have, as the reply carries it.
-   */
   function quoteLine(m: LoggedMessage): NonNullable<JudgeMessage["quote"]> {
     const answer = m.reply_to ? answered.get(m.reply_to) : undefined;
     const shown = m.reply_to ? ids.get(m.reply_to) : undefined;
@@ -244,7 +210,6 @@ export function judgeInput(args: {
     const carried = parseQuote(m.quote);
     if (carried?.deleted || (answer && answer.deleted_at !== null) || (!answer && m.reply_to !== null && args.deleted?.has(m.reply_to))) return { ...id, deleted: true };
     const { part, ...line } = carried ?? {};
-    // The author as the reply shows them (a nickname in that place), else as the log knows them.
     const author = answer ? { author: line.author ?? nameOf(answer.person, answer.from_me === 1, answer.person_name) } : {};
     if (answer && !(part && line.text !== undefined)) return { ...id, ...author, text: start(answer.text) };
     if (carried) return { ...id, ...line, ...author };
@@ -273,7 +238,6 @@ export function judgeInput(args: {
     ...tops.map((top) => (top.kind === "message" ? { at: top.at, item: view(top.m, false) as JudgeItem } : { at: top.at, item: rootless(top.t.thread, top.t.thread === open, top.t.first) as JudgeItem })),
     ...args.notices.filter((n) => n.thread === null || !shownThreads.has(n.thread)).map((n) => ({ at: n.at, item: noticeOf(n) as JudgeItem })),
   ].sort((a, b) => a.at - b.at);
-  // The lines before the first item are of a part of the place that is not shown.
   const first = placeLines.findIndex((line) => !("notice" in line.item) || "id" in line.item);
   const placeView = first < 0 ? [] : placeLines.slice(first).map((line) => line.item);
 
@@ -304,15 +268,10 @@ export function judgeInput(args: {
     placeView,
     ...(threadPane ? { threadPane } : {}),
     events: judged,
-    // The same objects as given: a judge prepares an image once for all the inputs of one decision.
     ...(images.length ? { images } : {}),
   };
 }
 
-/**
- * Lines that start with "> " outside code are a quote in the apps that render Markdown: the text split into the author's
- * own words and the quotes, in order, every word kept. Undefined for a text that quotes nothing.
- */
 export function quoteParts(text: string): ({ text: string } | { quote: string })[] | undefined {
   const lines = text.split("\n");
   const kinds: ("quote" | "blank" | "text")[] = [];
@@ -323,7 +282,6 @@ export function quoteParts(text: string): ({ text: string } | { quote: string })
     if ((line.match(/```/g) ?? []).length % 2 === 1) fence = !fence;
   }
   if (!kinds.includes("quote")) return undefined;
-  // A blank line between two quote lines belongs to the quote.
   for (let i = 0; i < kinds.length; i++) {
     if (kinds[i] !== "blank") continue;
     let a = i - 1;
@@ -345,14 +303,12 @@ export function quoteParts(text: string): ({ text: string } | { quote: string })
     .map((part) => (part.kind === "quote" ? { quote: part.text } : { text: part.text }));
 }
 
-/** A notice's words: who did what. Addresses in the platform's words are left out, as the app shows names. */
 function noticeText(n: LoggedNotice, who: string): string {
   const text = n.text?.replace(/ \([\w.-]+:[^\s()]*\)/g, "").trim();
   if (n.kind === "join" || n.kind === "leave") return `${who} ${n.kind === "join" ? "joined" : "left"}${text ? ` (${text})` : ""}`;
   return n.person ? `${who}: ${text ?? ""}` : (text ?? "");
 }
 
-/** The start of a quoted text, as the line above a reply shows it. */
 function start(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > QUOTE_CHARS ? `${flat.slice(0, QUOTE_CHARS)}…` : flat;
@@ -373,7 +329,6 @@ function parseQuote(json: string | null): { author?: string; text?: string; dele
   }
 }
 
-/** A JSON list of addresses from the log, such as mentions. */
 function addressList(json: string | null): Address[] {
   if (!json) return [];
   try {
@@ -384,12 +339,10 @@ function addressList(json: string | null): Address[] {
   }
 }
 
-/** A size in words, as the judge was tested with: "512 bytes", "40 KB", "1709 KB". */
 function sizeWords(bytes: number): string {
   return bytes < 1024 ? `${bytes} bytes` : `${Math.round(bytes / 1024)} KB`;
 }
 
-/** The name, type and size of each file, from the log's JSON. */
 function fileList(json: string | null): JudgeFile[] {
   if (!json) return [];
   try {
@@ -405,7 +358,6 @@ function fileList(json: string | null): JudgeFile[] {
   }
 }
 
-/** Link previews from the log's JSON. */
 function previewList(json: string | null): JudgePreview[] {
   if (!json) return [];
   try {

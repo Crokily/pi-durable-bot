@@ -4,10 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, isPing, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// Children from outside: a real gateway whose fake main agent starts a child with the task tool, or a routine starts
-// one. A child's end that wakes the main agent, or a child that goes on after a stop, would show only as a confused
-// bot, so these are checked here; so is the one wake of a child that fails.
-
 let model: FakeModel;
 let gateway: TestGateway;
 
@@ -18,26 +14,10 @@ afterEach(async () => {
 });
 
 
-/**
- * The main agent starts a child for "please research" and stops it for "stop the research"; a wake from a child it
- * passes on in the place, and for "what did <child> say" it reads the child's result. The child answers its brief at
- * once, or for "wait long" runs a long command first, and for "wait for go" one that ends once the file go is in the
- * workspace. For "please note", the child adds a line to the bot's memory index first, and for "please research and
- * tell", it wakes the main agent with pots wake first. "on <model>" starts the child on that model, and "please tell
- * <child> more" sends it a message. For "please probe" the child runs a command that hangs after one line of output,
- * from bash or from a script; the main agent sends it "wrap up" for "wrap up the probe", and interrupts it for
- * "interrupt the probe". For "please fail", the child runs a command, then its model fails for good, and for "please fail
- * slowly" the same after it waited for go; for "please retry", its model fails once with an error that is retried, then
- * answers. For "please hold", the main agent waits for go-main. For a child's failure, the main agent passes on its first
- * line in the place.
- */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
-  // Ollama Cloud's 429 for the helper model while its limit is spent, also for Pots' pings.
   if (request.model === "helper" && helperSpent) return { fail: { status: 429, message: "you (alice) have reached your weekly usage limit, upgrade for higher limits" } };
-  // The helper model fails without naming a time, also for Pots' pings.
   if (request.model === "helper" && helperDown) return { fail: { status: 503, message: "The service is temporarily unavailable" } };
-  // The main agent's model fails this many more times.
   if (request.model === "coworker" && !isChild(request) && !isPing(request) && mainFails > 0) {
     mainFails--;
     return { fail: { status: 503, message: "The service is temporarily unavailable" } };
@@ -61,7 +41,7 @@ function script(request: FakeRequest): FakeReply {
     if (last.content.includes("nap first")) return { call: { name: "bash", arguments: { command: "sleep 8" } } };
     if (last.content.includes("save a memory")) {
       const index = /Contents of (\S+\/MEMORY\.md) \(the memory of/.exec(request.system)![1]!;
-      // In quotes: bash takes the backslashes of a Windows path away.
+      // In single quotes the shell keeps each backslash (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_02_02).
       return { call: { name: "bash", arguments: { command: `echo '- [Bob](bob.md) — likes coffee' >> '${index}'` } } };
     }
     return { text: "the answer is 42" };
@@ -103,16 +83,11 @@ function script(request: FakeRequest): FakeReply {
   return { text: "nothing to do" };
 }
 
-/** How many requests the flaky child made. */
 let flaky = 0;
-/** The helper model's usage limit is reached. */
 let helperSpent = false;
-/** The helper model's provider fails. */
 let helperDown = false;
-/** How many more requests of the main agent fail. */
 let mainFails = 0;
 
-/** A command that hangs after one line of output; the process that hangs writes its ID to hang.pid in the workspace. */
 const HANG = "sleep 6131 & echo $! > hang.pid; echo probing 5901; wait";
 
 async function setUp(options: { moreModels?: boolean; definition?: Record<string, unknown>; promptCacheSeconds?: number; timeScale?: number } = {}): Promise<void> {
@@ -121,7 +96,6 @@ async function setUp(options: { moreModels?: boolean; definition?: Record<string
   helperDown = false;
   mainFails = 0;
   model = await startFakeModel(script);
-  // The fake models have pi's long prompt cache entry, and pi is told to use it everywhere: still only the main agent asks.
   gateway = new TestGateway({
     model,
     moreModels: options.moreModels ?? false,
@@ -137,25 +111,20 @@ async function setUp(options: { moreModels?: boolean; definition?: Record<string
 }
 
 const reports = () => gateway.sent().filter((record) => record.text?.startsWith("report:"));
-/** The wakes for a child's failure, as the bot recorded them. */
 const failureWakes = () => gateway.query<{ id: string; place: string | null; text: string }>("SELECT id, place, text FROM bot_wakes WHERE reason = 'child'");
-/** Drop the output lines of the test's own failures, which afterEach would count. */
 const forgetFailures = () => gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => !/failed/i.test(String(line.message))));
-/** Whether a child ended and waits for a message, as pots children shows it. */
 const ended = async (id: string) => new RegExp(`^${id} "[^"]*": ended`, "m").test(await gateway.command("children"));
-/** The child's final message as the task tool's result gives it to the main agent, after a person asks for it. */
 async function resultOf(id: string): Promise<string> {
   gateway.say("general", "alice", `@${ME} what did ${id} say`);
   await waitFor(() => taskResult(`${id} "`) !== undefined && taskResult(`${id} "`)!.includes("final message"), { what: `${id}'s result` });
   return taskResult(`${id} "`)!;
 }
-/** The result of the main agent's last task call that starts with `start`. */
 const taskResult = (start: string) =>
   agentRequests(model)
     .filter((request) => !isChild(request))
     .flatMap((request) => request.messages.filter((message) => message.role === "tool" && message.content.startsWith(start)))
     .at(-1)?.content;
-/** Whether the hanging process still runs: on Windows, Git Bash's process IDs are not Windows', so undefined there. */
+/** A Cygwin process ID, as in Git Bash, is not the Windows one (https://cygwin.com/cygwin-ug-net/ps.html). */
 const hangRuns = () => {
   if (process.platform === "win32") return undefined;
   const pid = Number(readFileSync(join(gateway.botDir, "workspace", "hang.pid"), "utf8"));
@@ -166,9 +135,7 @@ const hangRuns = () => {
     return false;
   }
 };
-/** A person puts the file go in the workspace. */
 const go = () => writeFileSync(join(gateway.botDir, "workspace", "go"), "");
-/** The main agent's requests. */
 const mainRequests = () => agentRequests(model).filter((request) => !isChild(request));
 
 describe("children", { timeout: 90_000 }, () => {
@@ -176,33 +143,25 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please research`);
     await waitFor(() => ended("c1"), { what: "the child's end" });
-    // The child started from the brief alone, with its ID, the working tools and the task tool but no channel actions,
-    // and its prompt does not tell it how to use them.
     const child = model.requests.find(isChild)!;
     expect(child.messages.map((message) => message.role)).toEqual(["user"]);
     expect(child.messages[0]!.content).toBe("[brief from the main agent; you are child c1]\nfind the answer");
     expect(child.tools).toEqual(["read", "write", "edit", "bash", "grep", "find", "task", "codemode", "screen"]);
     expect(child.system).not.toMatch(/pots send|pots react|pots call|ask-secret/);
     expect(await gateway.command("children")).toMatch(/^c1 "research": ended .* ago, waits for a message, for test:#general, thinking xhigh$/m);
-    // The main agent's requests keep the provider's long prompt cache entry, as it is woken minutes to an hour apart; the
-    // child's, which rarely pause, the short one, also with PI_CACHE_RETENTION=long.
     const main = agentRequests(model).filter((request) => !isChild(request));
     expect(main.length).toBeGreaterThan(0);
     expect(main.map((request) => request.cacheRetention)).toEqual(main.map(() => "24h"));
     expect(model.requests.filter(isChild).map((request) => request.cacheRetention)).toEqual(model.requests.filter(isChild).map(() => undefined));
 
-    // The end did not wake the main agent: its only wake is the mention, and it made two requests for it.
     await pause(2_000);
     expect(gateway.query<{ reason: string }>("SELECT reason FROM bot_wakes").map((wake) => wake.reason)).toEqual(["mention"]);
     expect(mainRequests()).toHaveLength(2);
     expect(reports()).toHaveLength(0);
     expect(await resultOf("c1")).toMatch(/^c1 "research": ended \d+ s ago, waits for a message, for test:#general\nIts last final message:\nthe answer is 42$/);
 
-    // On Windows a stop ends the process at once, as a kill does, before the gateway writes the spans of its last second:
-    // there, wait until the last model request is written (with it, all that ended before it).
     if (process.platform === "win32") await waitFor(async () => /^Model requests: 5,/m.test(await gateway.command("trace")), { what: "the spans" });
     await gateway.stop();
-    // The child's model requests are in the trace with those of the wake that started it.
     expect(await gateway.command("trace")).toMatch(/mention\s+test:#general\s+1 event\s+model 3×/);
     expect(await gateway.command("trace")).toMatch(/^Model requests: 5,/m);
     expect(await gateway.command("trace", "mention:test:#general:1")).toMatch(/^child run, trace [^\n]*\nsubmission \d+ \(placed\)[\s\S]*model fake\/coworker, 100 in \(80% cached\), 10 out, stop/m);
@@ -229,11 +188,9 @@ describe("children", { timeout: 90_000 }, () => {
     expect(wakeLine(wake)).toMatch(/^\[wake\] wake from your child c1 "research", which works for test:#general: it set it with pots wake at .*\. Its note is what it wrote$/);
     await waitFor(() => ended("c1"), { what: "the child's end" });
     expect(await resultOf("c1")).toMatch(/\nIts last final message:\ntold the main agent$/);
-    // A script outside the child that names itself c1 is a script, not the child, and gets no place.
     await gateway.command("wake", "--note", "from a script", "--from", "c1");
     await waitFor(() => wakes(model).some((text) => text.includes("Note: from a script")), { what: "the script's wake" });
     expect(wakeLine(wakes(model).find((text) => text.includes("Note: from a script"))!)).toMatch(/^\[wake\] timed wake from c1: a command on this computer, not a person in a channel/);
-    // One wake from the child, for its place, and none for its end.
     expect(gateway.query<{ reason: string; place: string | null }>("SELECT reason, place FROM bot_wakes").map((wake) => [wake.reason, wake.place])).toEqual([
       ["mention", "test:#general"],
       ["timer", "test:#general"],
@@ -286,7 +243,6 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please fail slowly`);
     await waitFor(async () => /In bash for \d+ s: until \[ -e go \]/.test(await gateway.command("children")), { what: "the child's wait" });
-    // Taken between the child's steps: it joins the run that fails.
     gateway.say("general", "alice", `@${ME} please tell c1 more`);
     await waitFor(() => taskResult("Sent to c1") !== undefined, { what: "the send" });
     go();
@@ -296,7 +252,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(failureWakes()).toHaveLength(1);
     expect(reports()).toHaveLength(1);
 
-    // A later message fails in a run of its own: a wake again.
     gateway.say("general", "alice", `@${ME} please tell c1 more`);
     await waitFor(() => reports().length === 2, { what: "the second failure's report" });
     await pause(2_000);
@@ -317,7 +272,6 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please fail slowly`);
     await waitFor(async () => /In bash for \d+ s: until \[ -e go \]/.test(await gateway.command("children")), { what: "the child's wait" });
-    // The main agent is busy when the failure comes, so its wake waits in the queue.
     gateway.say("general", "alice", `@${ME} please hold`);
     await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.content.includes("please hold")), { what: "the main agent's hold" });
     go();
@@ -327,7 +281,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(await gateway.command("children", "--stop", "c1")).toMatch(/Stopped c1/);
     await waitFor(() => wake()[0]?.status === "unanswered", { what: "the withdrawn wake" });
     expect(wake()).toEqual([{ status: "unanswered", reason: "aborted" }]);
-    // The main agent ends its command and never sees the wake.
     writeFileSync(join(gateway.botDir, "workspace", "go-main"), "");
     await waitFor(() => mainRequests().some((request) => request.messages.at(-1)?.role === "tool" && request.messages.at(-3)!.content.includes("please hold")), { what: "the end of the main agent's command", timeout: 20_000 });
     await pause(1_000);
@@ -368,7 +321,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(first.messages[0]!.content).toBe("[brief from routine mail-watch; you are child c1]\nwait for go, then answer (no model)");
     expect(await gateway.command("children")).toMatch(/^c1 "mail-watch": working, for \d+ s, thinking xhigh$/m);
     expect(await gateway.command("routine", "list")).toMatch(/last: .*, started child c1\n/);
-    // While c1 works, the routine's next times start no child.
     await pause(7_000);
     expect(await gateway.command("children")).not.toMatch(/^c2 /m);
     writeFileSync(join(gateway.botDir, "workspace", "go"), "");
@@ -376,7 +328,6 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(async () => /^c2 "mail-watch"/m.test(await gateway.command("children")), { what: "the next child" });
     await gateway.command("routine", "remove", "mail-watch");
     await waitFor(() => ended("c2"), { what: "the next child's end" });
-    // The main agent was never woken.
     expect(mainRequests()).toHaveLength(0);
     expect(gateway.query("SELECT id FROM bot_wakes")).toHaveLength(0);
   });
@@ -401,8 +352,6 @@ describe("children", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} please note`);
     await waitFor(() => ended("c1"), { what: "the child's end" });
     expect(readFileSync(index, "utf8")).toBe("- [Alice](alice.md) — likes tea\n- [Bob](bob.md) — likes coffee\n");
-    // The line the child added itself does not change the start of its own requests; the child has what memory is for,
-    // without the file format, and the main agent's facts about the index (alice.md is not there) are not in it.
     const [first, second] = model.requests.filter(isChild);
     expect(first!.system).toMatch(/# Memory\n\nMemory keeps facts and pointers that must outlast a page: [^\n]+ The message log keeps everything that was said\. [^\n]+\n\nContents of \S+[\\/]memory\/MEMORY\.md \(the memory of Coworker, as it was when you started\):\n\n- \[Alice\]\(alice\.md\) — likes tea\n\n/);
     expect(first!.system).not.toContain("A memory file:");
@@ -412,7 +361,6 @@ describe("children", { timeout: 90_000 }, () => {
   });
 
   it("keeps the model the main agent chose across a bot.json change and a restart; a child without one has the bot's model", async () => {
-    // childModel and childThinking of an earlier version are still in bot.json: they are ignored, and the gateway says so.
     await setUp({ moreModels: true, definition: { childModel: "fake/helper", childThinking: "max" } });
     expect(gateway.output.some((line) => String(line.message).startsWith('"childModel" and "childThinking" in bot.json are no longer used, and ignored'))).toBe(true);
     const children = () => model.requests.filter(isChild);
@@ -420,12 +368,10 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(() => children().length === 1, { what: "the first child" });
     gateway.say("general", "alice", `@${ME} please wait`);
     await waitFor(() => children().length === 2, { what: "the second child" });
-    // Each line may be followed by lines on what the child does now.
     const list = await gateway.command("children");
     expect(list).toMatch(/^c1 "waiter": working, for [^,]*, for test:#general, model fake\/helper, thinking low$/m);
     expect(list).toMatch(/^c2 "waiter": working, for [^,]*, for test:#general, thinking xhigh$/m);
 
-    // The bot's model changes while both children work: only the child without a model of its own takes it.
     const file = join(gateway.botDir, "bot.json");
     writeFileSync(file, `${JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), model: "fake/other" }, null, 2)}\n`);
     await waitFor(() => gateway.output.some((line) => line.message === "definition applied"), { what: "the new definition" });
@@ -434,13 +380,11 @@ describe("children", { timeout: 90_000 }, () => {
     const of = (choice: string) => children().filter((request) => request.messages[0]!.content.endsWith(`(${choice})`)).map((request) => request.model);
     expect(of("fake/helper")).toEqual(["helper", "helper"]);
     expect(of("no model")).toEqual(["coworker", "other"]);
-    // Each request names its own model in pi's model section, also once the child's model changed.
     for (const request of children()) {
       expect(request.system).toContain(`<model>\nYou are powered by the model ${request.model} (provider: fake).\n</model>`);
       expect(request.system.match(/You are powered by the model/g)).toHaveLength(1);
     }
 
-    // After a restart, each keeps the model it had, and the main agent still reads what each ended with.
     await gateway.stop();
     await gateway.start();
     expect(await resultOf("c1")).toMatch(/\nIts last final message:\ndone waiting$/);
@@ -456,18 +400,15 @@ describe("children", { timeout: 90_000 }, () => {
   });
 
   it("fails a child at once when its model's usage limit is reached, starts no child on that model meanwhile, and wakes the main agent once the model answers again", async () => {
-    // A minute is 0.6 seconds: Pots pings the held model every 3 seconds.
     await setUp({ moreModels: true, timeScale: 0.01 });
     helperSpent = true;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
     await waitFor(() => reports().length === 1, { what: "the failure's report" });
-    // One request, and the child fails with the reason: the model, and its usage limit.
     expect(model.requests.filter(isChild)).toHaveLength(1);
     expect(reports()[0]!.text).toBe("report: [wake] your child c1 failed: model_error: Pots stopped asking fake/helper: its usage limit is reached.");
     expect(await gateway.command("children")).toMatch(/^c1 "research": failed \(model_error: Pots stopped asking fake\/helper: its usage limit is reached\.\) .* ago, waits for a message/m);
     expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .+ \(my model's usage limit is reached\); next check .+; last error: 429: .*weekly usage limit.*; children stopped for it: coworker\/c1/);
 
-    // Meanwhile a new child on that model is not started; the main agent learns why.
     const results = () => agentRequests(model).flatMap((request) => (request.messages.at(-1)?.role === "tool" ? [request.messages.at(-1)!.content] : []));
     const before = results().length;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
@@ -475,7 +416,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(results().at(-1)).toBe("Not started: Pots stopped asking fake/helper: its usage limit is reached.");
     expect(model.requests.filter(isChild)).toHaveLength(1);
 
-    // The limit is gone: the next ping answers, and the main agent hears which children stopped for the model.
     helperSpent = false;
     await waitFor(() => wakes(model).some((wake) => wake.startsWith("[wake] fake/helper answers again")), { what: "the wake", timeout: 20_000 });
     const wake = wakes(model).find((each) => each.startsWith("[wake] fake/helper answers again"))!;
@@ -490,16 +430,13 @@ describe("children", { timeout: 90_000 }, () => {
     await setUp({ moreModels: true, timeScale: 0.01 });
     helperSpent = true;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
-    // The main agent passed the failure on and its run ended.
     const idle = () => {
       const said = gateway.output.map((line) => line.message);
       return said.lastIndexOf("agent idle") > said.lastIndexOf("agent working");
     };
     await waitFor(() => reports().length === 1 && idle(), { what: "the failure's report, and the end of the run", timeout: 30_000 });
-    // A restart ends the hold: Pots checks fake/helper again, but no longer holds the requests to it.
     await gateway.stop();
     await gateway.start();
-    // The main agent's model fails twice: the second try carries a note that names c1, and fails too. The third works.
     mainFails = 2;
     const notes = () => gateway.query<{ text: string }>("SELECT json_extract(record, '$.model[0].content') AS text FROM pi_entries WHERE json_extract(record, '$.kind') = 'bot.model-back' ORDER BY id").map((row) => row.text);
     gateway.say("general", "alice", `@${ME} hello`);
@@ -512,7 +449,6 @@ describe("children", { timeout: 90_000 }, () => {
   });
 
   it("starts a child on a held model once Pots no longer checks it, and its first request makes the try of the minute", async () => {
-    // A minute is 6 ms: the 6 hours are 2.16 seconds, a ping every 30 ms.
     await setUp({ moreModels: true, timeScale: 0.0001 });
     helperDown = true;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
@@ -521,7 +457,6 @@ describe("children", { timeout: 90_000 }, () => {
     await waitFor(() => /no checks since .+: a new message, a new child or pots login makes a try/.test(gateway.pots("status")), { what: "the end of the checks", timeout: 30_000 });
     const pinged = model.requests.filter((request) => isPing(request) && request.model === "helper").length;
 
-    // A new child on fake/helper starts, and makes one try; it fails: the model stays held, and no ping goes out.
     const helperRequests = () => model.requests.filter((request) => isChild(request) && request.model === "helper").length;
     const before = helperRequests();
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
@@ -531,7 +466,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(model.requests.filter((request) => isPing(request) && request.model === "helper").length).toBe(pinged);
     expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .*no checks since/);
 
-    // Once it answers, the next child's try works.
     helperDown = false;
     await pause(50);
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
@@ -559,16 +493,13 @@ describe("children", { timeout: 90_000 }, () => {
   it("does nothing more after a stop, from the task tool or pots children", async () => {
     await setUp();
     gateway.say("general", "alice", `@${ME} please research slowly`);
-    // The child runs its long command.
     await waitFor(() => model.requests.some(isChild), { what: "the child to start" });
     await pause(500);
     gateway.say("general", "alice", `@${ME} stop the research`);
     await waitFor(async () => /^c1 "research": stopped/m.test(await gateway.command("children")), { what: "the stop" });
     await pause(2_000);
-    // Only the first request of the child: its command was stopped, so it never answered.
     expect(model.requests.filter(isChild)).toHaveLength(1);
 
-    // Another child, stopped by a person on this computer.
     gateway.say("general", "alice", `@${ME} please research slowly`);
     await waitFor(async () => /^c2 "research": working/m.test(await gateway.command("children")), { what: "the second child" });
     expect(await gateway.command("children", "--stop", "c2")).toMatch(/Stopped c2/);
@@ -592,7 +523,6 @@ describe("children", { timeout: 90_000 }, () => {
   it("has its prompt cache warmed while it works, as pi warms its session, and no more once it is stopped", async () => {
     await setUp({ promptCacheSeconds: 12 });
     gateway.say("general", "alice", `@${ME} please research slowly`);
-    // The child's request asked for its long command; the command runs, and the request is sent again every 2 seconds.
     const warms = () => model.requests.filter((request) => isChild(request) && request.maxTokens === 1);
     await waitFor(() => warms().length >= 2, { timeout: 20_000, what: "two warms of the child" });
     const { maxTokens: _, at: _at, ...first } = model.requests.find((request) => isChild(request) && request.maxTokens !== 1)!;
@@ -613,8 +543,6 @@ describe("children", { timeout: 90_000 }, () => {
       /^c1 "probe": working, for \d+ s, for test:#general, thinking xhigh\n {2}In bash for \d+ s: sleep 6131 & echo \$! > hang\.pid; echo probing 5901; wait\n {2}Last output \d+ s ago: probing 5901$/m,
     );
 
-    // A message to the child while it is in the command waits for the command to end, and the main agent learns that,
-    // from the wake and from the answer to its send.
     gateway.say("general", "alice", `@${ME} wrap up the probe`);
     await waitFor(() => taskResult("Sent to c1") !== undefined, { what: "the send" });
     const wake = wakes(model).find((text) => text.includes("wrap up the probe"))!;
@@ -629,7 +557,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(model.requests.filter(isChild)).toHaveLength(1);
     expect(hangRuns()).not.toBe(false);
 
-    // The interrupt ends the command and the processes it started; the child goes on with the message.
     gateway.say("general", "alice", `@${ME} interrupt the probe`);
     await waitFor(() => ended("c1"), { what: "the child's end" });
     expect(await resultOf("c1")).toMatch(/\nIts last final message:\nwrapped up$/);
@@ -670,7 +597,6 @@ describe("children", { timeout: 90_000 }, () => {
     await gateway.exited();
     expect(gateway.output.some((line) => line.message === "crash test: dying after marking the child stopped")).toBe(true);
 
-    // After the restart the stop is finished: the child's command is not taken up again, and nothing comes from it.
     await gateway.start();
     await pause(3_000);
     expect(await gateway.command("children")).toMatch(/^c1 "research": stopped/m);

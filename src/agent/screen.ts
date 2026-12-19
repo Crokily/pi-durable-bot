@@ -3,31 +3,17 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { formatTime } from "../core/time.ts";
 
-// A screen runs one computer-use task at a time, as a person's desktop does. The agents find their own commands for the
-// screen, so code cannot see screen use in bash; the screen tool is how an agent says it uses the screen. It holds a
-// lease on the screen for its conversation, in a file every Pots process of this user on the machine shares.
-
-/** The variables that point a program at a screen. bash runs without them; the screen tool has them. */
 export const SCREEN_VARIABLES = ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY"] as const;
 
-/** A lease frees when its holder has not used the screen for this long. */
 export const SCREEN_IDLE_MS = 10 * 60_000;
-/** While a screen command runs, its lease counts as used; this often the holder says so again. */
 const HEARTBEAT_MS = 30_000;
 
 export interface Screen {
-  /** One key per screen on this machine; undefined when no screen is known. */
   key: string | undefined;
-  /** Which screen it is, in words the agent knows. */
   label: string;
-  /** The environment of screen commands, on top of bash's. */
   env: Record<string, string>;
 }
 
-/**
- * The bot's screen: the screen setting of bot.json, else the gateway's own screen variables. macOS and Windows have one
- * screen per machine, so every agent shares one key there; elsewhere the key is the X display or the Wayland socket.
- */
 export function screenOf(setting: Readonly<Record<string, string>> | undefined, gatewayEnv: NodeJS.ProcessEnv, platform = process.platform): Screen {
   const env: Record<string, string> = {};
   if (setting) Object.assign(env, setting);
@@ -43,7 +29,6 @@ export function screenOf(setting: Readonly<Record<string, string>> | undefined, 
   return { key: undefined, label: "no screen", env };
 }
 
-/** ":1", ":1.0", "unix:1" and "localhost:1" are one display. */
 function x11Key(display: string): string {
   const match = /^(.*):(\d+)(?:\.\d+)?$/.exec(display);
   if (!match) return `x11:${display}`;
@@ -51,13 +36,9 @@ function x11Key(display: string): string {
   return `x11:${host}:${match[2]}`;
 }
 
-/** Who uses a screen: one conversation of one bot. */
 export interface Holder {
-  /** The bot's folder, which no other bot on the machine has, also in another POTS_HOME. */
   bot: string;
-  /** The bot's name, for the agents of other bots. */
   name: string;
-  /** Who in the bot, for example "the main agent". */
   agent: string;
   conversation: string;
 }
@@ -67,13 +48,11 @@ export interface Lease extends Holder {
   pid: number;
   since: number;
   lastUse: number;
-  /** Screen commands of the holder that run now. */
   running: number;
 }
 
 export type Taken = { ok: true; held(): boolean; done(): void } | { ok: false; lease: Lease };
 
-/** Machine-wide, for the processes of this user: /tmp is the same for a service and a terminal, $TMPDIR is not. */
 function defaultFile(): string {
   if (process.platform === "win32") return join(tmpdir(), "pots-screens.sqlite");
   return join("/tmp", `pots-screens-${process.getuid?.() ?? "user"}.sqlite`);
@@ -114,15 +93,9 @@ function processAlive(pid: number): boolean {
   }
 }
 
-/**
- * The screen leases of every Pots process of this user on this machine, in one SQLite file. A lease belongs to one
- * conversation and lasts across its calls, until the holder releases it (its run or child ended, the bot stopped),
- * until it has not been used for the idle time, or until the holder's process is gone.
- */
 export class ScreenLeases {
   readonly #db: DatabaseSync;
   readonly #idleMs: number;
-  /** Running screen commands of this process, by screen and holder, for the heartbeat. */
   readonly #running = new Map<string, number>();
   #heartbeat: ReturnType<typeof setInterval> | undefined;
 
@@ -133,12 +106,10 @@ export class ScreenLeases {
   }
 
   static #shared: ScreenLeases | undefined;
-  /** The one store of this process. */
   static shared(): ScreenLeases {
     return (ScreenLeases.#shared ??= new ScreenLeases());
   }
 
-  /** The one store of this process, once something used it. */
   static get opened(): ScreenLeases | undefined {
     return ScreenLeases.#shared;
   }
@@ -147,11 +118,6 @@ export class ScreenLeases {
     return this.#idleMs;
   }
 
-  /**
-   * Take the screen for a screen command of holder, or keep the lease it has. While another holder has a lease that is
-   * still in force, gives that lease instead. A holder has one lease: taking a screen gives up the one it had before.
-   * held(): this agent still holds the screen (a desktop link can take it at any time). done(): the command ended.
-   */
   take(screen: string, holder: Holder, now = Date.now()): Taken {
     const busy = this.#transaction(() => {
       const row = this.#db.prepare("SELECT * FROM leases WHERE screen = ?").get(screen) as Row | undefined;
@@ -194,11 +160,6 @@ export class ScreenLeases {
     };
   }
 
-  /**
-   * Take the screen for a person who uses it through a desktop page: also from an agent that holds it now, since the
-   * person comes first. Their lease stays in force until done() and release(), as a running screen command keeps an
-   * agent's.
-   */
   seize(screen: string, holder: Holder, now = Date.now()): { done(): void } {
     this.#transaction(() => {
       this.#db
@@ -223,13 +184,11 @@ export class ScreenLeases {
     };
   }
 
-  /** Give up the leases this process holds for the bot: of one conversation, or all of them. */
   release(bot: string, conversation?: string): void {
     if (conversation === undefined) this.#db.prepare("DELETE FROM leases WHERE bot = ? AND pid = ?").run(bot, process.pid);
     else this.#db.prepare("DELETE FROM leases WHERE bot = ? AND conversation = ? AND pid = ?").run(bot, conversation, process.pid);
   }
 
-  /** The lease in force on the screen, if any. */
   holder(screen: string, now = Date.now()): Lease | undefined {
     const row = this.#db.prepare("SELECT * FROM leases WHERE screen = ?").get(screen) as Row | undefined;
     return row && this.#inForce(row, now) ? lease(row) : undefined;
@@ -245,7 +204,6 @@ export class ScreenLeases {
     return now - row.last_use < this.#idleMs && processAlive(row.pid);
   }
 
-  /** A long screen command keeps its lease: its holder is not idle while it runs. */
   #beat(): void {
     if (this.#running.size === 0) {
       clearInterval(this.#heartbeat);
@@ -288,10 +246,8 @@ function lease(row: Row): Lease {
   };
 }
 
-/** The conversation of a person's lease on a screen, taken through a desktop page link. */
 export const desktopHolder = (link: string) => `desktop:${link}`;
 
-/** What an agent learns when another agent, or a person on a desktop page, has the screen. */
 export function renderBusy(screen: Screen, lease: Lease, idleMs: number, self: string): string {
   const link = /^desktop:(D\d+)$/.exec(lease.conversation)?.[1];
   if (link) {

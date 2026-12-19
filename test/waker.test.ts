@@ -16,9 +16,6 @@ import { renderPlaceWake } from "../src/bot/prompt.ts";
 import { localMinute } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
 
-// The waker on Effect's TestClock: the debounce and the judge's retries happen at exact times, without waiting.
-
-/** Log a happening at the current test time and give it to the waker. */
 const arrive = (place: string, text: string) =>
   Effect.gen(function* () {
     const waker = yield* Waker;
@@ -28,17 +25,12 @@ const arrive = (place: string, text: string) =>
     return event;
   });
 
-/**
- * Let real work, such as writing files, finish while the TestClock stands still. Up to 5 seconds on the wall clock, not
- * a number of turns: on a slow machine a download takes more turns of the event loop.
- */
 const settleUntil = (done: () => boolean) =>
   Effect.gen(function* () {
     const end = Date.now() + 5_000;
     while (!done() && Date.now() < end) yield* settle;
   });
 
-/** For each event: "decided", or null while it waits for a decision. */
 const decisions = (ids: readonly number[]) =>
   MessageLog.use((log) => log.undecided).pipe(Effect.map((undecided) => ids.map((id) => (undecided.some((event) => event.id === id) ? null : "decided"))));
 
@@ -57,7 +49,6 @@ describe("files", () => {
         waker.setTarget(recorder.target());
         const url = "https://files.example/report.pdf";
         yield* waker.add(yield* logHappening({ ...message("general", "the report"), files: [{ name: "report.pdf", url, size: 2_000 }] }));
-        // Without the file, the wake would go out at 3 s.
         yield* advance(5_000, 1_000);
         yield* arrive("general", "did you see it?");
 
@@ -103,7 +94,6 @@ describe("files", () => {
       Effect.gen(function* () {
         rmSync(FILES_DIR, { recursive: true, force: true });
         const channel = new MemoryChannel();
-        // A stream: the size is known only as the bytes come.
         channel.fetchFile = async () =>
           (async function* () {
             for (let i = 0; i < 11; i++) yield new Uint8Array(1024 * 1024);
@@ -117,7 +107,6 @@ describe("files", () => {
         yield* settleUntil(() => recorder.wakes.length > 0);
 
         assert.deepStrictEqual(recorder.wakes[0]!.wake.events[0]!.files, [{ ...file, error: "it is larger than 10 MB" }]);
-        // Neither the file nor a part of it stays.
         assert.deepStrictEqual(readdirSync(FILES_DIR, { recursive: true }).filter((name) => String(name).includes("talk")), []);
       }),
     ));
@@ -155,7 +144,6 @@ describe("files", () => {
         yield* (yield* Channels).connect([channel], () => ({}) as ChannelSink);
         const waker = yield* Waker;
         waker.setTarget(recorder.target());
-        // The same name, place and URL; only the message differs, and its address in letters and digits does not.
         const file = { name: "x.txt", url: "https://files.example/x.txt" };
         for (const [index, [place, address]] of ([
           ["a_b", "mem:#a_b/c"],
@@ -185,7 +173,6 @@ describe("files", () => {
         yield* waker.add(yield* logHappening({ ...sent, files: [{ name: "x.txt", url: "url-1" }, { name: "x.txt", url: "url-2" }] }));
         yield* advance(3_000);
         yield* settleUntil(() => recorder.wakes.length === 1);
-        // The edit takes out the first: the second is now first, with the same name.
         yield* waker.add(yield* logHappening({ ...sent, kind: "edit", text: "@bot one file", files: [{ name: "x.txt", url: "url-2" }] }));
         yield* advance(3_000);
         yield* settleUntil(() => recorder.wakes.length === 2);
@@ -266,7 +253,6 @@ describe("debounce", () => {
           yield* advance(2_000);
         }
         assert.strictEqual(recorder.wakes[0]!.at, 20_000);
-        // Events at 0, 2, ..., 18 s; the one at 20 s came after the wake and starts the next group.
         assert.strictEqual(recorder.wakes[0]!.wake.events.length, 10);
       }),
     ));
@@ -332,7 +318,6 @@ describe("at once", () => {
   it.effect("a mention after a start waits for the wake that a crash left undelivered in its place", () =>
     withCore({}, (recorder) =>
       Effect.gen(function* () {
-        // Recorded, but not handed to the bot, before the crash.
         const before = yield* logHappening(message("general", "@bot the first request"));
         const wake: PlaceWake = {
           id: `mention:mem:#general:${before.id}`,
@@ -362,7 +347,6 @@ describe("at once", () => {
         yield* connect;
         const bot = recorder.target();
         const tries: string[] = [];
-        // The first two hand-overs fail; the second one after the bot took the wake.
         const deliver = bot.deliver;
         bot.deliver = async (wake, caller) => {
           tries.push(wake.id);
@@ -378,7 +362,6 @@ describe("at once", () => {
         assert.deepStrictEqual(seen(recorder), [{ reason: "dm", texts: ["are you there?"], at: DELIVER_RETRY_MS[0] }]);
         yield* advance(DELIVER_RETRY_MS[1]);
         yield* settleUntil(() => recorder.wakes.length === 3);
-        // The same ID each time: the bot (pi-durable) takes it once.
         const id = `dm:mem:#dm-alice:${first.id}`;
         assert.deepStrictEqual(tries.slice(0, 3), [id, id, id]);
         assert.deepStrictEqual(seen(recorder).length, 3);
@@ -427,12 +410,10 @@ describe("answers to the bot", () => {
   const connect = Effect.gen(function* () {
     yield* (yield* Channels).connect([new MemoryChannel()], () => ({}) as ChannelSink);
   });
-  /** A judge that says no, and counts how often it is asked. */
   const saysNo = () => {
     const judge = { asked: 0, judge: async () => ((judge.asked += 1), { related: 0, respond: 0 }) };
     return judge;
   };
-  /** Something someone did with a message of the place #general. */
   const used = (kind: string, on: string, text: string): Happening => ({
     kind,
     at: 0,
@@ -450,7 +431,6 @@ describe("answers to the bot", () => {
         yield* connect;
         const waker = yield* Waker;
         waker.setTarget(recorder.target());
-        // An ephemeral message, such as Slack's chat.postEphemeral, is never logged as a message: only its click comes.
         const ephemeral = "mem:#general/m-ephemeral";
         yield* waker.add(yield* logHappening(used("interaction", ephemeral, 'clicked button "Test" (action_id deploy:test, value test)')));
         yield* settleUntil(() => recorder.wakes.length === 1);
@@ -578,7 +558,6 @@ describe("the judge", () => {
         assert.deepStrictEqual(judge.asked.map((entry) => entry.at), [3_000, 5_000, 13_000]);
         assert.strictEqual(recorder.wakes[0]!.at, 13_000);
         assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, { related: 0.9, respond: 0.9 });
-        // The judge sees what the bot is responsible for and the new message.
         assert.strictEqual(judge.asked[0]!.input.responsibilities, "pricing");
         assert.strictEqual((judge.asked[0]!.input.placeView.find((item) => "new" in item) as JudgeMessage | undefined)?.text, "the pricing page is wrong");
       }),
@@ -657,11 +636,9 @@ describe("the judge", () => {
       Effect.gen(function* () {
         now = () => recorder.now();
         (yield* Waker).setTarget(recorder.target());
-        // Six earlier messages of about the same size.
         for (const word of ["one", "two", "three", "four", "five", "six"]) yield* logHappening(message("general", `${word} ${"x".repeat(1_000)}`));
         yield* arrive("general", "seven");
         yield* advance(3_000);
-        // The oldest go first: of the 7 items, the last 3 stay; the new message stays.
         assert.deepStrictEqual(
           asked.map((entry) => entry.texts),
           [
@@ -735,7 +712,6 @@ describe("the judge", () => {
         yield* logHappening(message("general", "one"));
         yield* arrive("general", "two");
         yield* advance(3_000);
-        // Both messages, then the new one alone; no history would be the same again, so it is not asked.
         assert.strictEqual(asked, 2);
         assert.strictEqual(recorder.wakes[0]!.at, 3_000);
         assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
@@ -757,7 +733,6 @@ describe("the judge", () => {
         waker.setTarget(recorder.target());
         for (let n = 1; n <= 21; n++) yield* waker.add(yield* logHappening(message("general", `new ${n}`)));
         yield* advance(3_000);
-        // Every item is a new message, so no history can go: one request, then the bot gets the events.
         assert.strictEqual(asked, 1);
         assert.strictEqual(recorder.wakes[0]!.wake.reason, "relevant");
       }),
@@ -784,7 +759,6 @@ describe("the judge", () => {
 });
 
 describe("what the judge sees", () => {
-  /** A happening in #general at a time, by a person, with more fields. */
   const said = (id: string, at: number, person: string, text: string, fields: Partial<Happening> = {}): Happening => ({
     kind: "message",
     at,
@@ -806,7 +780,6 @@ describe("what the judge sees", () => {
         yield* logHappening(said("root", 1_000, "alice", "the release plan"));
         yield* logHappening(said("r1", 2_000, "helper", "looks good", inThread));
         yield* logHappening(said("old", 3_000, "carol", "an old question"));
-        // 20 more messages push those out of the place's last 20; one of them is deleted.
         for (let i = 0; i < 20; i++) yield* logHappening(said(`c${i}`, 10_000 + i * 1_000, "dave", `chat ${i}`));
         yield* logHappening({ kind: "delete", at: 40_000, place: said("c19", 0, "dave", "").place!, message: "mem:#general/c19", fromMe: false });
         yield* logHappening({ ...said("root", 41_000, "carol", ":+1:"), kind: "reaction_added" });
@@ -819,7 +792,6 @@ describe("what the judge sees", () => {
         assert.deepStrictEqual(input.place, { name: "general", kind: "channel", description: "Releases" });
         assert.strictEqual(input.now, localMinute(53_000));
         const texts = input.placeView.map((m) => `${(m as JudgeMessage).id} ${(m as JudgeMessage).new ? "new " : ""}${(m as JudgeMessage).text}`);
-        // The place's last 20 messages without the deleted one; the thread's first message scrolled out of view.
         assert.deepStrictEqual(texts, [...Array.from({ length: 19 }, (_, i) => `m${i + 1} chat ${i}`), "m20 new yes"]);
         assert.deepStrictEqual(input.placeView.at(-1), {
           id: "m20",
@@ -830,7 +802,6 @@ describe("what the judge sees", () => {
           quote: { author: "carol", text: "an old question" },
           text: "yes",
         });
-        // The open thread: the newest event's, its first message and all its replies.
         assert.deepStrictEqual(input.threadPane, {
           firstMessage: { id: "m21", unread: true, time: localMinute(1_000), author: "alice", authorIs: "person", text: "the release plan", reactions: { ":+1:": ["carol"] } },
           replies: [
@@ -842,7 +813,6 @@ describe("what the judge sees", () => {
           { what: "message", message: "m23", where: "thread pane (thread of m21)", author: "carol", time: localMinute(50_000) },
           { what: "message", message: "m20", where: "place view", author: "bob", time: localMinute(51_000) },
         ]);
-        // The wake gives the thread's first message and the message a reply answers.
         const [inTheThread, reply] = recorder.wakes[0]!.wake.events;
         assert.deepStrictEqual(inTheThread!.threadStart, { fromMe: false, text: "the release plan", person: { address: "mem:@alice", name: "alice" } });
         assert.deepStrictEqual(reply!.replyTo, { message: "mem:#general/old", fromMe: false, text: "an old question", person: { address: "mem:@carol", name: "carol" } });
@@ -862,7 +832,6 @@ describe("what the judge sees", () => {
         waker.setTarget(recorder.target());
         yield* waker.add(yield* logHappening(said("a", 1_000, "alice", "first")));
         yield* advance(4_000);
-        // The bot was woken for "first": "second" comes after, and the judge says no.
         answer = { related: 0.1, respond: 0.1 };
         yield* waker.add(yield* logHappening(said("b", 10_000, "alice", "second")));
         yield* advance(4_000);
@@ -875,7 +844,6 @@ describe("what the judge sees", () => {
           ["second", "unread"],
           ["third", "new"],
         ]);
-        // The bot's own message there: what came before it was seen.
         yield* logHappening(said("d", 30_000, "bot", "on it"));
         yield* waker.add(yield* logHappening(said("e", 40_000, "alice", "thanks")));
         yield* advance(4_000);
@@ -937,7 +905,6 @@ describe("what the judge sees", () => {
         const image = (name: string) => ({ name, type: "image/png", url: `https://files.example/${name}` });
         const shot = said("shot", 1_000, "alice", "see", { files: [image("a.png"), image("b.png")] });
         yield* waker.add(yield* logHappening(shot));
-        // An edit takes a.png out and puts c.png in: b.png is now the first file.
         yield* waker.add(yield* logHappening({ ...shot, kind: "edit", at: 1_500, files: [image("b.png"), image("c.png")] }));
         const gone = said("gone", 2_000, "alice", "this one", { files: [image("d.png")] });
         yield* waker.add(yield* logHappening(gone));
@@ -1024,7 +991,6 @@ describe("what the judge sees", () => {
         const event = yield* logHappening(said("a", 1_000, "alice", "a", { files: [image("throws.png"), image("fails.png"), image("stalls.png")] }));
         yield* waker.add(event);
         yield* advance(3_000, 1_000);
-        // Another decision of the same event, as after a restart, stops its downloads while this one waits.
         yield* (yield* Attachments).drop(event);
         yield* advance(FILE_WAIT_MS + 1_000, 1_000);
         yield* settleUntil(() => asked.length > 0);
@@ -1049,7 +1015,6 @@ describe("what the judge sees", () => {
           const shot = said("shot", 1_000, "alice", "see this", { files: [{ name: "a.png", type: "image/png", url: "https://files.example/a.png" }] });
           yield* waker.add(yield* logHappening(shot));
           yield* advance(3_000, 1_000);
-          // The judge waits for the image; meanwhile the message changes.
           if (change === "edit") yield* logHappening({ ...shot, kind: "edit", at: 3_500, text: "never mind", files: [] });
           else yield* logHappening({ kind: "delete", at: 3_500, place: shot.place!, message: shot.message!, fromMe: false });
           arrive?.();
@@ -1132,7 +1097,6 @@ describe("what the judge sees", () => {
         assert.strictEqual(event!.threadName, "Deploys");
         assert.strictEqual(event!.threadStart, undefined);
         assert.match(renderPlaceWake(recorder.wakes[0]!.wake, { used: 1000, window: 200_000, compactAt: 180_000 }), /thread mem:#general\/topic "Deploys"/);
-        // A notice in the topic, which is no message: the judge still sees which topic.
         yield* waker.add(yield* logHappening({ kind: "system", at: 20_000, place: said("x", 0, "alice", "").place!, message: "mem:#general/n1", thread: "mem:#general/topic", person: { address: "mem:@alice", name: "alice" }, fromMe: false, text: "closed the topic" }));
         yield* advance(20_000);
         assert.deepStrictEqual(asked[1]!.events, [{ what: "system", where: "thread pane (thread of t1)", author: "alice", time: localMinute(20_000), text: "closed the topic" }]);

@@ -4,8 +4,6 @@ import { Cause, Exit, Option, Tracer } from "effect";
 import { describe, it } from "vitest";
 import { PiSpanError, piTelemetry } from "../src/gateway/telemetry.ts";
 
-// pi's own conformance suite for telemetry adapters, run against the bridge from pi's telemetry to Effect spans.
-
 const carrier = (span: Tracer.AnySpan) => ({ traceparent: `00-${span.traceId}-${span.spanId}-${span.sampled ? "01" : "00"}` });
 
 function status(span: Tracer.NativeSpan): SpanStatus {

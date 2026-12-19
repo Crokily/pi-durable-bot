@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/** A request the fake got. path is as sent, with its escapes, without the query. */
 export interface FakeRequest {
   method: string;
   path: string;
@@ -10,7 +9,6 @@ export interface FakeRequest {
   auth: string | undefined;
 }
 
-/** An answer with a status other than 200, and headers, for example new Reply(429, {}, { "retry-after": "0" }). */
 export class Reply {
   readonly status: number;
   readonly body: unknown;
@@ -23,17 +21,11 @@ export class Reply {
   }
 }
 
-/** Answers after the request was taken, when its answer is lost: none until the client gives up, or the connection closed. */
 export const NO_ANSWER = Symbol("no answer");
 export const DROPPED = Symbol("connection dropped");
 
 type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 
-/**
- * Microsoft's services for the Teams channel, on this computer, in one HTTP server: Teams' Bot Connector under
- * /teams (the service URL), Microsoft Graph under /graph/v1.0, and a file host under /files. Tests give answers per
- * route; a route with no answer gets 404, an answer of undefined is 200 with no body.
- */
 export class FakeTeams {
   readonly requests: FakeRequest[] = [];
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
@@ -63,7 +55,6 @@ export class FakeTeams {
     return `${this.origin}/graph/v1.0`;
   }
 
-  /** Answer requests whose method and path (anchored, with its escapes) match. A later route wins over an earlier one. */
   route(method: string, path: string, answer: Answer): void {
     this.#routes.unshift({ method, path: new RegExp(`^${path}$`), answer });
   }

@@ -11,32 +11,20 @@ import {
 } from "@earendil-works/pi-telemetry";
 import { Context, Effect, Exit, Layer, Option, Tracer } from "effect";
 
-// pi's own telemetry (pi-durable's submissions and task phases, pi-ai's model requests) on the gateway's Effect tracer.
-// pi's spans become Effect spans: they go to gw_spans and over OTLP with the gateway's spans, in the same traces, and
-// a wake links to the agent's run, the run to its tool calls, and a send tool's call to the gateway's send.
-
-/** pi's telemetry contract, plus the two ways the gateway meets it. */
 export interface PiTelemetry extends TelemetryContext {
   readonly propagation: TelemetryPropagation;
-  /** A gateway span as a pi context: work pi starts from it is linked to it, or nested in it. */
   view(span: Tracer.AnySpan): TelemetrySpan;
-  /** The gateway span behind a pi context, if it is one of ours. */
   spanOf(context: TelemetryContext | undefined): Tracer.AnySpan | undefined;
-  /** The span a stored trace context names, such as the agent's run for a wake. */
   spanOfCarrier(carrier: TelemetryCarrier | undefined): Tracer.AnySpan | undefined;
 }
 
-/** What a link of a wake points to: the events it is about, or the agent's run for it. */
 export const LINK = "pots.link";
 
-/** The Effect span behind each pi context this module made: spans, extracted parents and views. */
 const behind = new WeakMap<object, Tracer.AnySpan>();
 
-/** W3C trace context: pi stores it in its submissions and tasks, so a run that resumes after a restart keeps its trace. */
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 
-/** Wall-clock nanoseconds, finer than a millisecond. */
-const now = () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1_000_000));
+const nowNanos = () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1_000_000));
 
 function copy(attributes: SpanAttributes | undefined): Record<string, unknown> {
   return Object.fromEntries(
@@ -53,9 +41,7 @@ function links(list: readonly SpanLink[] | undefined): Tracer.SpanLink[] {
   });
 }
 
-/** A pi span that ended with an error status, as the failure its Effect span ends with. */
 export class PiSpanError extends Error {
-  /** False when pi gave no name and message, only the error status. */
   readonly detailed: boolean;
 
   constructor(status: Extract<SpanStatus, { status: "error" }>) {
@@ -81,7 +67,6 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
     },
   };
 
-  /** A span that records nothing: the child of a span that has ended. */
   const inert = <T>(options: SpanOptions, callback: (span: TelemetrySpan) => T | Promise<T>): Promise<T> =>
     NOOP_TELEMETRY_CONTEXT.startSpan(options, (noop) => {
       const { metrics: _metrics, ...rest } = noop;
@@ -94,7 +79,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
       parent: Option.fromNullishOr(parent),
       annotations: Context.empty(),
       links: links(options.links),
-      startTime: now(),
+      startTime: nowNanos(),
       kind: "internal",
       root: parent === undefined,
       sampled: parent?.sampled ?? true,
@@ -110,7 +95,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
         if (!settled) span.addLinks(links([link]));
       },
       addEvent(name, attributes) {
-        if (!settled) span.event(name, now(), copy(attributes));
+        if (!settled) span.event(name, nowNanos(), copy(attributes));
       },
       setAttributes(attributes) {
         if (!settled) for (const [key, value] of Object.entries(copy(attributes))) span.attribute(key, value);
@@ -129,7 +114,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
       throw error;
     } finally {
       settled = true;
-      span.end(now(), status.status === "ok" ? Exit.void : Exit.fail(new PiSpanError(status)));
+      span.end(nowNanos(), status.status === "ok" ? Exit.void : Exit.fail(new PiSpanError(status)));
     }
   }
 
@@ -140,7 +125,6 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
       const context: TelemetrySpan = {
         propagation,
         startSpan: (options, callback) => start(span, options, callback),
-        // The gateway owns its spans; pi only starts work from them.
         addLink() {},
         addEvent() {},
         setAttributes() {},
@@ -155,7 +139,6 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
   return root;
 }
 
-/** The bridge on the gateway's tracer. */
 export class Telemetry extends Context.Service<Telemetry, PiTelemetry>()("pots/gateway/Telemetry") {
   static readonly layer = Layer.effect(Telemetry, Effect.map(Effect.tracer, piTelemetry));
 }

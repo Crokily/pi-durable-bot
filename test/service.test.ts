@@ -7,22 +7,13 @@ import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-// The systemd service on Linux, with unit files in a folder of the test's own and the commands recorded, not run. These
-// tests run on every system: the decisions are in the code, not in systemd.
-
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
-// Before service.ts reads it, so an install makes its folder here and never in ~/.pots.
 process.env.POTS_HOME = join(home, "pots");
 const { notYours, systemdManager } = await import("../src/cli/service.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-/**
- * The environment of a pots command whose systemctl, loginctl and sudo are the scripts in bin, which must run: where
- * they could not (a folder mounted noexec), the command would take the computer's own from PATH. A HOME, runtime folder
- * and session bus of its own as well, so that even this computer's systemctl reaches no user manager of this computer.
- */
 function fakeSystem(bin: string): Record<string, string> {
   for (const command of ["systemctl", "loginctl", "sudo"]) if (existsSync(join(bin, command))) accessSync(join(bin, command), constants.X_OK);
   const runtime = mkdtempSync(join(home, "runtime-"));
@@ -34,7 +25,6 @@ function fakeSystem(bin: string): Record<string, string> {
   };
 }
 
-/** fails: commands that fail, as systemctl does where there is no systemd manager. */
 function setUp(systemUnitUser?: string, fails: readonly string[] = []) {
   const dir = mkdtempSync(join(home, "units-"));
   const files = { user: join(dir, "user", "pots.service"), system: join(dir, "system", "pots.service") };
@@ -63,8 +53,8 @@ describe("the systemd service", () => {
     commands.length = 0;
     await Effect.runPromise(manager.install({ system: false }));
     expect(readFileSync(files.user, "utf8")).toContain("WantedBy=default.target");
-    // The kernel's kill of one of its processes for memory, such as an MCP server's, does not stop the gateway.
     expect(readFileSync(files.user, "utf8")).toContain("\nOOMPolicy=continue\n");
+    expect(readFileSync(files.user, "utf8")).toContain("\nTimeoutStopSec=30\n");
     expect(commands).toEqual([
       "systemctl --user show-environment",
       "systemctl --user daemon-reload",
@@ -74,7 +64,6 @@ describe("the systemd service", () => {
     ]);
     expect(manager.installed()).toBe(true);
 
-    // A system service of this user's would replace the other user's.
     commands.length = 0;
     const system = await Effect.runPromise(Effect.flip(manager.install({ system: true })));
     expect(system.message).toBe(`a system service of user someone-else is installed (${files.system}); use a user service: pots service install`);
@@ -96,7 +85,6 @@ describe("the systemd service", () => {
     expect(readFileSync(files.user, "utf8")).toBe(current);
     expect(commands).toEqual(["systemctl --user daemon-reload", "systemctl --user restart pots.service"]);
 
-    // Up to date, or not written by Pots: only the restart.
     commands.length = 0;
     await Effect.runPromise(manager.restart());
     const own = "[Service]\nExecStart=/usr/bin/node pots.js start\nTimeoutStopSec=30\n";
@@ -107,7 +95,6 @@ describe("the systemd service", () => {
   });
 
   it("writes no unit where systemd's user manager does not answer, and takes back a new unit that did not start", async () => {
-    // A container, or WSL without systemd: nothing is written, so the service does not count as installed.
     const none = setUp(undefined, ["systemctl --user show-environment"]);
     const error = await Effect.runPromise(Effect.flip(none.manager.install({ system: false })));
     expect(error.message).toBe(
@@ -117,7 +104,6 @@ describe("the systemd service", () => {
     expect(existsSync(none.files.user)).toBe(false);
     expect(none.manager.installed()).toBe(false);
 
-    // A step after the unit is written fails: a new unit goes again.
     const fresh = setUp(undefined, ["systemctl --user restart pots.service"]);
     await Effect.runPromise(Effect.flip(fresh.manager.install({ system: false })));
     expect(fresh.commands).toEqual([
@@ -130,15 +116,12 @@ describe("the systemd service", () => {
     ]);
     expect(fresh.manager.installed()).toBe(false);
 
-    // An installed service that does not start again after an update stays installed.
     const update = setUp(undefined, ["systemctl --user restart pots.service"]);
     mkdirSync(join(update.files.user, ".."));
     writeFileSync(update.files.user, "# Written by pots service install.\n");
     await Effect.runPromise(Effect.flip(update.manager.install({ system: false })));
     expect(update.manager.installed()).toBe(true);
 
-    // The same with --system.
-    // Asked through sudo, as the steps after it: root reaches systemd also without the system bus.
     const noSystem = setUp(undefined, ["sudo systemctl show-environment"]);
     expect((await Effect.runPromise(Effect.flip(noSystem.manager.install({ system: true })))).message).toMatch(/^sudo systemctl show-environment failed: .*\. Without systemd, Pots cannot be a service here; run the gateway without one: pots start$/);
     expect(noSystem.commands).toEqual(["sudo systemctl show-environment"]);
@@ -157,7 +140,6 @@ describe("the systemd service", () => {
   });
 
   it("takes back only a unit it wrote itself", async () => {
-    // The write failed: a unit that is there now is another install's, made after this one looked.
     const dir = mkdtempSync(join(home, "units-"));
     const files = { user: join(dir, "user", "pots.service"), system: join(dir, "system", "pots.service") };
     const commands: string[] = [];
@@ -170,7 +152,6 @@ describe("the systemd service", () => {
     expect(commands).toEqual(["sudo systemctl show-environment", `sudo tee ${files.system}`]);
   });
 
-  // A file size limit (ulimit -f, a shell's) makes the write fail with EFBIG after part of the unit, as a full disk does.
   it.skipIf(process.platform === "win32")("leaves no half user unit when its write fails, as on a full disk", () => {
     const dir = mkdtempSync(join(home, "full-"));
     const files = { user: join(dir, "user", "pots.service"), system: join(dir, "system", "pots.service") };
@@ -216,18 +197,14 @@ describe("the systemd service", () => {
     try {
       const agents = join(homeFolder, "Library", "LaunchAgents");
       mkdirSync(agents, { recursive: true });
-      // A file that is not there yet: the folder it goes into.
       const told = notYours(join(agents, "pots.plist"), other);
       expect(told).toContain(`${agents} belongs to `);
       expect(told).toContain(`. To make it yours: sudo chown "$(whoami)" '${agents}'`);
-      // This user's own read-only file: the folder's owner is not why.
       writeFileSync(join(agents, "mine.plist"), "");
       expect(notYours(join(agents, "mine.plist"), own)).toBeUndefined();
-      // Through a link to a folder outside the home folder: nothing to make one's own.
       const outside = mkdtempSync(join(home, "shared-"));
       symlinkSync(outside, join(homeFolder, "shared"));
       expect(notYours(join(homeFolder, "shared", "pots.service"), other)).toBeUndefined();
-      // A folder whose name the shell would read: quoted.
       const odd = join(homeFolder, "it's $HOME");
       mkdirSync(odd);
       expect(notYours(join(odd, "x"), other)).toContain(`sudo chown "$(whoami)" '${join(homeFolder, "it'\\''s $HOME")}'`);
@@ -257,7 +234,6 @@ describe("after a restart", () => {
   it.runIf(process.platform === "linux")("says that a gateway runs only while it runs, and waits for the next one when it ended", { timeout: 60_000 }, async () => {
     const { restarted } = await import("../src/cli/service.ts");
     const { BOTS_DIR, PID_FILE } = await import("../src/core/home.ts");
-    // Processes whose command line is a gateway's, as runningGateway reads it.
     const gateway = () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });
     const bot = join(BOTS_DIR, "b");
     mkdirSync(bot, { recursive: true });
@@ -265,7 +241,6 @@ describe("after a restart", () => {
     const errorFile = join(bot, "bot.json.error");
     const started: ReturnType<typeof gateway>[] = [];
     try {
-      // It ends after it wrote why it could not start the bot, and the service starts the next one.
       const first = gateway();
       started.push(first);
       writeFileSync(PID_FILE, String(first.pid));
@@ -280,7 +255,6 @@ describe("after a restart", () => {
       writeFileSync(PID_FILE, String(second.pid));
       expect(await result).toBe(`Restarted: the gateway runs as process ${second.pid} with 0 of 1 bot.\nb is not running: boom (${errorFile}).\nSee pots service logs.`);
 
-      // It ends, and none comes after it.
       second.kill();
       await once(second, "exit");
       const third = gateway();
@@ -300,13 +274,10 @@ describe("after a restart", () => {
 });
 
 describe("pots service restart", () => {
-  // Not where this user has a system service: the command would take that one, and its unit is not the test's.
   it.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/pots.service"))("waits for the new gateway, then says which Pots runs, with which bots, and why a bot does not", { timeout: 120_000 }, async () => {
     const { TestGateway } = await import("./support/gateway.ts");
     const { startFakeModel } = await import("./support/fake-model.ts");
     const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    // systemd played by scripts: a restart stops the gateway as systemd does, with SIGTERM, and waits until it ended;
-    // the test starts the new one. HOME of its own, so no unit of this computer is read or brought up to date.
     const bin = mkdtempSync(join(home, "bin-"));
     writeFileSync(
       join(bin, "systemctl"),
@@ -344,7 +315,6 @@ describe("pots service install", () => {
     const { TestGateway } = await import("./support/gateway.ts");
     const { startFakeModel } = await import("./support/fake-model.ts");
     const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    // systemd played by scripts, as for pots service restart; the install's other steps only answer.
     const bin = mkdtempSync(join(home, "bin-"));
     writeFileSync(
       join(bin, "systemctl"),

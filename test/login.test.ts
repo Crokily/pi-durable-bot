@@ -9,19 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
-// The login page from outside: a real gateway with one bot, pi's models in the test's own folder with a provider that
-// takes an API key and answers from the fake model, the bot's pots page login command, and what a person's browser
-// does on the page: HTTP to the page server on 127.0.0.1, as the public address would forward it. Then pots login
-// --link, which serves the page itself when no bot runs. No real provider is signed in to; device codes and pasted
-// codes are in login.parts.test.ts, with fake providers in the test's process.
-
 const PUBLIC = "https://pages.example.test";
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 
 let model: FakeModel;
 let gateway: TestGateway;
 
-/** A provider of pi's models.json with no key yet: pi offers an API key login for it, as for any such provider. */
 function addKeyedProvider(piDir: string, url: string): void {
   const file = join(piDir, "models.json");
   const models = JSON.parse(readFileSync(file, "utf8")) as { providers: Record<string, unknown> };
@@ -61,7 +54,6 @@ function http(port: number, method: string, path: string, options: { body?: unkn
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {};
     if (options.body !== undefined) headers["content-type"] = "application/json";
-    // A request from the page itself has the public address as its Origin.
     if (options.page !== false) headers.origin = PUBLIC;
     if (options.cookie) headers.cookie = options.cookie;
     const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
@@ -73,7 +65,6 @@ function http(port: number, method: string, path: string, options: { body?: unkn
         try {
           json = JSON.parse(body) as Record<string, unknown>;
         } catch {
-          // HTML
         }
         resolve({ status: res.statusCode!, headers: res.headers, body, json });
       });
@@ -88,7 +79,6 @@ const cookieOf = (answer: Answer) => {
   return (Array.isArray(header) ? header[0]! : header!).split(";")[0]!;
 };
 
-/** Ask for news until the state matches, as the page does. */
 async function until(port: number, path: string, cookie: string, check: (state: Record<string, any>) => boolean, what: string): Promise<Record<string, any>> {
   let state = (await http(port, "GET", `${path}state`, { cookie })).json;
   const deadline = Date.now() + 20_000;
@@ -99,7 +89,6 @@ async function until(port: number, path: string, cookie: string, check: (state: 
   return state;
 }
 
-/** Start the link, sign in to the keyed provider with this key, and return the page's state after. */
 async function signInWithKey(port: number, path: string, key: string): Promise<{ cookie: string; state: Record<string, any> }> {
   const start = await http(port, "POST", `${path}start`, { body: {} });
   expect(start.status).toBe(200);
@@ -133,13 +122,11 @@ describe("login pages in a gateway", { timeout: 120_000 }, () => {
 
     const { state } = await signInWithKey(port, path, "sk-from-the-page");
     expect(state.outcomes).toEqual([{ ok: true, provider: "keyed", name: "keyed", way: "api_key", replaced: false, model: "keyed/answer", models: 1 }]);
-    // pi stored the key where it keeps its logins, for every bot and the pi command line.
     expect(readFileSync(join(gateway.home, "pi", "auth.json"), "utf8")).toContain("sk-from-the-page");
     await waitFor(() => wakes(model).some((wake) => wake.includes("login page: someone used link G1")), { what: "the bot's wake", timeout: 20_000 });
     const wake = wakes(model).find((each) => each.includes("login page: someone used link G1"))!;
     expect(wake).toContain("login page: someone used link G1 (made for test:@alice) and signed in to keyed (provider keyed, API key), for every bot and pi on this computer. Usable now: keyed/answer. keyed/answer answered when Pots tried it.");
     expect(JSON.stringify(model.requests)).not.toContain("sk-from-the-page");
-    // The bot knows the command.
     expect(model.requests.at(-1)!.system).toContain("pots page login [--provider <id>] [--text <text>] [--for <person address>]");
     const listed = await gateway.run(["login", "--list"], { env: { PI_CODING_AGENT_DIR: join(gateway.home, "pi") } });
     expect(listed.stdout).toContain("keyed/answer");
@@ -155,7 +142,6 @@ describe("login pages in a gateway", { timeout: 120_000 }, () => {
     const start = await http(port, "POST", `${path}start`, { body: {} });
     const cookie = cookieOf(start);
     await http(port, "POST", `${path}login`, { body: { provider: "keyed", way: "api_key" }, cookie });
-    // A login that exists is replaced, and the page knew it before.
     const asked = await until(port, path, cookie, (state) => state.login?.question !== undefined, "the key question");
     expect(asked.login).toMatchObject({ provider: "keyed", replaces: true });
     await gateway.stop();
@@ -169,7 +155,6 @@ describe("login pages in a gateway", { timeout: 120_000 }, () => {
   });
 });
 
-/** A port that is free now. */
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
@@ -236,7 +221,6 @@ describe("pots login --link", { timeout: 120_000 }, () => {
       mkdirSync(join(own, "bin"));
       writeFileSync(join(piDir, "models.json"), JSON.stringify({ providers: {} }));
       addKeyedProvider(piDir, model.url);
-      // No publicUrl, so the command starts a Quick Tunnel: a fake cloudflared that never gives an address.
       writeFileSync(join(own, "settings.json"), JSON.stringify({ pagePort: await freePort() }));
       const pidFile = join(root, "cloudflared.pid");
       const fake = join(own, "bin", "cloudflared");
@@ -261,7 +245,6 @@ describe("pots login --link", { timeout: 120_000 }, () => {
           try {
             process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL");
           } catch {
-            // gone
           }
         }
       }

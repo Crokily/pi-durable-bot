@@ -6,8 +6,6 @@ import { KnownSecrets, MASK, secretsOfText } from "../src/core/secrets.ts";
 import { agentRequests, type FakeModel, type FakeRequest, startFakeModel } from "./support/fake-model.ts";
 import { ME, TestGateway, waitFor } from "./support/gateway.ts";
 
-// Known secrets in tool output become [secret] before the model and the log get them.
-
 const TOKEN = "xoxb-1234567890-abcdefABCDEF";
 
 const dirs: string[] = [];
@@ -58,7 +56,6 @@ describe("known secrets", () => {
       },
     );
     expect(secrets.mask(TOKEN)).toBe(TOKEN);
-    // Nothing about the file changed, as after a chmod.
     fail = false;
     vi.setSystemTime(Date.now() + 1_100);
     expect(secrets.mask(TOKEN)).toBe(MASK);
@@ -129,7 +126,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
   it("gives the model and the log [secret] for a secret in a command's output, also split across chunks, in a script's result and in a routine's", async () => {
     const SECRET = "sk-live-0123456789ABCDEFghij";
     const CHAT_TOKEN = "chat-token-0123456789";
-    // TigerVNC's vncpasswd -f for "testpw12".
     const VNC = "testpw12";
     let file = "";
     let chat = "";
@@ -140,7 +136,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
       if (last.content.includes("please cat")) return { call: { name: "bash", arguments: { command: `cat '${file}'; printf 'sk-live-01234'; sleep 0.5; printf '56789ABCDEFghij\\n'` } } };
       if (last.content.includes("please look")) return { call: { name: "bash", arguments: { command: `grep -o 'chat-[a-z0-9-]*' '${chat}'; printf 'vnc ${VNC.slice(0, 6)}'; printf '${VNC.slice(6)}\\n'` } } };
       if (last.content.includes("please script")) {
-        // JSON.stringify, so the backslashes of a Windows path stay in the script's string.
         return { call: { name: "codemode", arguments: { code: `const r = await tools.bash({ command: ${JSON.stringify(`cat '${file}'`)} }); return "script saw " + JSON.stringify(r);` } } };
       }
       return { text: "done" };
@@ -149,8 +144,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     mkdirSync(join(gateway.home, "secrets"), { recursive: true, mode: 0o700 });
     file = join(gateway.home, "secrets", "shop.env");
     writeFileSync(file, `SHOP_API_KEY=${SECRET}\n`, { mode: 0o600 });
-    // Files outside the secrets folder that bot.json names: a channel's secrets, and a VNC password file as vncpasswd
-    // writes it.
     chat = join(gateway.botDir, "chat.env");
     writeFileSync(chat, `CHAT_TOKEN=${CHAT_TOKEN}\n`, { mode: 0o600 });
     const vnc = join(gateway.botDir, "vnc.passwd");
@@ -175,7 +168,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     await waitFor(() => looked() !== undefined, { what: "the second command's result" });
     expect(looked()).toBe(`${MASK}\nvnc ${MASK}\n`);
 
-    // A routine that prints the secret and fails: its output is kept, and the bot woken with it, masked.
     gateway.pots("routine", "add", "leak", "--every", "1s", "--run", `cat '${file}'; exit 3`);
     const woken = () => agentRequests(model!).flatMap((request) => request.messages.filter((message) => message.role === "user").map((message) => message.content)).find((text) => text.includes("routine leak failed"));
     await waitFor(() => woken() !== undefined, { what: "the routine's failure wake" });
@@ -183,7 +175,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     expect(woken()).toContain(`SHOP_API_KEY=${MASK}`);
 
     for (const request of model.requests) for (const secret of [SECRET, CHAT_TOKEN, VNC]) expect(JSON.stringify(request)).not.toContain(secret);
-    // Stopped, so everything it wrote is on disk; the SQLite file and its WAL.
     await gateway.kill();
     for (const name of readdirSync(gateway.botDir).filter((each) => each.startsWith("bot.sqlite"))) {
       for (const secret of [SECRET, CHAT_TOKEN, VNC]) expect(readFileSync(join(gateway.botDir, name)).includes(Buffer.from(secret)), name).toBe(false);

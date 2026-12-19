@@ -289,7 +289,7 @@ describe("email channel: receiving", () => {
     expect(new Set([a, b, c, f, g].map((each) => each!.place!.address)).size).toBe(5);
   });
 
-  it("skips nested and unclosed comments and quotes, and reads an obsolete msg-id with spaces and a comment inside", { timeout: 20_000 }, async () => {
+  it("skips nested and unclosed comments and quotes, and keeps a msg-id as written: an obsolete one with a comment, a domain literal, UTF-8", { timeout: 20_000 }, async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
     const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
@@ -299,12 +299,18 @@ describe("email channel: receiving", () => {
     server.deliver(raw("Dave <dave@example.org>", "D", 'Message-ID: "note <a@example.com> <d@example.org>'));
     server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <archive (record) @example.com>"));
     server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", "In-Reply-To: <archive (record) @example.com>"));
-    await vi.waitFor(() => expect(stored).toHaveLength(6), { timeout: 10_000 });
-    const [a, b, c, d, e, f] = await Promise.all(stored.map((each) => one(each.raw)));
+    server.deliver(raw("Gina <gina@example.com>", "G", "Message-ID: <ticket@[gateway>test]>"));
+    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <ticket@[gateway>other]>"));
+    server.deliver(raw("Ines <ines@example.com>", "I", "Message-ID: <i@example.com>", "In-Reply-To: <ticket@[gateway>test]>"));
+    server.deliver(Buffer.from(raw("Jun <jun@example.com>", "J", "Message-ID: <résumé-工单@example.com>"), "utf8"));
+    await vi.waitFor(() => expect(stored).toHaveLength(10), { timeout: 10_000 });
+    const [a, b, c, d, e, f, g, h, i, j] = await Promise.all(stored.map((each) => one(each.raw)));
     expect(b!.message).toBe(`${b!.place!.address}/b@example.net`);
-    expect(new Set([a, b, c, d, e].map((each) => each!.place!.address)).size).toBe(5);
-    expect(e!.message).toBe(`${e!.place!.address}/archive@example.com`);
+    expect(new Set([a, b, c, d, e, g, h, j].map((each) => each!.place!.address)).size).toBe(8);
+    expect(e!.message).toBe(`${e!.place!.address}/archive (record) @example.com`);
     expect([f!.place!.address, f!.replyTo]).toEqual([e!.place!.address, e!.message]);
+    expect([i!.place!.address, i!.replyTo]).toEqual([g!.place!.address, g!.message]);
+    expect(j!.message).toBe(`${j!.place!.address}/résumé-工单@example.com`);
   });
 
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
@@ -702,8 +708,8 @@ describe("email channel: sending", () => {
     expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<ext-1@mail.example.com>");
     await channel!.call("send", { inReplyTo: '<"case review"@example.com>', to: COLIN, subject: "Re: Case review", text: "hi" });
     expect((await simpleParser(server.received[1]!.raw)).inReplyTo).toBe('<"case review"@example.com>');
-    await channel!.call("send", { inReplyTo: "<archive (record) @example.com>", to: COLIN, subject: "Re: Archive", text: "hi" });
-    expect((await simpleParser(server.received[2]!.raw)).inReplyTo).toBe("<archive@example.com>");
+    await channel!.call("send", { inReplyTo: "<ticket@[gateway>test]>", to: COLIN, subject: "Re: Ticket", text: "hi" });
+    expect((await simpleParser(server.received[2]!.raw)).inReplyTo).toBe("<ticket@[gateway>test]>");
   });
 
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {

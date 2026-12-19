@@ -29,7 +29,7 @@ import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 
 type Raw =
-  | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
+  | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick; sameEdit?: true }
   | { source: "history"; message: ApiMessage; parent?: string }
   | { source: "sent"; sendId: string; message: ApiMessage; parent?: string }
   | { source: "form-failed"; at: number; d: any; parent?: string; form: FormClick; error: string };
@@ -127,6 +127,7 @@ const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
 /** Discord counts a message's length in Unicode code points: https://github.com/discord/discord-api-docs/issues/1315#issuecomment-577461770 */
 const MAX_LENGTH = 2000;
 const CACHE_TTL_MS = 60 * 60_000;
+const EDITS_KEPT = 1_000;
 const DISCORD_EPOCH = 1420070400000n;
 const STORED = new Set([
   "MESSAGE_CREATE",
@@ -186,6 +187,7 @@ export class DiscordChannel implements ChannelAdapter {
   readonly #guilds = new Map<string, { guild: GuildInfo; at: number }>();
   readonly #people = new Map<string, { person: PersonInfo; at: number }>();
   readonly #dms = new Map<string, string>();
+  readonly #editedAt = new Map<string, number>();
 
   constructor(id: string, secrets: string, env: ChannelEnv, api = "https://discord.com/api") {
     this.id = id;
@@ -318,10 +320,21 @@ export class DiscordChannel implements ChannelAdapter {
           return;
       }
       if (!STORED.has(t)) return;
-      // A link preview's update of an edited message keeps its edited_timestamp, read back to the millisecond: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
-      const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${Date.parse(d.edited_timestamp)}` : `${t}:${this.#session}:${packet.s}`;
+      let eventId = `${t}:${this.#session}:${packet.s}`;
+      let sameEdit = false;
+      if (t === "MESSAGE_UPDATE" && d.edited_timestamp) {
+        // A later update of an edited message, such as its link preview, keeps its edited_timestamp, read back to the millisecond: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
+        const editedAt = Date.parse(d.edited_timestamp);
+        sameEdit = this.#editedAt.get(d.id) === editedAt;
+        if (!sameEdit) {
+          eventId = `${t}:${d.id}:${editedAt}`;
+          this.#editedAt.delete(d.id);
+          this.#editedAt.set(d.id, editedAt);
+          if (this.#editedAt.size > EDITS_KEPT) this.#editedAt.delete(this.#editedAt.keys().next().value!);
+        }
+      }
       const parent = this.#parentOf(d.channel_id);
-      const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
+      const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}), ...(sameEdit ? { sameEdit: true as const } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);
       let once: ButtonPress | undefined;
       if (d.type === InteractionType.MessageComponent && d.data?.component_type === ComponentType.Button && onceId(d.data.custom_id) !== undefined && d.message?.id) {
@@ -482,7 +495,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "MESSAGE_CREATE":
         return this.#message("message", d, at, parent);
       case "MESSAGE_UPDATE":
-        return d.edited_timestamp ? this.#message("edit", d, at, parent) : this.#update(d, at, parent);
+        return d.edited_timestamp && !raw.sameEdit ? this.#message("edit", d, at, parent) : this.#update(d, at, parent);
       case "MESSAGE_DELETE":
         return [await this.#deleted(d.id, d.channel_id, d.guild_id, at, d, parent)];
       case "MESSAGE_DELETE_BULK":

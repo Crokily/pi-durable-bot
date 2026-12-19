@@ -229,7 +229,10 @@ interface Fixture {
   failWakes: number;
 }
 
-async function fixture(server: FakeVnc | undefined, options: { screen?: string; leases?: ScreenLeases; dir?: string; own?: OwnVnc } = {}): Promise<Fixture> {
+async function fixture(
+  server: FakeVnc | undefined,
+  options: { screen?: string; leases?: ScreenLeases; dir?: string; own?: OwnVnc; checkScreenSharing?: (port: number, clientPort: number) => Promise<void> } = {},
+): Promise<Fixture> {
   const dir = options.dir ?? temp();
   const secrets = join(dir, "secrets");
   mkdirSync(secrets, { recursive: true });
@@ -247,6 +250,7 @@ async function fixture(server: FakeVnc | undefined, options: { screen?: string; 
     screen: () => ({ key: options.screen ?? "x11:local:91", label: "DISPLAY=:91", env: {} }),
     leases: () => leases,
     ...(options.own ? { ownVnc: () => options.own } : {}),
+    ...(options.checkScreenSharing ? { checkScreenSharing: options.checkScreenSharing } : {}),
     wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
@@ -298,6 +302,40 @@ describe("desktop links", () => {
     expect(await f.desktop.view(link.token)).toMatchObject({ state: "open", size: { width: 1280, height: 800 } });
     expect(mac.connections.length).toBeGreaterThan(0);
     expect(mac.connections.every((connection) => connection.type === 30 && connection.signedIn)).toBe(true);
+  });
+
+  it("send the Mac login in bot.json's password file only to a VNC server that the Mac shows is its Screen Sharing", async () => {
+    const mac = await vnc({ version: "003.889", security: [SECURITY_ARD, SECURITY_VNC], user: "Ana Lima", password: "a long Mac password" });
+    const login = "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n";
+    writeFileSync(join(f.dir, "secrets", "mac.env"), login);
+    f.vnc = { port: mac.port, passwordFile: "mac.env" };
+    const unchecked = await f.desktop.create({ text: "Sign in" }).then(
+      () => "made",
+      (error: Error) => error.message,
+    );
+    expect(mac.connections.map((connection) => connection.login)).toEqual([undefined]);
+    expect(unchecked).toContain("Pots sends the ones in");
+    expect(unchecked).toContain("only to Apple Screen Sharing");
+
+    const asked: [number, number][] = [];
+    const g = await fixture(mac, {
+      checkScreenSharing: async (port, clientPort) => {
+        asked.push([port, clientPort]);
+        throw new Error("not Screen Sharing");
+      },
+    });
+    try {
+      writeFileSync(join(g.dir, "secrets", "mac.env"), login);
+      g.vnc = { port: mac.port, passwordFile: "mac.env" };
+      await expect(g.desktop.create({ text: "Sign in" })).rejects.toThrow("Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in");
+      expect(asked).toEqual([[mac.port, mac.connections.at(-1)!.clientPort]]);
+      expect(mac.connections.map((connection) => connection.login)).toEqual([undefined, undefined]);
+      expect(mac.connections.some((connection) => connection.signedIn)).toBe(false);
+    } finally {
+      await g.desktop.stop();
+      await g.sql.close();
+      g.leases.close();
+    }
   });
 
   it("use Pots' own VNC server where bot.json has none, as on Windows, and keep it running while a link is started", async () => {

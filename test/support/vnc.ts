@@ -28,8 +28,10 @@ export interface FakeVncOptions {
 const ZEROS = Buffer.alloc(64 * 1024);
 
 export interface FakeConnection {
+  clientPort?: number;
   shared?: boolean;
   type?: number;
+  login?: { user?: string; password?: string };
   signedIn: boolean;
   encodings: number[];
   keys: { keysym: number; down: boolean }[];
@@ -99,7 +101,7 @@ export class FakeVnc {
 
   async #serve(socket: Socket): Promise<void> {
     const options = this.#options;
-    const connection: FakeConnection = { signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], requests: [], bytesPerPixel: 4, closed: false };
+    const connection: FakeConnection = { clientPort: socket.remotePort, signedIn: false, encodings: [], keys: [], pointers: [], resizes: [], requests: [], bytesPerPixel: 4, closed: false };
     this.connections.push(connection);
     const client = { socket, connection, pending: [] as Buffer[] };
     const reader = new Reader();
@@ -180,6 +182,7 @@ export class FakeVnc {
           const end = plain.subarray(at, at + 64).indexOf(0);
           return end === -1 ? undefined : plain.subarray(at, at + end).toString("utf8");
         };
+        connection.login = { user: field(0), password: field(64) };
         ok = field(0) === options.user && field(64) === options.password;
       }
       if (type === SECURITY_VNC) {

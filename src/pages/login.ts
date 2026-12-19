@@ -266,7 +266,7 @@ const loose = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, "");
 const COMPUTER_ONLY = new Set(["credentialchain", "awsprofile", "adc", "applicationdefaultcredentials", "serviceaccount"]);
 const OTHER_DEVICE = new Set(["devicecode", "copycode", "device", "headless"]);
 
-export function shapeOptions(options: readonly { id: string; label: string; description?: string }[]): { options: { id: string; label: string; description?: string; recommended?: boolean }[]; hidden: string[] } {
+export function optionsForAnotherDevice(options: readonly { id: string; label: string; description?: string }[]): { options: { id: string; label: string; description?: string; recommended?: boolean }[]; hidden: string[] } {
   const hidden = options.filter((option) => COMPUTER_ONLY.has(loose(option.id))).map((option) => option.label);
   const shown = options.filter((option) => !COMPUTER_ONLY.has(loose(option.id)));
   const best = shown.find((option) => OTHER_DEVICE.has(loose(option.id)));
@@ -584,7 +584,7 @@ export class BotLogins {
         const signals = [login.abort.signal, ...(prompt.signal ? [prompt.signal] : [])];
         const id = randomBytes(9).toString("base64url");
         if (prompt.type === "select") {
-          const shaped = login.local ? { options: prompt.options.map((option) => ({ ...option })), hidden: [] } : shapeOptions(prompt.options);
+          const shaped = login.local ? { options: prompt.options.map((option) => ({ ...option })), hidden: [] } : optionsForAnotherDevice(prompt.options);
           if (shaped.options.length === 0) throw new Error(`${shaped.hidden.join(", ")} must be set up on the computer itself, not from a page.`);
           return this.#ask(live, login, { id, type: "select", message: clip(prompt.message), options: shaped.options, hidden: shaped.hidden }, signals);
         }
@@ -639,7 +639,7 @@ export class BotLogins {
         this.#options.print("login page: pi saved the login but did not update its models", { link: linkId(row), provider: login.provider });
       }
       committed = true;
-      saved.set(login.provider, (saved.get(login.provider) ?? 0) + 1);
+      savesByProvider.set(login.provider, (savesByProvider.get(login.provider) ?? 0) + 1);
     } catch (error) {
       const superseded = login.stopped === "superseded";
       const refusedKey = error instanceof KeyRefused && !login.stopped;
@@ -825,12 +825,12 @@ export class BotLogins {
   }
 }
 
-const saved = new Map<string, number>();
+const savesByProvider = new Map<string, number>();
 
 async function storedCredentials(models: Models): Promise<Map<string, string>> {
   const listing = (models as Partial<Pick<ModelRuntime, "listCredentials">>).listCredentials;
   const items = listing ? await listing.call(models).catch(() => []) : [];
-  return new Map(items.map((item) => [item.providerId, `${item.type}.${saved.get(item.providerId) ?? 0}`]));
+  return new Map(items.map((item) => [item.providerId, `${item.type}.${savesByProvider.get(item.providerId) ?? 0}`]));
 }
 
 function noteText(row: LinkRow, outcome: Extract<Outcome, { ok: true }>, listed: { chat: string[]; judges: string[] } | undefined): string {

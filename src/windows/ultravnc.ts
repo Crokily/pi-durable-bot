@@ -77,13 +77,13 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 export const ultraVncDir = (binDir = BIN_DIR, version = ULTRAVNC_VERSION) => join(binDir, `ultravnc-${version}`);
 
-const downloading = new Map<string, Promise<string>>();
+const downloadsInFlight = new Map<string, Promise<string>>();
 
 export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRelease; version?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}): Promise<string> {
   const release = options.release ?? ULTRAVNC;
   const dir = ultraVncDir(binDir, options.version);
   if (Object.keys(release.files).every((path) => existsSync(join(dir, baseName(path))))) return Promise.resolve(dir);
-  const running = downloading.get(dir);
+  const running = downloadsInFlight.get(dir);
   if (running) return running;
   const download = (async () => {
     options.print?.("downloading UltraVNC", { version: options.version ?? ULTRAVNC_VERSION });
@@ -115,8 +115,8 @@ export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRe
     }
     options.print?.("UltraVNC downloaded", { path: dir });
     return dir;
-  })().finally(() => downloading.delete(dir));
-  downloading.set(dir, download);
+  })().finally(() => downloadsInFlight.delete(dir));
+  downloadsInFlight.set(dir, download);
   return download;
 }
 
@@ -428,11 +428,11 @@ export class PotsVnc implements OwnVnc {
   }
 
   async #serviceReady(settings: string, files: string): Promise<boolean> {
-    const marker = join(this.#dir, "service.sha256");
+    const installedHashFile = join(this.#dir, "service.sha256");
     const wanted = sha256(Buffer.from(`${ULTRAVNC_VERSION}\n${settings}`));
     const program = join(serviceDir(), "winvnc.exe");
     const installed = (await serviceState()) !== undefined && existsSync(program) && sha256(readFileSync(program)) === ULTRAVNC.files["x64/winvnc.exe"];
-    if (installed && readText(marker) === wanted) return true;
+    if (installed && readText(installedHashFile) === wanted) return true;
     if (!adminAvailable()) return false;
     mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
     const script = join(this.#dir, "install-service.ps1");
@@ -453,7 +453,7 @@ export class PotsVnc implements OwnVnc {
     } finally {
       rmSync(temp, { force: true });
     }
-    writeFileSync(marker, `${wanted}\n`);
+    writeFileSync(installedHashFile, `${wanted}\n`);
     this.#print("VNC service installed", { service: VNC_SERVICE, version: ULTRAVNC_VERSION });
     return true;
   }

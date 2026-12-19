@@ -9,9 +9,9 @@ import { promisify } from "node:util";
 import { BIN_DIR, POTS_HOME, processRunning } from "../core/home.ts";
 
 export const ADMIN_TASK = "Pots admin";
-const PICKUP_MS = 30_000;
-const STALE_MS = 86_400_000;
-const PROMPT_MS = 5 * 60_000;
+const TASK_PICKUP_MS = 30_000;
+const STALE_REQUEST_FILE_MS = 86_400_000;
+const UAC_PROMPT_MS = 5 * 60_000;
 
 const execFileAsync = promisify(execFile);
 
@@ -112,7 +112,7 @@ export async function runThroughTask(argv: readonly string[] | null, options: Ru
   const tails = [new Tail(`${base}.out`, out), new Tail(`${base}.err`, err)];
   try {
     await (options.start ?? startTask)();
-    const deadline = Date.now() + (options.pickupMs ?? PICKUP_MS);
+    const deadline = Date.now() + (options.pickupMs ?? TASK_PICKUP_MS);
     for (;;) {
       for (const tail of tails) await tail.read();
       if (existsSync(`${base}.exit`)) {
@@ -121,7 +121,7 @@ export async function runThroughTask(argv: readonly string[] | null, options: Ru
         return Number.isInteger(code) ? code : 1;
       }
       if (existsSync(`${base}.json`) && Date.now() > deadline) {
-        throw new Error(`Windows' task "${ADMIN_TASK}" did not take the request within ${Math.round((options.pickupMs ?? PICKUP_MS) / 1000)} seconds`);
+        throw new Error(`Windows' task "${ADMIN_TASK}" did not take the request within ${Math.round((options.pickupMs ?? TASK_PICKUP_MS) / 1000)} seconds`);
       }
       const worker = Number(readText(`${base}.worker`));
       if (worker > 0 && !processRunning(worker) && !existsSync(`${base}.exit`)) {
@@ -182,7 +182,7 @@ export async function serveRequests(home = POTS_HOME): Promise<void> {
     const file = join(dir, name);
     if (!name.endsWith(".json")) {
       try {
-        if (now - statSync(file).mtimeMs > STALE_MS) rmSync(file, { force: true });
+        if (now - statSync(file).mtimeMs > STALE_REQUEST_FILE_MS) rmSync(file, { force: true });
       } catch {
       }
       continue;
@@ -227,7 +227,7 @@ async function serveOne(base: string): Promise<void> {
   }
 }
 
-const EXEC_WORDS = 'words=(); for ((i = 0; i < POTS_ADMIN_WORDS; i++)); do name="POTS_ADMIN_$i"; words+=("${!name}"); unset "$name"; done; unset POTS_ADMIN_WORDS; exec "${words[@]}"';
+const EXEC_WORDS_FROM_ENV = 'words=(); for ((i = 0; i < POTS_ADMIN_WORDS; i++)); do name="POTS_ADMIN_$i"; words+=("${!name}"); unset "$name"; done; unset POTS_ADMIN_WORDS; exec "${words[@]}"';
 
 type Sink = number | "inherit" | ((chunk: Buffer) => void);
 
@@ -254,7 +254,7 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
     const words = Object.fromEntries(argv.map((word, index) => [`POTS_ADMIN_${index}`, word]));
     const env = { ...request.env, ...words, POTS_ADMIN_WORDS: String(argv.length), MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
     const spec = (sink: Sink) => (typeof sink === "function" ? "pipe" : sink);
-    const child = spawn(shell, ["-c", EXEC_WORDS], {
+    const child = spawn(shell, ["-c", EXEC_WORDS_FROM_ENV], {
       cwd: request.cwd,
       env,
       stdio: ["ignore", spec(out), spec(err)],
@@ -308,7 +308,7 @@ export function writeVbs(file: string, text: string): void {
   writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
 }
 
-const ps = (text: string) => `'${text.replaceAll("'", "''")}'`;
+const psLiteral = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
 export function registrationScript(launcher: string, folders: readonly string[]): string {
   return [
@@ -316,12 +316,12 @@ export function registrationScript(launcher: string, folders: readonly string[])
     "$me = [System.Security.Principal.WindowsIdentity]::GetCurrent()",
     ...folders.map(
       (folder) =>
-        `icacls ${ps(folder)} /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) { throw ${ps(`icacls could not set who may change ${folder}`)} }`,
+        `icacls ${psLiteral(folder)} /inheritance:r /grant:r ("*" + $me.User.Value + ":(OI)(CI)F") '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) { throw ${psLiteral(`icacls could not set who may change ${folder}`)} }`,
     ),
-    `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${ps(`"${launcher}"`)}`,
+    `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psLiteral(`"${launcher}"`)}`,
     "$principal = New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Highest",
     "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel",
-    `Register-ScheduledTask -TaskName ${ps(ADMIN_TASK)} -Action $action -Principal $principal -Settings $settings -Description 'Runs administrator commands for Pots (pots admin), without a prompt each time.' -Force | Out-Null`,
+    `Register-ScheduledTask -TaskName ${psLiteral(ADMIN_TASK)} -Action $action -Principal $principal -Settings $settings -Description 'Runs administrator commands for Pots (pots admin), without a prompt each time.' -Force | Out-Null`,
   ].join("\n");
 }
 
@@ -343,7 +343,7 @@ function runElevatedScript(script: string, print: (line: string) => void): { ok:
   print("Windows now asks whether to let Pots make changes to this computer. Yes lets the bot run administrator commands without asking each time, as sudo without a password does on Linux; No keeps it without them.");
   const prompt = [
     "$ErrorActionPreference = 'Stop'",
-    `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ${ps(args.join(" "))} } catch { Write-Output 'declined'; exit 3 }`,
+    `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ${psLiteral(args.join(" "))} } catch { Write-Output 'declined'; exit 3 }`,
     "exit $p.ExitCode",
   ].join("\n");
   try {
@@ -351,12 +351,12 @@ function runElevatedScript(script: string, print: (line: string) => void): { ok:
       windowsHide: true,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: PROMPT_MS,
+      timeout: UAC_PROMPT_MS,
     });
     return { ok: true };
   } catch (error) {
     const failed = error as { status?: number; signal?: string; stdout?: string };
-    if (failed.signal) return { ok: false, reason: `nobody answered Windows' prompt within ${PROMPT_MS / 60_000} minutes` };
+    if (failed.signal) return { ok: false, reason: `nobody answered Windows' prompt within ${UAC_PROMPT_MS / 60_000} minutes` };
     if (failed.status === 3) return { ok: false, reason: "the answer to Windows' prompt was No" };
     return { ok: false, reason: `the script with administrator rights failed (exit code ${failed.status ?? "unknown"})` };
   }

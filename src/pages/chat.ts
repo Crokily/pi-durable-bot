@@ -102,7 +102,7 @@ export interface ChatOptions {
 }
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const cursor = (dm: string, status: StatusFacts) => `${dm}.${hash(JSON.stringify(status)).slice(0, 16)}`;
+const pageCursor = (dm: string, status: StatusFacts) => `${dm}.${hash(JSON.stringify(status)).slice(0, 16)}`;
 const dmCursor = (after: string) => after.slice(0, after.lastIndexOf("."));
 const NOT_RUNNING: StatusFacts = { running: false, channels: [] };
 const NO_TERMINAL = (): Refused => refused(409, "no-terminal", "The bot has no terminal channel now, which this chat is.");
@@ -202,13 +202,13 @@ export class BotChats {
     return { ok: true, secret: bound.secret, view: this.#view(bound.row, bound.secret) };
   }
 
-  async #own(token: string, secret: string | undefined, act: boolean): Promise<ChatRow | Refused> {
+  async #own(token: string, secret: string | undefined, renew: boolean): Promise<ChatRow | Refused> {
     const row = await this.#links.row(token);
     if (!row) return MISSING;
     if (!this.#links.mine(row, secret)) return refused(403, "elsewhere", "Only the device that pressed Start can use this link.");
     if (this.#stopped && this.#links.state(row) === "started") return STOPPING;
     if (this.#links.state(row) !== "started") return ENDED(this.#links.state(row));
-    if (!act) return row;
+    if (!renew) return row;
     const until = this.#clock() + CHAT_IDLE_MS;
     if (!(await this.#links.touch(row, until))) return ENDED(this.#links.state((await this.#links.byId(row.id)) ?? row));
     return { ...row, expires_at: Math.max(row.expires_at, until) };
@@ -234,7 +234,7 @@ export class BotChats {
       const waiters = this.#waiters.get(own.id) ?? new Set();
       this.#waiters.set(own.id, waiters);
       try {
-        while (!this.#stopped && !signal?.aborted && cursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && Date.now() < deadline) {
+        while (!this.#stopped && !signal?.aborted && pageCursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && Date.now() < deadline) {
           await pause(chatTimes.lookMs, waiters, signal);
           const row = await this.#links.byId(own.id);
           if (!row || this.#links.state(row) !== "started") break;
@@ -250,7 +250,7 @@ export class BotChats {
     }
     const read = dmState(dm, after, this.#options.secretsDir);
     const row = (await this.#links.byId(own.id)) ?? own;
-    return { ok: true, cursor: cursor(read.cursor, status), lines: read.lines, open: read.open, status, now: this.#clock(), expires: row.expires_at };
+    return { ok: true, cursor: pageCursor(read.cursor, status), lines: read.lines, open: read.open, status, now: this.#clock(), expires: row.expires_at };
   }
 
   async send(token: string, secret: string | undefined, input: { id: unknown; text: unknown; files?: unknown }): Promise<Answer<{ message: string }>> {
@@ -436,12 +436,12 @@ export class StoppedChats {
     if (after !== undefined) {
       const deadline = Date.now() + chatTimes.waitMs;
       const waiters = new Set<() => void>();
-      while (!signal?.aborted && cursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && !this.#running(found.bot) && Date.now() < deadline) {
+      while (!signal?.aborted && pageCursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && !this.#running(found.bot) && Date.now() < deadline) {
         await pause(chatTimes.lookMs, waiters, signal);
       }
     }
     const read = dmState(dm, after, this.#secretsDir);
-    return { ok: true, cursor: cursor(read.cursor, status), lines: read.lines, open: read.open, status, now: this.#clock(), expires: found.view.expiresAt };
+    return { ok: true, cursor: pageCursor(read.cursor, status), lines: read.lines, open: read.open, status, now: this.#clock(), expires: found.view.expiresAt };
   }
 
   #ids(): string[] {

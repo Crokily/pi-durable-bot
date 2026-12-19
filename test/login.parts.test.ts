@@ -7,7 +7,7 @@ import { CredentialSynchronizationError, ModelRuntime } from "@earendil-works/pi
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { PageHost, QUICK_TUNNEL_LOGIN_NOTE } from "../src/pages/host.ts";
-import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, shapeOptions } from "../src/pages/login.ts";
+import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, optionsForAnotherDevice } from "../src/pages/login.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
@@ -236,7 +236,7 @@ async function until(f: Fixture, path: string, cookie: string, check: (state: Lo
 describe("the ways a page offers", () => {
   it("puts the way that works from another device first, marked, and leaves out the ways for the computer itself", () => {
     expect(
-      shapeOptions([
+      optionsForAnotherDevice([
         { id: "browser", label: "Browser login (default)" },
         { id: "copy_code", label: "Copy code login (headless)" },
       ]).options,
@@ -244,10 +244,10 @@ describe("the ways a page offers", () => {
       { id: "copy_code", label: "Copy code login (headless)", recommended: true },
       { id: "browser", label: "Browser login" },
     ]);
-    expect(shapeOptions([{ id: "browser", label: "Sign in with browser (recommended)" }, { id: "device-code", label: "Device code" }]).options[0]).toEqual({ id: "device-code", label: "Device code", recommended: true });
-    expect(shapeOptions([{ id: "one", label: "One (default)" }, { id: "two", label: "Two" }])).toEqual({ options: [{ id: "one", label: "One (default)" }, { id: "two", label: "Two" }], hidden: [] });
+    expect(optionsForAnotherDevice([{ id: "browser", label: "Sign in with browser (recommended)" }, { id: "device-code", label: "Device code" }]).options[0]).toEqual({ id: "device-code", label: "Device code", recommended: true });
+    expect(optionsForAnotherDevice([{ id: "one", label: "One (default)" }, { id: "two", label: "Two" }])).toEqual({ options: [{ id: "one", label: "One (default)" }, { id: "two", label: "Two" }], hidden: [] });
     expect(
-      shapeOptions([
+      optionsForAnotherDevice([
         { id: "api-key", label: "Google Cloud API key" },
         { id: "adc", label: "Application Default Credentials" },
         { id: "service-account", label: "Service account credentials file" },

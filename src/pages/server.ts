@@ -35,7 +35,7 @@ const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
 /** WhatsApp webhook payloads can be up to 3 MB: https://developers.facebook.com/docs/whatsapp/cloud-api/guides/set-up-webhooks */
 const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
 const MAX_SOCKET_MESSAGE = 4 * 1024 * 1024;
-const CACHE_LIMIT = 10_000;
+const OWNER_CACHE_LIMIT = 10_000;
 
 export interface PageServerHost {
   bots(): Iterable<BotPages>;
@@ -191,7 +191,7 @@ export class PageRequests {
     const known = bots.find((bot) => bot.id === owner);
     for (const bot of known ? [known] : bots) {
       if (!(await has(bot))) continue;
-      if (this.#owners.size >= CACHE_LIMIT) this.#owners.clear();
+      if (this.#owners.size >= OWNER_CACHE_LIMIT) this.#owners.clear();
       this.#owners.set(token, bot.id);
       return bot;
     }
@@ -470,7 +470,7 @@ export class PageRequests {
     if (method !== "POST") return text(response, 405, "Use POST.");
     if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, originError(lang), true));
     if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
-    const keep = (value: string | undefined) => {
+    const renewChatCookie = (value: string | undefined) => {
       if (value) response.setHeader("set-cookie", `${CHAT_COOKIE}=${value}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
     };
     if (rest === "/upload") {
@@ -484,7 +484,7 @@ export class PageRequests {
       } catch {
       }
       const result = await bot.chat.upload(token, secret, fileName, String(request.headers["content-type"] ?? ""), bytes);
-      if (result.ok) keep(secret);
+      if (result.ok) renewChatCookie(secret);
       return result.ok ? json(response, 200, result) : fail(result);
     }
     const body = await readBody(request);
@@ -499,7 +499,7 @@ export class PageRequests {
     if (rest === "/start") {
       const result = await bot.chat.start(token, secret, typeof value.handoff === "string" ? value.handoff : undefined);
       if (!result.ok) return fail(result);
-      keep(result.secret);
+      renewChatCookie(result.secret);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt });
     }
     const result =
@@ -508,7 +508,7 @@ export class PageRequests {
         : rest === "/secret"
           ? await bot.chat.secret(token, secret, { message: value.message, values: value.values })
           : await bot.chat.done(token, secret);
-    if (result.ok && rest !== "/done") keep(secret);
+    if (result.ok && rest !== "/done") renewChatCookie(secret);
     return result.ok ? json(response, 200, result) : fail(result);
   }
 
@@ -519,7 +519,7 @@ export class PageRequests {
     for (const bot of known ? [known] : bots) {
       const link = await bot.openLink(token);
       if (!link) continue;
-      if (this.#owners.size >= CACHE_LIMIT) this.#owners.clear();
+      if (this.#owners.size >= OWNER_CACHE_LIMIT) this.#owners.clear();
       this.#owners.set(token, bot.id);
       return { bot, link };
     }

@@ -30,7 +30,7 @@ const potsHome = env.POTS_HOME ?? join(homedir(), ".pots");
 const piDir = env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const prefix = join(work, "global");
 const pots = windows ? join(prefix, "pots.cmd") : join(prefix, "bin", "pots");
-let gateway: ChildProcess | undefined;
+let foregroundGateway: ChildProcess | undefined;
 let gatewayOutput = "";
 
 function run(command: string, args: readonly string[], options: { cwd?: string; quiet?: boolean } = {}): Promise<{ code: number | null; out: string }> {
@@ -80,9 +80,9 @@ const bot = basename(dir);
 
 if (mode === "foreground") {
   console.log(`\n$ ${pots} start (in the background)`);
-  gateway = spawn(windows ? `"${pots}"` : pots, ["start"], { env, cwd: work, shell: windows });
-  gateway.stdout!.on("data", (chunk: Buffer) => (gatewayOutput += chunk.toString("utf8")));
-  gateway.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+  foregroundGateway = spawn(windows ? `"${pots}"` : pots, ["start"], { env, cwd: work, shell: windows });
+  foregroundGateway.stdout!.on("data", (chunk: Buffer) => (gatewayOutput += chunk.toString("utf8")));
+  foregroundGateway.stderr!.on("data", (chunk: Buffer) => process.stderr.write(chunk));
 } else {
   await must(pots, ["service", "install", ...(mode === "system" ? ["--system"] : [])]);
 }
@@ -116,7 +116,7 @@ async function waitForBot(): Promise<void> {
       console.log(`\n$ ${pots} status\n${status}`);
       return;
     }
-    if (gateway && gateway.exitCode !== null) break;
+    if (foregroundGateway && foregroundGateway.exitCode !== null) break;
     await pause(1_000);
   }
   await failWithLogs(`the bot did not start within 2 minutes:\n${status}`);
@@ -127,13 +127,13 @@ await waitForBot();
 const answer = await must(pots, ["chat", "--bot", bot, "-m", "hello", "--timeout", "120"]);
 if (!answer.includes("CI: ack: [wake] DM")) await failWithLogs("the bot's answer did not come back in pots chat");
 
-if (gateway) {
+if (foregroundGateway) {
   // With shell, the child on Windows is cmd.exe, not the gateway: https://nodejs.org/api/child_process.html#default-windows-shell
   if (windows) {
     const pid = Number(readFileSync(join(potsHome, "gateway.pid"), "utf8"));
     if (!(await askGatewayToStop(pid))) await failWithLogs("the gateway did not take the stop request");
-  } else gateway.kill("SIGTERM");
-  await new Promise((resolve) => gateway!.once("exit", resolve));
+  } else foregroundGateway.kill("SIGTERM");
+  await new Promise((resolve) => foregroundGateway!.once("exit", resolve));
 } else {
   await must(pots, ["service", "uninstall"]);
 }

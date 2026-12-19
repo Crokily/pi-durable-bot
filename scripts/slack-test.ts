@@ -27,7 +27,7 @@ async function ids(): Promise<{ user: string; bot: string }> {
   return { user: user.user_id, bot: bot.user_id };
 }
 
-async function everything(channel: string): Promise<Record<string, any>[]> {
+async function messagesWithReplies(channel: string): Promise<Record<string, any>[]> {
   const all: Record<string, any>[] = [];
   let cursor: string | undefined;
   do {
@@ -67,7 +67,7 @@ switch (command) {
   case "history": {
     const { user, bot } = await ids();
     const who = (id: string | undefined) => (id === user ? "user" : id === bot ? "bot" : (id ?? "?"));
-    for (const message of (await everything(a!)).slice(-Number(b ?? 20))) {
+    for (const message of (await messagesWithReplies(a!)).slice(-Number(b ?? 20))) {
       const reactions = (message.reactions ?? []).map((reaction: any) => `:${reaction.name}:`).join("");
       console.log(`${message.ts}${message.thread_ts && message.thread_ts !== message.ts ? ` (in ${message.thread_ts})` : ""} ${who(message.user)}${message.subtype ? ` [${message.subtype}]` : ""}: ${String(message.text ?? "").replace(/\n/g, " ").slice(0, 160)} ${reactions}`);
     }
@@ -81,7 +81,7 @@ switch (command) {
     const { user, bot } = await ids();
     let deleted = 0;
     const skipped: string[] = [];
-    for (const message of (await everything(a!)).reverse()) {
+    for (const message of (await messagesWithReplies(a!)).reverse()) {
       const owner: Who | undefined = message.user === user ? "user" : message.user === bot ? "bot" : undefined;
       const notice = message.subtype === "channel_join" || message.subtype === "channel_leave";
       if (!owner || notice || keep.has(message.ts) || (before && Number(message.ts) >= Number(before))) {

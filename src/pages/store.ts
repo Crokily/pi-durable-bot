@@ -263,7 +263,7 @@ export class BotPages {
   async #finishSecrets(): Promise<void> {
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'writing'")) {
       if (this.#submitting.has(row.id)) continue;
-      if (await this.#written(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
+      if (await this.#hasClaimLine(row)) await this.#used(row).catch((error: unknown) => this.#wakeFailed(row, error));
       else await this.#sql.run("UPDATE bot_secret_links SET state = 'open', claimed_at = NULL, claim = NULL WHERE id = ?", row.id);
     }
     for (const row of await this.#sql.all<SecretRow>("SELECT * FROM bot_secret_links WHERE state = 'used' AND woken_at IS NULL")) {
@@ -298,7 +298,7 @@ export class BotPages {
   async createLink(page: string, person?: string): Promise<{ id: string; token: string }> {
     const problem = pageNameProblem(page);
     if (problem) throw new Error(problem);
-    const forPerson = personProblem(person);
+    const forPerson = validPerson(person);
     return this.#withPage(page, async () => {
       const folder = await this.#settle(page);
       if (!folder) throw new Error(`there is no page folder pages/${page}/ (or it is a symbolic link); write pages/${page}/index.html first`);
@@ -320,7 +320,7 @@ export class BotPages {
     if (new Set(input.keys).size !== input.keys.length) throw new Error("a key is given twice");
     const text = input.text ?? "";
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
-    const forPerson = personProblem(input.person);
+    const forPerson = validPerson(input.person);
     const made = await this.#secrets.make({ file: input.file, keys: JSON.stringify(input.keys), text, made_for: forPerson }, this.#clock() + SECRET_LINK_MS);
     return { id: made.link, token: made.token, expiresAt: made.expiresAt };
   }
@@ -493,7 +493,7 @@ export class BotPages {
     await this.#sql.run("UPDATE bot_secret_links SET claim = NULL WHERE id = ?", row.id);
   }
 
-  async #written(row: SecretRow): Promise<boolean> {
+  async #hasClaimLine(row: SecretRow): Promise<boolean> {
     if (!row.claim) return false;
     const text = await readFile(join(this.#options.secretsDir, row.file), "utf8").catch(() => "");
     return text.split("\n").includes(`${CLAIM_LINE}${row.claim}`);
@@ -556,7 +556,7 @@ function secretState(row: SecretRow, now: number): "open" | "used" | "expired" {
   return row.expires_at <= now ? "expired" : "open";
 }
 
-function personProblem(person: string | undefined): string | null {
+function validPerson(person: string | undefined): string | null {
   if (person === undefined || person === "") return null;
   if (person.length > 200 || /[\u0000-\u001f\u007f]/.test(person)) throw new Error("bad --for: a person's address, on one line");
   return person;

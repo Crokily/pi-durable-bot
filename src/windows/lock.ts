@@ -12,8 +12,8 @@ import type { OwnVnc } from "./ultravnc.ts";
 
 export const PIN_FILE = "windows-pin.env";
 const RELOCK_CHECK_MS = 5_000;
-const RELOCK_NOTE_REFRESH_MS = 60_000;
-const RELOCK_NOTE_FRESH_MS = 5 * 60_000;
+const RELOCK_OWED_REFRESH_MS = 60_000;
+const RELOCK_OWED_FRESH_MS = 5 * 60_000;
 
 const execFileAsync = promisify(execFile);
 
@@ -97,11 +97,11 @@ export type Unlock = { locked: false } | { locked: true; unlocked: boolean; note
 export class WindowsLock {
   readonly #options: LockOptions;
   readonly #system: LockSystem;
-  #relock: ReturnType<typeof setInterval> | undefined;
+  #relockWatch: ReturnType<typeof setInterval> | undefined;
   #turn: Promise<unknown> = Promise.resolve();
-  #noted = 0;
-  #recovering: number | undefined;
-  #retry: ReturnType<typeof setInterval> | undefined;
+  #owedWrittenAt = 0;
+  #recoveringSince: number | undefined;
+  #recoveryRetry: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: LockOptions) {
     this.#options = options;
@@ -137,7 +137,7 @@ export class WindowsLock {
       rmSync(part, { force: true });
       throw error;
     }
-    this.#noted = at;
+    this.#owedWrittenAt = at;
   }
 
   async #noteOwed(): Promise<void> {
@@ -158,7 +158,7 @@ export class WindowsLock {
 
   start(): Promise<void> {
     return this.#queue(async () => {
-      this.#recovering = this.#now();
+      this.#recoveringSince = this.#now();
       await this.#takeUp();
     });
   }
@@ -170,15 +170,15 @@ export class WindowsLock {
       this.#options.print?.(`an earlier gateway's relock is not taken up: ${why}`);
     };
     const again = (error: unknown) => {
-      if (this.#now() - this.#recovering! > RELOCK_NOTE_FRESH_MS) {
+      if (this.#now() - this.#recoveringSince! > RELOCK_OWED_FRESH_MS) {
         this.#endRecovery();
         this.#options.print?.("could not take up an earlier gateway's relock", { error: String(error) });
         return;
       }
       this.#options.print?.("could not look at an earlier gateway's relock yet: Pots looks again", { error: String(error) });
-      if (this.#retry) return;
-      this.#retry = setInterval(() => void this.checkRelock(), this.#options.relockCheckMs ?? RELOCK_CHECK_MS);
-      this.#retry.unref();
+      if (this.#recoveryRetry) return;
+      this.#recoveryRetry = setInterval(() => void this.checkRelock(), this.#options.relockCheckMs ?? RELOCK_CHECK_MS);
+      this.#recoveryRetry.unref();
     };
     let text: string;
     try {
@@ -194,7 +194,7 @@ export class WindowsLock {
       return drop("its note is not valid");
     }
     const age = this.#now() - Number(owed?.at);
-    if (!(age >= 0 && age <= RELOCK_NOTE_FRESH_MS)) return drop("it is too old");
+    if (!(age >= 0 && age <= RELOCK_OWED_FRESH_MS)) return drop("it is too old");
     let locked: boolean;
     try {
       if (owed.session !== (await this.#system.session())) return drop("it is of another session");
@@ -210,12 +210,12 @@ export class WindowsLock {
   }
 
   #endRecovery(): void {
-    this.#recovering = undefined;
-    clearInterval(this.#retry);
-    this.#retry = undefined;
+    this.#recoveringSince = undefined;
+    clearInterval(this.#recoveryRetry);
+    this.#recoveryRetry = undefined;
   }
 
-  #tried(): string | undefined {
+  #triedPinStamp(): string | undefined {
     try {
       return readFileSync(this.#triedFile, "utf8").trim() || undefined;
     } catch {
@@ -254,7 +254,7 @@ export class WindowsLock {
         note: `${lockedNow} Pots unlocks it before your screen commands, and locks it again when you are done, once the person's Windows PIN is in ${file} (PIN=…), as pots page secret --file ${PIN_FILE} --keys PIN writes it. The desktop-page skill says more.`,
       };
     }
-    if (stamp === this.#tried()) {
+    if (stamp === this.#triedPinStamp()) {
       return { locked: true, unlocked: false, note: `${lockedNow} The PIN in ${file} did not unlock it before, so Pots does not type it again until the file changes: wrong PINs make Windows wait before it takes another.` };
     }
     let pin: string;
@@ -343,22 +343,22 @@ export class WindowsLock {
 
   #watchRelock(): void {
     this.#stopRelock();
-    this.#relock = setInterval(() => void this.checkRelock(), this.#options.relockCheckMs ?? RELOCK_CHECK_MS);
-    this.#relock.unref();
+    this.#relockWatch = setInterval(() => void this.checkRelock(), this.#options.relockCheckMs ?? RELOCK_CHECK_MS);
+    this.#relockWatch.unref();
   }
 
   #stopRelock(): void {
-    clearInterval(this.#relock);
-    this.#relock = undefined;
+    clearInterval(this.#relockWatch);
+    this.#relockWatch = undefined;
   }
 
   checkRelock(): Promise<void> {
     return this.#queue(async () => {
-      if (this.#recovering !== undefined) await this.#takeUp();
-      if (!this.#relock) return;
+      if (this.#recoveringSince !== undefined) await this.#takeUp();
+      if (!this.#relockWatch) return;
       try {
         if (await this.#system.locked()) return this.#relocked();
-        if (this.#now() - this.#noted >= RELOCK_NOTE_REFRESH_MS) await this.#noteOwed();
+        if (this.#now() - this.#owedWrittenAt >= RELOCK_OWED_REFRESH_MS) await this.#noteOwed();
         if (this.#options.leases().holder(this.#options.screen) !== undefined) return;
         await this.#system.lock();
         if (await this.#system.locked()) this.#relocked();
@@ -377,7 +377,7 @@ export class WindowsLock {
   stop(): Promise<void> {
     return this.#queue(async () => {
       this.#endRecovery();
-      if (!this.#relock) return;
+      if (!this.#relockWatch) return;
       this.#stopRelock();
       try {
         let locked = await this.#system.locked();

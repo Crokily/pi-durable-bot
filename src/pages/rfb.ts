@@ -20,8 +20,8 @@ export interface DesktopLayout {
 }
 
 export class VncError extends Error {}
-class VncProblem extends VncError {}
-export class AppleLoginRefused extends VncProblem {}
+class VncErrorNamingServer extends VncError {}
+export class AppleLoginRefused extends VncErrorNamingServer {}
 
 const SECURITY_NONE = 1;
 const SECURITY_VNC = 2;
@@ -367,11 +367,11 @@ export interface VncConnection extends Channel {
 }
 
 function connectionProblem(error: unknown, port: number): VncError {
-  if (error instanceof VncProblem) return error;
-  if (error instanceof VncError) return new VncProblem(`the VNC server at ${VNC_HOST}:${port}: ${error.message}`);
+  if (error instanceof VncErrorNamingServer) return error;
+  if (error instanceof VncError) return new VncErrorNamingServer(`the VNC server at ${VNC_HOST}:${port}: ${error.message}`);
   const code = (error as NodeJS.ErrnoException).code;
-  if (code === "ECONNREFUSED") return new VncProblem(`no VNC server listens at ${VNC_HOST}:${port} (the port of "vnc" in bot.json)`);
-  return new VncProblem(`could not talk to the VNC server at ${VNC_HOST}:${port}: ${code ?? (error instanceof Error ? error.message : String(error))}`);
+  if (code === "ECONNREFUSED") return new VncErrorNamingServer(`no VNC server listens at ${VNC_HOST}:${port} (the port of "vnc" in bot.json)`);
+  return new VncErrorNamingServer(`could not talk to the VNC server at ${VNC_HOST}:${port}: ${code ?? (error instanceof Error ? error.message : String(error))}`);
 }
 
 export async function connectVnc(target: VncTarget, timeoutMs: number): Promise<VncConnection> {

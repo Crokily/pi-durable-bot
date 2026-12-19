@@ -24,7 +24,7 @@ export function canResize(layout: DesktopLayout | null): boolean {
   return !!layout?.screens && Buffer.byteLength(layout.screens, "base64") === 16;
 }
 
-function checked(layout: DesktopLayout, displays: Display[]): Display[] | undefined {
+function exactTiling(layout: DesktopLayout, displays: Display[]): Display[] | undefined {
   if (displays.length < 2 || displays.length > 255) return;
   for (const d of displays) {
     if (![d.x, d.y, d.width, d.height].every(Number.isSafeInteger) || d.x < 0 || d.y < 0 || d.width <= 0 || d.height <= 0) return;
@@ -53,7 +53,7 @@ export function macDisplays(layout: DesktopLayout, screens: (Display & { scale: 
   const points = screens.map((s) => ({ x: s.x - left, y: s.y - top, width: s.width, height: s.height }));
   const scale = screens[0]!.scale;
   if (screens.every((s) => s.scale === scale)) {
-    return checked(layout, points.map((d) => ({ x: d.x * scale, y: d.y * scale, width: d.width * scale, height: d.height * scale })));
+    return exactTiling(layout, points.map((d) => ({ x: d.x * scale, y: d.y * scale, width: d.width * scale, height: d.height * scale })));
   }
   if (points.length !== 2) return;
   const pixels = points.map((p, i) => ({ x: p.x, y: p.y, width: p.width * screens[i]!.scale, height: p.height * screens[i]!.scale }));
@@ -63,7 +63,7 @@ export function macDisplays(layout: DesktopLayout, screens: (Display & { scale: 
     if (a.x === b.x + b.width && a.y < b.y + b.height && b.y < a.y + a.height) pixels[i]!.x = pixels[1 - i]!.width;
     else if (a.y === b.y + b.height && a.x < b.x + b.width && b.x < a.x + a.width) pixels[i]!.y = pixels[1 - i]!.height;
     else continue;
-    return checked(layout, pixels);
+    return exactTiling(layout, pixels);
   }
 }
 
@@ -77,7 +77,7 @@ export async function desktopDisplays(layout: DesktopLayout): Promise<Display[] 
     for (let i = 0; i < bytes.length; i += 16) {
       screens.push({ x: bytes.readUInt16BE(i + 4), y: bytes.readUInt16BE(i + 6), width: bytes.readUInt16BE(i + 8), height: bytes.readUInt16BE(i + 10) });
     }
-    return checked(layout, screens);
+    return exactTiling(layout, screens);
   }
   if (process.platform !== "darwin") return;
   try {

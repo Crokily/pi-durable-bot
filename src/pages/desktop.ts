@@ -96,7 +96,7 @@ interface Live {
   streams: Set<Stream>;
   lease?: { done(): void };
   vnc?: Promise<VncUse | undefined>;
-  displays?: ReturnType<typeof desktopDisplays>;
+  displaysLookup?: ReturnType<typeof desktopDisplays>;
   framebuffer?: { width: number; height: number };
   queue: Promise<unknown>;
 }
@@ -105,7 +105,7 @@ interface Stream {
   close(code: number, reason: string): void;
 }
 
-let starting: Promise<unknown> = Promise.resolve();
+let startQueue: Promise<unknown> = Promise.resolve();
 
 const linkId = (row: { id: number }) => `D${row.id}`;
 const madeFor = (person: string | null) => person ?? "anyone";
@@ -208,7 +208,7 @@ export class BotDesktop {
     const live = mine && this.#state(row) === "started" ? this.#live.get(row.id) : undefined;
     let displays: Display[] | undefined;
     if (live && layout) {
-      const found = await (live.displays ??= desktopDisplays(layout));
+      const found = await (live.displaysLookup ??= desktopDisplays(layout));
       const size = live.framebuffer ?? layout;
       if (this.#live.get(row.id) === live && size.width === layout.width && size.height === layout.height) displays = found;
     }
@@ -248,8 +248,8 @@ export class BotDesktop {
       return { ok: true, secret: again.secret, view: await this.#view(row, secret) };
     }
     if (state !== "open") return ENDED(state);
-    const turn = starting.then(() => this.#bind(row, secret));
-    starting = turn.catch(() => {});
+    const turn = startQueue.then(() => this.#bind(row, secret));
+    startQueue = turn.catch(() => {});
     const bound = await turn;
     if (!bound.ok) return bound;
     return { ok: true, secret: bound.secret, view: await this.#view(bound.row, bound.secret) };

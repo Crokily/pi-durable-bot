@@ -46,7 +46,7 @@ async function must(command: string, args: readonly string[], env: NodeJS.Proces
   return out;
 }
 
-const DRIVER = `
+const PTY_DRIVER = `
 import json, os, pty, select, sys, time
 steps = json.loads(sys.argv[1])
 pid, fd = pty.fork()
@@ -79,7 +79,7 @@ sys.stdout.write("\\n<<exit %d>>" % os.waitstatus_to_exitcode(status))
 
 async function inTerminal(command: string[], steps: [string, string][], env: NodeJS.ProcessEnv): Promise<string> {
   console.log(`\n$ ${command.join(" ")}   (in a terminal)`);
-  const { out } = await run("python3", ["-c", DRIVER, JSON.stringify(steps), ...command], env, { quiet: true });
+  const { out } = await run("python3", ["-c", PTY_DRIVER, JSON.stringify(steps), ...command], env, { quiet: true });
   const screen = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
   console.log(screen);
   return screen;
@@ -254,15 +254,15 @@ if (!windows) {
   check((await powershell("Get-ExecutionPolicy -Scope CurrentUser; Get-ExecutionPolicy", process.env)).trim().split(/\s+/).join(" ") === "RemoteSigned RemoteSigned", "a new PowerShell does not have this user's policy RemoteSigned");
   const userPath = (await powershell("[Environment]::GetEnvironmentVariable('Path', 'User')", process.env)).trim();
   check(userPath.split(";")[0]?.toLowerCase() === join(potsDir, "bin").toLowerCase(), "~\\.pots\\bin is not first on the user's PATH");
-  const fresh = withPath(clean, `${withoutNode((await powershell("[Environment]::GetEnvironmentVariable('Path', 'Machine')", process.env)).trim())};${userPath}`);
-  check((await powershell("pots --version", fresh)).includes("pots v"), "a new PowerShell does not find pots");
-  check((await powershell("(Get-Command pots).Source", fresh)).trim().toLowerCase() === join(potsDir, "bin", "pots.ps1").toLowerCase(), "a new PowerShell does not run pots.ps1");
-  check((await must("cmd.exe", ["/d", "/c", "pots --version"], fresh)).includes("pots v"), "a new cmd does not find pots");
+  const newProgramEnv = withPath(clean, `${withoutNode((await powershell("[Environment]::GetEnvironmentVariable('Path', 'Machine')", process.env)).trim())};${userPath}`);
+  check((await powershell("pots --version", newProgramEnv)).includes("pots v"), "a new PowerShell does not find pots");
+  check((await powershell("(Get-Command pots).Source", newProgramEnv)).trim().toLowerCase() === join(potsDir, "bin", "pots.ps1").toLowerCase(), "a new PowerShell does not run pots.ps1");
+  check((await must("cmd.exe", ["/d", "/c", "pots --version"], newProgramEnv)).includes("pots v"), "a new cmd does not find pots");
 
   const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
-  await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], fresh);
-  await waitForBot(pots, fresh, "ci");
-  const answer = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", "ci", "-m", "hello", "--timeout", "120"], fresh);
+  await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], newProgramEnv);
+  await waitForBot(pots, newProgramEnv, "ci");
+  const answer = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", "ci", "-m", "hello", "--timeout", "120"], newProgramEnv);
   check(answer.includes("CI: ack: [wake] DM"), "the bot's answer did not come back in pots chat");
   const service = readFileSync(join(potsDir, "bin", "pots.cmd"), "utf8");
   check(service.includes(join(potsDir, "node", "node.exe")), "the gateway does not run with the Node.js the script installed");
@@ -271,7 +271,7 @@ if (!windows) {
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
-  await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], fresh);
+  await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
 }
 
 await model.close();

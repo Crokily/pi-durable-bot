@@ -271,9 +271,6 @@ export function withoutQuote(text: string, parent?: QuoteSource): { text: string
   const line = lines[header]!.trim();
   const before = lines[header - 1]?.trim() ?? "";
   if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
-  // A mail reader may quote the HTML part or omit a signature. In that case look for the parent's
-  // address in the attribution, or for the name right before "wrote:", as Thunderbird and Fastmail write it. A colon
-  // alone ("New requirement:") tells us nothing about the author.
   const attribution = lines.slice(header, start).join(" ").trim();
   const address = /<\s*([^<>@\s]+@[^<>@\s]+)\s*>/.exec(attribution)?.[1]?.toLowerCase();
   const named = address === undefined && !!parent?.name && WROTE.test(attribution) && attribution.replace(WROTE, "").toLowerCase().endsWith(parent.name.toLowerCase());

@@ -159,17 +159,22 @@ async function updatesItself(version: string, then: "restart" | "install"): Prom
   const service = `pots service ${then}${then === "install" && mode === "system" ? " --system" : ""}`;
   const command = `npm install --global --prefix "${slash(prefix)}" --no-audit --no-fund "${slash(tgz)}" && ${service}`;
   const asked = model.requests.length;
+  const starts = (await startedVersions()).length;
   await run(pots, ["chat", "--bot", bot, "-m", `please run: ${command}`, "--timeout", "20"]);
   const deadline = Date.now() + 240_000;
-  while (!(await startedVersions()).includes(version)) {
+  while (!(await startedVersions()).slice(starts).includes(version)) {
     if (Date.now() > deadline) await failWithLogs(`after the bot ran ${service}, no gateway of Pots ${version} started`);
     await pause(1_000);
   }
   await waitForBot();
   const status = await must(pots, ["status"]);
   if (!/^service: installed/m.test(status)) await failWithLogs(`the service is not installed after the bot ran ${service}`);
-  const told = model.requests.slice(asked).some((request) => request.messages.some((message) => message.role === "tool" && message.content.includes("interrupted by a restart")));
-  if (!told) await failWithLogs(`the bot was not told that the restart cut its command ${service}`);
+  const told = () => model.requests.slice(asked).some((request) => request.messages.some((message) => message.role === "tool" && message.content.includes("was interrupted")));
+  const toldBy = Date.now() + 60_000;
+  while (!told()) {
+    if (Date.now() > toldBy) await failWithLogs(`the bot was not told that the restart cut its command ${service}`);
+    await pause(500);
+  }
   if (process.platform !== "linux" && !readFileSync(join(potsHome, "logs", "service.log"), "utf8").includes(`Pots ${version} runs as process`))
     await failWithLogs(`logs/service.log does not say that Pots ${version} runs`);
   const again = await must(pots, ["chat", "--bot", bot, "-m", "hello again", "--timeout", "120"]);

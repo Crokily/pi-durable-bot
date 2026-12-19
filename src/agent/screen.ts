@@ -53,7 +53,6 @@ export interface Lease extends Holder {
 
 export type Taken = { ok: true; held(): boolean; done(): void } | { ok: false; lease: Lease };
 
-/** Machine-wide, for the processes of this user: /tmp is the same for a service and a terminal, $TMPDIR is not. */
 function defaultFile(): string {
   if (process.platform === "win32") return join(tmpdir(), "pots-screens.sqlite");
   return join("/tmp", `pots-screens-${process.getuid?.() ?? "user"}.sqlite`);

@@ -37,7 +37,7 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
       );
       if (result.stopReason !== "stop") {
         const message = result.errorMessage ?? result.stopReason;
-        // isContextOverflow reads only these fields of a failed request.
+        // Without a context window, pi-ai's isContextOverflow reads only stopReason, errorMessage and provider: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/overflow.ts#L147-L160
         throw failure(message, isContextOverflow({ stopReason: "error", errorMessage: message, provider: result.provider } as AssistantMessage), responses.at(-1));
       }
       return { related: probability(result.answers.related), respond: probability(result.answers.respond) };
@@ -68,7 +68,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
       const reply = await models.completeSimple(
         model,
         { systemPrompt: CHAT_JUDGE_PROMPT, messages: [{ role: "user", content: images.length ? [{ type: "text", text }, ...images.map((each) => each.image)] : text, timestamp: Date.now() }] },
-        // The short prompt cache entry by name: a judgment runs once, and PI_CACHE_RETENTION=long would give it the long one.
+        // With no retention named, PI_CACHE_RETENTION=long gives the long cache entry: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/anthropic-messages.ts#L84-L92
         {
           cacheRetention: "short",
           onResponse: (response) => void responses.push(response),
@@ -85,7 +85,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
   };
 }
 
-/** The images of a request together, base64-encoded, at most: TypeSafe takes requests up to 32 MiB. */
+// TypeSafe takes requests up to 32 MiB: https://docs.typesafe.ai/images.md#limits
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
 const ANSWER_TOKENS = 4_096;
@@ -126,7 +126,7 @@ export function fitsModel(text: string, images: readonly PreparedImage[], contex
 }
 
 function failure(message: string, overflow: boolean, last: ProviderResponse | undefined): Error {
-  // TypeSafe's error for an input longer than Jev takes, which pi's overflow patterns do not have yet.
+  // TypeSafe's error for images and text longer than the context, which pi-ai's overflow patterns lack: https://docs.typesafe.ai/images.md#errors
   const tooLong = overflow || /\bmax_tokens_exceeded\b/.test(message);
   const refused = last !== undefined && last.status >= 400 && last.status < 500 && ![408, 409, 429].includes(last.status);
   return tooLong || refused ? new JudgeRefused(message, tooLong) : new Error(message);

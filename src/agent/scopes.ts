@@ -104,16 +104,10 @@ export class CommandScopes {
     this.prefix = `pots-${support.key}-${bot}`;
     this.#unit = new RegExp(`^${this.prefix}-(\\d+)-([0-9a-z]{3,})\\.scope$`);
     const { systemdRun, bash, slice } = support;
-    // The command's process, in its scope, tells the shell below that it started, then runs the command with the real
-    // standard error. Until then standard error is /dev/null, so systemd-run's own messages do not mix with the output.
     const inner = `kill -USR1 "$PPID"; export -n ${COMMAND}; exec ${quote(bash)} -c "$${COMMAND}" 2>&3 3>&-`;
-    // The command goes through systemd-run in the environment, not as an argument: systemd-run expands ${NAME}, $$ and an
-    // argument that starts with $ in the command it runs in a scope, by default since systemd 258 (--expand-environment,
-    // from 254), and passes the environment on as it is. What Pots writes in its arguments has none of them: a $NAME
-    // inside an argument stays as it is in every version.
-    // The shell stays in the gateway's cgroup while the command runs. It outlives the SIGTERM that systemd sends there
-    // when the gateway stops, so the command ends as Pots ends it, as an interrupted command, not by that signal; a
-    // trap, unlike an ignored signal, is not passed on to the command.
+    // systemd-run --scope expands ${NAME} in the command's arguments by default (added in systemd 254): https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html#--expand-environment=BOOL
+    // systemd stops a unit with SIGTERM to every process in its cgroup: https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html#KillMode=
+    // A command gets the shell's ignored signals, not its traps: https://man7.org/linux/man-pages/man1/bash.1.html#COMMAND_EXECUTION_ENVIRONMENT
     this.#script = [
       "exec 3>&2 2>/dev/null",
       "trap 's=1' USR1",
@@ -199,7 +193,7 @@ function commandRuns(scope: Scope): boolean {
 }
 
 async function describe(scope: Scope): Promise<LeftScope> {
-  // cgroup v2, or the systemd hierarchy of v1.
+  // cgroup v2 (https://docs.kernel.org/admin-guide/cgroup-v2.html), or the systemd hierarchy of v1 (https://systemd.io/CGROUP_DELEGATION/).
   const root = existsSync("/sys/fs/cgroup/cgroup.controllers") ? "/sys/fs/cgroup" : "/sys/fs/cgroup/systemd";
   const pids = await readFile(join(root, scope.cgroup, "cgroup.procs"), "utf8")
     .then((text) => text.split("\n").filter(Boolean).map(Number))
@@ -216,7 +210,7 @@ async function describe(scope: Scope): Promise<LeftScope> {
   };
 }
 
-/** When a process started, in clock ticks since boot: field 22 of /proc/<pid>/stat, the 20th after its name in parentheses. */
+// Field 22 of /proc/<pid>/stat is when the process started, in clock ticks since boot: https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 async function startTime(pid: number): Promise<number> {
   const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
   const ticks = Number(stat.slice(stat.lastIndexOf(")") + 1).trim().split(" ")[19]);

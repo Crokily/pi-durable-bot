@@ -92,7 +92,7 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) {
     for (const { marker, at } of jpegSegments(bytes)) {
-      // Start of frame (not DHT, JPG, DAC): its length, the precision, the height, the width.
+      // Start of frame is 0xc0 to 0xcf but DHT, JPG and DAC; its header holds its length, the precision, the height, the width (ITU-T T.81 Table B.1, B.2.2): https://www.w3.org/Graphics/JPEG/itu-t81.pdf
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         return at + 7 <= bytes.length ? { width: view.getUint16(at + 5), height: view.getUint16(at + 3) } : undefined;
       }
@@ -118,10 +118,7 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
   return undefined;
 }
 
-/**
- * A JPEG's segments before its image data: each marker, and where its length is. Fill bytes (0xff) may come before a
- * marker, and markers without a length (RSTn, TEM) are passed over.
- */
+// Fill bytes (0xff) may come before a JPEG marker, and RSTn and TEM have no length (ITU-T T.81 B.1.1.2, Table B.1): https://www.w3.org/Graphics/JPEG/itu-t81.pdf
 function* jpegSegments(bytes: Uint8Array): Generator<{ marker: number; at: number }> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 2;
@@ -140,7 +137,7 @@ export function exifOrientation(bytes: Uint8Array): number {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return 1;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   for (const { marker, at } of jpegSegments(bytes)) {
-    // APP1 with "Exif\0\0".
+    // Exif data is an APP1 segment that starts with "Exif\0\0": https://www.cipa.jp/std/documents/e/DC-008-2012_E.pdf
     if (marker !== 0xe1 || at + 8 > bytes.length || view.getUint32(at + 2) !== 0x45786966) continue;
     const tiff = at + 8;
     if (tiff + 8 > bytes.length) return 1;

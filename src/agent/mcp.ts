@@ -11,7 +11,7 @@ const MCP_EXTENSION = "mcp:";
 const RESOURCES = "mcp";
 const RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
 
-// pi-coding-agent does not export these MCP modules (loaded through piModule): check them when pi is upgraded.
+// pi-coding-agent does not export these MCP modules: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/package.json#L14-L22
 
 interface Connection {
   readonly name: string;
@@ -439,8 +439,8 @@ export class Mcp {
         const sent = this.#instructions(server);
         const summary = shorten(this.#pi.mcpServerSummary(description, sent).trim(), MAX_SUMMARY_CHARS);
         const instructions = [description && description !== summary ? description : undefined, sent].filter(Boolean).join("\n\n");
-        // aliases: as in pi, describeNamespace("<server>") finds mcp__<server>. pi-durable passes them to code mode's
-        // discovery as they are, though its type does not name them.
+        // As in pi, describeNamespace("<server>") finds mcp__<server>: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/extensions/mcp/index.ts#L261-L263
+        // pi-codemode's discovery reads namespace.aliases: https://github.com/earendil-works/pi/blob/v1.10.0/packages/codemode/src/discovery.ts#L159
         const namespace = {
           name: this.#pi.mcpNamespace(name),
           aliases: [name],

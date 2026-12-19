@@ -15,9 +15,11 @@ export interface WrittenEntry {
 type Sent = Omit<WrittenEntry, "prompt" | "output">;
 
 /**
- * pi-ai sends the long cache form to models and endpoints that refuse it (a Bedrock model with only the 5-minute entry,
- * an OpenAI-compatible endpoint that rejects `prompt_cache_retention`), and PI_CACHE_RETENTION=long gives the long entry
- * to every request that names no retention.
+ * pi-ai sends the long cache form to every Bedrock model and to most OpenAI-compatible endpoints, and
+ * PI_CACHE_RETENTION=long gives the long entry to every request that names no retention:
+ * https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/bedrock-converse-stream.ts#L984
+ * https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-completions.ts#L1628-L1634
+ * https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/anthropic-messages.ts#L84-L92
  */
 export class CacheRetentions {
   readonly #main: (conversation: string) => boolean;

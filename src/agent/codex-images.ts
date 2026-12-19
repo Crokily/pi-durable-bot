@@ -2,10 +2,7 @@ import type { AssistantImages, ImageApi, ImageModel, ImagesContext, ImagesOption
 import { providerHeadersToRecord } from "@earendil-works/pi-ai/utils/headers";
 import { getIdentityHeaders } from "@earendil-works/pi-ai/utils/identity";
 
-/**
- * The Codex images endpoint as the Codex CLI calls it (openai/codex: codex-rs/codex-api/src/endpoint/images.rs and
- * codex-rs/ext/image-generation/src/tool.rs).
- */
+// The Codex images endpoint as the Codex CLI calls it: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/codex-api/src/endpoint/images.rs#L63-L83
 const CODEX_IMAGES_API = "openai-codex-images";
 
 export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
@@ -20,7 +17,7 @@ export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
-/** The Codex CLI accepts at most this many images to edit in one request. */
+// The Codex CLI accepts at most this many images to edit in one request: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/ext/image-generation/src/tool.rs#L75
 const MAX_EDIT_IMAGES = 5;
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 
@@ -77,7 +74,7 @@ export async function generateCodexImages(model: ImageModel<ImageApi>, context: 
   }
 }
 
-/** The Codex root of a base URL, which pi takes ending in /backend-api, /codex or /codex/responses (its resolveCodexUrl). */
+// pi-ai takes a Codex base URL ending in /backend-api, /codex or /codex/responses: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-codex-responses.ts#L673-L679
 function codexRoot(baseUrl: string): string {
   const url = baseUrl.replace(/\/+$/, "").replace(/\/responses$/, "");
   return url.endsWith("/codex") ? url : `${url}/codex`;

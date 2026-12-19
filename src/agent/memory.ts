@@ -75,7 +75,7 @@ export function tidyDue(progress: MemoryProgress, now = Date.now()): boolean {
   return progress.changes >= TIDY_CHANGES && (progress.tidiedAt === undefined || now - progress.tidiedAt >= TIDY_HOURS * 3_600_000);
 }
 
-/** A path as pi's file tools take it: no leading "@", odd spaces as spaces, ~ for home, relative to the working directory. */
+// A path as pi's file tools take it: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/paths.ts#L120-L145
 function toolPath(cwd: string, path: string): string {
   let normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
   if (normalized.startsWith("@")) normalized = normalized.slice(1);
@@ -356,8 +356,7 @@ export class MemoryPasses {
           },
           afterTool: async (call, result, api) => {
             const state = fork(api.conversationId);
-            // pi-durable also gives the results it writes itself, for a call that did not run, such as one refused above:
-            // a change on the disk then is another writer's.
+            // pi-durable runs afterTool also on the error results it writes itself: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/types.ts#L1234-L1238
             if (!state || result.diagnostics?.some((each) => each.code !== undefined && NOT_RUN.has(each.code))) return undefined;
             for (const path of targets(call.name, call.arguments, this.#cwd)) {
               const now = await stateOf(path);
@@ -503,7 +502,7 @@ export class MemoryPasses {
     const snapshot = await snapshotOf(this.#host.folders);
     const id = await root.commit(async (tx) => {
       const conversation = await tx.forkConversation(ROOT_CONVERSATION_ID, at as EntryId, { ownership: { kind: "ownerless" } });
-      // pi-durable gives a fork a session of its own; with the main conversation's, the provider finds its cache.
+      // pi-durable gives a fork a provider session of its own: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/provider.ts#L11-L18
       (await tx.doc(ProviderDoc, conversation.id)).sessionId = (await tx.doc(ProviderDoc, ROOT_CONVERSATION_ID)).sessionId;
       await configure(tx, conversation.id, { extensions: { add: [this.extension] } });
       return conversation.id;
@@ -541,10 +540,6 @@ export class MemoryPasses {
   }
 }
 
-/**
- * Delete a conversation and everything of it from pi-durable's tables: its entries, submissions, tasks and documents.
- * pi-durable has no call for this; it is safe for a fork whose tasks have all ended, which nothing refers to.
- */
 async function deleteConversation(sql: Sql, id: number): Promise<void> {
   const documents =
     "SELECT id FROM pi_documents WHERE (scope_kind = 'conversation' AND owner_id = ?) OR (scope_kind = 'task' AND owner_id IN (SELECT id FROM pi_tasks WHERE conversation_id = ?))";

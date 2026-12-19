@@ -99,7 +99,7 @@ function searchTool(tool: PiCliTool): ToolRegistration {
     description: tool.description,
     parameters: tool.parameters,
     replay: "safe",
-    // Without pi's extension context, they search from the folder they were made with.
+    // Without an extension context, pi's grep and find search from the folder they were made with: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/grep.ts#L137
     execute: async (args, api, call) => ({ output: (await tool.execute(String(api.callId), args as never, call.abortSignal, undefined, undefined as never)).content }),
   });
 }
@@ -157,9 +157,8 @@ export interface AgentOptions {
     before?(held: () => boolean): Promise<string | undefined>;
   };
   /**
-   * System prompt parts, rendered before each request in this order. pi-durable sends only the parts that changed, at
-   * the end of the conversation, also a part in the middle that comes or goes; the model sees a new part after the
-   * others until the page turns or pi compacts. So a new part goes at the end.
+   * pi-durable keeps a changed section in its place and appends a new one until the next baseline:
+   * https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/prompt.ts#L65-L67
    */
   sections: readonly AgentSection[];
   children: {
@@ -276,7 +275,7 @@ export class Agent {
 
   static async open(options: AgentOptions): Promise<Agent> {
     const { actions, models } = options;
-    // Before pi-durable opens its tables, which it may move to a schema that an earlier Pots cannot read.
+    // Before pi-durable opens its tables, which it migrates on open: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/storage/sqlite/storage.ts#L136
     await requireChatModel(models, options.model);
     const connection = new Proxy(options.database, {
       get: (target, property) =>
@@ -451,8 +450,7 @@ export class Agent {
         return undefined;
       },
     });
-    // Whether the request starts a page: pi-durable then writes every section anew (planSystemEntries). Asked only when
-    // a pinned section has a new text.
+    // At a page start, pi-durable writes every section anew: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/prompt.ts#L61-L62
     const pageStarts = new WeakMap<PromptInput, Promise<boolean>>();
     const startsPage = (input: PromptInput, context: Context) => {
       let answer = pageStarts.get(input);
@@ -790,7 +788,7 @@ export class Agent {
       this.#tools = live.tools ?? [];
       queueMicrotask(() => this.#interruptWaits());
       if (!ended && !changed) return;
-      // pi-durable calls an observer inside its commit, where it may not call pi-durable: the rest comes after it.
+      // A pi-durable observer may not await or call the Session: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/types.ts#L1147-L1148
       queueMicrotask(() => {
         try {
           if (ended) {
@@ -872,7 +870,7 @@ export class Agent {
     };
     const observation = await this.#harness.observeDoc(token, ROOT_CONVERSATION_ID, observer, context);
     if (!observation) throw new Error("the main conversation has no such document");
-    // A change can come before the attachment resolves, and is newer than the attachment's value.
+    // pi-durable can call an observer before the attaching promise resolves: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/types.ts#L1147
     if (!changed) update(observation.value);
     return () => observation.detach();
   }
@@ -1264,7 +1262,7 @@ export class Agent {
     const price = (counts: Partial<Usage>) =>
       calculateCost(model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...counts }).total;
     const cacheWrite = model.cost.cacheWrite > 0;
-    // pi prices a long cache write as Anthropic does, at twice the input price.
+    // pi-ai prices a 1-hour cache write at twice the input price, as Anthropic does: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1300-L1310
     const write = (tokens: number) => (cacheWrite ? { cacheWrite: tokens, cacheWrite1h: tokens } : { input: tokens });
     const tokens = written.prompt + written.output;
     const wake = price({ cacheRead: written.prompt, ...write(written.output) });

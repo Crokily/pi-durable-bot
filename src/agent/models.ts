@@ -9,10 +9,7 @@ import { readSettings, writeSetting } from "../pages/settings.ts";
 import { withCodexImages } from "./codex-images.ts";
 import { oneOffSessionId } from "./session.ts";
 
-/**
- * A module of pi-coding-agent that its package does not export. Only for what is not in its public entry; check each
- * one when pi is upgraded.
- */
+// For a module that pi-coding-agent's package does not export: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/package.json#L14-L22
 export const piModule = (path: string) => new URL(path, import.meta.resolve("@earendil-works/pi-coding-agent")).href;
 
 export type Log = (message: string, data?: Record<string, unknown>) => void;
@@ -23,7 +20,7 @@ export async function piFeatureOff(log: Log | undefined, feature: string, error:
   if (!log || featuresOff.has(feature)) return;
   featuresOff.add(feature);
   const pi = await import("@earendil-works/pi-coding-agent").then(({ VERSION }) => VERSION, () => undefined);
-  // The first line only: Node puts a require stack with paths into the message of some import errors.
+  // Node adds a require stack with paths to the message of a module it cannot find: https://github.com/nodejs/node/blob/v24.22.1/lib/internal/modules/cjs/loader.js#L1574
   const text = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0];
   log(`${feature} is off: what it needs of pi was not found`, { pi, error: text });
 }
@@ -98,11 +95,7 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
 
 export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:@pots/pi-agy" } as const;
 
-/**
- * pi's subscription logins that Pots does not offer. google-ai-ultra signs in with pi's own Google client, which Google
- * approved for pi only, and Google allows the Ultra plan only in the apps it lists: Pots is not one of them, and Google
- * may take the plan's access in other apps away for good. Gemini on a Google AI subscription goes through pi-agy.
- */
+// google-ai-ultra signs in with an app's own Google client; Google approves each app's client separately and does not allow one app to use another's: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/google-ai-ultra.ts#L15-L17
 const LOGINS_NOT_OFFERED = new Set(["google-ai-ultra"]);
 
 export const notOffered = (provider: string) => LOGINS_NOT_OFFERED.has(provider);
@@ -179,7 +172,7 @@ export async function piCodexProvider(log?: Log): Promise<Provider | undefined> 
 
 type Observe = (model: Parameters<Models["streamSimple"]>[0], options: { telemetry?: TelemetrySpan; reasoning?: unknown } | undefined, poll: boolean) => LazyStreamObserver;
 
-/** pi-ai's own Models makes these spans; pi's ModelRuntime does not yet, and pi-ai does not export its observer. */
+// pi-ai's own Models makes these spans: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L945
 async function observeRequests(models: ModelRuntime, log: Log | undefined): Promise<Models> {
   let observe: Observe;
   try {

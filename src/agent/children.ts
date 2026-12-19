@@ -211,10 +211,7 @@ function endedInfo(record: Readonly<ChildRecord>, end: End): ChildInfo {
   return { ...info, ...(end.failed === undefined ? {} : { failed: end.failed }), ...(end.stopped && record.stoppedAt !== undefined ? { stoppedAt: record.stoppedAt } : {}) };
 }
 
-/**
- * Children ended or were stopped: wake the waits for them, each with how its child ended. In a commit, before its first
- * table write: each delivery reads its task before it writes it, so all of them start before the first one writes.
- */
+// pi-durable's tx.signal reads the task, so it throws after the commit's first table write: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/types.ts#L1085-L1086
 export async function endWaits(tx: Tx, records: readonly ChildRecord[]): Promise<void> {
   const deliveries = records.flatMap((record) => [...new Set(record.waiters ?? [])].map((task) => tx.signal(Number(task) as TaskId, ChildEnded, record.id, endOf(record))));
   for (const record of records) delete record.waiters;

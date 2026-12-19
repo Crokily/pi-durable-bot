@@ -126,9 +126,7 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
   const providers = models.getProviders();
   const main = MAIN(w);
   const { notOffered, offersLogin } = await piModels();
-  // Not getAvailable(): pi's ModelRuntime answers that, without a provider, with the list of its last refresh that was
-  // not overtaken. While a newer refresh runs, as pi starts one for each provider registered, that list can be old, or
-  // empty.
+  // Without a provider, pi's ModelRuntime.getAvailable() returns its last refresh's snapshot: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
   const readyIds = offerReady ? [...new Set((await models.getAvailableOfType("chat")).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
   const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
   readyIds.sort((a, b) => rank(a) - rank(b));
@@ -154,10 +152,7 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
   return { ready, subscriptions, more, apiKey, local };
 }
 
-/**
- * A key as pi stores it so that pi reads it back as it is. pi reads "$$" as "$" and "$!" as "!", and runs a value that
- * starts with "!" as a command; with every "$" and "!" written so, a key never runs a command or takes a variable.
- */
+// pi runs a value that starts with "!" as a command, and reads "$$" as "$" and "$!" as "!": https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/resolve-config-value.ts#L139-L142
 export const literalKey = (key: string) => key.replace(/[$!]/g, (char) => `$${char}`);
 
 const LIMITS = { baseUrl: 2_048, apiKey: 8_192, modelId: 256 } as const;

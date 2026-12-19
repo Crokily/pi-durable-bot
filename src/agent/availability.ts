@@ -47,10 +47,7 @@ const NETWORK = /connect|network|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|EC
 const NOT_SENT = "Pots did not send this request";
 const potsMade = (error: string | undefined) => error === GAVE_UP || error === TOO_SLOW || error?.startsWith(NOT_SENT) === true || error?.startsWith(STOPPED) === true;
 
-/**
- * The failure Pots gives a request it does not send while a near wait time holds. pi-ai counts it as passing whatever
- * the status was, such as Anthropic's 529, by its words.
- */
+// pi-ai counts this text as retryable by its words, whatever the HTTP status: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/retry.ts#L175
 const held = (wait: Wait) => `${NOT_SENT}: the model's provider asked to wait (HTTP ${wait.status}); repeat the request later. ${waitMark(wait.until)}`;
 
 const endOf = (message: AssistantMessage) => message.timestamp + (message.durationMs ?? 0);
@@ -199,12 +196,7 @@ export interface HoldInfo {
   passive: boolean;
 }
 
-/**
- * The wait time a failed response names: Retry-After (retry-after-ms, retry-after), and Anthropic's reset of the usage
- * window that refused it (anthropic-ratelimit-unified-status rejected, -reset), the later of them. all: the window is
- * the whole account's (Anthropic's five_hour and seven_day), not one model's. Undefined when none is named, or one too
- * far away to believe.
- */
+// Retry-After holds seconds or an HTTP date: https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3
 function waitOf(response: ProviderResponse, now: number): Named | undefined {
   if (response.status !== 429 && response.status < 500) return undefined;
   const header = (name: string) => response.headers[name];
@@ -254,7 +246,7 @@ function failed(model: Model<Api>, text: string, at: number): AssistantMessageEv
 function stopText(model: Model<Api>, cause: Cause, until?: number): string {
   const mark = until === undefined ? undefined : waitMark(until);
   const text = stopError(`${model.provider}/${model.id}`, cause, mark);
-  // A model whose name pi-ai would read as a failure that passes, such as one with "503" in it, is not named.
+  // pi-ai counts a bare 429, 500, 502, 503, 504, 520, 524 or 525 in an error text as retryable: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/retry.ts#L63
   return isRetryableAssistantError(failure(model, text)) ? stopError("the model", cause, mark) : text;
 }
 
@@ -471,8 +463,7 @@ export class Availability {
   #stream(models: Models, model: Model<Api>, context: Parameters<Models["streamSimple"]>[1], options: Parameters<Models["streamSimple"]>[2], complete = false): AssistantMessageEventStream {
     const now = this.#now();
     const announced = options?.signal ? this.#requests.get(options.signal) : undefined;
-    // pi-durable's compaction asks for its summary with no prompt cache, and the conversation's provider session: its
-    // failures are counted for each conversation, apart from the judge's.
+    // pi-durable's compaction asks for its summary with no prompt cache and the conversation's provider session: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/compaction.ts#L186-L190
     const summary = complete && options?.cacheRetention === "none";
     const loose = `${summary ? `summary:${options?.sessionId ?? ""}` : "other"}:${model.provider}/${model.id}`;
     const kept = announced === undefined ? this.#loose.get(loose) : undefined;
@@ -573,8 +564,7 @@ export class Availability {
     }
     let stop: { cause: Cause; until?: number } | undefined;
     if (named !== undefined && named.until - now > SHORT_WAIT_MS) stop = { cause: causeOf(message), until: named.until };
-    // pi-ai counts some limits as passing, such as Ollama Cloud's 429 "you have reached your session usage limit",
-    // which names no time: no try lifts it.
+    // pi-ai counts a 429 as retryable unless it knows the limit's text: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/retry.ts#L329-L334
     else if (named === undefined && noUsageLeft(error)) stop = { cause: "limit" };
     else if (count.costly >= COSTLY_TRIES) stop = { cause: "slow", ...(named === undefined ? {} : { until: named.until }) };
     else if (count.sent >= MAX_TRIES) stop = { cause: causeOf(message), ...(named === undefined ? {} : { until: named.until }) };

@@ -62,13 +62,10 @@ export class CacheWarming {
       const conversation = options?.signal ? this.#requests.get(options.signal) : undefined;
       if (conversation !== undefined && options) {
         this.#requests.delete(options.signal!);
-        // pi-durable's onPayload runs the request's beforeProviderRequest hooks, which fail once its task ended: a warm
-        // then sends the body as pi-ai built it. The bot's hooks leave the body as it is.
+        // pi-durable's onPayload runs the request's beforeProviderRequest hooks: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/generation.ts#L322
         const { onPayload, telemetry } = options;
         const warm: SimpleStreamOptions = { ...options };
         if (onPayload) warm.onPayload = (payload, model) => Promise.resolve(onPayload(payload, model)).catch(() => undefined);
-        // A warm's span is a child of the request's span, which has ended by then and takes no children: the warm's
-        // parent is named by its trace context instead, so the warm is in the same trace.
         const propagation = telemetry?.propagation;
         const carrier = propagation?.inject(telemetry!);
         if (propagation && carrier) warm.telemetry = propagation.extract(carrier) as TelemetrySpan;
@@ -94,8 +91,7 @@ export class CacheWarming {
   response(conversation: string, message: AssistantMessage): void {
     const warmed = this.#warmed.get(conversation);
     if (!warmed) return;
-    // As in pi's session, the last answer counts even when it failed: a failure reports no usage, so no prompt size, and
-    // pi then stops warming instead of sending the failed request again.
+    // pi's warmer takes the prompt size from the last answer, also a failed one: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/cache-warmer.ts#L23-L33
     warmed.usage = message.usage;
     if (message.stopReason !== "toolUse") warmed.warmer.onAgentSettled();
   }
@@ -113,7 +109,7 @@ export class CacheWarming {
     if (!warmed) {
       const session: WarmerSession = {
         getBranch: () => (warmed?.usage ? [{ type: "message", message: { role: "assistant", usage: warmed.usage } }] : []),
-        // pi's warmer appends a warm's usage when the warm worked.
+        // pi's warmer appends a warm's usage only when the warm worked: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/cache-warmer.ts#L264-L265
         appendUsage: () => {
           if (warmed?.warm?.of) this.onWarmed?.(conversation, warmed.warm.of, warmed.warm.at);
           return undefined;

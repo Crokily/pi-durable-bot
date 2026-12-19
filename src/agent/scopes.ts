@@ -203,6 +203,19 @@ export class CommandScopes {
     return tokens.length;
   }
 
+  /**
+   * The scope of the command with this token, while it runs: undefined when it has none, as when systemd-run could not
+   * start it and the command runs without one, or when systemd does not answer.
+   */
+  async unit(token: string): Promise<string | undefined> {
+    const out = await systemctl(["show", "--property=Id,ActiveState", "--", `${this.prefix}-*-${token}.scope`]);
+    for (const block of out.split(/\n\s*\n/)) {
+      const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
+      if (fields.ActiveState === "active" && this.#unit.test(fields.Id ?? "")) return fields.Id;
+    }
+    return undefined;
+  }
+
   /** The bot's scopes that run now. Empty when systemd does not answer. */
   async #list(): Promise<Scope[]> {
     let out: string;
@@ -276,6 +289,8 @@ async function startTime(pid: number): Promise<number> {
 
 class ScopedExecutionEnv extends NodeExecutionEnv {
   readonly #scopes: CommandScopes;
+  /** The token of its last shell command: each tool call has an environment of its own, so its command's. */
+  token: string | undefined;
 
   constructor(options: ConstructorParameters<typeof NodeExecutionEnv>[0], scopes: CommandScopes) {
     super(options);
@@ -285,6 +300,7 @@ class ScopedExecutionEnv extends NodeExecutionEnv {
   override async exec(...[command, options, context]: Parameters<NodeExecutionEnv["exec"]>): ReturnType<NodeExecutionEnv["exec"]> {
     if (typeof command !== "string") return super.exec(command, options, context);
     const token = this.#scopes.token();
+    this.token = token;
     const result = await super.exec(this.#scopes.argv(command, token), options, context);
     if (!result.ok && result.error.code === "aborted") this.#scopes.interrupted(token);
     return result;

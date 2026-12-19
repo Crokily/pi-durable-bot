@@ -76,7 +76,14 @@ async function script(request: FakeRequest): Promise<FakeReply> {
   if (text.includes("please run other")) return { call: { name: "bash", arguments: { command: until("go2") } } };
   if (text.includes("please run quick")) return { call: { name: "bash", arguments: { command: "sleep 1; echo quick" } } };
   if (text.includes("please run colored secret"))
-    return { call: { name: "bash", arguments: { command: `echo $$ > go.pid; printf 'key ${SECRET.slice(0, 12)}'; until [ -e go ]; do sleep 0.2; done; printf '\\033[0m${SECRET.slice(12)} end\\n'` } } };
+    return {
+      call: {
+        name: "bash",
+        arguments: {
+          command: `echo $$ > go.pid; ${text.includes("early") ? `printf 'pre ${SECRET.slice(0, 12)}\\033[0m${SECRET.slice(12)}\\n'; ` : ""}printf 'key ${SECRET.slice(0, 12)}'; until [ -e go ]; do sleep 0.2; done; printf '\\033[0m${SECRET.slice(12)} end\\n'`,
+        },
+      },
+    };
   if (text.includes("please run secret")) return { call: { name: "bash", arguments: { command: `echo $$ > go.pid; printf 'key ${SECRET.slice(0, 12)}'; until [ -e go ]; do sleep 0.2; done; printf '${SECRET.slice(12)} end\\n'` } } };
   if (text.includes("please run on screen")) return { call: { name: "screen", arguments: { command: `echo "display $DISPLAY"; ${until("go")}` } } };
   if (text.includes("please run plain")) return { call: { name: "bash", arguments: { command: `echo "display [$DISPLAY] [$WAYLAND_DISPLAY]"; ${until("go")}` } } };
@@ -314,11 +321,33 @@ describe("the main agent's commands in the background", { timeout: 90_000 }, () 
     put("go");
     await waitFor(() => ends().length === 1, { what: "the end" });
     expect(ends()[0]).toContain("[secret]");
+    expect(ends()[0]).not.toContain(SECRET);
     for (const request of model.requests) expect(JSON.stringify(request)).not.toContain(SECRET);
     await gateway.kill();
     for (const name of readdirSync(gateway.botDir).filter((each) => each.startsWith("bot.sqlite"))) {
       expect(readFileSync(join(gateway.botDir, name)).includes(Buffer.from(SECRET)), name).toBe(false);
     }
+  });
+
+  it("masks Pots' file when a color code joined a secret before the move", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    mkdirSync(join(gateway.home, "secrets"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(gateway.home, "secrets", "shop.env"), `SHOP_API_KEY=${SECRET}\n`, { mode: 0o600 });
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} please run colored secret early`);
+    await started();
+    await pause(500);
+    gateway.say("general", "alice", "hello?");
+    await waitFor(() => moves().length === 1, { what: "the move" });
+    put("go");
+    await waitFor(() => ends().length === 1, { what: "the end" });
+    // The file starts with the tail so far, which joins what a color code split.
+    const log = /^Its whole output goes to (\S+)\.$/m.exec(moves()[0]!)![1]!;
+    expect(readFileSync(log, "utf8")).toMatch(/^pre \[secret\]\n/);
+    expect(ends()[0]).not.toContain(SECRET);
+    for (const request of model.requests) expect(JSON.stringify(request)).not.toContain(SECRET);
+    // Not checked here: what pi keeps of a running call's output joins it too, as for any command (not this change's).
   });
 
   it("keeps a moved command's environment: bash without the screen's variables", async () => {

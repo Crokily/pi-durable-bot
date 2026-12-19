@@ -218,7 +218,7 @@ export class BackgroundCommands {
       unforward: () => {},
       ended: false,
       phase: "foreground",
-      tee: new Tee(this.#host.secrets?.stream(), task, this.#host.breakLog),
+      tee: new Tee(this.#host.secrets, task, this.#host.breakLog),
       moved: { promise, resolve },
       stopped: false,
     };
@@ -603,6 +603,8 @@ const within = (promise: Promise<unknown>, ms: number) =>
 class Tee {
   readonly tail = new OutputBuffer({ maxBytes: KEEP_BYTES, maxLines: KEEP_LINES, retain: "tail" });
   readonly #mask: MaskedStream | undefined;
+  /** Masks a whole text again: the tail drops terminal escapes, which may join what was masked apart. */
+  readonly #again: (text: string) => string;
   readonly #name: string;
   readonly #broken: (() => boolean) | undefined;
   /** What the command gave so far, while Pots' file is not open yet: at most pi's limits, as pi spills past them. */
@@ -618,8 +620,9 @@ class Tee {
   own: string | undefined;
   note: string | undefined;
 
-  constructor(mask: MaskedStream | undefined, name: string, broken?: () => boolean) {
-    this.#mask = mask;
+  constructor(secrets: KnownSecrets | undefined, name: string, broken?: () => boolean) {
+    this.#mask = secrets?.stream();
+    this.#again = (text) => (secrets ? secrets.mask(text) : text);
     this.#name = name;
     this.#broken = broken;
   }
@@ -691,7 +694,7 @@ class Tee {
     const path = this.own;
     const dir = dirname(path);
     // All the output so far: below pi's limits, or pi would have spilled it.
-    this.#held = [this.tail.snapshot().text];
+    this.#held = [this.#again(this.tail.snapshot().text)];
     this.#opening = (async () => {
       try {
         await mkdir(dir, { mode: 0o700 });

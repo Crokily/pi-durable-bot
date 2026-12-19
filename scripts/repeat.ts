@@ -20,8 +20,6 @@ for (let i = 1; i <= times; i++) {
     report = { cases: [], files: {}, errors: [(error as Error).message] };
   }
   const { cases, files, errors } = report;
-  // Each error of a failed test, and each error outside a test: a file that did not load, a hook, an unhandled error,
-  // the teardown, a test process that ended without a report.
   const problems = [
     ...Object.entries(files).flatMap(([f, list]) => list.map((e) => `${f}: ${e}`)),
     ...cases.filter((t) => t.state === "failed").flatMap((t) => (t.errors.length ? t.errors : ["failed"]).map((e) => `${t.names.join(" > ")}: ${e}`)),

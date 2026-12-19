@@ -1,6 +1,3 @@
-// PR_BODY="$(gh pr view --json body -q .body)" node scripts/spec.ts origin/main
-// Each TLA+ model in spec/ names the code it models. A change to that code changes the model too, or the pull request's
-// description says why the model still holds, in a line "Spec-unchanged: <path>: <why>". The reviewer judges the reason.
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import remarkGfm from "remark-gfm";
@@ -19,7 +16,6 @@ for (const cfg of readdirSync(join(root, "spec")).filter((f) => f.endsWith(".cfg
 const unchanged = new Map<string, string[]>();
 for (const { path, names, code, configs } of models()) {
   if (!code.length) problems.push(`${path} must name the code it models, as src/….ts.`);
-  // A name without the whole path, such as timers.ts, stands for a path the model names in full.
   for (const name of names) {
     if (!code.some((p) => p === name || p.endsWith(`/${name}`))) problems.push(`${path} names ${name} without its path from the repository root. Write src/…/${basename(name)} once.`);
   }
@@ -30,10 +26,7 @@ for (const { path, names, code, configs } of models()) {
   }
 }
 
-// The lines of the description that a person reads as text, as GitHub shows it: not code, not an HTML comment, not
-// struck through. Inline code stays as its text between two CODE marks, so a line of text can name its path in code.
 const CODE = "\u0000";
-// Inline HTML that GitHub shows as code or struck through: +1 for each tag that opens, -1 for each that closes.
 const hiding = (html: string) =>
   [...html.matchAll(/<(\/?)(?:code|kbd|samp|tt|pre|del|s|strike)\b[^>]*>/gi)].reduce((n, [tag, close]) => (close ? n - 1 : tag.endsWith("/>") ? n : n + 1), 0);
 type Node = { type: string; value?: string; children?: Node[] };
@@ -57,7 +50,6 @@ function prose(markdown: string): string[] {
   };
   return block(unified().use(remarkParse).use(remarkGfm).parse(markdown) as Node);
 }
-// "Spec-unchanged:" and some of the reason are text; the path is text or one piece of code.
 const reasons = new Map<string, string>();
 for (const line of prose(process.env.PR_BODY ?? "")) {
   const [, , path, why] = /^[ \t]*Spec-unchanged:[ \t]*(\0?)([^\s\0]+?)\1:[ \t]+(\S.*?)[ \t]*$/.exec(line) ?? [];

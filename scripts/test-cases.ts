@@ -5,16 +5,10 @@ import { join, relative, sep } from "node:path";
 import { inspect } from "node:util";
 import type { TestCase, TestModule, TestResult, TestSuite, Vitest } from "vitest/node";
 
-// errors: the case's own. around: those of the suites and the file around it, such as a hook that threw.
 export type Case = { file: string; names: string[]; state: TestResult["state"]; errors: string[]; around: string[] };
 type Selection = "collect" | { only: Pick<Case, "file" | "names">[] } | { file: string; pattern: string };
-// files: the errors of each file, its suites and hooks, also of a file that did not load. errors: those outside any
-// file, such as an unhandled rejection, Vitest's global teardown, or Vitest itself.
 export type Report = { cases: Case[]; files: Record<string, string[]>; errors: string[] };
 
-// Each run needs its own process: Vitest's global setup changes HOME, PATH and the rest of the test environment.
-// Vitest comes from the node_modules next to `script`; a copy of this file in another tree runs that tree's Vitest.
-// The script writes a report whatever Vitest does, so a process that ends without one is an error here.
 export function vitest(cwd: string, select: Selection, script = import.meta.filename): Report {
   const dir = mkdtempSync(join(tmpdir(), "pots-cases-"));
   const report = join(dir, "report.json");
@@ -30,7 +24,6 @@ export function vitest(cwd: string, select: Selection, script = import.meta.file
   }
 }
 
-// The first line of an error. Vitest serializes errors into plain objects, and a test can throw or reject any value.
 function text(error: unknown): string {
   const { name, message } = Object(error) as { name?: unknown; message?: unknown };
   const value = message !== undefined && message !== "" ? message : typeof name === "string" && name ? name : error;
@@ -89,7 +82,7 @@ async function run(select: Selection): Promise<Report> {
     errors.push(`Vitest failed: ${text(error)}`);
   } finally {
     if (ctx) {
-      // Errors of the global teardown, such as a home that cannot be removed, come only to the logger at close.
+      // Vitest gives errors of the global teardown only to logger.error at close: https://github.com/vitest-dev/vitest/blob/v5.1.2/packages/vitest/src/node/core.ts#L1740-L1784
       const log = ctx.logger.error.bind(ctx.logger);
       ctx.logger.error = (...args: unknown[]) => {
         errors.push(`when Vitest closed: ${args.filter((arg) => arg !== "error during close").map(text).join(": ")}`);
@@ -98,7 +91,6 @@ async function run(select: Selection): Promise<Report> {
       await ctx.close().catch((error: unknown) => errors.push(`when Vitest closed: ${text(error)}`));
     }
   }
-  // Vitest sets the exit code for every failure it sees, also one that comes a way this file does not read.
   const named = errors.length || cases.some((c) => c.state === "failed") || Object.values(files).some((e) => e.length);
   if (select !== "collect" && process.exitCode && !named) errors.push(`Vitest ended with exit code ${process.exitCode} and no failure this report names: see its output`);
   return { cases, files, errors };
@@ -107,6 +99,5 @@ async function run(select: Selection): Promise<Report> {
 if (import.meta.main) {
   const report = await run(JSON.parse(readFileSync(0, "utf8")));
   writeFileSync(process.argv[2], JSON.stringify(report));
-  // The caller reads the failures from the report.
   process.exitCode = 0;
 }

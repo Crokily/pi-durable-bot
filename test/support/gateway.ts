@@ -178,14 +178,10 @@ export class TestGateway {
   }
 
   async dispose(): Promise<void> {
-    // What the bot's commands still run. On Windows they outlive the gateway, as children of Git Bash's launcher, and one
-    // in the home can keep it from being removed: taskkill /T ends the gateway with them.
     if (process.platform === "win32" && this.#process?.pid !== undefined) {
       try {
         execFileSync("taskkill", ["/F", "/T", "/PID", String(this.#process.pid)], { stdio: "ignore", timeout: 10_000 });
-      } catch {
-        // it had ended
-      }
+      } catch {}
     }
     await this.kill();
     if (process.platform === "linux") {

@@ -1,13 +1,3 @@
-// Act as a person on a test channel platform (src/channels/test). For tests only.
-//
-//   node scripts/test-platform.ts <dir> say <place> <person> <text> [thread message id]
-//   node scripts/test-platform.ts <dir> edit <place> <person> <message id> <text>
-//   node scripts/test-platform.ts <dir> delete <place> <person> <message id>
-//   node scripts/test-platform.ts <dir> react <place> <person> <message id> <emoji>
-//   node scripts/test-platform.ts <dir> join <place> <person>
-//   node scripts/test-platform.ts <dir> show [count]
-//
-// Prints the new record's ID.
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";

@@ -28,48 +28,24 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 
-// Addresses (only this file parses them):
-//   place               <id>:#<channel ID>                              discord:#1100  (a server channel or a DM)
-//   message             <id>:#<channel ID>/<message ID>                 discord:#1100/1200
-//   message in a thread <id>:#<channel ID>/<thread ID>/<message ID>     discord:#1100/1300/1400
-//   person              <id>:@<user ID>                                 discord:@1500
-// A thread is the address of its first message: <id>:#<channel ID>/<thread ID>. A thread started from a message has
-// that message's ID, and the first message of a forum post has the post's ID, so both have this address. The place of
-// a message in a thread is the channel the thread is in. A thread with no first message of its own (a private thread, or
-// one started without a message) has an address of the same form, but no message has it, so the wake shows no thread
-// start there.
-
-/**
- * What the inbox stores for this channel. `at` is when the gateway event came, for events that carry no time. `parent`
- * is set when the event's channel is a thread: the channel the thread is in, known when the event came, so the event
- * gets the same addresses also when the thread cannot be looked up later. A click on a form: button has what became of
- * the form (`form`). form-failed: a form that Discord did not open, with its answer.
- */
 type Raw =
   | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
   | { source: "history"; message: ApiMessage; parent?: string }
   | { source: "sent"; sendId: string; message: ApiMessage; parent?: string }
   | { source: "form-failed"; at: number; d: any; parent?: string; form: FormClick; error: string };
 
-/**
- * A click on a component whose custom_id is form:<name> or form:<name>:<extra>, and what became of the form: the form
- * to open (its data, with the click's custom_id as its own, so the submission carries it back), or why none opens.
- */
 interface FormClick {
   name: string;
   extra?: string;
-  /** Only until the click is answered; not stored. */
   modal?: Record<string, unknown>;
   opened?: boolean;
   missing?: string;
 }
 
-/** An address taken apart: a place (channel), a message in it or in one of its threads, or a person. */
 type Parsed = { channel: string; thread?: string; message?: string } | { user: string };
 
 interface ApiUser {
   id: string;
-  /** Set, to true, only for a bot or an app. */
   bot?: boolean;
   username?: string;
   global_name?: string | null;
@@ -114,7 +90,6 @@ interface ApiChannel {
   guild_id?: string;
   parent_id?: string | null;
   owner_id?: string;
-  /** A server channel's topic, which Discord shows under its name. */
   topic?: string | null;
   recipients?: ApiUser[];
   last_message_id?: string | null;
@@ -123,36 +98,22 @@ interface ApiChannel {
 
 interface GuildInfo {
   name?: string;
-  /** Role ID to name. */
   roles: Map<string, string>;
-  /** The roles this bot has. */
   mine: Set<string>;
 }
 
 // Channel types (https://discord.com/developers/docs/resources/channel#channel-object-channel-types).
 const DM = 1;
 const GROUP_DM = 3;
-/** Server channels with their own messages: text, voice, announcement and stage channels. */
 const TEXT = new Set([0, 2, 5, 13]);
 const THREADS = new Set([10, 11, 12]);
-/** Channels that can have threads: text, announcement, forum and media channels. */
 const THREAD_PARENTS = new Set([0, 5, 15, 16]);
-/** message_reference.type of a forwarded message. */
 const FORWARD = 1;
-/** Forum and media channels: their posts are threads, and a post's first message is in the thread. */
 const FORUMS = new Set([15, 16]);
-/** The copy of a thread's first message that Discord shows in the thread; the message itself is in the channel. */
 const THREAD_STARTER_MESSAGE = 21;
-/**
- * The system message in a channel when a thread starts from it, with the thread's name as its text. THREAD_CREATE
- * already logs the thread start, so this one is left out; logged as a message, it read as words its author said.
- */
 const THREAD_CREATED = 18;
-/** The system message a server posts when someone joins it, when the server has its welcome messages on. */
 const USER_JOIN = 7;
-/** Messages that people and apps write. Every other type is a system message, such as a pin or a new channel name. */
 const WRITTEN = new Set<number>([MessageType.Default, MessageType.Reply, MessageType.ChatInputCommand, MessageType.ContextMenuCommand]);
-/** What a system message says, in words, for the types a server sees most; the others give their type's name. */
 const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
   [MessageType.ChannelPinnedMessage]: () => "pinned a message",
   [MessageType.ChannelNameChange]: (content) => `changed the channel's name to "${content}"`,
@@ -182,7 +143,6 @@ const STORED = new Set([
   "THREAD_UPDATE",
   "THREAD_DELETE",
 ]);
-/** Gateway events that are not stored but tell who the bot is, which servers it is in, and its channels' names. */
 const KEPT = new Set(["READY", "GUILD_CREATE", "GUILD_DELETE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "THREAD_LIST_SYNC"]);
 const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
@@ -212,39 +172,25 @@ export class DiscordChannel implements ChannelAdapter {
   readonly id: string;
   readonly #secrets: string;
   readonly #env: ChannelEnv;
-  /** Discord's REST base URL. Tests point it at a fake Discord. */
   readonly #api: string;
   #client?: Client;
-  /** For typing only: tried once, and a rate limit fails at once, apart from the client's REST and its waits for sends. */
   #typingRest?: REST;
   #sink?: ChannelSink;
   #botUserId?: string;
   /** The gateway session, for event IDs: a dispatch is unique by its session and sequence number. */
   #session?: string;
   #readies = 0;
-  /** When the last gateway event came, in Unix ms: where a new session's backfill starts. */
   #lastEventAt = 0;
-  /** Stopped when the channel stops: after that, a store that fails is tried only once more. */
   #running = new AbortController();
   readonly #stateFile: string;
-  /**
-   * The message ID after which the backfill of each place starts, by channel ID, kept in the state file until that
-   * place's backfill ended: a backfill that failed or stopped starts there again next time. The fallback is the start of
-   * every place not found yet, kept until a backfill found them all; the places whose backfill ended meanwhile do not
-   * need it.
-   */
   #state: State;
-  /** New sessions so far: a backfill drops the fallback only when no new session came while it ran. */
   #sessions = 0;
-  /** Servers the bot is in. A GUILD_CREATE for another one means the bot was added. */
   readonly #servers = new Set<string>();
-  /** Gateway events are stored one after another, in the order Discord sent them. */
   #storing: Promise<void> = Promise.resolve();
   #refilling: Promise<void> = Promise.resolve();
   readonly #channels = new Map<string, { channel: ApiChannel; at: number }>();
   readonly #guilds = new Map<string, { guild: GuildInfo; at: number }>();
   readonly #people = new Map<string, { person: PersonInfo; at: number }>();
-  /** The DM channel with each person the bot sent to. */
   readonly #dms = new Map<string, string>();
 
   constructor(id: string, secrets: string, env: ChannelEnv, api = "https://discord.com/api") {
@@ -265,8 +211,6 @@ export class DiscordChannel implements ChannelAdapter {
     return this.#client.rest;
   }
 
-  // ---- Connect ----
-
   /**
    * Connect to the Discord gateway. discord.js resumes short drops itself, and Discord then sends the missed events
    * again. When a new session starts instead, events in between are lost, so a READY after the first one runs the
@@ -274,12 +218,6 @@ export class DiscordChannel implements ChannelAdapter {
    */
   async start(sink: ChannelSink): Promise<void> {
     const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, SECRET_KEYS);
-    // Where the backfill starts in each known place, read and kept before the gateway connects: live messages logged
-    // after this must not move it past messages that came while the gateway was down. A place with nothing logged, or
-    // not known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end
-    // wins. Overlap is harmless: the log keeps a message once. A fallback kept by a backfill that did not find every
-    // place is the start of every place logged since: it may have been one of them. A start that cannot be kept fails
-    // the start. On the first start there is nothing to fill.
     const lastAlive = sink.lastAlive();
     if (lastAlive !== undefined) {
       const state = this.#state;
@@ -326,7 +264,6 @@ export class DiscordChannel implements ChannelAdapter {
     if (!this.#botUserId) throw new Error("Discord did not say who the bot is");
   }
 
-  /** Take no more events, then store the ones already taken before stop ends: Discord does not send them again. */
   async stop(): Promise<void> {
     const client = this.#client;
     this.#client = undefined;
@@ -337,7 +274,6 @@ export class DiscordChannel implements ChannelAdapter {
     await this.#storing;
   }
 
-  /** One gateway dispatch: keep what translation needs to know, and store the events. Never throws into discord.js. */
   #receive(sink: ChannelSink, packet: { t: string | null; s: number | null; d: any }): void {
     const { t } = packet;
     if (!t) return;
@@ -354,9 +290,6 @@ export class DiscordChannel implements ChannelAdapter {
           this.#servers.clear();
           for (const guild of d.guilds) this.#servers.add(guild.id);
           if (this.#readies++ > 0) {
-            // A new session: what came after the old one's last event is lost. Fill it in every place, from a minute
-            // before that event, also on the first run, when there is no last time the gateway ran. That start is kept
-            // at once, before live messages are logged, as the fallback of every place without a start of its own.
             this.#state.fallback = earlier(this.#state.fallback, snowflakeAt(previous - 60_000));
             delete this.#state.ended;
             this.#sessions++;
@@ -372,7 +305,6 @@ export class DiscordChannel implements ChannelAdapter {
           this.#rememberGuild(d);
           if (this.#servers.has(d.id)) return;
           this.#servers.add(d.id);
-          // Added to a server. Its channels, roles and members are not kept; the bot can ask for them with call.
           this.#store(sink, `${t}:${d.id}:${d.joined_at}`, { source: "gateway", at: Date.now(), t, d: Object.fromEntries(Object.entries(d).filter(([, value]) => !Array.isArray(value))) });
           return;
         case "GUILD_DELETE":
@@ -417,11 +349,6 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * Store an event after the ones before it. Discord does not send an event again, so one that fails is tried again,
-   * later each time, until it is stored; once the channel stops, only once more. The events after it wait, so the order
-   * stays. prepare runs first, in turn, and may add to the raw event; a failure there is logged and the event stored.
-   */
   #store(sink: ChannelSink, eventId: string, raw: Raw, then?: (first: boolean) => void, prepare?: () => Promise<void>, once?: ButtonPress): void {
     const { signal } = this.#running;
     this.#storing = this.#storing.then(async () => {
@@ -444,17 +371,11 @@ export class DiscordChannel implements ChannelAdapter {
     });
   }
 
-  /** The channel a thread is in, when the cache knows that this channel is a thread. */
   #parentOf(channelId: string | undefined): string | undefined {
     const channel = channelId ? this.#channels.get(channelId)?.channel : undefined;
     return channel && THREADS.has(channel.type) ? (channel.parent_id ?? undefined) : undefined;
   }
 
-  /**
-   * Before a click is stored: when its custom_id is form:<name> or form:<name>:<extra> and the stored form is a
-   * Discord modal's data (a title and components, no type), the modal to open, with the click's custom_id as its own, so its submission says which form and
-   * extra it is, and comes with the message of the button.
-   */
   async #prepareForm(sink: ChannelSink, raw: Extract<Raw, { source: "gateway" }>): Promise<void> {
     const d = raw.d;
     if (d.type !== 3) return;
@@ -474,20 +395,12 @@ export class DiscordChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * Discord shows the person an error unless an interaction is answered within 3 seconds, and takes one first answer
-   * only. Once stored, the first click on a once: button updates the message and a form: button gets its modal. Others get
-   * "later": a command shows that the bot is thinking, a button shows nothing. The bot answers a command with call, as
-   * the discord-channel skill says. A modal that Discord refuses is told to the bot with Discord's answer, and the click
-   * gets "later" instead, so the person sees no error.
-   */
   async #acknowledge(sink: ChannelSink, raw: Extract<Raw, { source: "gateway" }>, first: boolean): Promise<void> {
     const interaction = raw.d as { id: string; token: string; type: number; message?: unknown };
     const answer = (body: unknown) => this.#rest.post(`/interactions/${interaction.id}/${interaction.token}/callback`, { body, auth: false });
     if (!this.#client) return;
     if (first) {
       try {
-        // UPDATE_MESSAGE: change only the components, leaving the message's text and attachments alone.
         await answer({ type: 7, data: { components: answeredComponents(raw.d) } });
         return;
       } catch (error) {
@@ -507,7 +420,6 @@ export class DiscordChannel implements ChannelAdapter {
         this.#store(sink, `form-failed:${interaction.id}`, failed);
       }
     }
-    // 2 a command, 3 a button or menu, 5 a form; 4 (autocomplete) cannot wait.
     const type = interaction.type === 2 ? 5 : interaction.type === 3 ? 6 : interaction.type === 5 ? (interaction.message ? 6 : 5) : undefined;
     if (!type) return;
     await answer({ type }).catch((error: unknown) => sink.log("interaction not acknowledged", { error: discordError(error).message }));
@@ -516,8 +428,6 @@ export class DiscordChannel implements ChannelAdapter {
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
   }
-
-  // ---- Addresses ----
 
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
@@ -532,7 +442,6 @@ export class DiscordChannel implements ChannelAdapter {
     return `${this.id}:@${user}`;
   }
 
-  /** The address of a message in a channel, or in a thread whose place is `where.place`. */
   #messageAt(where: { place: string; thread?: string }, message: string): Address {
     if (!where.thread) return `${this.id}:#${where.place}/${message}`;
     return message === where.thread ? this.#threadAt(where) : `${this.id}:#${where.place}/${where.thread}/${message}`;
@@ -563,14 +472,9 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  // ---- Translate ----
-
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
     const parent = raw.parent;
-    // A welcome message gives a join only when it comes live: as a join is not a message, the log would not see that
-    // the backfill's copy is the same one.
-    // A system message read again by a backfill would be a second event: system messages are not kept as messages.
     if (raw.source === "history") return !WRITTEN.has(raw.message.type ?? MessageType.Default) ? [] : this.#message("message", raw.message, Date.now(), parent);
     if (raw.source === "sent") return this.#message("message", raw.message, Date.now(), parent, raw.sendId);
     if (raw.source === "form-failed") return [await this.#formFailed(raw)];
@@ -611,7 +515,6 @@ export class DiscordChannel implements ChannelAdapter {
         const owner = t === "THREAD_CREATE" ? thread.owner_id : undefined;
         return [
           {
-            // A deleted thread is only logged, as a deleted message is.
             kind: t === "THREAD_DELETE" ? "delete" : "system",
             at,
             place: await this.#placeInfo(thread.parent_id, thread.guild_id),
@@ -634,7 +537,6 @@ export class DiscordChannel implements ChannelAdapter {
         // Autocomplete comes at every keystroke in a command's option and wants choices within 3 seconds, which the bot
         // cannot give; the command itself comes when it is sent. Not an event.
         if (d.type === 4) return [];
-        // An interaction names its channel's parent itself.
         return [await this.#interaction(d, at, parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined), raw.form)];
       default:
         return [];
@@ -653,8 +555,6 @@ export class DiscordChannel implements ChannelAdapter {
       (message.mentions ?? []).some((user) => user.id === this.#botUserId) || (message.mention_roles ?? []).some((role) => guild?.mine.has(role) === true);
     const time = Date.parse((kind === "edit" ? message.edited_timestamp : message.timestamp) ?? "");
     const thread = where.thread ? this.#threadAt(where) : undefined;
-    // The thread's name, when this adapter knows the thread (from the server's start, its creation or a lookup): no request
-    // for it, so a stored event translates the same when the thread is gone. The log keeps the name from the thread's start.
     const threadName = where.thread ? this.#channels.get(where.thread)?.channel.name : undefined;
     return [
       {
@@ -663,10 +563,8 @@ export class DiscordChannel implements ChannelAdapter {
         place: await this.#placeInfo(where.place, guildId),
         message: this.#messageAt(where, message.id),
         ...(thread ? { thread, ...(threadName ? { threadName } : {}), ...(kind === "message" ? { threadRoot: thread } : {}) } : {}),
-        // A reply answers a message in the same channel or thread, and shows a line with its author and start.
         ...(message.type === MessageType.Reply && message.message_reference?.message_id ? { replyTo: this.#messageAt(where, message.message_reference.message_id) } : {}),
         ...(message.type === MessageType.Reply ? quoteOf(message) : {}),
-        // Discord shows "Forwarded", without the original author.
         ...(message.message_reference?.type === FORWARD ? { forwardedFrom: "" } : {}),
         ...(author ? { person: await this.#personInfo(author) } : {}),
         fromMe: author !== undefined && author.id === this.#botUserId,
@@ -682,10 +580,6 @@ export class DiscordChannel implements ChannelAdapter {
     ];
   }
 
-  /**
-   * The message a reply answers, which Discord gives whole, unless it is the bot's own: its author, and the reply with it
-   * cut to its ID, author, channel and time.
-   */
   #nested(message: ApiMessage): { nested?: NonNullable<Happening["nested"]> } {
     const answered = message.referenced_message;
     if (!answered) return {};
@@ -700,14 +594,6 @@ export class DiscordChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * Someone joined the server, from its welcome message: a join in the channel it was posted in. The bot's own is left
-   * out: GUILD_CREATE already says it was added.
-   */
-  /**
-   * A system message, such as a pin or a new channel name: a notice from Discord, not words its author wrote, so it is
-   * logged as a system event and not as a message. A pin is about the message that was pinned.
-   */
   async #system(message: ApiMessage, at: number, parent: string | undefined): Promise<Happening[]> {
     const where = await this.#locate(message.channel_id, message.channel_type, parent);
     const guildId = message.guild_id ?? (await this.#channel(where.place).catch(() => undefined))?.guild_id;
@@ -746,7 +632,6 @@ export class DiscordChannel implements ChannelAdapter {
     ];
   }
 
-  /** A message changed but not edited: a link preview came, or it was pinned. Nobody did it, so no person. */
   async #update(message: ApiMessage, at: number, parent: string | undefined): Promise<Happening[]> {
     const where = await this.#locate(message.channel_id, message.channel_type, parent);
     return [
@@ -779,11 +664,6 @@ export class DiscordChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * Someone used a command, a button or a menu of the app, or submitted a form. A button or a menu says which, with its
-   * label from the message; a click that opened a stored form is only logged (form_opened), as its submission says
-   * more. A form's submission is a "form" event with the values, on the message of the button that opened it.
-   */
   async #interaction(d: any, at: number, parent: string | undefined, form?: FormClick): Promise<Happening> {
     const where = d.channel_id ? await this.#locate(d.channel_id, d.channel?.type, parent) : undefined;
     const user = d.member?.user ?? d.user;
@@ -824,14 +704,12 @@ export class DiscordChannel implements ChannelAdapter {
     };
   }
 
-  /** A form that Discord did not open, with Discord's answer: a "form" event, so it reaches the bot at once. */
   async #formFailed(raw: Extract<Raw, { source: "form-failed" }>): Promise<Happening> {
     const d = raw.d;
     const happening = await this.#interaction(d, raw.at, raw.parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined));
     return { ...happening, kind: "form", text: `the form ${raw.form.name} did not open after they ${this.#componentText(d)}. Discord said: ${raw.error}`, raw: { ...d, pots_form_error: raw.error } };
   }
 
-  /** A button or a menu as words: what was clicked or chosen, with its label from the message, and its custom_id. */
   #componentText(d: any): string {
     const id: string = d.data?.custom_id ?? "?";
     const component = findComponent(d.message?.components, id);
@@ -842,7 +720,6 @@ export class DiscordChannel implements ChannelAdapter {
     return `chose in menu ${id}: ${values.map((value) => this.#choiceText(value, d.data, component)).join(", ") || "(none)"}`;
   }
 
-  /** One chosen value of a menu or a form's field: an option with its label, a person, a role, a channel or a file. */
   #choiceText(value: string, data: any, component: Record<string, any> | undefined): string {
     const resolved = data?.resolved ?? {};
     if (resolved.users?.[value] || resolved.members?.[value]) return this.person(value);
@@ -854,10 +731,6 @@ export class DiscordChannel implements ChannelAdapter {
     return option?.label !== undefined ? `"${option.label}" (value ${value})` : `value ${value}`;
   }
 
-  /**
-   * A form's submission as words: which form (from its custom_id, form:<name>:<extra> for a stored one), then one field a
-   * line, by its custom_id.
-   */
   #submissionText(d: any): string {
     const id: string = d.data?.custom_id ?? "?";
     const parsed = parseFormId(id);
@@ -887,10 +760,6 @@ export class DiscordChannel implements ChannelAdapter {
     return me ? { person: me } : {};
   }
 
-  /**
-   * A message's text as Discord Markdown, with mentions as names: <@id> becomes @name, <@&id> @role and <#id> #channel.
-   * The text of a forwarded message and of embeds that bots and webhooks post is added after it.
-   */
   async #text(message: ApiMessage, guild: GuildInfo | undefined): Promise<string> {
     const parts = [
       message.content ?? "",
@@ -911,10 +780,6 @@ export class DiscordChannel implements ChannelAdapter {
     return text.replace(/<#(\d+)>/g, (token, id: string) => (channels.has(id) ? `#${channels.get(id)}` : token));
   }
 
-  /**
-   * Where a channel's messages are: in the channel itself, or in a thread, whose place is its parent channel. The
-   * parent stored with the event comes first, then the channel type the event gives, then the cache or Discord.
-   */
   async #locate(channelId: string, type?: number, parent?: string, rest = this.#rest): Promise<{ place: string; thread?: string }> {
     if (parent) return { place: parent, thread: channelId };
     if (type !== undefined && !THREADS.has(type)) return { place: channelId };
@@ -923,7 +788,6 @@ export class DiscordChannel implements ChannelAdapter {
     return { place: channelId };
   }
 
-  /** guildId: the server the event names; without one, a lookup that fails says "dm". */
   async #placeInfo(channelId: string, guildId: string | undefined): Promise<PlaceInfo> {
     const address = this.place(channelId);
     try {
@@ -935,7 +799,6 @@ export class DiscordChannel implements ChannelAdapter {
       }
       const server = channel.guild_id ? (await this.#guild(channel.guild_id).catch(() => undefined))?.name : undefined;
       const name = channel.name ? `${server ? `${server} ` : ""}#${channel.name}` : server;
-      // A forum or media channel shows a list of posts.
       return { address, kind: FORUMS.has(channel.type) ? "forum" : "channel", ...(name ? { name } : {}), description: channel.topic ?? "" };
     } catch (error) {
       this.#env.log("place lookup failed", { channel: channelId, error: String(error) });
@@ -943,10 +806,6 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * A person by their own name, the same in every server: a server's nickname is not the person's, so a message in
-   * another server would rename them in this one.
-   */
   async #personInfo(user: ApiUser | string): Promise<PersonInfo> {
     const id = typeof user === "string" ? user : user.id;
     if (id === this.#botUserId) return this.me!;
@@ -988,7 +847,6 @@ export class DiscordChannel implements ChannelAdapter {
     return info;
   }
 
-  /** A server as GUILD_CREATE gives it: its name, roles, channels and threads, and the bot's own roles. */
   #rememberGuild(d: { id: string; name?: string; roles?: { id: string; name: string }[]; members?: { user?: { id: string }; roles?: string[] }[]; channels?: ApiChannel[]; threads?: ApiChannel[] }): void {
     for (const channel of [...(d.channels ?? []), ...(d.threads ?? [])]) this.#remember({ ...channel, guild_id: d.id });
     const mine = d.members?.find((member) => member.user?.id === this.#botUserId);
@@ -997,24 +855,14 @@ export class DiscordChannel implements ChannelAdapter {
     this.#guilds.set(d.id, { guild, at: Date.now() });
   }
 
-  // ---- Backfill ----
-
-  /**
-   * Store the messages that came while the gateway was down: in every text channel, active thread and recently archived
-   * thread of every server, and in every DM the log knows. Each place starts after its newest message that was logged
-   * when the channel started; a place with nothing logged starts at the last time the gateway ran. On the first start
-   * there is nothing to fill. Oldest first in each channel.
-   */
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
-    // After the backfills under way: one at a time, so each place's kept start is dropped only by a backfill that read from it.
     const run = this.#refilling.then(() => this.#backfill(sink));
     this.#refilling = run.catch(() => {});
     await run;
   }
 
-  /** Keep what is no longer needed: a write that fails only means a place is read again. */
   #save(): void {
     try {
       writeState(this.#stateFile, this.#state, 2);
@@ -1023,11 +871,6 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * Each place starts after the message ID kept for it (by its channel ID), or else after the fallback. Every place's
-   * start is kept before any message is read, and only a place read to the end drops it. The fallback stays until every
-   * server was listed and no new session came meanwhile, which needs it again. After a stop it writes nothing more.
-   */
   async #backfill(sink: ChannelSink): Promise<void> {
     const stopping = this.#running.signal;
     const sessions = this.#sessions;
@@ -1073,11 +916,9 @@ export class DiscordChannel implements ChannelAdapter {
     for (const place of await sink.places()) {
       const parsed = this.#tryParse(place);
       if (!parsed || !("channel" in parsed) || known.has(parsed.channel)) continue;
-      // A DM: read it again for its newest message ID. A channel of a server the bot left fails or is not a DM.
       const channel = await rest.get(`/channels/${parsed.channel}`).then((found) => this.#remember(found as ApiChannel)).catch(() => undefined);
       if (channel && (channel.type === DM || channel.type === GROUP_DM)) channels.push(channel);
     }
-    // A thread is read from the start of its place, the channel it is in.
     const placeOf = (channel: ApiChannel) => (THREADS.has(channel.type) && channel.parent_id ? channel.parent_id : undefined);
     const places = new Set([...parents.map((parent) => parent.id), ...channels.map((channel) => placeOf(channel) ?? channel.id)]);
     for (const place of places) {
@@ -1100,7 +941,6 @@ export class DiscordChannel implements ChannelAdapter {
         added += await this.#backfillChannel(sink, channel, start, parent);
       } catch (error) {
         if (stopping.aborted) return;
-        // A place the bot may not read has nothing to read: its backfill ended.
         if (noAccess(error)) continue;
         sink.log("backfill skipped a place", { channel: channel.id, error: String(error) });
         failed.add(parent ?? channel.id);
@@ -1110,15 +950,12 @@ export class DiscordChannel implements ChannelAdapter {
     for (const place of places) {
       if (failed.has(place)) continue;
       delete recovering[place];
-      // While the fallback stays, a place whose backfill ended starts after its newest logged message next time, unless
-      // a new session came meanwhile.
       if (state.fallback && sessions === this.#sessions && !state.ended?.includes(place)) (state.ended ??= []).push(place);
     }
     this.#save();
     sink.log("backfill done", { messages: added });
   }
 
-  /** parent: the channel the thread is in, when this channel is a thread. */
   async #backfillChannel(sink: ChannelSink, channel: ApiChannel, after: string, parent: string | undefined): Promise<number> {
     if (!channel.last_message_id || BigInt(channel.last_message_id) <= BigInt(after)) return 0;
     let added = 0;
@@ -1159,8 +996,6 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  // ---- Send ----
-
   checkText(_to: Address, text: string): string | undefined {
     return refusal(outgoing(this.id, text));
   }
@@ -1198,7 +1033,6 @@ export class DiscordChannel implements ChannelAdapter {
    */
   readonly working: WorkingSign = { every: 8_000, show: (at, signal) => explained(this.#typing(at, signal)) };
 
-  /** Where typing shows for an address, found once: finding a message's thread is a request. */
   readonly #typingIn = new Map<Address, string>();
 
   async #typing(at: Address, signal?: AbortSignal): Promise<void> {
@@ -1206,12 +1040,10 @@ export class DiscordChannel implements ChannelAdapter {
     if (!rest) throw new Error(`channel ${this.id} is not started`);
     let channel = this.#typingIn.get(at);
     if (!channel) {
-      // Also its lookups are tried once, and never wait in the queue of the client that sends.
       const target = await this.#target(at, rest);
       channel = target.thread ?? target.place;
       if (this.#typingIn.size >= 100) this.#typingIn.delete(this.#typingIn.keys().next().value!);
       this.#typingIn.set(at, channel);
-      // The bot sent there while it looked: typing now would show under the message.
       if (signal?.aborted) return;
     }
     await rest.post(`/channels/${channel}/typing`);
@@ -1222,11 +1054,6 @@ export class DiscordChannel implements ChannelAdapter {
     return undefined;
   }
 
-  /**
-   * Where a send goes. A place: post in it. A person: post in the DM with them. A message: a reply to it in its channel,
-   * or in its thread. A thread's first message (the thread's address): post in the thread, as a reply only when that
-   * message is in the thread (a forum post); a message that has no thread gets a reply in its channel.
-   */
   async #target(to: Address, rest = this.#rest): Promise<{ place: string; thread?: string; reply?: string }> {
     const parsed = this.#parse(to);
     if ("user" in parsed) {
@@ -1246,7 +1073,6 @@ export class DiscordChannel implements ChannelAdapter {
     return { place: parsed.channel, reply: parsed.message };
   }
 
-  /** The thread with this ID, if there is one the bot can see. */
   async #threadOf(id: string, rest = this.#rest): Promise<ApiChannel | undefined> {
     try {
       const channel = await this.#channel(id, rest);
@@ -1257,10 +1083,6 @@ export class DiscordChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * React with a Unicode emoji, a custom emoji as name:id or <:name:id>, or a name such as :thumbsup:. Adding a
-   * reaction that is there, or removing one that is not, changes nothing and is not an error.
-   */
   react(message: Address, emoji: string, remove: boolean): Promise<void> {
     return explained(this.#react(message, emoji, remove));
   }
@@ -1287,11 +1109,6 @@ export class DiscordChannel implements ChannelAdapter {
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
 
-  /**
-   * Any Discord REST endpoint with the bot token. method is "<HTTP method> <path>", for example
-   * "POST /channels/123/threads". params are the query for GET and DELETE, and the JSON body for the others. A "file"
-   * param that is a local path is uploaded with the body.
-   */
   call(method: string, params: Record<string, unknown>): Promise<unknown> {
     return explained(this.#call(method, params));
   }
@@ -1308,12 +1125,10 @@ export class DiscordChannel implements ChannelAdapter {
       result = await this.#rest.request({ ...request, ...(query.size ? { query } : {}) });
     } else {
       const files = typeof file === "string" ? [{ name: basename(file), data: await readFile(expandHome(file)) }] : undefined;
-      // A message the bot posts: the typing there stops first.
       const posted = verb === "POST" ? /^\/channels\/(\d+)\/messages$/.exec(request.fullRoute)?.[1] : undefined;
       if (posted) await this.#sink?.sending(this.place((await this.#locate(posted).catch(() => ({ place: posted }))).place));
       result = await this.#rest.request({ ...request, body, ...(files ? { files } : {}) });
     }
-    // An answer with no content (204).
     return result instanceof ArrayBuffer ? null : result;
   }
 }
@@ -1325,7 +1140,6 @@ function answeredComponents(d: any): unknown[] {
   const mark = (part: Record<string, any>): unknown => {
     if (part.type === 2 && onceId(part.custom_id) !== undefined) {
       if (part.custom_id !== d.data.custom_id) return { ...part, disabled: true };
-      // 80 characters at most. Keep the name when a long label has to be cut.
       const suffix = ` — ${name}`;
       const label = (part.label || part.emoji?.name || onceId(part.custom_id)).slice(0, 78 - suffix.length).toWellFormed();
       return { ...part, disabled: true, label: `✓ ${label}${suffix}` };
@@ -1336,14 +1150,12 @@ function answeredComponents(d: any): unknown[] {
   return d.message.components.map(mark);
 }
 
-/** The raw event as stored: a form to open is not kept, as pots form list has it. */
 function stored(raw: Raw): Raw {
   if (raw.source !== "gateway" || !raw.form?.modal) return raw;
   const { modal: _modal, ...form } = raw.form;
   return { ...raw, form };
 }
 
-/** The component with this custom_id in a message's components, at any depth. */
 function findComponent(components: unknown, id: string): Record<string, any> | undefined {
   if (Array.isArray(components)) {
     for (const each of components) {
@@ -1373,7 +1185,6 @@ function discordError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-/** The work's result, or its failure with what Discord answered. */
 async function explained<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
@@ -1418,7 +1229,6 @@ function reactionEmoji(emoji: string): string {
   const text = emoji.trim();
   const custom = /^<?a?:?(\w+):(\d+)>?$/.exec(text);
   if (custom) return `${custom[1]}:${custom[2]}`;
-  // A name, with or without colons (eyes, :eyes:), as the react tool's examples give it.
   const named = /^:?([\w+-]+):?$/.exec(text);
   if (!named) return text;
   const unicode = defaultEmojiResolver.toDiscord(defaultEmojiResolver.fromSlack(named[1]!));
@@ -1430,7 +1240,6 @@ function displayName(user: ApiUser): string {
   return user.global_name || user.username || user.id;
 }
 
-/** The message's files; an empty list when Discord gave its attachments and there are none (an edit took the last out). */
 function files(message: ApiMessage): { files?: FileInfo[] } {
   const attachments = [...(message.attachments ?? []), ...(message.message_snapshots ?? []).flatMap((snapshot) => snapshot.message.attachments ?? [])];
   if (!attachments.length) return message.attachments ? { files: [] } : {};
@@ -1444,10 +1253,6 @@ function files(message: ApiMessage): { files?: FileInfo[] } {
   };
 }
 
-/**
- * The line Discord draws above a reply: the answered message's author (by their nickname there) and its text. Discord
- * gives the answered message whole, or null when it was deleted; nothing when it did not look.
- */
 function quoteOf(message: ApiMessage): { quote?: NonNullable<Happening["quote"]> } {
   const answered = message.referenced_message;
   if (answered === null) return { quote: { deleted: true } };
@@ -1457,10 +1262,6 @@ function quoteOf(message: ApiMessage): { quote?: NonNullable<Happening["quote"]>
   return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}) } };
 }
 
-/**
- * The link previews Discord shows under a message: its embeds for links (a bot's rich embeds are in the text). Where
- * Discord gives the embeds of an edit or update, also none (they were removed); where it does not, nothing.
- */
 function previews(message: ApiMessage, changed: boolean): { previews?: PreviewInfo[] } {
   if (message.embeds === undefined) return {};
   const list = (message.embeds ?? []).flatMap((embed) =>
@@ -1471,30 +1272,24 @@ function previews(message: ApiMessage, changed: boolean): { previews?: PreviewIn
   return list.length || changed ? { previews: list } : {};
 }
 
-/** The smallest Discord ID made at this time, for "messages after". */
 function snowflakeAt(ms: number): string {
   return String((BigInt(Math.floor(ms)) - DISCORD_EPOCH) << 22n);
 }
 
-/** When a Discord ID was made, in Unix ms. */
 function timeOf(id: string): number {
   return Number((BigInt(id) >> 22n) + DISCORD_EPOCH);
 }
 
-/** Discord answered that the bot may not read this. The server decides who reads what, so this is not a failure. */
 function noAccess(error: unknown): boolean {
   return error instanceof DiscordAPIError && error.status === 403;
 }
 
-/** What the channel keeps across restarts, in its state file. */
 interface State {
   recovering: Record<string, string>;
   fallback?: string;
-  /** Places whose backfill ended since the fallback was kept. */
   ended?: string[];
 }
 
-/** The earlier of two message IDs. */
 function earlier(a: string | undefined, b: string): string {
   return a !== undefined && BigInt(a) < BigInt(b) ? a : b;
 }

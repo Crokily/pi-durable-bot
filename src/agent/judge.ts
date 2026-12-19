@@ -12,16 +12,8 @@ import { type Judge, type JudgeAnswer, type JudgeImageFile, type JudgeInput, typ
 import { judgeImages, type PreparedImage } from "./judge-images.ts";
 import { requireModel } from "./models.ts";
 
-/** bot.json "judge": the bot's own model, no judge, or a classifier model "provider/modelId". */
 export type JudgeSetting = "main" | "off" | (string & {});
 
-/**
- * The judge for events that do not mention the bot, or undefined for "off" (every such event wakes the bot).
- * A classifier ("typesafe/jev-latest", "llama.cpp/Kev-4B-Q4_K_M", ...) answers through pi's classify().
- * "main" asks the bot's own chat model, so no extra account is needed. Models are looked up for each judgment:
- * a judge that is not reachable now (a local server that is down) fails that judgment, and the events go to the bot.
- * A failure that asking again cannot change throws JudgeRefused.
- */
 export function createJudge(setting: JudgeSetting, models: Models, mainModel: () => string): Judge | undefined {
   if (setting === "off") return undefined;
   if (setting === "main") return chatJudge(models, mainModel);
@@ -68,7 +60,6 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
     },
     async judge(input, trace) {
       const model = await chatModel();
-      // A short judgment: the lowest thinking level the model has.
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
       const { request, images } = await withImages(input, model.input.includes("image"));
@@ -96,19 +87,10 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
 
 /** The images of a request together, base64-encoded, at most: TypeSafe takes requests up to 32 MiB. */
 const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
-/** A whole request at most, in bytes. */
 const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
-/**
- * Tokens of the model's context window left for the answer, at most a quarter of the window: a chat model's answer and
- * its thinking; a classifier's, which is only its probabilities.
- */
 const ANSWER_TOKENS = 4_096;
 const CLASSIFIER_ANSWER_TOKENS = 256;
 
-/**
- * The images of a decision, prepared once: the waker gives the same image objects in each input it builds for one
- * decision, and they are let go with it.
- */
 const preparedImages = new WeakMap<JudgeImageFile, Promise<PreparedImage | undefined>>();
 
 function prepared(files: readonly JudgeImageFile[]): Promise<(PreparedImage | undefined)[]> {
@@ -120,11 +102,6 @@ function prepared(files: readonly JudgeImageFile[]): Promise<(PreparedImage | un
   return Promise.all(files.map((file) => preparedImages.get(file)!));
 }
 
-/**
- * The request, and the images the model is given: those of the input that could be prepared, when the model takes
- * images, in order while they fit MAX_IMAGE_BYTES together. A file whose image is given says which one it is, by its
- * number in order.
- */
 async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
   const all = takesImages && input.images?.length ? await prepared(input.images) : [];
   const numbers = new Map<number, number>();
@@ -141,11 +118,6 @@ async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ re
 
 const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, each) => sum + each.image.data.length, 0);
 
-/**
- * Whether a request fits a context window of this many tokens, estimated: a token for each character that is not ASCII
- * (as Chinese text takes), one for each 3.5 others, and an image's pixels / 750. Every request fits a window that is not
- * known (0). answerTokens are left for the answer, but never more than a quarter of the window.
- */
 export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number, answerTokens = ANSWER_TOKENS): boolean {
   if (!(contextWindow > 0)) return true;
   const ascii = text.replace(/[^\x00-\x7f]/g, "").length;
@@ -153,12 +125,6 @@ export function fitsModel(text: string, images: readonly PreparedImage[], contex
   return tokens <= (contextWindow - Math.min(answerTokens, contextWindow / 4)) * 0.9;
 }
 
-/**
- * A failed request as the judge throws it. Asking again cannot change it when the input is too long for the model, or
- * when the service refused the request with a client error that is not a timeout (408), a conflict (409) or too many
- * requests (429): pi's own retries follow the same line. Other failures may pass, such as a network error or an
- * overloaded service.
- */
 function failure(message: string, overflow: boolean, last: ProviderResponse | undefined): Error {
   // TypeSafe's error for an input longer than Jev takes, which pi's overflow patterns do not have yet.
   const tooLong = overflow || /\bmax_tokens_exceeded\b/.test(message);
@@ -166,15 +132,10 @@ function failure(message: string, overflow: boolean, last: ProviderResponse | un
   return tooLong || refused ? new JudgeRefused(message, tooLong) : new Error(message);
 }
 
-/**
- * What the judge is given: the state and the two questions. Both kinds of judge get the same. images: for the index of
- * each image of the input that the model is given, its number among them.
- */
 export function judgeRequest(input: JudgeInput, images: ReadonlyMap<number, number> = new Map()): { state: JsonObject; questions: Record<keyof JudgeAnswer, ClassifierQuestion> } {
   return { state: judgeState(input, images), questions: judgeQuestions(input.name) };
 }
 
-/** The state in the judge's words: the place as the app shows it, in the order the app shows it. */
 function judgeState(input: JudgeInput, images: ReadonlyMap<number, number>): JsonObject {
   const item = (each: JudgeItem): JsonObject => {
     if (!("id" in each)) return { time: each.time, notice: each.notice };

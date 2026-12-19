@@ -1,12 +1,3 @@
-// Check the TLA+ models in spec/ with TLC, the TLA+ model checker.
-//
-//   npm run tla                         every model
-//   npm run tla -- Outbox               the configurations of one model
-//   npm run tla -- Outbox.failures.cfg  one configuration
-//
-// spec/<Model>.cfg and spec/<Model>.<variant>.cfg are configurations of spec/<Model>.tla.
-// Needs Java 11 or newer, and tla2tools.jar from https://github.com/tlaplus/tlaplus/releases in $TLA2TOOLS or in
-// .tla/tla2tools.jar (git ignores .tla/).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

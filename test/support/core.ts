@@ -14,42 +14,29 @@ import type { RoutineDue } from "../../src/gateway/routines.ts";
 import type { DueTimer } from "../../src/gateway/timers.ts";
 import type { WakerSettings } from "../../src/gateway/waker.ts";
 
-// The gateway core in one process, on an in-memory SQLite database, for tests that use Effect's TestClock.
-
-/** The test gateways' files folder. Only tests with files write there. */
 export const FILES_DIR = join(tmpdir(), "pots-test-files");
 
 export const SETTINGS: WakerSettings = { debounceMs: 3_000, debounceMaxMs: 20_000, judgeThreshold: 0.5, judgeContextMessages: 20 };
 
-/** A routine's command, as the fake runner got it. The test ends it, or the gateway stops it. */
 export interface FakeCommand {
   readonly command: string;
   readonly env: Record<string, string>;
-  /** When it started. */
   readonly at: number;
-  /** The gateway told it to stop: its timeout, or a stop. */
   aborted: boolean;
-  /** When it ended, or the gateway told it to stop. */
   endedAt?: number;
   output(text: string): void;
   end(exitCode: number): void;
 }
 
-/** What the core did, with the TestClock time of each. */
 export class Recorder {
   readonly wakes: { wake: PlaceWake; at: number }[] = [];
   readonly timers: { timer: DueTimer; at: number }[] = [];
-  /** The routines' commands that started, in order. */
   readonly commands: FakeCommand[] = [];
-  /** The children routines started, in order; working: those that still work. */
   readonly children: { id: string; routine: string; brief: string; choice: { model: string | null; thinking: string | null }; due: RoutineDue; at: number }[] = [];
   readonly workingChildren = new Set<string>();
-  /** Why the next children cannot start, while set. */
   refuseChildren?: string;
-  /** The routine's earlier child, which works again when a start comes, while set: no child starts. */
   workingAgain?: string;
   readonly prints: { message: string; data?: Record<string, unknown> }[] = [];
-  /** Places the bot works on now. */
   readonly working = new Set<Address>();
   readonly #clock: Clock.Clock;
 
@@ -61,7 +48,6 @@ export class Recorder {
     return this.#clock.currentTimeMillisUnsafe();
   }
 
-  /** Runs nothing: each command waits until the test ends it, or the gateway stops it. */
   readonly runCommand: RunCommand = (command, env, signal, onOutput) =>
     new Promise((resolve) => {
       const entry: FakeCommand = {
@@ -113,15 +99,11 @@ export class Recorder {
 export interface CoreOptions {
   readonly settings?: Partial<WakerSettings>;
   readonly judge?: Judge;
-  /** Each channel's wakeFrom, by channel ID; a channel not in it has none. */
   readonly wakeFrom?: Readonly<Record<string, readonly string[]>>;
-  /** Fails a timer's wake when it returns true. */
   readonly failTimer?: (timer: DueTimer) => boolean;
-  /** Holds a timer's wake until the promise it returns resolves, as a bot that is slow to take it. */
   readonly holdTimer?: (timer: DueTimer) => Promise<void> | undefined;
 }
 
-/** Build the gateway core on a fresh in-memory database for the effect, with a recorder of what it does. */
 export const withCore = <A, E, R>(options: CoreOptions, body: (recorder: Recorder, sql: Sql) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const sql = yield* Effect.acquireRelease(
@@ -152,7 +134,6 @@ export const withCore = <A, E, R>(options: CoreOptions, body: (recorder: Recorde
     return yield* body(recorder, sql).pipe(Effect.provide(gatewayLayer(sql, gatewayOptions)));
   }).pipe(Effect.scoped);
 
-/** Let promise work (SQLite, adapters) finish while the TestClock stands still. */
 export const settle = Effect.repeat(
   Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve))),
   { times: 3 },
@@ -174,7 +155,6 @@ export const advance = (ms: number, step = ms) =>
 
 let next = 0;
 
-/** A happening as the test channel makes it. */
 export function message(place: string, text: string, options: { person?: string; at?: number; fromMe?: boolean } = {}): Happening {
   const id = `m${++next}`;
   return {
@@ -189,7 +169,6 @@ export function message(place: string, text: string, options: { person?: string;
   };
 }
 
-/** Log a happening as if an inbox event brought it, and return its undecided event. */
 export const logHappening = (happening: Happening) =>
   Effect.gen(function* () {
     const log = yield* MessageLog;
@@ -197,21 +176,13 @@ export const logHappening = (happening: Happening) =>
     return event as UndecidedEvent;
   });
 
-/**
- * A channel on an in-memory platform, with addresses "mem:#place/id". Tests can make it fail at chosen points.
- */
 export class MemoryChannel implements ChannelAdapter {
   readonly id = "mem";
   readonly me = { address: "mem:@bot", name: "Coworker" };
-  /** The platform: every message on it, in order. */
   readonly platform: { id: string; place: string; text: string; sendId?: string; answering?: Address }[] = [];
-  /** Throw from send before the platform takes the message. */
   failBeforeSend = false;
-  /** Downloads a file of a message, when a test sets it. */
   fetchFile?: ChannelAdapter["fetchFile"];
-  /** Refuses texts, when a test sets it. */
   checkText?: ChannelAdapter["checkText"];
-  /** What the gateway gave the adapter at start, for tests that act as the platform. */
   sink: ChannelSink | undefined;
   #ids = 0;
 

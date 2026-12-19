@@ -10,10 +10,6 @@ import { addLocalModel, aiChoices, literalKey, localProblem, serverModels } from
 import { usable } from "../src/cli/ai.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
-// The AIs Pots offers and how a local server is added to pi (src/agent/ai-choices.ts), which pots init, pots login and
-// the setup page share: a second address gets a provider ID of its own, the key is kept as typed, models.json is
-// written owner-only, long values are refused, and the server's list is read within bounds.
-
 const dirs: string[] = [];
 const servers: Server[] = [];
 const temp = () => {
@@ -26,7 +22,6 @@ afterAll(async () => {
   await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
 });
 
-/** A server of the test: GET /v1/models answers as handle says. */
 async function server(handle: (request: { authorization?: string }) => { status: number; body: string; headers?: Record<string, string> }): Promise<string> {
   const http = createServer((request, response) => {
     const answer = handle({ ...(request.headers.authorization ? { authorization: request.headers.authorization } : {}) });
@@ -39,10 +34,6 @@ async function server(handle: (request: { authorization?: string }) => { status:
 }
 
 describe("the AIs pi can use", () => {
-  /**
-   * pi's models with a provider of the test, before it has a key, and the key it gets: pi takes a moment to check it,
-   * as for a key on a slow disk.
-   */
   const runtime = async () => {
     const dir = temp();
     const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
@@ -58,13 +49,11 @@ describe("the AIs pi can use", () => {
     await models.refresh({ allowNetwork: false });
     return { models, key };
   };
-  /** Only the provider of the test: a key in the environment of whoever runs the tests makes others ready too. */
   const ready = (offered: { ready: { id: string }[] }) => offered.ready.filter((item) => item.id === "fake-key");
 
   it("are what pi can use now for each that asks, also when two ask at the same time", async () => {
     let { models, key } = await runtime();
     expect(ready(await aiChoices(models, SETUP_WORDS.en))).toEqual([]);
-    // A key comes, and two ask at once, as the setup page, pots init and pots login --list may.
     key.value = "key-for-test";
     const both = await Promise.all([aiChoices(models, SETUP_WORDS.en), aiChoices(models, SETUP_WORDS.en)]);
     for (const offered of both) expect(ready(offered)).toEqual([{ id: "fake-key", name: "Fake Key", signedIn: false }]);
@@ -104,7 +93,6 @@ describe("a local server", () => {
     expect(written.providers["ollama-2"]).toMatchObject({ baseUrl: "http://second:11434/v1", apiKey: literalKey("!rm -rf $HOME"), models: [{ id: "b" }] });
     expect(written.providers["ollama-2"]!.apiKey).toBe("$!rm -rf $$HOME");
     if (process.platform !== "win32") expect((statSync(file).mode & 0o777).toString(8)).toBe("600");
-    // The same address again adds the model to its provider; replace points the first one at the new address.
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://second:11434/v1/", apiKey: "", modelId: "c", contextWindow: 32768 })).provider).toBe("ollama-2");
     const replaced = await addLocalModel(models, { provider: "ollama", baseUrl: "http://third:11434/v1", apiKey: "", modelId: "d", contextWindow: 32768, replace: true });
     expect(replaced.provider).toBe("ollama");
@@ -120,17 +108,13 @@ describe("a local server", () => {
     writeFileSync(file, JSON.stringify({ providers: { ollama: { baseUrl: "http://first:11434/v1", api: "openai-completions", apiKey: "secret-1", models: [custom] } } }));
     const models = await runtime();
     const read = () => (JSON.parse(readFileSync(file, "utf8")) as { providers: Record<string, { apiKey: string; models: Record<string, unknown>[] }> }).providers;
-    // The same address, no key typed, the same model without a context window: nothing of it changes.
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "", modelId: "a" })).provider).toBe("ollama");
     expect(read().ollama).toMatchObject({ apiKey: "secret-1", models: [custom] });
-    // A new model there gets the default context window.
     await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "", modelId: "b" });
     expect(read().ollama!.models).toEqual([custom, { id: "b", contextWindow: 32768 }]);
-    // The same address with another key: a provider of its own, and the first keeps its key.
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "secret-2", modelId: "a" })).provider).toBe("ollama-2");
     expect(read().ollama!.apiKey).toBe("secret-1");
     expect(read()["ollama-2"]).toMatchObject({ apiKey: "secret-2", models: [{ id: "a", contextWindow: 32768 }] });
-    // The same key as the provider has is the same server.
     expect((await addLocalModel(models, { provider: "ollama", baseUrl: "http://first:11434/v1", apiKey: "secret-1", modelId: "c" })).provider).toBe("ollama");
   });
 

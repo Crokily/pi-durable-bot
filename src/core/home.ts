@@ -4,28 +4,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Where Pots keeps everything on this machine. The same layout on macOS, Linux and Windows.
-
-/** ~/.pots, or $POTS_HOME. */
 export const POTS_HOME = process.env.POTS_HOME ?? join(homedir(), ".pots");
-/** One folder per bot. */
 export const BOTS_DIR = join(POTS_HOME, "bots");
-/** The memory all bots share, for facts about the user: one markdown file per memory, and MEMORY.md, their index. */
 export const MEMORY_DIR = join(POTS_HOME, "memory");
-/** Channel tokens and other secrets. Readable only by the owner. */
 export const SECRETS_DIR = join(POTS_HOME, "secrets");
-/** The `pots` command for the bots' own shells, scripts and scheduled jobs. */
 export const BIN_DIR = join(POTS_HOME, "bin");
-/** The gateway's output when it runs as a service on macOS or Windows. */
 export const LOGS_DIR = join(POTS_HOME, "logs");
-/** The process ID of the running gateway. There is at most one per POTS_HOME. */
 export const PID_FILE = join(POTS_HOME, "gateway.pid");
 
-/**
- * The process ID in the pid file, when that process is still running and is a gateway. After a crash, the file is left,
- * and its process ID may be another program's by now. Checked holds the answers for process IDs checked before, for a
- * caller that asks again and again; reading a command line on Windows starts PowerShell.
- */
 export function runningGateway(checked?: Map<number, boolean>): number | undefined {
   if (!existsSync(PID_FILE)) return undefined;
   const pid = Number(readFileSync(PID_FILE, "utf8").trim());
@@ -35,14 +21,12 @@ export function runningGateway(checked?: Map<number, boolean>): number | undefin
   let gateway = checked?.get(pid);
   if (gateway === undefined) {
     const args = commandLine(pid);
-    // A command line that cannot be read counts as a gateway's.
     gateway = args === undefined || args.length === 0 || gatewayCommand(args);
     checked?.set(pid, gateway);
   }
   return gateway ? pid : undefined;
 }
 
-/** The global options of the pots command that take a value in the next argument. */
 const VALUE_OPTIONS = new Set(["--log-level", "--completions"]);
 
 /**
@@ -65,10 +49,6 @@ export function gatewayCommand(args: readonly string[]): boolean {
   return false;
 }
 
-/**
- * A process's arguments, or undefined when they cannot be read. Linux keeps them apart; macOS's ps and Windows give one
- * line, which is split at spaces outside double quotes.
- */
 function commandLine(pid: number): string[] | undefined {
   try {
     if (process.platform === "linux") return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
@@ -112,12 +92,6 @@ export function socketAddress(dir: string, file: string): string {
   return Buffer.byteLength(socket) < 100 ? socket : join(tmpdir(), `${name}.sock`);
 }
 
-/** The gateway's own control endpoint elsewhere: HTTP on this Unix socket, readable only by its owner. */
 const GATEWAY_SOCKET = socketAddress(POTS_HOME, "gateway.sock");
 
-/**
- * The control endpoint of the gateway with this process ID, as the pots command talks to it: the named pipe on
- * Windows, the socket elsewhere. It answers POST /stop and GET /version; GET /setup/address for pots init and pots chat
- * --link; and POST /setup/link and POST /setup/state for pots init.
- */
 export const gatewayControl = (pid: number) => (process.platform === "win32" ? gatewayPipe(pid) : GATEWAY_SOCKET);

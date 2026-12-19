@@ -20,82 +20,8 @@ import { type Language, language } from "../core/language.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
 import { type Scope, scopeOf } from "./links.ts";
 
-// The page server's routes, on 127.0.0.1 and through the public address. The optional LAN listener serves only
-// LAN setup and chat links, setup sign-in and the kit:
-//   GET  /p/<token>/<path>            a file of the link's page folder; a folder gives its index.html
-//   GET  /p/<token>/__pots/info       {"page", "version"}
-//   POST /p/<token>/__pots/submit     a page's answers, all or a part: wakes the bot, once per submission ID
-//   GET  /__pots/kit/<file>           the kit shipped with Pots, also at /p/<token>/__pots/kit/<file> for relative links
-//   GET|POST /s/<token>               the password page, Pots' own, and its form
-//   GET  /d/<token>/                  the desktop page, Pots' own; its script and noVNC are in the kit (kit/desktop/)
-//   GET  /d/<token>/state             the desktop link's state, for its page
-//   POST /d/<token>/start             Start: binds the link to this browser with a cookie
-//   POST /d/<token>/end               {"how": "done" | "cannot", "note"}: the person hands the desktop back
-//   WebSocket /d/<token>/ws           the VNC connection of a started link, from the browser that started it
-//   GET  /g/<token>/                  the login page, Pots' own; its script is in the kit (kit/login/)
-//   GET  /g/<token>/state[?after=N]   the login link's state; with after, it waits until the state is newer than N
-//   POST /g/<token>/start             Start: binds the link to this browser with a cookie
-//   POST /g/<token>/login             {provider, way: "oauth" | "api_key", replace?}: replace is a confirmed stored revision
-//   POST /g/<token>/answer            {"question", "value"}: the answer to pi's open question
-//   POST /g/<token>/cancel            the sign-in that runs stops
-//   POST /g/<token>/done              the person is done: the link ends
-//   GET  /i/<token>/                  the setup page, Pots' own, before any bot exists; its script is in the kit (kit/init/)
-//   GET  /i/<token>/state[?after=v]   {state, mine, v, now, expires, local}, and for the browser that pressed Start:
-//                                     login (the token of the page's /g/ link, or null), choice ({model, name, ok,
-//                                     reason?} or null), bot ({id, name, chat, handoff} once made, or null), reserved
-//                                     ({id, name, model, modelName}: a bot begun that did not start, or null); with
-//                                     after, it waits until v is newer
-//   POST /i/<token>/start             the consent's "OK, continue": binds the link to this browser with a cookie;
-//                                     {ok, now, expires, login}
-//   POST /i/<token>/cancel            the person says no: the link ends and nothing is made
-//   GET  /i/<token>/ais               {ok, ready, subscriptions, more, apiKey, local}: what pots init offers, structured
-//   POST /i/<token>/login             {ok, login}: the page's login link, a fresh one when the last one ended
-//   POST /i/<token>/agy               {ok, provider: "agy"}: adds pi-agy for a Google AI subscription; then sign in to agy
-//   GET  /i/<token>/models?provider=  {ok, models: [{ref, name, recommended?}]}, pi's default model first
-//   POST /i/<token>/try               {model}: asks it for a word; {ok, model, name} makes it the current choice
-//   POST /i/<token>/local             {server, baseUrl, apiKey?, model?, contextWindow?, replace?}: without model, the
-//                                     server's models {ok, models: [{id, name}]}; with it, adds it to pi and tries it
-//                                     as /try does, returning {ok, model, name}
-//   POST /i/<token>/create            {name, model, language?}: makes the bot with the current choice, which must be
-//                                     model, and starts it, told to speak language (the page's; else the request's);
-//                                     {ok, bot: {id, name}, chat, handoff}; a press again only starts the same bot again
-//   POST /i/<token>/handoff           {ok, chat, handoff}: a fresh hand-off to the made bot's chat, for the browser that
-//                                     made it; the one before ends
-//   GET  /c/<token>/                  the chat page, Pots' own: the bot's terminal DM in a browser, beside pots chat
-//   POST /c/<token>/start             {handoff?}: binds the link to this browser with a cookie; a link the setup page
-//                                     made takes its one-time hand-off code; {ok, now, expires}
-//   GET  /c/<token>/state[?after=c]   {ok, cursor, lines, open, status, now, expires}: lines of the DM ({id, type, at, from:
-//                                     "bot" | "you", text?, message?, emoji?, files?: [{name, type}], secret?: {file,
-//                                     path, keys}, answers?}), the last 200 at first, then those after the cursor; open:
-//                                     the requests for secrets no line answers ({message, text, file, path, keys});
-//                                     status: the bot's, as facts; after is the opaque cursor string returned last time,
-//                                     so the page waits for a new line or a new status
-//   POST /c/<token>/send              {id, text, files?: [file ID]}: the person's message, once per id; {ok, message}
-//   POST /c/<token>/upload            the file's bytes, up to 10 MB, with x-file-name (URI-encoded) and content-type;
-//                                     kept for the bot, never served back; {ok, file: {id, name, type, size}}
-//   POST /c/<token>/secret            {message, values: {KEY: value}}: answers one request for secrets, into its file in
-//                                     the secrets folder only; empty keys are skipped; {ok, saved, skipped}
-//   POST /c/<token>/done              the person is done: the link ends
-//   Errors of the routes of /i/ and /c/: {ok: false, code, error} with the HTTP status: missing 404, 410 with the
-//   link state when ended, elsewhere 409 at a Start from a second browser and 403 for its other requests, origin 403,
-//   no-model, creating or no-terminal 409, not-running 503 (setup or the bot is stopping, or the bot does not run),
-//   invalid 400 (413 for an oversized upload), ended 409 (a secret request already answered), unreachable 502,
-//   unauthorized 401, no-list 422, failed 502 (a model or pi), 500 (the bot's start) or 503 (no chat link for the
-//   hand-off), local 403 (a local link asked through a public address). A path or method these routes do not have gets
-//   a plain-text 404 or 405, and a failure of Pots itself a plain-text 500, which the page takes as Pots not answering.
-//   *    /channel/<bot>/<channel>     requests from a chat platform to a channel of a bot (Teams in HTTP mode); the
-//                                     channel checks them itself
-// Every response says Referrer-Policy: no-referrer and X-Content-Type-Options: nosniff. The bot's pages get no CSP; the
-// password page gets a sandbox of its own, and desktop, login, setup and chat get a CSP that lets them load and talk
-// only to this address. The setup, login and chat pages and their routes speak the language picked in the pages'
-// language menu (the cookie pots_lang, which the kit sets), else the browser's (Accept-Language), else this computer's
-// (a setup link's, as pots init gave it); the desktop page too, in English or Chinese.
-
-/** The largest body of a page's answers or a password page's form. */
 const MAX_BODY = 64 * 1024;
-/** The cache of a file: the browser may keep it, but asks again each time, and no shared cache keeps it. */
 const FILE_CACHE = "private, no-cache";
-/** The Server-Timing name of a page's version, as the kit reads it. */
 const VERSION_TIMING = "pots-version";
 const TOKEN = "[A-Za-z0-9_-]{16,128}";
 const PAGE_PATH = new RegExp(`^/p/(${TOKEN})(/.*)?$`);
@@ -108,31 +34,19 @@ const CHAT_PATH = new RegExp(`^/c/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
 /** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
 const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
-/** The largest message a desktop page's browser sends; noVNC's are small, a pasted text the largest. */
 const MAX_SOCKET_MESSAGE = 4 * 1024 * 1024;
-/** Tokens found, by the bot they belong to, so a request asks one bot's database, not all. */
 const CACHE_LIMIT = 10_000;
 
 export interface PageServerHost {
-  /** The bots that run now. */
   bots(): Iterable<BotPages>;
-  /** Whether the public address is a Cloudflare Quick Tunnel now, for the warnings of the password and desktop pages. */
   quickTunnel(): boolean;
-  /** The hosts people reach the page server at now (publicUrl's, the Quick Tunnel's), for the desktop page's origin checks. */
   publicHosts(): string[];
-  /** The origins of those addresses (scheme, host and port), which pages of public links have. */
   publicOrigins(): string[];
-  /** The handler a channel serves at this path, if one does. */
   channelRoute(path: string): ((request: ChannelRequest) => Promise<ChannelResponse>) | undefined;
-  /** The gateway's setup links, when it has them. */
   setup(): SetupLinks | undefined;
-  /** The gateway's own store of pages, whose login links the setup page signs in with. */
   setupPages(): BotPages | undefined;
-  /** The names of the bots of this computer, for the setup page's consent. */
   botNames(): string[];
-  /** The chat links of the bots that do not run now, read only. */
   stoppedChats?(): StoppedChats | undefined;
-  /** The kit folder shipped with Pots. */
   readonly kitDir: string;
   readonly print: Print;
 }
@@ -146,7 +60,6 @@ export class PageRequests {
     this.#host = host;
   }
 
-  /** A bot stopped: forget which tokens were its. */
   forget(bot: string): void {
     for (const [token, owner] of this.#owners) if (owner === bot) this.#owners.delete(token);
   }
@@ -161,10 +74,6 @@ export class PageRequests {
     });
   };
 
-  /**
-   * A request on the LAN address: only the links made for the local network, the setup store's login links that their
-   * pages sign in with, and the kit. Every other path is not served there, as if it did not exist.
-   */
   readonly handleLan = (request: IncomingMessage, response: ServerResponse): void => {
     response.setHeader("referrer-policy", "no-referrer");
     response.setHeader("x-content-type-options", "nosniff");
@@ -202,7 +111,6 @@ export class PageRequests {
     const page = PAGE_PATH.exec(path);
     if (page) {
       const [, token, rest] = page;
-      // Relative links in index.html need the closing "/". A relative Location keeps a path the proxy put in front.
       if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
       const found = await this.#openLink(token!);
       if (!found) return text(response, 404, "Not found.");
@@ -229,7 +137,6 @@ export class PageRequests {
     return text(response, 404, "Not found.");
   }
 
-  /** A request from a chat platform to a channel that serves this path. The channel checks who sent it. */
   async #channel(request: IncomingMessage, response: ServerResponse, path: string): Promise<void> {
     const handler = this.#host.channelRoute(path);
     if (!handler) return text(response, 404, "Not found.");
@@ -245,7 +152,6 @@ export class PageRequests {
     json(response, answer.status, answer.body);
   }
 
-  /** A WebSocket: only a desktop page's connection, of a started link, from the browser that started it. */
   readonly upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     socket.on("error", () => socket.destroy());
     this.#upgrade(request, socket, head).catch((error: unknown) => {
@@ -275,12 +181,10 @@ export class PageRequests {
     });
   }
 
-  /** The bot whose desktop link has this token. */
   #desktopOwner(token: string): Promise<BotPages | undefined> {
     return this.#owner(token, async (bot) => (await bot.desktop.view(token)) !== undefined);
   }
 
-  /** The bot whose link has this token, as has() finds it. */
   async #owner(token: string, has: (bot: BotPages) => Promise<boolean>): Promise<BotPages | undefined> {
     const bots = [...this.#host.bots()];
     const owner = this.#owners.get(token);
@@ -294,10 +198,6 @@ export class PageRequests {
     return undefined;
   }
 
-  /**
-   * A request from the desktop page itself: its Origin is an address of this page server. A cross-site page cannot
-   * set the headers that would pass, so a link that leaked into another site's page still cannot be started or used.
-   */
   #sameSite(request: IncomingMessage): boolean {
     const origin = request.headers.origin;
     if (!origin) return false;
@@ -314,9 +214,7 @@ export class PageRequests {
 
   async #desktop(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string): Promise<void> {
     const method = request.method ?? "GET";
-    // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
-    // The desktop page speaks English and Chinese: the one picked in the other pages' language menu, else the browser's.
     const chosen = cookie(request, LANGUAGE_COOKIE);
     const lang = chosen === "en" || chosen === "zh" ? chosen : pickLang(request.headers["accept-language"]);
     for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
@@ -375,14 +273,12 @@ export class PageRequests {
 
   async #login(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
-    // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
     const lang = pageLanguage(request, language());
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
     const secret = cookie(request, LOGIN_COOKIE);
     const scope = (bot ? await bot.login.view(token) : undefined)?.scope ?? "public";
-    // Where the link works, as for setup and chat links: the setup page's login link has its setup link's scope.
     if (bot && !this.#inScope(request, scope, lan)) {
       if (rest !== "/") return json(response, scope === "local" ? 403 : 404, { ok: false, code: scope === "local" ? "local" : "missing", error: scope === "local" ? "This link works only on the computer it was made for." : "This link does not work." });
       return scope === "local" ? html(response, 403, renderSetupEnded("local", lang)) : html(response, 404, renderLoginEnded("missing", "", lang));
@@ -414,7 +310,6 @@ export class PageRequests {
       const result = await bot.login.start(token, secret);
       if (!result.ok) return json(response, result.status, { ok: false, code: result.code, error: result.error });
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
-      // No Path: the browser takes the folder of this request's path, /g/<token>, with any path a proxy put in front.
       response.setHeader("set-cookie", `${LOGIN_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt });
     }
@@ -439,7 +334,6 @@ export class PageRequests {
     json(response, 200, result);
   }
 
-  /** Whether the request names a public host of the page server, in Host or X-Forwarded-Host. */
   #viaPublicHost(request: IncomingMessage): boolean {
     const forwarded = request.headers["x-forwarded-host"];
     const named = [request.headers.host, ...(Array.isArray(forwarded) ? forwarded : forwarded ? forwarded.split(",") : [])].map((each) => each?.trim().toLowerCase());
@@ -447,22 +341,12 @@ export class PageRequests {
     return named.some((each) => each !== undefined && hosts.includes(each));
   }
 
-  /**
-   * Whether a link of this scope works for this request, here: a local link on 127.0.0.1 and not through a public host;
-   * a LAN link only on the LAN listener; a public link not on the LAN listener. One check for the setup, login and chat
-   * links, with the Origin check of #scopeOrigin for what changes something.
-   */
   #inScope(request: IncomingMessage, scope: Scope, lan: boolean): boolean {
     if (scope === "lan") return lan;
     if (lan) return false;
     return scope === "public" || !this.#viaPublicHost(request);
   }
 
-  /**
-   * Whether the request comes from the page of a link of this scope: its Origin is the complete origin (scheme, host,
-   * port) that pages of this scope have, 127.0.0.1's for a local link, the LAN address's for a LAN link, the public
-   * address's for a public link. A proxy that rewrites Host cannot make a public page pass for a local one.
-   */
   #scopeOrigin(request: IncomingMessage, scope: Scope): boolean {
     const origin = request.headers.origin?.toLowerCase();
     if (!origin) return false;
@@ -477,14 +361,12 @@ export class PageRequests {
 
   async #setup(request: IncomingMessage, response: ServerResponse, token: string, rest: string | undefined, query: string, lan: boolean): Promise<void> {
     const method = request.method ?? "GET";
-    // Relative links in the page need the closing "/", as a page's.
     if (rest === undefined) return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const setup = this.#host.setup();
     const secret = cookie(request, SETUP_COOKIE);
     const view = setup ? await setup.view(token, secret) : undefined;
     const lang = pageLanguage(request, view?.language ?? "en");
-    // A link works only where its scope says: a local one not through the public address, a second guard behind Start.
     const scope = view ? scopeOf(view) : "public";
     const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
     if (rest === "/") {
@@ -494,7 +376,6 @@ export class PageRequests {
       if (view.state === "open" || view.state === "started") {
         return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botNames() }));
       }
-      // The browser that made the bot goes on to its chat, also when the hand-off must be made again.
       const resume = view.state === "made" && view.mine && !!(await setup.state(token, secret))?.bot;
       return html(response, 410, renderSetupEnded(view.state, lang, resume));
     }
@@ -529,8 +410,6 @@ export class PageRequests {
     if (rest === "/start") {
       const result = await setup.start(token, secret);
       if (!result.ok) return fail(result);
-      // No Path: the browser takes the folder of this request's path, /i/<token>, with any path a proxy put in front.
-      // The link ends an hour after the last action; the cookie may outlive it, as the link decides.
       response.setHeader("set-cookie", `${SETUP_COOKIE}=${result.secret}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, login: result.login });
     }
@@ -557,7 +436,6 @@ export class PageRequests {
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.chat.view(token)) !== undefined);
     const secret = cookie(request, CHAT_COOKIE);
-    // A link of a bot that does not run now: its page says so, from the bot's own links, and nothing is written.
     const stopped = bot ? undefined : this.#host.stoppedChats?.()?.find(token, secret);
     const view = bot ? await bot.chat.view(token, secret) : stopped?.view;
     const name = bot?.botName ?? stopped?.name ?? "";
@@ -579,7 +457,6 @@ export class PageRequests {
     const fail = (result: { status: number; code: string; error: string }, close = false) => json(response, result.status, { ok: false, code: result.code, error: result.error }, close);
     if (!view || (refusedHere && scope !== "local")) return fail({ status: 404, code: "missing", error: "This link does not work." });
     if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
-    // The page went away: a question for news that waits stops.
     const gone = new AbortController();
     response.on("close", () => gone.abort());
     if (rest === "/state") {
@@ -593,13 +470,10 @@ export class PageRequests {
     if (method !== "POST") return text(response, 405, "Use POST.");
     if (!this.#scopeOrigin(request, scope)) return drained(request, () => json(response, 403, originError(lang), true));
     if (!bot) return drained(request, () => fail({ status: 503, code: "not-running", error: `${name} is not running now; nothing was sent.` }, true));
-    // The cookie lasts as long as the link: each action that is taken sends it again.
     const keep = (value: string | undefined) => {
       if (value) response.setHeader("set-cookie", `${CHAT_COOKIE}=${value}; Max-Age=${7 * 86_400}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
     };
     if (rest === "/upload") {
-      // Who may upload is looked at before the bytes are read; the bytes of a refused upload are read and dropped, so
-      // the browser gets the answer and not a connection that was cut.
       const may = await bot.chat.may(token, secret);
       if (!may.ok) return drained(request, () => fail(may, true));
       const bytes = await readBody(request, MAX_FILE_BYTES);
@@ -608,7 +482,6 @@ export class PageRequests {
       try {
         fileName = decodeURIComponent(String(request.headers["x-file-name"] ?? "file"));
       } catch {
-        // A name that is not URI-encoded: the plain default.
       }
       const result = await bot.chat.upload(token, secret, fileName, String(request.headers["content-type"] ?? ""), bytes);
       if (result.ok) keep(secret);
@@ -626,7 +499,6 @@ export class PageRequests {
     if (rest === "/start") {
       const result = await bot.chat.start(token, secret, typeof value.handoff === "string" ? value.handoff : undefined);
       if (!result.ok) return fail(result);
-      // No Path, as the other links: the browser takes /c/<token>. The link ends a day after the last action.
       keep(result.secret);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt });
     }
@@ -640,7 +512,6 @@ export class PageRequests {
     return result.ok ? json(response, 200, result) : fail(result);
   }
 
-  /** The link with this token and its bot; it counts as opened now. */
   async #openLink(token: string): Promise<{ bot: BotPages; link: OpenedLink } | undefined> {
     const bots = [...this.#host.bots()];
     const owner = this.#owners.get(token);
@@ -659,9 +530,6 @@ export class PageRequests {
     const folder = await pageFolder(bot.dir, link.page);
     const segments = pathSegments(sub);
     if (!folder || !segments) return text(response, 404, "Not found.");
-    // An HTML file says the page's version in a header, bound to this response, which the kit reads: a version read
-    // later could be of a page that changed meanwhile. The version is looked at before and after the open; when the
-    // page changed between them, no header goes, and the kit asks __pots/info.
     const before = await bot.version(link.page);
     const resolved = await openFile(folder, segments, sub === "" || sub.endsWith("/"), true);
     if (!resolved) return text(response, 404, "Not found.");
@@ -744,17 +612,14 @@ export class PageRequests {
   }
 }
 
-/** The language of the setup, login and chat pages and of what their routes say: as the language menu picked it in this browser, else as the browser asks, else the fallback. */
 function pageLanguage(request: IncomingMessage, fallback: Language): Language {
   return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
 }
 
-// The desktop page displays the server's explanation; setup, login and chat use the code in the page's own language.
 function originError(lang: Language) {
   return { ok: false, code: "origin", error: SETUP_WORDS[lang].origin };
 }
 
-/** The value of a cookie the request sent, or undefined. */
 function cookie(request: IncomingMessage, name: string): string | undefined {
   for (const part of (request.headers.cookie ?? "").split(";")) {
     const at = part.indexOf("=");
@@ -763,14 +628,12 @@ function cookie(request: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-/** Whether the person's browser reached the page server over HTTPS, as the proxy in front says. */
 function secureRequest(request: IncomingMessage): boolean {
   const proto = request.headers["x-forwarded-proto"];
   if ((Array.isArray(proto) ? proto[0] : proto)?.split(",")[0]?.trim() === "https") return true;
   return /"scheme"\s*:\s*"https"/.test(String(request.headers["cf-visitor"] ?? ""));
 }
 
-/** Why a page's answers are not as the kit sends them, or undefined. */
 function answerProblem(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "the body must be a JSON object";
   const body = value as Record<string, unknown>;
@@ -782,7 +645,6 @@ function answerProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The most of a refused body that is read and dropped before the answer; past it, the connection is cut. */
 const MAX_DRAIN = 64 * 1024 * 1024;
 
 /**
@@ -798,17 +660,11 @@ async function drained(request: IncomingMessage, answer: () => void): Promise<vo
         if (size > MAX_DRAIN) break;
       }
     } catch {
-      // The client went away.
     }
   }
   answer();
 }
 
-/**
- * The request's body, or undefined when it is over max. A body over max is still read to its end and dropped (up to
- * MAX_DRAIN), so the client gets the answer: an answer before the end of the body makes some systems (Windows) cut the
- * connection.
- */
 function readBody(request: IncomingMessage, max = MAX_BODY): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -856,12 +712,6 @@ function redirect(response: ServerResponse, location: string): void {
   response.end();
 }
 
-/**
- * An open file, read from its descriptor only, with a validator so the browser can ask whether it changed, and one
- * byte range when asked (video needs it). The descriptor is closed when the file is sent, or at once when no body goes.
- * With a page version (an HTML file of a page): the version in a Server-Timing header, and no validator and no cache,
- * so the browser always gets the header with the file, never a kept copy with an older one.
- */
 async function sendFile(request: IncomingMessage, response: ServerResponse, file: Extract<Resolved, { kind: "file" }>, version?: string): Promise<void> {
   const { size, handle } = file;
   const etag = `W/"${size.toString(16)}-${Math.floor(file.mtimeMs).toString(16)}"`;

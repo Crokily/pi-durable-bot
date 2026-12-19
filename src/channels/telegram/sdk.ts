@@ -8,7 +8,6 @@ import type { Logger, Message } from "chat";
  * (the SDK cuts a text over Telegram's limit).
  */
 export class GatewayTelegramAdapter extends TelegramAdapter {
-  /** me: the bot, from getMe. A reply to the bot's own message counts as a mention: that is how people address a bot. */
   constructor(token: string, me: { id: number; username: string }, logger: Logger) {
     super({ botToken: token, userName: me.username, mentionOnReply: true, logger });
     this._botUserId = String(me.id);
@@ -22,7 +21,6 @@ export class GatewayTelegramAdapter extends TelegramAdapter {
 
 const converter = new TelegramFormatConverter();
 
-/** Markdown as Telegram's MarkdownV2, for a plain message, with every character Telegram reserves escaped. Not cut. */
 export function markdownV2(markdown: string): string {
   return converter.fromMarkdown(markdown);
 }

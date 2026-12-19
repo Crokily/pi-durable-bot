@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { DesktopLayout } from "./rfb.ts";
 
-/** A display in the VNC framebuffer, in pixels from its top left. No screen IDs, flags or names go to the page. */
 export interface Display {
   x: number;
   y: number;
@@ -10,7 +9,6 @@ export interface Display {
   height: number;
 }
 
-/** What the bot needs to mark a control in the whole picture, without the VNC screen IDs or flags. */
 export interface DesktopGeometry {
   desktop: { width: number; height: number };
   displays?: Display[];
@@ -26,7 +24,6 @@ export function canResize(layout: DesktopLayout | null): boolean {
   return !!layout?.screens && Buffer.byteLength(layout.screens, "base64") === 16;
 }
 
-/** The displays need not fill the desktop, but their bounding box must be exactly the desktop VNC serves. */
 function checked(layout: DesktopLayout, displays: Display[]): Display[] | undefined {
   if (displays.length < 2 || displays.length > 255) return;
   for (const d of displays) {
@@ -49,7 +46,6 @@ JSON.stringify(ObjC.unwrap($.NSScreen.screens).map(screen => {
   return { x: origin.x, y: origin.y, width: size.width, height: size.height, scale: screen.backingScaleFactor };
 }));`;
 
-/** Match the Mac's layout to this framebuffer, not necessarily the desktop of the process that runs Pots. */
 export function macDisplays(layout: DesktopLayout, screens: (Display & { scale: number })[]): Display[] | undefined {
   if (!Array.isArray(screens) || screens.length < 2 || screens.length > 255) return;
   if (screens.some((s) => !s || ![s.x, s.y, s.width, s.height, s.scale].every(Number.isSafeInteger) || s.width <= 0 || s.height <= 0 || s.scale < 1)) return;
@@ -76,7 +72,6 @@ export function macDisplays(layout: DesktopLayout, screens: (Display & { scale: 
 
 const execFileAsync = promisify(execFile);
 
-/** Prefer the VNC server's ExtendedDesktopSize. A missing or uncertain layout leaves the page its overview. */
 export async function desktopDisplays(layout: DesktopLayout): Promise<Display[] | undefined> {
   if (layout.screens !== undefined) {
     const bytes = Buffer.from(layout.screens, "base64");
@@ -87,7 +82,6 @@ export async function desktopDisplays(layout: DesktopLayout): Promise<Display[] 
     }
     return checked(layout, screens);
   }
-  // connectVnc in rfb.ts only connects to 127.0.0.1; bot.json cannot name a different host.
   if (process.platform !== "darwin") return;
   try {
     const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", MAC_SCREENS], { timeout: 1_500, maxBuffer: 16_384, killSignal: "SIGKILL" });

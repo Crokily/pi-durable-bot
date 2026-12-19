@@ -1,5 +1,3 @@
-// Opens the message log in a database file, as a gateway does at its start, and exits 1 when that fails. With a second
-// argument, it says "read" and waits that many ms after it first reads a table's columns: another process can open the log in between.
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
 import { openDatabase } from "../../src/agent/agent.ts";

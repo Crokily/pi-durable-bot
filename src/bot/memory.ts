@@ -3,22 +3,13 @@ import { basename, join, relative, resolve } from "node:path";
 import type { MemoryFolders, MemoryProgress, MemorySettle, MemorySource } from "../agent/memory.ts";
 import type { Sql } from "../core/sql.ts";
 
-// The bot's memory: files. Each bot has its own folder, <bot folder>/memory/, and the bots of one POTS_HOME share one
-// more, POTS_HOME/memory/, for facts about the user. A memory is one markdown file with frontmatter (name, description,
-// source, and expires for a fact that stops being true); MEMORY.md in each folder is its index, one line per memory.
-// To forget a memory is to delete its file and its line. What the bot keeps about the memory passes is in bot_state.
-
 const INDEX = "MEMORY.md";
-/** MEMORY.md is loaded up to this many lines and characters, as in Claude Code; the rest is cut with a warning. */
 const INDEX_LINES = 200;
 const INDEX_CHARS = 25_000;
-/** A pass's list of memory files: the newest, at most this many, as in Claude Code. */
 const LIST_FILES = 200;
-/** The head of a memory file that the list reads for its frontmatter, as in Claude Code. */
 const HEAD_LINES = 30;
 const HEAD_BYTES = 65_536;
 
-/** A size as Claude Code writes it: "512 bytes", "24.4KB". */
 function size(chars: number): string {
   const kb = chars / 1024;
   if (kb < 1) return `${chars} bytes`;
@@ -26,7 +17,6 @@ function size(chars: number): string {
   return `${(kb / 1024).toFixed(1).replace(/\.0$/, "")}MB`;
 }
 
-/** At most `chars` characters, cut at a space when one is not too far back, with "…". */
 function shorten(text: string, chars: number): string {
   if (text.length <= chars) return text;
   const cut = [...text].slice(0, chars - 1).join("");
@@ -35,7 +25,6 @@ function shorten(text: string, chars: number): string {
   return `${words.length > chars / 2 ? words : cut.trimEnd()}…`;
 }
 
-/** MEMORY.md as it is loaded: at most 200 lines and 25,000 characters, then Claude Code's warning. */
 export function cutIndex(text: string): string {
   const trimmed = text.trim();
   const lines = trimmed.split("\n").length;
@@ -64,44 +53,32 @@ export function cutIndex(text: string): string {
   return `${kept}\n\n> WARNING: ${INDEX} is ${what}. Only part of it was loaded: ${cutOff}. Keep index entries to one line under ~200 chars; move detail into topic files.`;
 }
 
-/** A memory folder's MEMORY.md as the prompt shows it, and what does not match between it and the folder's files. */
 export interface LoadedIndex {
-  /** MEMORY.md as it is loaded, without the lines of memories whose expires date has passed; "" when there is none or it is empty. */
   text: string;
-  /** Links of MEMORY.md to .md files that do not exist, as they are written. */
   missing: string[];
-  /** Memory files that no line of MEMORY.md links to, relative to the folder; not those whose expires date has passed. */
   unlisted: string[];
-  /** Memory files whose expires date has passed, relative to the folder. */
   expired: string[];
-  /** How full MEMORY.md is, and its lines that link to expired memories, in one line: see indexStatus; "" when it is empty. */
   status: string;
-  /** What could not be read, when MEMORY.md or the folder is there but reading it failed: then missing and unlisted are not known and are empty. */
   unreadable?: string;
 }
 
 interface MemoryFile {
-  /** Absolute. */
   path: string;
   mtimeMs: number;
   description?: string;
-  /** The frontmatter's expires, YYYY-MM-DD: after that day the memory is no longer true. */
   expires?: string;
 }
 
-/** Today's date here, YYYY-MM-DD. */
 export function today(now = new Date()): string {
   const two = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
-/** Whether a memory's expires date has passed: it is before `day`. A value that is not a date never expires. */
 function expired(file: MemoryFile | undefined, day: string): boolean {
   const date = /^\d{4}-\d{2}-\d{2}/.exec(file?.expires ?? "")?.[0];
   return date !== undefined && date < day;
 }
 
-/** The .md files a line of MEMORY.md links to, as written, without an anchor: [Title](file.md). */
 function links(line: string): string[] {
   const targets: string[] = [];
   for (const match of line.matchAll(/\]\(<?([^)\s>]+)>?\)/g)) {
@@ -111,10 +88,6 @@ function links(line: string): string[] {
   return targets;
 }
 
-/**
- * A folder's MEMORY.md as it is loaded, and the facts the agent needs to fix it: links to files that are not there,
- * and memory files with no line. A line that links to a memory whose expires date has passed is left out; the file stays.
- */
 export async function loadIndex(folder: string, day = today()): Promise<LoadedIndex> {
   const failed: string[] = [];
   const absent = (what: string) => (error: NodeJS.ErrnoException) => {
@@ -148,10 +121,6 @@ export async function loadIndex(folder: string, day = today()): Promise<LoadedIn
   };
 }
 
-/**
- * A plain fact about a MEMORY.md, against the limits it is loaded to: "MEMORY.md: 69/200 lines, 10/25 KB; 4 lines link
- * to expired memories."; "" when it is empty. KB here is 1,000 characters, as the limit is 25,000 characters.
- */
 export function indexStatus(raw: string, expiredLines: number): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
@@ -162,7 +131,6 @@ export function indexStatus(raw: string, expiredLines: number): string {
   return `${INDEX}: ${lines}/${INDEX_LINES} lines, ${kb}/${INDEX_CHARS / 1000} KB; ${expired}.`;
 }
 
-/** A link's path as a file name: %20 as a space. */
 function safeDecode(target: string): string {
   try {
     return decodeURIComponent(target);
@@ -171,7 +139,6 @@ function safeDecode(target: string): string {
   }
 }
 
-/** The memory files of a folder and its subfolders, without MEMORY.md, newest first. */
 async function memoryFiles(folder: string, failed?: (error: NodeJS.ErrnoException) => void): Promise<MemoryFile[]> {
   const names = await readdir(folder, { recursive: true }).catch((error: NodeJS.ErrnoException) => (failed?.(error), [] as string[]));
   const files = await Promise.all(
@@ -191,7 +158,6 @@ async function memoryFiles(folder: string, failed?: (error: NodeJS.ErrnoExceptio
   return files.filter((file) => file !== undefined).sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
-/** The first 30 lines of a file, at most 64 KB. */
 async function head(path: string): Promise<string> {
   const file = await open(path, "r");
   try {
@@ -203,7 +169,6 @@ async function head(path: string): Promise<string> {
   }
 }
 
-/** description and expires from a memory file's frontmatter, at its top level. */
 function frontmatter(text: string): Pick<MemoryFile, "description" | "expires"> {
   const match = /^\uFEFF?---\s*\n([\s\S]*?)---\s*(?:\n|$)/.exec(text);
   if (!match) return {};
@@ -222,10 +187,6 @@ function frontmatter(text: string): Pick<MemoryFile, "description" | "expires"> 
   return found;
 }
 
-/**
- * The "## Existing memory files" list of a pass, as Claude Code writes it, of both folders, newest first: the bot's own
- * by name, the shared ones with the shared folder in front.
- */
 export async function listMemoryFiles(folders: MemoryFolders): Promise<string> {
   const files = [...(await memoryFiles(folders.own)), ...(await memoryFiles(folders.shared))].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, LIST_FILES);
   return files
@@ -236,13 +197,6 @@ export async function listMemoryFiles(folders: MemoryFolders): Promise<string> {
     })
     .join("\n");
 }
-
-// ---- What the bot keeps about its memory passes, in bot_state ----
-//
-// memory_cursor, memory_changes and memory_dream_at: how far extraction got, the memory changes since the last tidy and
-// when it was (the key keeps the tidy's old name, the dream). memory_changed: that a fork changed a file since the last
-// settle, and which kind of fork, so the change counts also when the fork fails or the process dies. The notes for the main agent's next wake are not here: they
-// live in the process, as in Claude Code.
 
 type Executor = Parameters<Parameters<Sql["transaction"]>[0]>[0];
 
@@ -263,20 +217,14 @@ export function memoryProgress(sql: Sql): Promise<MemoryProgress> {
   return progressOf(sql);
 }
 
-/** Keep at once that a fork changed a file. */
 export async function recordMemoryChange(sql: Sql, source: MemorySource): Promise<void> {
   await sql.transaction((tx) => write(tx, "memory_changed", source));
 }
 
-/** The main agent or a child changed a memory folder: one more memory change. */
 export async function countMemoryChange(sql: Sql): Promise<void> {
   await sql.run("INSERT INTO bot_state (key, value) VALUES ('memory_changes', '1') ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1");
 }
 
-/**
- * In one transaction: a change an extraction pass made since the last settle counts as a memory change; then the
- * progress moves as `update` says.
- */
 export async function settleMemory(sql: Sql, update: MemorySettle): Promise<MemoryProgress> {
   return sql.transaction(async (tx) => {
     const progress = await progressOf(tx);

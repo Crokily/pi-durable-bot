@@ -7,18 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserCommands, openBrowser, openWithFirst } from "../src/cli/ai.ts";
 import { botPaths } from "../src/bot/definition.ts";
 
-// pots in a real terminal. Some bugs show only there, such as raw mode switched off under a prompt, so these tests
-// type keys into a pseudo-terminal from Python's pty module (Linux and macOS) and read the screen.
-
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 const FAKE_MODEL = new URL("./support/fake-model.ts", import.meta.url).href;
 const MODELS = new URL("../src/agent/models.ts", import.meta.url).href;
 const python = process.platform !== "win32" && spawnSync("python3", ["-c", "import pty"]).status === 0;
 
-// Runs a command in a pseudo-terminal. Each step waits until the screen shows a text, after what the step before did (a
-// prompt draws itself again at each key), then, a moment later like a person, types keys, appends a line to a file or
-// opens a URL; a step with no action only waits, until the command ends when its text is never shown. Prints the
-// screen, and <<exited>> if the command ended.
 const DRIVER = `
 import json, os, pty, select, sys, time, urllib.request
 steps = json.loads(sys.argv[1])
@@ -67,7 +60,6 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 const env = () => ({ ...process.env, POTS_HOME: join(home, "pots"), PI_CODING_AGENT_DIR: join(home, "pi"), BROWSER: "true", DISPLAY: "" });
 
-/** A pots command in a pseudo-terminal; the screen it showed, without colours. */
 function inTerminal(args: string[], steps: Step[], more: Record<string, string> = {}): string {
   const result = spawnSync("python3", ["-c", DRIVER, JSON.stringify(steps), process.execPath, POTS, ...args], { env: { ...env(), ...more }, encoding: "utf8", timeout: 60_000 });
   return result.stdout.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -76,7 +68,6 @@ function inTerminal(args: string[], steps: Step[], more: Record<string, string> 
 const DOWN = "\x1b[B";
 const UP = "\x1b[A";
 
-/** Starts the fake model in a process of its own: the terminal holds this one until the command ends. Its URL. */
 async function fakeModel(): Promise<{ url: string; stop(): void }> {
   const server = spawn(process.execPath, ["--input-type=module", "-e", `const { startFakeModel } = await import(${JSON.stringify(FAKE_MODEL)}); console.log((await startFakeModel()).url);`], {
     stdio: ["ignore", "pipe", "inherit"],
@@ -85,20 +76,17 @@ async function fakeModel(): Promise<{ url: string; stop(): void }> {
   return { url, stop: () => server.kill() };
 }
 
-/** A provider of pi's models.json whose model is the fake model. */
 function fakeAt(url: string): void {
   mkdirSync(join(home, "pi"), { recursive: true });
   const fake = { baseUrl: url, api: "openai-completions", apiKey: "fake", models: [{ id: "coworker", contextWindow: 128_000 }] };
   writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: { fake } }));
 }
 
-/** pi's TypeSafe provider, pointed at the fake model's judge. */
 function typesafeAt(url: string): void {
   mkdirSync(join(home, "pi"), { recursive: true });
   writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: { typesafe: { baseUrl: url } } }));
 }
 
-/** How many times to press the down arrow at "Which provider?" to reach a provider; the list is pi's. */
 function downTo(provider: string): string {
   const script = `const { openModels } = await import(${JSON.stringify(MODELS)}); const models = await openModels(); console.log(JSON.stringify(models.getProviders().filter((item) => item.auth.apiKey?.login).map((item) => item.id)));`;
   const ids = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: env(), encoding: "utf8" })) as string[];
@@ -115,7 +103,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        // ChatGPT, then Claude.
         ["Which AI do you pay for?", DOWN],
         ["Which AI do you pay for?", "\r"],
         ["login method", DOWN],
@@ -134,7 +121,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        // The other ChatGPT sign-in, last of the other subscriptions.
         ["Which AI do you pay for?", DOWN.repeat(3)],
         ["Which AI do you pay for?", "\r"],
         ["Which one?", UP],
@@ -143,10 +129,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ],
     );
     expect(screen).not.toContain("requires a device ID");
-    // The other subscriptions start with those the first list names, and this ChatGPT sign-in says what it cannot do.
     expect(screen).toMatch(/Which one\? ›\s+❯ GitHub Copilot\s+(SuperGrok or X Premium)\s+Kimi Code/);
     expect(screen).toContain("ChatGPT, another way to sign in - Pots cannot make images with it");
-    // pi's Google AI Ultra login, with pi's own Google client, is not offered.
     expect(screen).not.toContain("AI Ultra");
     const deviceId = (JSON.parse(readFileSync(join(home, "pi", "settings.json"), "utf8")) as { deviceId: string }).deviceId;
     expect(screen).toContain(`ext_agent_host_id=urn%3Auuid%3A${deviceId}`);
@@ -159,13 +143,11 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        // The other ChatGPT sign-in, last of the other subscriptions.
         ["Which AI do you pay for?", DOWN.repeat(3)],
         ["Which AI do you pay for?", "\r"],
         ["Which one?", UP],
         ["Which one?", "\r"],
         ["paste the final redirect URL", { get: "http://127.0.0.1:1455/auth/callback?error=access_denied" }],
-        // Ctrl+C at the question leaves.
         ["did not work", "\x03"],
         ["<<the command ends>>", null],
       ],
@@ -177,7 +159,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
 
   it("init adds a local server to pi's models.json, readable only by this user, and tries it", () => {
     home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
-    // A models.json that others may read: the server's key makes it this user's only.
     mkdirSync(join(home, "pi"), { recursive: true });
     writeFileSync(join(home, "pi", "models.json"), JSON.stringify({ providers: {} }));
     chmodSync(join(home, "pi", "models.json"), 0o644);
@@ -185,7 +166,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ["init", "--no-service", "--no-chat"],
       [
         ["Continue?", "y"],
-        // ChatGPT, Claude, Google AI, the others, then a key or a local model.
         ["Which AI do you pay for?", DOWN.repeat(4)],
         ["Which AI do you pay for?", "\r"],
         ["A local or OpenAI-compatible server", DOWN],
@@ -205,7 +185,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     expect(file.providers.local).toMatchObject({ baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "m" }] });
     expect(statSync(join(home, "pi", "models.json")).mode & 0o777).toBe(0o600);
     expect(screen).toContain("local/m does not answer:");
-    // Back to the question, where the model pi now has is offered.
     expect(screen).toContain(`local/m does not answer. It stays in ${join(home, "pi", "models.json")}.`);
     expect(screen).toMatch(/It stays in [^\n]*\.\s+\? Which AI do you pay for\?/);
     expect(screen).toMatch(/❯ 127\.0\.0\.1:9 \(already set up\)\s+ChatGPT Plus or Pro/);
@@ -295,7 +274,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       const screen = inTerminal(
         ["login"],
         [
-          // Nothing is set up yet, so the first choice is a subscription.
           ["Which AI do you pay for?", DOWN.repeat(4)],
           ["Which AI do you pay for?", "\r"],
           ["A local or OpenAI-compatible server", DOWN],
@@ -306,7 +284,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["API key", "\r"],
           ["Model ID", "coworker\r"],
           ["context window", "\r"],
-          // Back at the menu after the model.
           ["What next?", DOWN.repeat(4)],
           ["What next?", "\r"],
           ["A local or OpenAI-compatible server", "\r"],
@@ -314,7 +291,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["Which provider?", "\r"],
           ["Enter TypeSafe API key", "\r"],
           ["cannot be empty", "good-key\r"],
-          // Done is the last choice, one up from the first.
           ["Ready as a decision model", UP],
           ["Show the models you can use now, and stop", "\r"],
           ["<<the command ends>>", null],
@@ -404,7 +380,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["press Ctrl+C", "half a sen"],
         ["half a sen", { file: platform, line: JSON.stringify(request) }],
         ["SLACK_BOT_TOKEN: ", "xoxb-wrong"],
-        // The prompt of a secret does not draw itself again.
         ["", "\x15xoxb-right\r"],
         ["wrote SLACK_BOT_TOKEN", "tence\x19\r"],
       ],
@@ -435,7 +410,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
         ["half a sen", { file: platform, line: request }],
         ["SLACK_BOT_TOKEN: ", { file: platform, line: line({ id: "m-page", text: "sent from the page" }) }],
         ["sent from the page", { file: platform, line: line({ id: "m-ask-answer", text: "(the chat page: wrote SLACK_BOT_TOKEN)", answers: "m-ask", saved: ["SLACK_BOT_TOKEN"], skipped: [] }) }],
-        // The chat comes back, with what the person was typing.
         ["answered on the chat page", "tence\r"],
         ["half a sentence", null],
       ],
@@ -459,8 +433,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
     mkdirSync(dirname(platform), { recursive: true });
     const person = userInfo().username.toLowerCase().replace(/[^\w-]+/g, "-") || "you";
     const said = (id: string, text: string) => JSON.stringify({ id, type: "message", at: Date.now(), place: `dm-${person}`, person: "bot", text });
-    // The bot's control endpoint, in a process of its own (the terminal holds this one): busy while the last line of
-    // a file says so.
     const busy = join(home, "busy");
     writeFileSync(busy, "idle\n");
     const script = `const { createServer } = await import("node:http"); const { readFileSync } = await import("node:fs");
@@ -484,10 +456,8 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
           ["all done", null],
         ],
       );
-      // A reply midway, and a message the person sends meanwhile: the prompt still says the bot works.
       expect(screen).toMatch(/Tester: halfway there[^]*Tester is working… > /);
       expect(screen).toMatch(/more please[^]*Tester is working… > /);
-      // Done: the prompt is the plain one again.
       const end = screen.slice(screen.lastIndexOf("Tester: all done"));
       expect(end).toContain("> ");
       expect(end).not.toContain("working");
@@ -497,8 +467,6 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
   });
 });
 
-// A sign-in opens no page in these tests: test/support/environment.ts sets BROWSER to a command that does nothing, and
-// puts an xdg-open and an open that do nothing first on PATH. On macOS pots reads $BROWSER itself.
 describe.runIf(process.platform === "darwin")("pots opens a page on macOS", () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -509,7 +477,6 @@ describe.runIf(process.platform === "darwin")("pots opens a page on macOS", () =
       writeFileSync(join(home, name), `#!/bin/sh\necho ${name} "$@" >> "${opened}"\n`, { mode: 0o755 });
       return join(home, name);
     };
-    // A fake open, first on PATH, so that this test opens no page when pots does not read $BROWSER.
     recorder("open");
     vi.stubEnv("PATH", `${home}:${process.env.PATH}`);
     vi.stubEnv("BROWSER", `${join(home, "missing")}:${recorder("browser")} --new-window`);
@@ -528,7 +495,6 @@ describe("the commands that open a page", () => {
   it("are the system's opener without $BROWSER, and the person's own commands with it", () => {
     expect(browserCommands(url, {}, "linux")).toEqual({ commands: [{ command: "xdg-open", args: [url] }], own: false });
     expect(browserCommands(url, { BROWSER: "firefox" }, "linux")).toEqual({ commands: [{ command: "xdg-open", args: [url] }], own: false });
-    // cmd.exe's start, with the URL in quotes: an & in it would end the command there.
     expect(browserCommands(url, { ComSpec: "C:\\Windows\\system32\\cmd.exe" }, "win32")).toEqual({
       commands: [{ command: "C:\\Windows\\system32\\cmd.exe", args: ["/d", "/s", "/c", `"start "" "${url}""`], verbatim: true }],
       own: false,
@@ -543,7 +509,6 @@ describe("the commands that open a page", () => {
     expect(browserCommands(url, { BROWSER: "C:\\Tools\\browser.exe" }, "win32")).toEqual({ commands: [{ command: "C:\\Tools\\browser.exe", args: [url] }], own: true });
   });
 
-  // Node does not start a .cmd or .bat file itself on Windows: it throws at once.
   it("run a .cmd or .bat file of $BROWSER on Windows through cmd.exe, with each word quoted for it, found first", () => {
     const tools = join(home, "My Tools");
     mkdirSync(tools);
@@ -553,11 +518,9 @@ describe("the commands that open a page", () => {
       commands: [{ command: "C:\\Windows\\system32\\cmd.exe", args: ["/d", "/s", "/c", `""${join(tools, "open.CMD")}" "${url}""`], verbatim: true }],
       own: true,
     });
-    // A bare name, in PATH.
     expect(browserCommands(url, { BROWSER: "open.bat", PATH: `${join(home, "none")};${tools}` }, "win32").commands[0]).toMatchObject({ command: "cmd.exe", args: ["/d", "/s", "/c", `""${join(tools, "open.bat")}" "${url}""`] });
   });
 
-  // cmd.exe would start, say on its own screen that there is no such file, and end: nothing would say why.
   it("say that a .cmd or .bat file of $BROWSER is not there, and start nothing", () => {
     const missing = join(home, "missing.cmd");
     const { commands } = browserCommands(url, { BROWSER: missing, PATH: home }, "win32");
@@ -582,7 +545,6 @@ describe("the commands that open a page", () => {
   it.runIf(process.platform !== "win32")("go on to the next when Node refuses one at once, and say why when none starts", async () => {
     const opened = join(home, "opened");
     writeFileSync(join(home, "browser"), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 });
-    // A NUL in an argument: spawn throws before it starts anything.
     const refused = { command: join(home, "browser"), args: ["a\0b"] };
     const reasons: string[] = [];
     openWithFirst([refused, { command: join(home, "browser"), args: [url] }], (reason) => reasons.push(reason));

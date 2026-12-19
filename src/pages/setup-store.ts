@@ -8,9 +8,6 @@ import { sayWakes } from "./links.ts";
 import { SETUP_OWNER, SetupLinks } from "./setup.ts";
 import { BotPages } from "./store.ts";
 
-// The gateway's own store of pages, in ~/.pots/setup/: its setup links, and the login links the setup page signs in
-// with. It has no bot to wake: what a bot would be told goes to the gateway's log.
-
 export interface SetupStore {
   readonly setup: SetupLinks;
   readonly pages: BotPages;

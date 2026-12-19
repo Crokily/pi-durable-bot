@@ -2,44 +2,30 @@ import { createCipheriv, createDecipheriv } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 
-// A small iLink bot API server (ilinkai.weixin.qq.com) and CDN (novac2c.cdn.weixin.qq.com) for the WeChat channel's
-// tests, answering as the protocol of Tencent's openclaw-weixin describes, and messages in the shape getupdates gives.
-
 export const TOKEN = "f00dbabe1234@im.bot:0600000a1b2c3d4e5f60718293a4b5c6d7e8f9";
 export const BOT_ID = "f00dbabe1234@im.bot";
 export const ALICE = "o9cq80-alice_Ab12Cd34@im.wechat";
 
 export interface Request {
   method: string;
-  /** The path, such as /ilink/bot/sendmessage, without the query. */
   path: string;
   query: Record<string, string>;
   headers: IncomingHttpHeaders;
-  /** The JSON body, or {}. */
   body: any;
-  /** The raw body. */
   bytes: Buffer;
 }
 
-/** A JSON answer; raw: its text as written, for numbers JSON.stringify cannot write; http and text: an HTTP error. */
 type Answer = Record<string, unknown> & { raw?: string; http?: number; text?: string };
 
-/**
- * getupdates waits for a message, as a long poll does, until the client gives up. The cursor (get_updates_buf) names
- * the last seq given; a poll from an older cursor gives the messages after it again. sendmessage answers with a new
- * uint64 message ID, written as a JSON number. Every request is recorded.
- */
 export async function fakeWeChat() {
   const requests: Request[] = [];
   const messages: { seq: number; message: Record<string, unknown> }[] = [];
   let seq = 0;
   let wake: (() => void) | undefined;
   const scripted = new Map<string, Answer[]>();
-  /** Encrypted files on the CDN, by download parameter. */
   const cdn = new Map<string, Buffer>();
   let nextId = 7532662779407740040n;
   let codes = 0;
-  /** The token getupdates and the other methods take. */
   let token = TOKEN;
 
   const answer = async (request: Request, closed: Promise<void>): Promise<Answer> => {
@@ -97,7 +83,6 @@ export async function fakeWeChat() {
       }
       const content = cdn.get(param);
       if (param === "cut" && content) {
-        // The headers and half the body, then the connection breaks.
         response.writeHead(200, { "content-length": String(content.length) });
         response.write(content.subarray(0, content.length / 2), () => setTimeout(() => response.destroy(), 50));
         return;
@@ -127,27 +112,21 @@ export async function fakeWeChat() {
     url,
     cdn: `${url}/c2c`,
     requests,
-    /** Requests to an iLink method, such as "sendmessage". */
     calls: (name: string) => requests.filter((request) => request.path === `/ilink/bot/${name}`),
-    /** Messages that come with the next getupdates. */
     push(...more: Record<string, unknown>[]) {
       for (const message of more) messages.push({ seq: ++seq, message: { seq, ...message } });
       wake?.();
     },
-    /** The next answers to a method, instead of the usual one. */
     script(name: string, ...answers: Answer[]) {
       scripted.set(name, [...(scripted.get(name) ?? []), ...answers]);
     },
-    /** A file on the CDN, encrypted with the key, under this download parameter. */
     putFile(param: string, plain: Buffer, key?: Buffer) {
       cdn.set(param, key ? encrypt(plain, key) : plain);
     },
-    /** What the CDN holds under a parameter, decrypted with the key. */
     file(param: string, key: Buffer): Buffer | undefined {
       const content = cdn.get(param);
       return content ? decrypt(content, key) : undefined;
     },
-    /** From now on, WeChat takes only this token. */
     takeToken(value: string) {
       token = value;
     },
@@ -168,7 +147,6 @@ function decrypt(data: Buffer, key: Buffer): Buffer {
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
 
-/** A person's message as getupdates gives it, with the IDs written as the tests need them. */
 export function textMessage(id: string, text: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     message_id: id,

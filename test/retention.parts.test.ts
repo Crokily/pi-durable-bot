@@ -2,10 +2,6 @@ import type { Api, AssistantMessage, Model, Models, SimpleStreamOptions } from "
 import { describe, expect, it, vi } from "vitest";
 import { CacheRetentions } from "../src/agent/retention.ts";
 
-// Which prompt cache retention a request asks for, on its own: the gateway tests in children.test.ts, memory.test.ts and
-// pi.test.ts show the same from outside, in the requests the fake model gets.
-
-/** Models that keep the options of each request they get. */
 function recording(): { models: Models; seen: (SimpleStreamOptions | undefined)[] } {
   const seen: (SimpleStreamOptions | undefined)[] = [];
   const streamSimple = ((_model: unknown, _context: unknown, options?: SimpleStreamOptions) => {
@@ -15,9 +11,7 @@ function recording(): { models: Models; seen: (SimpleStreamOptions | undefined)[
   return { models: { streamSimple, getModel: () => undefined } as unknown as Models, seen };
 }
 
-/** A model with the prompt cache data pi has for it. */
 const model = (data: Partial<Model<Api>> = {}) => ({ id: "m", provider: "p", api: "anthropic-messages", ...data }) as Model<Api>;
-/** As pi knows Anthropic's models: a 5-minute and a 1-hour entry. */
 const anthropic = model({ promptCache: { short: 300, long: 3600 } });
 
 describe("prompt cache retention by conversation", () => {
@@ -31,7 +25,6 @@ describe("prompt cache retention by conversation", () => {
     retentions.request("1", main);
     retentions.request("7", child);
     send(wrapped, { signal: main });
-    // A retry of the same task's request, with the same signal.
     send(wrapped, { signal: main });
     send(wrapped, { signal: child });
     send(wrapped, { signal: unknown });
@@ -44,7 +37,6 @@ describe("prompt cache retention by conversation", () => {
     const wrapped = retentions.wrap(models);
     const signal = new AbortController().signal;
     retentions.request("1", signal);
-    // Unknown to pi (most providers, Bedrock among them), only a short entry, or the long one turned off.
     send(wrapped, { signal }, model());
     send(wrapped, { signal }, model({ promptCache: { short: 300 } }));
     send(wrapped, { signal }, model({ promptCache: { short: 300, long: 3600 }, compat: { supportsLongCacheRetention: false } } as Partial<Model<Api>>));
@@ -69,7 +61,6 @@ describe("prompt cache retention by conversation", () => {
 
 describe("the main conversation's cache entry, as the process sees it written", () => {
   const send = (models: Models, options: SimpleStreamOptions, on = anthropic) => models.streamSimple(on, { messages: [] }, options);
-  /** An answer with the provider's counts: prompt tokens split into input and cache read. */
   const answer = (prompt: number, output: number, stopReason: AssistantMessage["stopReason"] = "stop") =>
     ({ role: "assistant", stopReason, usage: { input: prompt / 2, cacheRead: prompt / 2, cacheWrite: 0, output } }) as unknown as AssistantMessage;
 
@@ -83,7 +74,6 @@ describe("the main conversation's cache entry, as the process sees it written", 
     expect(retentions.written).toMatchObject({ retention: "long", lifetimeMs: 3_600_000, prompt: 250_000, output: 300, after: 10 });
     const at = retentions.written!.at;
 
-    // A child's request, and a request the provider did not count, change nothing.
     retentions.request("7", child);
     send(wrapped, { signal: child });
     retentions.answered(child, answer(400_000, 1));
@@ -92,8 +82,6 @@ describe("the main conversation's cache entry, as the process sees it written", 
     retentions.answered(second, answer(0, 0, "error"));
     expect(retentions.written).toMatchObject({ at, prompt: 250_000, after: 10 });
 
-    // A counted failure is the newest entry, as the provider read or wrote it; on a model with only the short entry,
-    // it is the provider's default, for 5 minutes.
     retentions.request("1", third, 14);
     send(wrapped, { signal: third }, model({ promptCache: { short: 300 } }));
     retentions.answered(third, answer(260_000, 0, "error"));
@@ -129,14 +117,12 @@ describe("the main conversation's cache entry, as the process sees it written", 
       vi.setSystemTime(2_000_000);
       retentions.request("1", newer, 2);
       send(wrapped, { signal: newer });
-      // While the newer request streams, a warm of the older one works: the newer answer still replaces its entry.
       retentions.warmed(older, 3_000_000);
       expect(retentions.written).toMatchObject({ at: 3_000_000, prompt: 190_000 });
       retentions.answered(newer, answer(240_000, 200));
       expect(retentions.written).toMatchObject({ at: 2_000_000, prompt: 240_000, after: 2 });
       retentions.warmed(newer, 4_000_000);
       expect(retentions.written).toMatchObject({ at: 4_000_000, prompt: 240_000 });
-      // A late answer of an older request, and a warm of it, leave the newer entry.
       retentions.answered(older, answer(190_000, 100));
       retentions.warmed(older, 5_000_000);
       expect(retentions.written).toMatchObject({ at: 4_000_000, prompt: 240_000 });

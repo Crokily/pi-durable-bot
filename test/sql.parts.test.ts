@@ -10,16 +10,12 @@ import { openDatabase } from "../src/agent/agent.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
 
-// The columns a table of an earlier version gets, with two processes that open the same file at once, as the gateway
-// and a command can: here both open a bot's pages, whose tables lack the columns added since.
-
 const SCRIPT = fileURLToPath(new URL("./support/open-pages.ts", import.meta.url));
 
 it("adds a missing column once when two processes open the same file at once", { timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "pots-sql-"));
   try {
     const file = join(dir, "bot.sqlite");
-    // The pages' tables as an earlier version left them: without folder and claim.
     const sql = await openDatabase(file);
     await BotPages.open({ id: "bot", dir, sql, secretsDir: join(dir, "secrets"), name: () => "Coworker", wakes: recordWakes([]), print: () => {} });
     await sql.close();
@@ -27,7 +23,6 @@ it("adds a missing column once when two processes open the same file at once", {
     db.exec("ALTER TABLE bot_page_links DROP COLUMN folder; ALTER TABLE bot_secret_links DROP COLUMN claim");
     const columns = () => ["bot_page_links", "bot_secret_links"].flatMap((table) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
     expect(columns()).not.toContain("folder");
-    // This process holds the write lock while both check the columns, so both find them missing.
     db.exec("BEGIN IMMEDIATE");
     const outputs = [0, 1].map(() => {
       const child = spawn(process.execPath, [SCRIPT, dir], { stdio: ["ignore", "pipe", "inherit"] });

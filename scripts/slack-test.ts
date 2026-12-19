@@ -1,15 +1,5 @@
-// Slack test helper. Acts as the user with SLACK_USER_TOKEN (tests only; the bot never gets this token), and reads
-// or cleans test places with the bot token. Never prints a token.
 // The user token needs user scopes the bot's manifest does not ask for: add chat:write and im:write under OAuth &
 // Permissions → User Token Scopes, reinstall the app, and put the User OAuth Token (xoxp-…) in slack.env as SLACK_USER_TOKEN.
-//
-//   node scripts/slack-test.ts post <channel ID> <text> [thread ts]     prints the message ts
-//   node scripts/slack-test.ts dm <text>                                 to the bot, prints "<channel> <ts>"
-//   node scripts/slack-test.ts edit <channel ID> <ts> <text>
-//   node scripts/slack-test.ts delete <channel ID> <ts>
-//   node scripts/slack-test.ts history <channel ID> [count]              newest last, with thread replies
-//   node scripts/slack-test.ts cleanup <channel ID> [--dry-run] [--before <ts>] [--keep <ts>]...
-//       delete the user's and the bot's messages (older than ts, except kept ones); join and leave notices stay
 import { join } from "node:path";
 import { SECRETS_DIR } from "../src/core/home.ts";
 import { readSecrets } from "../src/core/env-file.ts";
@@ -38,7 +28,6 @@ async function ids(): Promise<{ user: string; bot: string }> {
   return { user: user.user_id, bot: bot.user_id };
 }
 
-/** Every message of a channel with its thread replies, oldest first. */
 async function everything(channel: string): Promise<Record<string, any>[]> {
   const all: Record<string, any>[] = [];
   let cursor: string | undefined;

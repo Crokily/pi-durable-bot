@@ -13,16 +13,10 @@ export interface PageOptions {
   local?: boolean;
 }
 
-/** The page whose script shows the connection's note: each says its own way around Cloudflare. */
 type NotePage = "init" | "login" | "chat";
 
-/** The cookie in which a browser keeps the language picked in the pages' language menu (set by the kit's script). */
 export const LANGUAGE_COOKIE = "pots_lang";
 
-/**
- * The language picked in this browser's menu; else the browser's language order; else the fallback, such as the
- * computer's language.
- */
 export function pickLanguage(acceptLanguage: string | undefined, fallback: Language, chosen?: string): Language {
   if (chosen === "en" || chosen === "zh" || chosen === "pt") return chosen;
   let result = fallback;
@@ -39,7 +33,6 @@ export function pickLanguage(acceptLanguage: string | undefined, fallback: Langu
   return result;
 }
 
-/** These pages use only same-origin HTTP, without the desktop viewer's WebSocket exceptions. */
 export function setupHeaders(): Record<string, string> {
   const headers = desktopHeaders([]);
   headers["content-security-policy"] += "; font-src 'self'";
@@ -48,18 +41,12 @@ export function setupHeaders(): Record<string, string> {
 
 const kit = "../../__pots/kit/";
 
-/**
- * What the connection means for what is typed on the page, for the script to show where a key or a code is typed: a
- * Quick Tunnel's, with this page's way around it, or the local network's.
- */
 function connectionNote(options: PageOptions, page: NotePage): string | undefined {
   const words = SETUP_WORDS[options.lang];
-  // Chinese sentences follow each other without a space.
   if (options.quickTunnel) return [words.tunnel, words[page === "init" ? "tunnelInit" : page === "login" ? "tunnelLogin" : "tunnelChat"]].join(options.lang === "zh" ? "" : " ");
   return options.lan ? words.lan : undefined;
 }
 
-/** Only the facts needed before Start go in the shell. In particular, no link token or hand-off code. */
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {
   const { lang, quickTunnel, lan, local } = options;
   const words = SETUP_WORDS[lang];
@@ -95,7 +82,6 @@ ${
 </html>`;
 }
 
-/** A page whose link ended: the Pots creature, as on every other screen (happy when it ended done), its title and note. */
 export function endedPage(lang: Language, title: string, note: string, done = false): string {
   return shell(
     { lang },

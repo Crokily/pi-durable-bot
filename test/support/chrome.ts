@@ -5,10 +5,6 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-// Headless Chrome for the tests of the page kit in a browser: one browser and one small web server for a test file.
-// Each page is a new tab at a fixed viewport width, driven over the DevTools protocol. Where no Chrome or Chromium is
-// installed, chromePath() is undefined and those tests are skipped.
-
 const NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
 const MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const WINDOWS = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"];
@@ -36,41 +32,25 @@ const kitDir = new URL("../../kit/", import.meta.url);
 interface PageOptions {
   width?: number;
   height?: number;
-  /** A phone viewport with a touch screen. */
   mobile?: boolean;
-  /** Media features, such as { "prefers-reduced-motion": "reduce" }. */
   media?: Record<string, string>;
-  /** A script that runs in the page before any of its own. */
   before?: string;
 }
 
 interface Page {
-  /** DevTools commands for this tab, e.g. rotating a phone or moving two fingers. */
   send(method: string, params: object): Promise<unknown>;
-  /** Evaluates an expression, awaits it, and returns its value; an exception or a timeout fails. */
   eval<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
-  /** Loads the page again, as a person's reload does, and waits until it has loaded. */
   reload(): Promise<void>;
-  /** Types a key in the focused element. */
   key(key: string, code: string, keyCode: number): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface Chrome {
-  /** The test server, for a page that also needs a WebSocket. */
   readonly server: Server;
-  /** Serves the HTML at /p/<n>/ and opens it; the kit is at ../../__pots/kit/. */
   open(html: string, options?: PageOptions): Promise<Page>;
-  /** Opens a page served before, by its address: another tab of the same link. */
   openUrl(url: string, options?: PageOptions): Promise<Page>;
-  /** The address of the web server, for other browsers. */
   serve(html: string): string;
-  /** Another HTML file under a link that serve gave, as a page folder's second file: its address. */
   serveFile(link: string, file: string, html: string): string;
-  /**
-   * What pages posted to their __pots/submit, as Pots would take it, in order: the link's path and the body. Each
-   * page's __pots/info gives version "v1"; a submission is answered with the status that answerWith set, 200 at first.
-   */
   submitted: { path: string; body: { submission: string; version: string; partial?: boolean; answers: Record<string, any> } }[];
   answerWith(status: number): void;
   stop(): Promise<void>;
@@ -111,14 +91,11 @@ export async function startChrome(path: string): Promise<Chrome> {
   const profile = mkdtempSync(join(tmpdir(), "pots-chrome-"));
   // --use-mock-keychain: with the tests' empty home folder, Chrome on macOS waits for the keychain and never loads a page.
   const browser: ChildProcess = spawn(path, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--use-mock-keychain", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: chromeEnv() });
-  // Why Chrome did not start: a slow start on a loaded runner, or a crash the log would otherwise hide.
   let stderr = "";
   browser.stderr?.on("data", (chunk: Buffer) => {
     stderr = `${stderr}${chunk.toString()}`.slice(-2_000);
   });
   let devtools: string | undefined;
-  // A file that is empty or not yet complete is read again after a wait. A cold start on a loaded runner can take
-  // longer than 15 seconds, which failed a CI job once (issue #120).
   for (let i = 0; i < 300 && !devtools; i++) {
     try {
       const [p, wsPath] = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n");
@@ -215,9 +192,7 @@ export async function startChrome(path: string): Promise<Chrome> {
       status = next;
     },
     async stop() {
-      // As a person closes it, so its helper processes end before the profile is removed.
       const exited = new Promise((resolve) => (browser.exitCode !== null ? resolve(undefined) : browser.once("exit", resolve)));
-      // Not awaited: the browser may close before it answers.
       send("Browser.close").catch(() => {});
       await Promise.race([exited, sleep(5000)]);
       if (browser.exitCode === null) browser.kill("SIGKILL");
@@ -229,7 +204,6 @@ export async function startChrome(path: string): Promise<Chrome> {
   };
 }
 
-/** A page with the kit's stylesheet and pots-ui.js, and the given body. */
 export function kitPage(body: string, { lang = "en", dir = "ltr", scripts = 1 } = {}): string {
   return `<!doctype html><html lang="${lang}" dir="${dir}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="../../__pots/kit/pots.css">${'<script src="../../__pots/kit/pots-ui.js"></script>'.repeat(scripts)}</head>

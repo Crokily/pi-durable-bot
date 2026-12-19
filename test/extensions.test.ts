@@ -8,14 +8,10 @@ import { afterAll, describe, expect, it } from "vitest";
 import { startFakeModel } from "./support/fake-model.ts";
 import { BOT, TestGateway, waitFor } from "./support/gateway.ts";
 
-// The pi extensions Pots loads for their model providers: only those in POTS_HOME/settings.json's "extensions", never the
-// ones pi itself has installed. Seen from outside, in `pots login --list`, and in a running gateway.
-
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pots-extensions-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** An extension that registers a provider with one model, whose key is set in the environment. */
 function providerExtension(file: string, provider: string): void {
   writeFileSync(
     file,
@@ -84,7 +80,6 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
     providerExtension(join(home, "extensions", "good.ts"), "good-ext");
     writeFileSync(join(home, "extensions", "none.ts"), "export default function () {}\n");
     writeFileSync(join(home, "extensions", "broken.ts"), 'export default function () { throw new Error("broken on purpose"); }\n');
-    // In a process of its own, as pots login runs it, with this home and pi folder.
     const script = `
       const { addExtension, openModels } = await import(${JSON.stringify(new URL("../src/agent/models.ts", import.meta.url).href)});
       const models = await openModels();
@@ -125,7 +120,6 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
 }
 `,
       );
-      // The page server keeps its port in the same file.
       const file = join(gateway.home, "settings.json");
       const settings = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
       writeFileSync(file, JSON.stringify({ ...settings, extensions: ["./extensions/late.ts"] }));

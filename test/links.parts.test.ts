@@ -5,8 +5,6 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { Links, type LinkWakes, retryTimes, sayWakes, type StartedRow } from "../src/pages/links.ts";
 
-// The lifecycle every one-time link shares, on its own: a table of the test's, a clock the test moves.
-
 const dirs: string[] = [];
 const opened: Database[] = [];
 afterAll(async () => {
@@ -43,7 +41,6 @@ describe("one-time links", () => {
     ).rejects.toThrow("the change failed");
     await sql.transaction((tx) => wakes.add(tx, "committed", "r2"));
     wakes.added();
-    // Once per request ID, also when it comes again.
     await sql.transaction((tx) => wakes.add(tx, "committed again", "r2"));
     wakes.added();
     await vi.waitFor(() => expect(said).toEqual(["committed"]));
@@ -61,7 +58,6 @@ describe("one-time links", () => {
     expect(await links.touch({ id: made.id, browser: "b1" }, now + 500)).toBe(true);
     expect((await links.byId(made.id))!.expires_at).toBe(1_500);
     now = 1_500;
-    // Its time came, before the timer ended it: an action does not bring it back.
     expect(await links.touch({ id: made.id, browser: "b1" }, now + 500)).toBe(false);
     expect((await links.byId(made.id))!.expires_at).toBe(1_500);
     links.stop();
@@ -74,7 +70,6 @@ describe("one-time links", () => {
     const made = await links.make({}, now + 100);
     await sql.run("UPDATE test_links SET state = 'started', browser = 'b1' WHERE id = ?", made.id);
     now = 1_050;
-    // Found due a moment ago, then renewed by an action.
     await sql.run("UPDATE test_links SET expires_at = 2_000 WHERE id = ?", made.id);
     expect(await links.end(made.id, "expired")).toBeUndefined();
     expect((await links.byId(made.id))!.state).toBe("started");

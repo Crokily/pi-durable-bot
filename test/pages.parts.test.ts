@@ -17,9 +17,6 @@ import { recordWakes } from "./support/wakes.ts";
 import { QuickTunnel } from "../src/pages/tunnel.ts";
 import { waitFor } from "./support/gateway.ts";
 
-// The page server's parts on their own: the pages and links of a bot on a clock the test moves, the Quick Tunnel with a
-// fake cloudflared, the download of cloudflared from a server of the test's own, and the host's port.
-
 const DAY = 86_400_000;
 const dirs: string[] = [];
 const temp = () => {
@@ -129,7 +126,6 @@ interface Fixture {
   pages: BotPages;
   woke: { note: string; requestId: string }[];
   now: number;
-  /** How many of the next wakes fail. */
   failWakes: number;
 }
 
@@ -137,7 +133,6 @@ async function fixture(): Promise<Fixture> {
   const dir = temp();
   const secrets = join(dir, "secrets");
   const sql = await openDatabase(join(dir, "bot.sqlite"));
-  // From the wall clock: a written file's time is compared with it.
   const state = { now: Date.now(), failWakes: 0 };
   const woke: Fixture["woke"] = [];
   const pages = await BotPages.open({
@@ -146,7 +141,6 @@ async function fixture(): Promise<Fixture> {
     sql,
     secretsDir: secrets,
     name: () => "Coworker",
-    // As the timers do: one wake per request ID.
     wakes: recordWakes(woke, state),
     print: () => {},
     clock: () => state.now,
@@ -221,7 +215,6 @@ describe("password links", () => {
     expect(f.woke).toEqual([]);
     expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe("A=written-a-moment-ago\n");
     expect(await f.pages.submitSecret(link.token, form({ A: "new" }))).toBe("saved");
-    // The claim's line goes once the link is marked used.
     expect(readFileSync(join(f.secrets, "r.env"), "utf8")).toBe("A=new\n");
     const next = await f.pages.createSecretLink({ file: "r.env", keys: ["B"] });
     expect(await f.pages.submitSecret(next.token, form({ B: "b" }))).toBe("saved");
@@ -235,7 +228,6 @@ describe("password links", () => {
       throw new Error("crash");
     };
     await expect(f.pages.submitSecret(written.token, form({ A: "kept" }))).rejects.toThrow("crash");
-    // A claim whose write never happened.
     await f.sql.run("UPDATE bot_secret_links SET state = 'writing', claimed_at = ? WHERE id = 2", f.now);
     f.pages.crashTests.afterSecretWrite = () => {};
     expect(f.woke).toEqual([]);
@@ -258,7 +250,6 @@ describe("password links", () => {
     };
     await expect(f.pages.submitSecret(first.token, form({ A: "a" }))).rejects.toThrow("crash");
     f.pages.crashTests.afterSecretWrite = () => {};
-    // Before the first link is marked used, the second writes the same file.
     expect(await f.pages.submitSecret(second.token, form({ B: "b" }))).toBe("saved");
     const claim = (await f.sql.get<{ claim: string }>("SELECT claim FROM bot_secret_links WHERE id = 1"))!.claim;
     expect(readFileSync(join(f.secrets, "s.env"), "utf8")).toBe(`A=a\n# pots-secret-claim: ${claim}\nB=b\n`);
@@ -275,7 +266,6 @@ describe("password links", () => {
     const link = await f.pages.createSecretLink({ file: "v.env", keys: ["A"] });
     expect(await f.pages.submitSecret(link.token, form({ A: "a" }))).toBe("saved");
     expect(await f.sql.all("SELECT state, claim FROM bot_secret_links")).toEqual([{ state: "used", claim: null }]);
-    // As an earlier version left it: the link used, and its claim in the table and in the file.
     await f.sql.run("UPDATE bot_secret_links SET claim = 'c0ffee'");
     writeFileSync(join(f.secrets, "v.env"), "A=a\n# pots-secret-claim: c0ffee\nB=b\n");
     await f.pages.resume();
@@ -302,7 +292,6 @@ describe("password links", () => {
     expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
     expect(f.woke).toEqual([]);
     expect(readFileSync(join(f.secrets, "a.env"), "utf8")).toContain("A=kept");
-    // The mark and the wake are one transaction: neither is there.
     expect(await f.sql.get("SELECT state, woken_at FROM bot_secret_links")).toEqual({ state: "writing", woken_at: null });
     expect(await f.pages.submitSecret(link.token, form({ A: "again" }))).toBe("used");
     await f.pages.resume();
@@ -343,7 +332,6 @@ describe("page cleanup", () => {
     page(f, "edited-meanwhile");
     page(f, "untouched");
     const link = await f.pages.createLink("opened-meanwhile");
-    // The daily look sees the other two for the first time.
     expect(await f.pages.cleanup()).toEqual([]);
     f.now += (PAGE_DAYS + 1) * DAY;
     const deleted = await f.pages.cleanup({
@@ -361,7 +349,6 @@ describe("page cleanup", () => {
     page(f, "linked-before");
     page(f, "linked-meanwhile");
     page(f, "untouched");
-    // The daily look sees them for the first time.
     expect(await f.pages.cleanup()).toEqual([]);
     f.now += (PAGE_DAYS + 1) * DAY;
     const before = await f.pages.createLink("linked-before");
@@ -408,7 +395,6 @@ describe("page cleanup", () => {
     expect(await f.pages.openLink(first.token)).toBeUndefined();
     const second = await f.pages.createLink("gone");
     expect(await f.pages.openLink(second.token)).toMatchObject({ id: "L2", page: "gone" });
-    // Deleted and made again with nobody opening it between: the old link is still dead.
     rmSync(join(f.dir, "pages", "gone"), { recursive: true });
     page(f, "gone", "<h1>third page</h1>");
     expect(await f.pages.openLink(second.token)).toBeUndefined();
@@ -422,14 +408,12 @@ describe("page cleanup", () => {
     writeFileSync(join(f.dir, "pages", "site", "img", "a.svg"), "<svg/>");
     await f.pages.cleanup();
     f.now += (PAGE_DAYS - 1) * DAY;
-    // The bot copies a file in with an old time, as cp -p does.
     writeFileSync(join(f.dir, "pages", "site", "img", "b.svg"), "<svg/>");
     utimesSync(join(f.dir, "pages", "site", "img", "b.svg"), new Date(2020, 0, 1), new Date(2020, 0, 1));
     await f.pages.cleanup();
     f.now += 2 * DAY;
     expect(await f.pages.cleanup()).toEqual([]);
 
-    // A page folder that is a link is not a page: its target stays.
     const outside = join(f.dir, "outside");
     mkdirSync(outside);
     writeFileSync(join(outside, "keep-me.txt"), "x");
@@ -444,7 +428,6 @@ describe("page cleanup", () => {
   });
 });
 
-/** A fake cloudflared: says an address and a connection as cloudflared does; it ends or changes address when the test says. */
 const FAKE = `
 const fs = require("fs");
 const [dir] = process.argv.slice(2);
@@ -559,14 +542,12 @@ describe("the Quick Tunnel", () => {
   });
 
   it.skipIf(process.platform === "win32")("stops a cloudflared that a crashed gateway left running", async () => {
-    // A process whose command line names cloudflared and this home's config file, as the tunnel starts it.
     const left = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "cloudflared", "--config", join(dir, "cloudflared.yml")], { stdio: "ignore" });
     writeFileSync(join(dir, "cloudflared.pid"), `${left.pid}\n${join(dir, "cloudflared.yml")}\n`);
     const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     try {
       await make().ensure();
       await waitFor(() => !running(left.pid!), { what: "the left cloudflared to stop", timeout: 5_000 });
-      // A process ID file that names another program does not stop it.
       await tunnel!.stop();
       writeFileSync(join(dir, "cloudflared.pid"), `${unrelated.pid}\n${join(dir, "cloudflared.yml")}\n`);
       await make().ensure();
@@ -687,7 +668,6 @@ describe("the page host", () => {
     const secret = await pages.secret(f.pages, { file: "a.env", keys: ["A"] });
     expect(secret.note).toContain("Cloudflare can see what is typed on the page");
     expect(readFileSync(join(dir, "runs"), "utf8")).toBe("1");
-    // The password page says so, when the address is a Quick Tunnel.
     const form = await fetch(`http://127.0.0.1:${pages.port}${new URL(secret.url).pathname}`);
     expect(await form.text()).toContain("Cloudflare can see what you type here");
 
@@ -701,7 +681,6 @@ describe("the page host", () => {
   });
 });
 
-/** A small tar.gz with one file, as the macOS release is made. */
 function tgz(name: string, content: Buffer): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, "utf8");
@@ -795,7 +774,6 @@ describe("the cloudflared download", () => {
     );
     expect(readdirSync(bin)).toEqual([]);
     cut = false;
-    // What a download cut off by a crash left is cleared by the next one.
     writeFileSync(join(bin, "cloudflared.0a1b2c3d4e5f.download"), "half");
     const windows = await downloadCloudflared(bin, { releases: base, platform: "win32", arch: "x64", assets: { "win32-x64": { name: "cf-raw", sha256: sha(program) } } });
     expect(windows).toBe(join(bin, "cloudflared.exe"));
@@ -814,7 +792,6 @@ describe("the cloudflared download", () => {
   });
 });
 
-// The real release from GitHub, and a real Quick Tunnel through Cloudflare. Run with: POTS_TEST_NETWORK=1 npx vitest run test/pages.parts.test.ts
 describe.skipIf(!process.env.POTS_TEST_NETWORK)("the real cloudflared", { timeout: 300_000 }, () => {
   it("downloads the pinned release, checks it, runs it, and serves a page through a Quick Tunnel", async () => {
     const bin = temp();

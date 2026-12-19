@@ -4,9 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, startFakeModel, wakeLine } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// Children that start children, from outside: a real gateway whose fake main agent starts a lead child, and the lead
-// starts children of its own with the task tool, from a script or step by step, and waits for them.
-
 let model: FakeModel;
 let gateway: TestGateway;
 
@@ -16,7 +13,6 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
 
-/** Whether a person put the file go in the workspace. */
 const go = () => existsSync(join(gateway.botDir, "workspace", "go"));
 const putGo = () => writeFileSync(join(gateway.botDir, "workspace", "go"), "");
 const go2 = () => existsSync(join(gateway.botDir, "workspace", "go2"));
@@ -24,7 +20,6 @@ const putGo2 = () => writeFileSync(join(gateway.botDir, "workspace", "go2"), "")
 const bash = (command: string): FakeReply => ({ call: { name: "bash", arguments: { command } } });
 const task = (args: Record<string, unknown>): FakeReply => ({ call: { name: "task", arguments: args } });
 
-/** What a lead does for each brief, step by step; then it answers with the result of its last step. */
 const LEADS: Record<string, FakeReply[]> = {
   "fan out": [
     {
@@ -69,11 +64,6 @@ const LEADS: Record<string, FakeReply[]> = {
   ],
 };
 
-/**
- * The main agent starts a lead for "please lead <brief>", stops a child for "stop <child>", lists its children for
- * "please list", reads a child's result for "what did <child> say", and passes on a child's failure in the place. A
- * grandchild answers "one" at once, "two" once go is there, or runs a command and then its model fails for good.
- */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
   const brief = request.messages[0]?.content ?? "";
@@ -94,7 +84,6 @@ function script(request: FakeRequest): FakeReply {
     return { text: "?" };
   }
   if (isChild(request) && brief.split("\n")[1] === "answer, then handle a failure") {
-    // Answers, then stops the child whose failure it hears of, and works on until go is there.
     if (last?.role === "user" && last.content.startsWith("[your child")) return task({ action: "stop", child: "c2" });
     if (last?.role === "tool" && last.content.startsWith("Stopped c2")) return bash("until [ -e go ]; do sleep 0.2; done");
     if (step === 0) return task({ action: "start", title: "doomed", brief: "fail after a nap" });
@@ -127,26 +116,20 @@ async function setUp(settings: Record<string, unknown> = {}): Promise<void> {
   await gateway.start();
 }
 
-/** The results of the main agent's tool calls, oldest first, as its last request has them. */
 const mainResults = () =>
   (
     agentRequests(model)
       .filter((request) => !isChild(request))
       .at(-1)?.messages ?? []
   ).flatMap((message) => (message.role === "tool" ? [message.content] : []));
-/** The main agent's next task result that starts with start, after the first `after` results. */
 async function mainResult(start: string, after = 0): Promise<string> {
   const next = () => mainResults().slice(after).find((each) => each.startsWith(start));
   await waitFor(() => next() !== undefined, { what: `the result "${start}"` });
   return next()!;
 }
-/** The lead's answer: its last request's answer is what it got from its last step. */
 const leadAnswer = async () => new RegExp(`^c1 "lead": ended`, "m").test(await gateway.command("children"));
-/** The lead's requests, oldest first: c1's, or another lead's. */
 const leadRequests = (id = "c1") => model.requests.filter((request) => isChild(request) && request.messages[0]?.content.startsWith(`[brief from the main agent; you are child ${id}]`));
-/** Whether the gateway printed this line. */
 const printed = (message: string) => gateway.output.some((line) => line.message === message);
-/** A hold of the gateway's, while its file is in the bot's folder; for child-keep, of only the child `only`. */
 const hold = (name: "child-start" | "after-child-stop" | "child-keep", only = "") => writeFileSync(join(gateway.botDir, `hold-${name}`), only);
 const release = (name: "child-start" | "after-child-stop" | "child-keep") => rmSync(join(gateway.botDir, `hold-${name}`), { force: true });
 const reports = () => gateway.sent().filter((record) => record.text?.startsWith("report:"));
@@ -166,7 +149,6 @@ describe("children that start children", { timeout: 90_000 }, () => {
       const children = await gateway.command("children");
       return /^c2 "one": ended/m.test(children) && /^c3 "two": working/m.test(children);
     }, { what: "the grandchildren" });
-    // A child has the task tool; its children start with a brief from it, for its place.
     expect(leadRequests()[0]!.tools).toContain("task");
     const grandchild = model.requests.find((request) => request.messages[0]?.content.startsWith("[brief from child c1"))!;
     expect(grandchild.messages[0]!.content).toMatch(/^\[brief from child c1; you are child c[23]\]\n/);
@@ -174,7 +156,6 @@ describe("children that start children", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} please list`);
     expect(await mainResult('c1 "lead"')).toMatch(/^c1 "lead": working, for .*\n {2}In codemode .*\n(?: {2}.*\n)*? {2}c2 "one": ended .*started by c1.*\n {2}c3 "two": working.*started by c1/);
 
-    // The lead waits without a process of its own, and no end of a grandchild wakes the main agent.
     await pause(1_000);
     expect(leadRequests()).toHaveLength(1);
     putGo();
@@ -232,7 +213,6 @@ describe("children that start children", { timeout: 90_000 }, () => {
       putGo();
       await gateway.start();
       await waitFor(leadAnswer, { what: "the lead's end" });
-      // The wait was not run again: the lead asked its model once more, with the wait's result.
       expect(leadRequests()).toHaveLength(3);
       expect(await said("c1")).toMatch(/lead got: All of them ended: c2\.\n\nc2 "one": ended [^\n]*\nIts final message:\ntwo$/);
     });
@@ -305,7 +285,6 @@ describe("children that start children", { timeout: 90_000 }, () => {
     await waitFor(leadAnswer, { what: "the lead's end" });
     const files = [...(await said("c1")).matchAll(/all of it is in (\S+?\.md)\./g)].map((match) => match[1]!);
     expect(files).toHaveLength(4);
-    // Each file has the answer of its own child only.
     expect(files.map((file) => [...new Set(readFileSync(file, "utf8").match(/^c\d+(?= line 2100$)/gm))])).toEqual([["c2"], ["c3"], ["c4"], ["c5"]]);
   });
 
@@ -355,11 +334,9 @@ describe("children that start children", { timeout: 90_000 }, () => {
     await waitFor(async () => /^c3 "two": working/m.test(await gateway.command("children")), { what: "the first lead's children" });
     gateway.say("general", "alice", `@${ME} please lead start two`);
     await waitFor(async () => /^c6 "two": working/m.test(await gateway.command("children")), { what: "the second lead's children" });
-    // As a child's commands have them: its ID and its bot.
     const as = { env: { POTS_BOT: "coworker", POTS_CHILD: "c4" } };
     expect((await gateway.run(["children", "--stop", "c2"], as)).stdout).toMatch(/No child c2 of yours/);
     expect((await gateway.run(["children", "--stop-all"], as)).stdout).toMatch(/^Stopped c5 \("one"\)\. .*\nStopped c6 \("two"\)\./);
-    // Another bot's child stops none of them, its ID being no child of this bot.
     const other = { env: { POTS_BOT: "elsewhere", POTS_CHILD: "c1" } };
     for (const stop of [["--stop", "c2"], ["--stop-all"]]) {
       const result = await gateway.run(["children", "--bot", "coworker", ...stop], other);
@@ -413,7 +390,6 @@ describe("children that start children", { timeout: 90_000 }, () => {
 
   it("keeps the answer of a child to a failure's message across a restart, after it stopped the failed child", async () => {
     await setUp();
-    // The lead's first answer is held until the failure came as a new run: the lead still works.
     hold("child-keep", "c1");
     gateway.say("general", "alice", `@${ME} please lead answer, then handle a failure`);
     await waitFor(() => leadRequests().some((request) => request.messages.at(-1)?.content.startsWith("[your child c2")), { what: "the failure's message" });

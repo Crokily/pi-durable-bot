@@ -1,4 +1,3 @@
-/** Pots' setup, chat and sign-in pages share the same controls and words. */
 import type { Language } from "../core/language.ts";
 
 const en = {

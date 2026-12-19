@@ -5,10 +5,6 @@ import { Argument, Command, Flag } from "effect/cli";
 import { botPaths } from "../bot/definition.ts";
 import { botDir, resolveBot, userError } from "./control.ts";
 
-// pots trace: what the bot did, from the spans in its gw_spans table. A wake has three parts, linked to each other: the
-// events that woke the bot (one trace each), the wake (its decision and delivery), and the agent's run for it
-// (pi-durable's task phases, the model requests, the tool calls, and what the gateway sent for them).
-
 interface Span {
   span_id: string;
   trace_id: string;
@@ -68,7 +64,6 @@ export const traceCommand = Command.make(
         all("SELECT * FROM gw_spans WHERE name = 'send' AND json_extract(attributes, '$.send') = ? ORDER BY start_at DESC LIMIT 1", key)[0] ??
         all("SELECT * FROM gw_spans WHERE name = 'wake' AND json_extract(attributes, '$.wake') = ? ORDER BY start_at DESC LIMIT 1", key)[0];
       if (!found) return yield* Effect.fail(userError(`no trace, send or wake ${JSON.stringify(key)} in the last 7 days`));
-      // From a run or a send in it, go back to the wake that started the run.
       const start = trace(found.trace_id);
       const wake =
         start.find((span) => span.name === "wake" && span.parent_id === null) ??
@@ -104,14 +99,8 @@ function links(span: Span): string[] {
   return linkList(span).map((link) => link.span_id);
 }
 
-/** A wake links to the events it is about and to the agent's run for it (LINK in src/gateway/telemetry.ts). */
 const isRun = (link: Link) => link.attributes?.["pots.link"] === "run";
 
-/**
- * The spans that link to a wake or a submission, by its ID, in table order: the questions runs() asks. Few spans have
- * links (wakes, sends, submissions), so one pass over them, at the first question, answers every later one. The IDs are
- * read from the text, as LIKE '%"span_id":"<id>"%' finds them, without parsing the long list of events of every wake.
- */
 function linkingSpans(all: (sql: string, ...params: (string | number)[]) => Span[]): (id: string) => Span[] {
   let from: Map<string, Span[]> | undefined;
   return (id) => {
@@ -128,12 +117,6 @@ function linkingSpans(all: (sql: string, ...params: (string | number)[]) => Span
   };
 }
 
-/**
- * The traces of the agent's runs for a wake. The wake links to its run's stored trace context, which stays the first
- * one when the wake is delivered again after a crash. Besides: pi-durable's submission span and the agent's sends link
- * to the wake; a submission that steers a running run links to that run, and a run for several submissions links to
- * the others.
- */
 function runs(linking: (id: string) => Span[], wake: Span): string[] {
   const traces = new Set(linkList(wake).filter(isRun).map((link) => link.trace_id));
   for (const span of linking(wake.span_id)) {
@@ -146,11 +129,6 @@ function runs(linking: (id: string) => Span[], wake: Span): string[] {
   return [...traces];
 }
 
-/**
- * The traces of the children's runs that the agent's runs started: a child's submission is the start of its own trace,
- * linked to the phase of the run that gave it the message (the reporter in src/agent/children.ts). The run's own
- * conversation is the main one; a submission of another conversation is a child's.
- */
 function childRuns(all: (sql: string, ...params: (string | number)[]) => Span[], runTraces: readonly string[]): string[] {
   const found: string[] = [];
   for (const traceId of runTraces) {
@@ -171,15 +149,10 @@ function usage(span: Span) {
   return { input: count("usage.input") + cacheRead + count("usage.cache_write"), cacheRead, output: count("usage.output"), cost: count("cost.total") };
 }
 
-/** "92% cached": the share of input the provider read from its prompt cache. */
 function cached(cacheRead: number, input: number): string {
   return `${input > 0 ? Math.round((100 * cacheRead) / input) : 0}% cached`;
 }
 
-/**
- * The model requests of the listed wakes together: how much input the prompt cache served, and what the requests that
- * missed it cost. For people; the agent is not told, as it cannot steer the provider's cache.
- */
 function cacheTotals(requests: Span[]): string {
   if (requests.length === 0) return "No model requests.";
   let input = 0;
@@ -204,7 +177,6 @@ function cacheTotals(requests: Span[]): string {
   );
 }
 
-/** One line per wake: when, why, where, events, sends, model requests, how long, and its trace ID. */
 function summary(wake: Span, spans: Span[]): string {
   const facts = attributes(wake);
   const events = typeof facts.events === "string" && facts.events ? facts.events.split(",").length : 0;
@@ -228,10 +200,6 @@ function summary(wake: Span, spans: Span[]): string {
   ].join("  ");
 }
 
-/**
- * A wake as trees: the wake, then the agent's runs for it, the runs of the children they started, then the events it is
- * about. Times count from the wake.
- */
 function view(parts: Span[][], children: Span[][], events: Span[]): string {
   const start = Math.min(...parts.flat().map((span) => span.start_at));
   const lines: string[] = [];
@@ -248,7 +216,6 @@ function view(parts: Span[][], children: Span[][], events: Span[]): string {
   return lines.join("\n");
 }
 
-/** Spans as a tree, with each span's time from `start` and its duration. */
 function tree(spans: Span[], start: number): string[] {
   const ids = new Set(spans.map((span) => span.span_id));
   const children = new Map<string | null, Span[]>();
@@ -270,7 +237,6 @@ function tree(spans: Span[], start: number): string[] {
   return lines;
 }
 
-/** A span in a few words. pi's spans get short names; the gateway's show their attributes. */
 function label(span: Span): string {
   const facts = attributes(span);
   switch (span.name) {

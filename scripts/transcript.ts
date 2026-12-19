@@ -1,5 +1,3 @@
-// Print the newest entries of a bot's pi-durable transcript, shortened. Read-only.
-//   node scripts/transcript.ts <bot id> [count]
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BOTS_DIR } from "../src/core/home.ts";

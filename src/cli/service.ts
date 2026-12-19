@@ -9,35 +9,23 @@ import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGate
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 
-// The gateway as a background service of the user who runs it, so it starts at login and the bots can use the desktop
-// and its browser. macOS: a LaunchAgent. Linux: a systemd user unit with lingering, or a system unit with --system for
-// servers. Windows: a Task Scheduler task at logon that starts the gateway without a window.
-
 export interface ServiceManager {
-  /** "launchd", "systemd --user", "systemd" or "Task Scheduler". */
   readonly kind: string;
   readonly installed: () => boolean;
-  /**
-   * Write the service and (re)start it. admin: on Windows, set up pots admin, for which Windows asks once; false when
-   * the person has not agreed yet that the bot gets full control (pots init's setup page): the bot sets it up later.
-   */
   readonly install: (options: { system: boolean; admin?: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly uninstall: () => Effect.Effect<void, ReturnType<typeof userError>>;
   readonly restart: () => Effect.Effect<void, ReturnType<typeof userError>>;
-  /** Show the gateway's output: the last lines, then new ones with follow. */
   readonly logs: (options: { lines: number; follow: boolean }) => Effect.Effect<void, ReturnType<typeof userError>>;
 }
 
 export class Service extends Context.Service<Service, ServiceManager>()("pots/Service") {}
 
-/** What the service runs: this node, this package's `pots start`, and the PATH of the person who installs it. */
 const gateway = {
   node: process.execPath,
   entry: fileURLToPath(new URL(`./pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url)),
   path: [dirname(process.execPath), ...(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")]
     .filter((item, index, all) => item && all.indexOf(item) === index)
     .join(process.platform === "win32" ? ";" : ":"),
-  /** Only when it is not the default, so the service keeps finding the same bots. */
   home: process.env.POTS_HOME,
 };
 const LOG_FILE = join(LOGS_DIR, "gateway.log");
@@ -56,10 +44,6 @@ const run = (command: string, args: readonly string[], options: { input?: string
     },
   });
 
-/**
- * Write the service's files. A folder that this user may not write in, such as a ~/Library/LaunchAgents that an installer
- * gave to root, is named with its owner and the command that gives it back.
- */
 const writeFiles = (write: () => void) =>
   Effect.try({
     try: write,
@@ -70,12 +54,6 @@ const writeFiles = (write: () => void) =>
     },
   });
 
-/**
- * Why this user may not write a path in their home folder when another user owns it: the path, or the nearest folder
- * above it that is there, with its owner and the command that makes it yours. Nothing when that is this user's own, as
- * a read-only file is, or lies outside the home folder, also through a link: a folder there of another user is no
- * mistake to undo.
- */
 export function notYours(path: string, uid = process.getuid?.()): string | undefined {
   if (uid === undefined) return undefined;
   let home: string;
@@ -91,7 +69,7 @@ export function notYours(path: string, uid = process.getuid?.()): string | undef
       owner = statSync(folder).uid;
       real = realpathSync(folder);
     } catch {
-      continue; // not there yet: the folder above counts
+      continue;
     }
     if (owner === uid || !real.startsWith(`${home}/`)) return undefined;
     return `${real} belongs to ${userName(owner)}. To make it yours: sudo chown "$(whoami)" '${real.replaceAll("'", "'\\''")}'`;
@@ -99,7 +77,6 @@ export function notYours(path: string, uid = process.getuid?.()): string | undef
   return undefined;
 }
 
-/** A user's name, or their number when it cannot be had. */
 function userName(uid: number): string {
   try {
     return execFileSync("id", ["-nu", String(uid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || `user ${uid}`;
@@ -108,7 +85,6 @@ function userName(uid: number): string {
   }
 }
 
-/** Show a file's last lines, then follow it, the way `tail -f` does. */
 const tailFile = (file: string, { lines, follow }: { lines: number; follow: boolean }) =>
   Effect.gen(function* () {
     if (!existsSync(file)) return yield* Effect.fail(userError(`no log yet at ${file}`));
@@ -127,7 +103,6 @@ const tailFile = (file: string, { lines, follow }: { lines: number; follow: bool
     });
   });
 
-/** Wait for an external command that shows output, such as `journalctl -f`. */
 const passthrough = (command: string, args: readonly string[]) =>
   Effect.callback<void, ReturnType<typeof userError>>((resume) => {
     const child = spawn(command, args, { stdio: "inherit" });
@@ -135,8 +110,6 @@ const passthrough = (command: string, args: readonly string[]) =>
     child.on("error", (error) => resume(Effect.fail(userError(`${command}: ${error.message}`))));
     return Effect.sync(() => child.kill());
   });
-
-// ---- macOS ----
 
 const LABEL = "io.github.crokily.pots";
 const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
@@ -189,8 +162,6 @@ const launchd: ServiceManager = {
   logs: (options) => tailFile(LOG_FILE, options),
 };
 
-// ---- Linux ----
-
 const userUnit = join(homedir(), ".config/systemd/user/pots.service");
 const systemUnit = "/etc/systemd/system/pots.service";
 
@@ -230,7 +201,6 @@ function upgradeUnit(text: string): string | undefined {
   return upgraded === text ? undefined : upgraded;
 }
 
-/** The user a system unit runs the gateway as: its User=, or root without one. Undefined when it cannot be read. */
 function unitUser(file: string): string | undefined {
   try {
     return /^User=(.*)$/m.exec(readFileSync(file, "utf8"))?.[1]?.trim() ?? "root";
@@ -239,7 +209,6 @@ function unitUser(file: string): string | undefined {
   }
 }
 
-/** Write a file whole: to a part file next to it, then renamed, so that a failed write leaves no half unit. */
 function writeWhole(file: string, text: string): void {
   const part = `${file}.${process.pid}.part`;
   try {
@@ -253,11 +222,6 @@ function writeWhole(file: string, text: string): void {
 
 const isMe = (user: string) => user === userInfo().username || user === String(userInfo().uid);
 
-/**
- * systemd: a user unit, or a system unit with --system. One Pots per Linux user: a system unit that runs as another
- * user is that user's, so it counts as not there, and this user gets a user unit of their own. Paths and commands can be
- * given for tests.
- */
 export function systemdManager(files = { user: userUnit, system: systemUnit }, exec: typeof run = run): ServiceManager {
   const ownSystem = () => {
     const user = unitUser(files.system);
@@ -267,8 +231,6 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
     const user = unitUser(files.system);
     return user !== undefined && !isMe(user) ? user : undefined;
   };
-  // Containers, WSL without systemd and some servers have no systemd manager, or none for this user: checked before a
-  // unit is written, so that no unit stays behind that counts as an installed service.
   // The system manager is asked through sudo, as the steps after it, which root reaches also without the system bus.
   const answers = (system: boolean) =>
     (system ? exec("sudo", ["systemctl", "show-environment"]) : exec("systemctl", ["--user", "show-environment"])).pipe(
@@ -290,7 +252,6 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
           yield* answers(true);
           if (existsSync(files.user)) yield* manager.uninstall();
           const fresh = !existsSync(files.system);
-          // Only a unit this install wrote is taken back, never one that another install wrote meanwhile.
           let wrote = false;
           yield* Effect.gen(function* () {
             yield* exec("sudo", ["tee", files.system], { input: unitText(true) });
@@ -299,7 +260,6 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
             yield* exec("sudo", ["systemctl", "enable", "pots.service"]);
             yield* exec("sudo", ["systemctl", "restart", "pots.service"]);
           }).pipe(
-            // A new unit that did not start goes again, so that the service does not count as installed.
             Effect.tapError(() =>
               fresh && wrote
                 ? Effect.gen(function* () {
@@ -355,7 +315,6 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
           yield* exec("systemctl", ["--user", "daemon-reload"]);
         }
       }),
-    // After an upgrade people run pots service restart, so it also brings a unit that an older version wrote up to date.
     restart: () =>
       Effect.gen(function* () {
         if (ownSystem()) {
@@ -380,21 +339,13 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
   return manager;
 }
 
-// ---- Windows ----
-
 const TASK = "Pots";
 const launcher = join(POTS_HOME, "bin", "gateway.vbs");
-/** A PowerShell string literal. */
 const ps = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
 
-/** As long as systemd (TimeoutStopSec) and launchd (ExitTimeOut) let the gateway stop before they kill it. */
 const STOP_TIMEOUT_MS = 30_000;
 
-/**
- * Ask the gateway with this process ID to stop, as SIGTERM does elsewhere (gatewayPipe). False when nothing listens, as
- * with a gateway older than this request; true when it answered, or took the request and ended before it could.
- */
 export function askGatewayToStop(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
     let connected = false;
@@ -409,10 +360,6 @@ export function askGatewayToStop(pid: number): Promise<boolean> {
   });
 }
 
-/**
- * Stop the gateway the task started, as systemd and launchd do: ask it to stop, and end its processes only when it has
- * not ended within their time. Then stop the task, whose launcher starts the gateway again after an exit with an error.
- */
 const stopWindowsGateway = Effect.gen(function* () {
   const pid = runningGateway();
   if (pid !== undefined && (yield* Effect.promise(() => askGatewayToStop(pid)))) {
@@ -433,7 +380,6 @@ const windows: ServiceManager = {
       const fresh = !existsSync(launcher);
       mkdirSync(dirname(launcher), { recursive: true });
       mkdirSync(LOGS_DIR, { recursive: true });
-      // Starts the gateway without a window and starts it again if it stops with an error. A VBScript string doubles its quotes.
       const vbs = (text: string) => `"${text.replaceAll('"', '""')}"`;
       const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
       writeVbs(
@@ -457,20 +403,14 @@ const windows: ServiceManager = {
           `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${ps(`"${launcher}"`)}`,
           "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
           "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
-          // A gateway that someone set to run with the highest privileges keeps them.
           `$level = if ((Get-ScheduledTask -TaskName ${ps(TASK)} -ErrorAction SilentlyContinue).Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
           "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
           `Register-ScheduledTask -TaskName ${ps(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
           `Start-ScheduledTask -TaskName ${ps(TASK)}`,
         ].join("; "),
       ).pipe(
-        // A first install whose task did not register leaves no launcher, so that the next one is first too and asks
-        // about pots admin.
         Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(launcher, { force: true })) : Effect.void)),
       );
-      // pots admin: Windows asks once, at the first install, so that the bot runs administrator commands without a prompt
-      // each time. An update does not ask again someone who said No; pots admin --setup does. Not before the person
-      // agreed that the bot gets full control: then the bot asks for it with pots admin --setup.
       if (!fresh || options.admin === false) return;
       const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
       const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
@@ -480,7 +420,6 @@ const windows: ServiceManager = {
   uninstall: () =>
     Effect.gen(function* () {
       yield* stopWindowsGateway;
-      // Pots' VNC service and pots admin's task, with pots admin's own rights, before the task goes.
       const { ADMIN_TASK, adminLauncher, removeAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
       const { removeVncService, VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
       if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
@@ -497,13 +436,8 @@ const windows: ServiceManager = {
   logs: (options) => tailFile(LOG_FILE, options),
 };
 
-/**
- * How long a gateway that the service starts may take to come up with its bots, for every command that waits for it:
- * pots service install and restart, and pots init. Some computers take half a minute to load the gateway.
- */
 export const GATEWAY_START_WAIT_MS = 90_000;
 
-/** The gateway before a restart, to tell the new one from it: its process ID, and each bot's bot.json.error as it was. */
 export interface BeforeRestart {
   readonly pid: number | undefined;
   readonly errors: ReadonlyMap<string, string>;
@@ -518,17 +452,11 @@ export function beforeRestart(): BeforeRestart {
   return { pid: runningGateway(), errors };
 }
 
-/**
- * After a restart or an install: wait until a gateway other than the one before runs and each bot answers or fails to
- * start, at most GATEWAY_START_WAIT_MS, and say what runs. A gateway that does not come up fails, with where to look.
- */
 export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATEWAY_START_WAIT_MS) =>
   Effect.gen(function* () {
     const deadline = Date.now() + wait;
     const logs = "pots service logs";
-    // Each process ID's command line is read once while this waits.
     const checked = new Map<number, boolean>();
-    // A gateway that runs and is not the one before.
     const live = Effect.gen(function* () {
       let found = runningGateway(checked);
       while (found === undefined || found === before.pid) {
@@ -543,8 +471,6 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     let running = new Map<string, string | undefined>();
     let failed = new Map<string, string>();
     for (;;) {
-      // A gateway that ended while it started, and the one the service started again, if it does: what the first one
-      // said is gone.
       const now = runningGateway(checked);
       if (now !== pid) {
         pid = now ?? (yield* live);
@@ -555,16 +481,13 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
         if (running.has(id) || failed.has(id)) continue;
         const left = deadline - Date.now();
         if (left <= 0) break;
-        // A bot that took the request and does not answer is asked again, until the time is up.
         const status = Option.flatten(yield* Effect.option(control(id, "GET", "/status")).pipe(Effect.timeoutOption(Math.min(2_000, left))));
         if (Option.isSome(status)) running.set(id, (status.value as { version?: string }).version);
         else {
-          // The new gateway writes the bot.json.error of a bot it cannot start anew, even with the same reason.
           const error = botError(id);
           if (error.mark !== undefined && error.mark !== before.errors.get(id)) failed.set(id, error.reason);
         }
       }
-      // Said only of a gateway that still runs.
       if ((running.size + failed.size === bots.length || Date.now() > deadline) && runningGateway(checked) === pid) break;
       yield* Effect.sleep("500 millis");
     }
@@ -581,5 +504,4 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     return lines.join("\n");
   });
 
-/** The service manager of this platform. */
 export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchd : process.platform === "win32" ? windows : systemdManager());

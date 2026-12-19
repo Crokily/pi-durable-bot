@@ -11,34 +11,18 @@ import type { Print } from "../gateway/config.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 import { ENDED, STOPPING, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
 
-// Login pages: one-time links with which a person signs in to a model provider, with a subscription or an API key, from
-// any device. The login is pi's own (models.login), run in this process as pots login runs it in a terminal, so the
-// callback servers stay here, and the PKCE verifier too, unless pi puts it in the sign-in URL (Anthropic's does). The
-// page renders pi's AuthInteraction: pi's questions become fields and buttons, its sign-in links and device codes are
-// shown, and the page follows pi while it waits. pi writes the login to its auth.json, which every bot of this user and
-// the pi command line share. Nothing happens before Start; the first browser that presses Start keeps the link (a
-// cookie). The person may sign in several times, until Done or the end of the link. Each login wakes the bot once, with
-// the provider and the models it can use now: never a key, a code, a sign-in URL, an account, or pi's own error text,
-// which can hold a provider's answer.
-//
 // pi reads a stored key as a config value: "!command" runs a command, and "$NAME" takes an environment variable. A key
 // typed on the page is stored so that pi reads it back as it was typed (literalKey): a page never runs a command here.
 
-/** A login link that nobody started stops working after this long. */
 export const LOGIN_UNOPENED_MS = 3_600_000;
 /** How long a login link works after Start: as long as OpenAI's device codes. */
 export const LOGIN_MINUTES = 15;
-/** The name of the cookie that binds a link to the browser that pressed Start. */
 export const LOGIN_COOKIE = "pots_login";
-/** How long a page's question for news waits. For tests: change it. */
 export const loginTimes = { waitMs: 20_000 };
 
 const MAX_TEXT = 2_000;
-/** The longest answer to one of pi's questions: a key, a code or a pasted URL. */
 const MAX_ANSWER = 8_192;
-/** What the page shows of pi's messages, at most, so a long one cannot fill it. */
 const MAX_SHOWN = 2_000;
-/** Models listed in a wake, at most. */
 const MAX_LISTED = 12;
 
 const SCHEMA = `
@@ -73,17 +57,12 @@ CREATE TABLE IF NOT EXISTS bot_logins (
 type Stored = "open" | "started" | "done" | "expired" | "revoked" | "restarted";
 
 interface LinkRow extends StartedRow {
-  /** The provider the bot made the link for, or null for any. */
   provider: string | null;
   text: string;
   state: Stored;
-  /** The provider of the login that runs now: a restart in the middle of it loses it. */
   running: string | null;
-  /** Logins of this link that did not succeed, for the wake at its end. */
   failed: number;
-  /** 1: the page is on this computer (the setup page opened here), so pi's ways that work only here are offered too. */
   local: number;
-  /** 1: the page is opened over the local network (a setup page there), at this computer's LAN address only. */
   lan: number;
 }
 
@@ -93,39 +72,25 @@ interface LoginRow {
   provider: string;
   way: AuthType;
   at: number;
-  /** The wake's note, written before it is sent, so a wake sent again says the same. */
   note: string;
   woken_at: number | null;
 }
 
-/** A provider the page offers, for one way. */
 export interface Choice {
   readonly id: string;
   readonly name: string;
   readonly detail?: string;
-  /** A file name in kit/init/icons, without .svg, when Pots has one. */
   readonly icon?: string;
-  /** pi has a login or key of this provider stored now, which a new one replaces. */
   readonly replaces: boolean;
-  /**
-   * What is stored, as a word that holds no secret, for a replace the person confirmed: the page sends it back with the
-   * login, and the login asks again when what is stored differs at its turn.
-   */
   readonly stored?: string;
 }
 
-/** One of pi's events as the page shows it. URLs are http or https only, as pi checks them. */
 type Shown =
   | { readonly type: "auth_url"; readonly url: string; readonly instructions?: string }
   | { readonly type: "device_code"; readonly userCode: string; readonly verificationUri: string; readonly expiresAt?: number }
   | { readonly type: "info"; readonly message: string; readonly links: readonly { url: string; label?: string }[] }
   | { readonly type: "progress"; readonly message: string };
 
-/**
- * pi's open question, as the page shows it. A select's options are pi's, with the one that works from another device
- * first. replace is Pots' own: the provider got a login while this one waited for its turn, and the person chooses
- * whether this one replaces it ("replace") or not ("cancel").
- */
 export type Question =
   | { readonly id: string; readonly type: "text" | "secret" | "manual_code"; readonly message: string; readonly placeholder?: string }
   | { readonly id: string; readonly type: "replace"; readonly provider: string }
@@ -134,11 +99,9 @@ export type Question =
       readonly type: "select";
       readonly message: string;
       readonly options: readonly { id: string; label: string; description?: string; recommended?: boolean }[];
-      /** The labels of the ways that work only on the computer itself, which the page does not offer. */
       readonly hidden: readonly string[];
     };
 
-/** How a login of this link ended, for its page. */
 export type Outcome =
   | {
       readonly ok: true;
@@ -160,14 +123,11 @@ export type Outcome =
       readonly icon?: string;
       readonly way: AuthType;
       readonly cancelled: boolean;
-      /** A sign-in to the same provider that began later, on another link, took its place while it waited for the person. */
       readonly superseded?: boolean;
-      /** The provider refused the API key, which pi did not get. */
       readonly refused?: boolean;
       readonly error: string;
     };
 
-/** The link as its page sees it. Only the browser that pressed Start sees the login. */
 export interface LoginState {
   readonly id: string;
   readonly state: Stored;
@@ -175,7 +135,6 @@ export interface LoginState {
   readonly now: number;
   readonly expires: number;
   readonly started: number | null;
-  /** Grows with each change, for the page's wait for news. */
   readonly version: number;
   readonly provider: string | null;
   readonly choices?: { readonly oauth: readonly Choice[]; readonly api_key: readonly Choice[] };
@@ -192,9 +151,7 @@ export interface LoginView {
   readonly startedAt: number | null;
   readonly mine: boolean;
   readonly madeFor: string | null;
-  /** How many sign-ins through this link pi kept. */
   readonly signedIn: number;
-  /** Where the link works: a setup page's login link has the setup link's scope; a bot's is public. */
   readonly scope: Scope;
 }
 
@@ -203,26 +160,19 @@ export type Acted = { ok: true } | { ok: false; status: number; code?: string; e
 
 export interface LoginOptions {
   readonly sql: Sql;
-  /** pi's model layer, shared by every bot of the process; undefined where there is none. */
   readonly models: () => Models | undefined;
-  /** How the bot is woken after a login and when a link ends. */
   readonly wakes: LinkWakes;
   readonly print: Print;
   readonly clock?: () => number;
-  /** pi's own ID of this installation, which some logins send. */
   readonly deviceId?: () => Promise<string>;
-  /** pi's default model of a provider, which is tried after a login. */
   readonly defaultModel?: (provider: string) => Promise<string | undefined>;
-  /** Ask a model or a judge for a word: why it cannot answer, or undefined. */
   readonly tryModel?: (models: Models, model: string) => Promise<string | undefined>;
   readonly tryJudge?: (models: Models, judge: string) => Promise<string | undefined>;
 }
 
-/** What one started link has in this process: the login that runs, and what the page waits for. */
 interface Live {
   version: number;
   waiters: Set<() => void>;
-  /** A login request is between its checks and its start: another one waits for it. */
   beginning?: boolean;
   login?: Running;
   outcomes: Outcome[];
@@ -233,20 +183,14 @@ interface Running {
   readonly name: string;
   readonly icon?: string;
   readonly way: AuthType;
-  /** The link's page is on this computer: pi's choices are shown as pi gives them. */
   readonly local: boolean;
-  /** From the person's choice; checked again when the login gets its turn. */
   replaces: boolean;
-  /** The stored login the person confirmed to replace on the page (Choice.stored), if any. */
   readonly confirmed?: string;
   readonly abort: AbortController;
-  /** Why the login was stopped: the person cancelled it, the link ended, or a newer sign-in took its place. */
   stopped?: "cancelled" | "ended" | "superseded";
-  /** The person answered pi's last question, or pi withdrew it itself, as when its callback came: pi is finishing. */
   finishing?: boolean;
   events: Shown[];
   question?: Question & { resolve(value: string): void; reject(error: Error): void };
-  /** What the person typed for pi's secret and code questions (an API key, a pasted code): never shown back in a reason. */
   typed: string[];
 }
 
@@ -255,20 +199,15 @@ const madeFor = (person: string | null) => person ?? "anyone";
 const wayWords = (way: AuthType) => (way === "oauth" ? "subscription" : "API key");
 const clip = (text: string) => (text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}…` : text);
 
-/** An http or https URL as pi gives it, or undefined: nothing else is shown as a link. */
 function webUrl(value: unknown): string | undefined {
   if (typeof value !== "string" || !URL.canParse(value)) return undefined;
   const url = new URL(value);
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
 }
 
-/**
- * Pots' logins of one provider, one at a time, for all bots that share pi's models in this process: a login checks
- * what it replaces when its turn comes. pi has a queue of its own too, but it says nothing when a login's turn comes.
- */
+/** pi has a queue of its own too, but it says nothing when a login's turn comes. */
 const turns = new WeakMap<object, Map<string, Promise<void>>>();
 
-/** Wait for this provider's turn, or until the signal ends the wait. Resolves with the function that ends the turn. */
 async function turn(models: object, provider: string, signal: AbortSignal, waiting: () => void): Promise<() => void> {
   let queue = turns.get(models);
   if (!queue) turns.set(models, (queue = new Map()));
@@ -300,12 +239,6 @@ async function turn(models: object, provider: string, signal: AbortSignal, waiti
   return end;
 }
 
-/**
- * Pots' sign-ins of each provider that have not ended, oldest first, for all bots that share pi's models in this process.
- * The newest one wins: when it begins, each older one that is not finishing stops, and an older one that comes to wait
- * for its person again while a newer one waits behind it stops then. So a sign-in someone started and left on one link
- * does not hold up a new one on another link until its link ends.
- */
 const signIns = new WeakMap<object, Map<string, Running[]>>();
 
 function signInsOf(models: object, provider: string): Running[] {
@@ -322,7 +255,6 @@ function supersede(login: Running): void {
   login.abort.abort(new Error(`A newer sign-in to ${login.name} took its place.`));
 }
 
-/** The login waits for its person: a newer sign-in to the same provider that waits behind it takes its place. */
 function waitsForPerson(models: object, login: Running): void {
   login.finishing = false;
   const list = signIns.get(models)?.get(login.provider) ?? [];
@@ -332,17 +264,9 @@ function waitsForPerson(models: object, login: Running): void {
 
 /** A way's ID, to compare loosely: pi writes device_code, device-code, copy_code. */
 const loose = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, "");
-/** Ways that need files or programs on the computer itself, which a person on another device cannot set up. */
 const COMPUTER_ONLY = new Set(["credentialchain", "awsprofile", "adc", "applicationdefaultcredentials", "serviceaccount"]);
-/** Ways that work from another device, where pi also offers a browser way whose callback goes to the computer itself. */
 const OTHER_DEVICE = new Set(["devicecode", "copycode", "device", "headless"]);
 
-/**
- * pi's choices of a way to sign in, as the page offers them. Where pi offers a browser way and a device-code or
- * copy-code way, the second works from another device: it comes first, marked recommended, and pi's own "(default)"
- * or "(recommended)" goes from the labels. Ways that work only on the computer itself are left out and named. When no
- * ID matches, pi's options stay as they are.
- */
 export function shapeOptions(options: readonly { id: string; label: string; description?: string }[]): { options: { id: string; label: string; description?: string; recommended?: boolean }[]; hidden: string[] } {
   const hidden = options.filter((option) => COMPUTER_ONLY.has(loose(option.id))).map((option) => option.label);
   const shown = options.filter((option) => !COMPUTER_ONLY.has(loose(option.id)));
@@ -356,7 +280,6 @@ export function shapeOptions(options: readonly { id: string; label: string; desc
   };
 }
 
-/** The login links of one bot, in its bot.sqlite, and the logins that run on them. */
 export class BotLogins {
   readonly #options: LoginOptions;
   readonly #sql: Sql;
@@ -364,7 +287,6 @@ export class BotLogins {
   readonly #links: Links<LinkRow>;
   readonly #live = new Map<number, Live>();
   #stopped = false;
-  /** For pots login --link: called when a link ends. */
   onEnd: ((id: string) => void) | undefined;
 
   private constructor(options: LoginOptions) {
@@ -389,11 +311,6 @@ export class BotLogins {
     return models;
   }
 
-  /**
-   * The providers the page offers, named and in the order of the setup page and pots init (one list, aiChoices): pi's
-   * subscriptions that Pots offers, and pi's providers that take an API key (also TypeSafe). pi-agy is added only on the
-   * setup page.
-   */
   async #choices(language: Language = "en"): Promise<{ oauth: Choice[]; api_key: Choice[] }> {
     const models = this.#models();
     const stored = await storedCredentials(models);
@@ -408,18 +325,11 @@ export class BotLogins {
     };
   }
 
-  /** A provider's name, for the page of a link made for it, as the list names it. */
   async providerName(id: string, language: Language = "en"): Promise<string | undefined> {
     const choices = await this.#choices(language).catch(() => undefined);
     return [...(choices?.oauth ?? []), ...(choices?.api_key ?? [])].find((item) => item.id === id)?.name ?? this.#options.models()?.getProvider(id)?.name;
   }
 
-  // ---- Links ----
-
-  /**
-   * pots page login: a link, written before it is given out. local: for the setup page opened on this computer, where
-   * pi's browser login and this computer's own ways work too. lan: for the setup page opened over the local network.
-   */
   async create(input: { provider?: string; text?: string; person?: string; local?: boolean; lan?: boolean }): Promise<{ id: string; token: string; expiresAt: number }> {
     const text = (input.text ?? "").trim();
     if (text.length > MAX_TEXT) throw new Error(`--text is longer than ${MAX_TEXT} characters`);
@@ -430,7 +340,6 @@ export class BotLogins {
       const choices = await this.#choices();
       if (![...choices.oauth, ...choices.api_key].some((choice) => choice.id === provider)) {
         const ids = [...new Set([...choices.oauth, ...choices.api_key].map((choice) => choice.id))].sort();
-        // A subscription login pi has and Pots does not offer.
         const why = this.#models().getProvider(provider)?.auth.oauth ? "Pots does not offer its login" : "pi has no login or API key for it";
         throw new Error(`bad --provider ${JSON.stringify(provider)}: ${why}. pi's providers: ${ids.join(", ")}`);
       }
@@ -468,7 +377,6 @@ export class BotLogins {
     };
   }
 
-  /** The link with this token, for its page; undefined when there is none. Looking never starts it. */
   async view(token: string, secret?: string): Promise<LoginView | undefined> {
     const row = await this.#row(token);
     if (!row) return undefined;
@@ -476,14 +384,9 @@ export class BotLogins {
     return this.#view(row, secret);
   }
 
-  /**
-   * The link's state for its page. after: the version the page has; the answer waits, up to loginTimes.waitMs, until
-   * something changes, so the page follows pi while it waits for a device code.
-   */
   async state(token: string, secret: string | undefined, after?: number, language: Language = "en"): Promise<LoginState | undefined> {
     let row = await this.#row(token);
     if (!row) return undefined;
-    // A started link has its waiters also after a restart, so its page waits for news instead of asking again at once.
     const live = this.#state(row) === "started" && !this.#stopped ? this.#liveOf(row.id) : this.#live.get(row.id);
     if (after !== undefined && live && live.version <= after && this.#state(row) === "started" && this.#mine(row, secret) && !this.#stopped) {
       await new Promise<void>((resolve) => {
@@ -504,7 +407,6 @@ export class BotLogins {
     if (!base.mine || base.state !== "started") return { ...base, version: current?.version ?? 0, ...(base.mine && current ? { outcomes: current.outcomes } : {}) };
     const login = current?.login;
     const choices = await this.#choices(language);
-    // A provider by the name the list gives it in the page's language now, which may not be the one of its sign-in's start.
     const named = <T extends { provider: string; name: string; way?: string }>(item: T): T => {
       const found = (item.way === "api_key" ? choices.api_key : choices.oauth).find((each) => each.id === item.provider);
       return found ? { ...item, name: found.name } : item;
@@ -530,10 +432,6 @@ export class BotLogins {
     };
   }
 
-  /**
-   * The person pressed Start. The first browser to do so keeps the link: it gets a new secret for its cookie. The same
-   * browser may press it again (the page reloaded, or was opened again), and keeps its secret.
-   */
   async start(token: string, secret: string | undefined): Promise<LoginStart> {
     const row = await this.#row(token);
     if (!row) return MISSING;
@@ -546,7 +444,6 @@ export class BotLogins {
     return { ok: true, secret: bound.secret, view: await this.#view(bound.row, bound.secret) };
   }
 
-  /** A started link of this browser, or why the page cannot act on it. */
   async #own(token: string, secret: string | undefined): Promise<{ row: LinkRow; live: Live } | Extract<Acted, { ok: false }>> {
     const row = await this.#row(token);
     if (!row) return MISSING;
@@ -556,14 +453,12 @@ export class BotLogins {
     return { row, live: this.#liveOf(row.id) };
   }
 
-  /** The person chose a provider and a way: pi's login runs, and its questions and events go to the page. */
   async begin(token: string, secret: string | undefined, provider: string, way: AuthType, replace?: string, language: Language = "en"): Promise<Acted> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
     const { row, live } = own;
     if (live.login || live.beginning) return { ok: false, status: 409, code: "busy", error: "A sign-in runs on this page already." };
     if (way !== "oauth" && way !== "api_key") return { ok: false, status: 400, error: '"way" must be "oauth" or "api_key"' };
-    // Taken before the wait for pi's list, so a second request at the same time finds the page busy.
     live.beginning = true;
     let choices: { oauth: Choice[]; api_key: Choice[] };
     try {
@@ -571,7 +466,6 @@ export class BotLogins {
     } finally {
       live.beginning = false;
     }
-    // The link may have ended while pi listed its providers.
     if (this.#stopped) return STOPPING;
     if (this.#live.get(row.id) !== live) return { ok: false, status: 410, code: "ended", error: "This link has ended." };
     const choice = choices[way].find((item) => item.id === provider);
@@ -586,7 +480,6 @@ export class BotLogins {
     return { ok: true };
   }
 
-  /** The person answered pi's open question. */
   async answer(token: string, secret: string | undefined, question: string, value: string): Promise<Acted> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
@@ -596,7 +489,6 @@ export class BotLogins {
     const answer = value.trim();
     if (open.type === "select" && !open.options.some((option) => option.id === answer)) return { ok: false, status: 400, error: "choose one of the options" };
     if (open.type === "replace" && answer !== "replace" && answer !== "cancel") return { ok: false, status: 400, error: '"replace" or "cancel"' };
-    // pi saves an empty key as it is, over the key it had, and then counts the provider as not signed in.
     if ((open.type === "secret" || open.type === "manual_code") && answer === "") return { ok: false, status: 400, error: "It cannot be empty." };
     if (/[\u0000-\u001f\u007f]/.test(answer)) return { ok: false, status: 400, error: "It has a line break or another control character; paste it again." };
     own.live.login!.question = undefined;
@@ -606,7 +498,6 @@ export class BotLogins {
     return { ok: true };
   }
 
-  /** The person cancelled the sign-in that runs: the page goes back to the choice. */
   async cancel(token: string, secret: string | undefined): Promise<Acted> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
@@ -618,7 +509,6 @@ export class BotLogins {
     return { ok: true };
   }
 
-  /** The person pressed Done: the link ends. */
   async done(token: string, secret: string | undefined): Promise<Acted & { signedIn?: number }> {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
@@ -627,7 +517,6 @@ export class BotLogins {
     return { ok: true, signedIn: logins };
   }
 
-  /** pots page unlink: by link ID (G3) or token. The link ID, or undefined when it is not a login link of this bot. */
   async revoke(link: string): Promise<string | undefined> {
     const row = await this.#links.find(link);
     if (!row || row.state === "revoked") return undefined;
@@ -635,7 +524,6 @@ export class BotLogins {
     return linkId(row);
   }
 
-  /** For pots page list: the links of the last 7 days, with the providers signed in through each. */
   async list(): Promise<{ link: string; token: string; scope: Scope; for: string | null; provider: string | null; created: number; expires: number; state: Stored; started: number | null; ended: number | null; signedIn: string[] }[]> {
     const rows = await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state != 'revoked' ORDER BY id");
     const logins = await this.#sql.all<LoginRow>("SELECT * FROM bot_logins ORDER BY link_id, n");
@@ -654,8 +542,6 @@ export class BotLogins {
     }));
   }
 
-  // ---- The login ----
-
   #liveOf(id: number): Live {
     let live = this.#live.get(id);
     if (!live) {
@@ -665,16 +551,11 @@ export class BotLogins {
     return live;
   }
 
-  /** Something changed that the page shows: the pages that wait hear of it now. */
   #bump(live: Live): void {
     live.version += 1;
     for (const waiter of [...live.waiters]) waiter();
   }
 
-  /**
-   * Put a question on the page and wait for its answer. It is withdrawn when one of the signals ends: the login stopped,
-   * or pi got the answer another way, such as its callback.
-   */
   #ask(live: Live, login: Running, shown: Question, signals: readonly AbortSignal[], literal = false): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       waitsForPerson(this.#models(), login);
@@ -697,7 +578,6 @@ export class BotLogins {
     });
   }
 
-  /** pi's callbacks, answered on the page. */
   #interaction(live: Live, login: Running): AuthInteraction {
     return {
       signal: login.abort.signal,
@@ -705,31 +585,23 @@ export class BotLogins {
         const signals = [login.abort.signal, ...(prompt.signal ? [prompt.signal] : [])];
         const id = randomBytes(9).toString("base64url");
         if (prompt.type === "select") {
-          // On this computer every way of pi's works, its browser login too: pi's choices as pi gives them.
           const shaped = login.local ? { options: prompt.options.map((option) => ({ ...option })), hidden: [] } : shapeOptions(prompt.options);
           if (shaped.options.length === 0) throw new Error(`${shaped.hidden.join(", ")} must be set up on the computer itself, not from a page.`);
           return this.#ask(live, login, { id, type: "select", message: clip(prompt.message), options: shaped.options, hidden: shaped.hidden }, signals);
         }
-        // An API key login's secret is the key pi stores: as it was typed, never a command or a variable.
         const literal = login.way === "api_key" && prompt.type === "secret";
         return this.#ask(live, login, { id, type: prompt.type, message: clip(prompt.message), ...(prompt.placeholder ? { placeholder: clip(prompt.placeholder) } : {}) }, signals, literal);
       },
       notify: (event: AuthEvent) => {
         const shown = showEvent(event, this.#clock());
         if (!shown) return;
-        // One line of progress at a time: the newest.
         login.events = [...login.events.filter((item) => !(shown.type === "progress" && item.type === "progress")), shown].slice(-20);
         this.#bump(live);
-        // A sign-in page or a device code: pi waits for the person.
         if (shown.type === "auth_url" || shown.type === "device_code") waitsForPerson(this.#models(), login);
       },
     };
   }
 
-  /**
-   * The login's turn has come: what it replaces is checked again. A stored login is replaced only when the person
-   * confirmed on the page that they replace this one, as it is now; else the page asks, before any of pi's questions.
-   */
   async #checkReplaces(live: Live, login: Running): Promise<void> {
     const now = (await storedCredentials(this.#models())).get(login.provider);
     login.replaces = now !== undefined;
@@ -760,12 +632,10 @@ export class BotLogins {
       login.events = login.events.filter((item) => item.type !== "progress");
       await this.#checkReplaces(live, login);
       const deviceId = this.#options.deviceId ? await this.#options.deviceId() : undefined;
-      // A typed API key is tried before pi gets it: one the provider refuses is never saved.
       const interaction = login.way === "api_key" ? tryingKeys(models, login.provider, this.#interaction(live, login), await this.#defaultModel(login.provider), (model) => this.#trying(live, login, model)) : this.#interaction(live, login);
       try {
         await models.login(login.provider, login.way, interaction, deviceId ? { getDeviceId: () => deviceId } : {});
       } catch (error) {
-        // pi saved the login, and only its own models did not follow yet: the login counts.
         if (!(error instanceof CredentialSynchronizationError)) throw error;
         this.#options.print("login page: pi saved the login but did not update its models", { link: linkId(row), provider: login.provider });
       }
@@ -792,8 +662,6 @@ export class BotLogins {
       this.#bump(live);
       return;
     }
-    // pi has the login now. It is written down at once, before pi is asked for anything more, with a note without the
-    // models, so that the end of the link or a restart while they are listed and tried never says that nobody signed in.
     const base: Extract<Outcome, { ok: true }> = { ok: true, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces, models: 0 };
     const first = noteText(row, base, undefined);
     const n = await this.#sql.transaction(async (tx) => {
@@ -807,7 +675,6 @@ export class BotLogins {
     if (this.#stopped) return;
     login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: "Signed in. Trying a model…" }];
     this.#bump(live);
-    // A model that cannot be listed or tried does not undo the login: the page and the bot are told.
     const tried = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: error instanceof Error ? error.message : String(error) }));
     const safe = (problem: string | undefined) => (problem === undefined ? undefined : safeReason(problem, login.typed, "no answer"));
     const modelProblem = safe(tried.modelProblem);
@@ -815,8 +682,6 @@ export class BotLogins {
     const { modelProblem: _m, judgeProblem: _j, ...rest } = tried;
     const outcome: Extract<Outcome, { ok: true }> = { ...rest, ...(modelProblem ? { modelProblem } : {}), ...(judgeProblem ? { judgeProblem } : {}) };
     const note = await this.#loginNote(row, outcome);
-    // The note with the models, and the bot's wake, in one transaction. A stop before it leaves the first note, which
-    // the next start sends.
     if (this.#stopped) return;
     await this.#wakeLogin(row.id, n, note).catch((error: unknown) => this.#wakeFailed(linkId(row), error));
     if (live.login === login) live.login = undefined;
@@ -824,13 +689,8 @@ export class BotLogins {
     this.#bump(live);
   }
 
-  /**
-   * After a login, as pots login does: the models pi can use with it now, and pi's default model of the provider tried,
-   * or the first one; for a provider that has only judges, such as TypeSafe's Jev, the first judge.
-   */
   async #tryAfter(login: Running): Promise<Extract<Outcome, { ok: true }>> {
     const models = this.#models();
-    // pi updates the provider's stored model list only; a provider that learns its models from the new login gives them now.
     await models.refresh({ providers: [login.provider] }).catch(() => undefined);
     const base = { ok: true as const, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces };
     const chat = await models.getAvailable(login.provider);
@@ -850,7 +710,6 @@ export class BotLogins {
     return { ...base, models: 0 };
   }
 
-  /** pi's default model of a provider, when pi says. */
   async #defaultModel(provider: string): Promise<string | undefined> {
     return this.#options.defaultModel?.(provider).catch(async (error: unknown) => {
       await piFeatureOff(this.#options.print, "pi's default model of a provider", error);
@@ -858,21 +717,17 @@ export class BotLogins {
     });
   }
 
-  /** The typed key is tried now, before pi gets it: the page says so while it waits. */
   #trying(live: Live, login: Running, model: string): void {
     login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: `Trying the key with ${model}…` }];
     this.#bump(live);
   }
 
-  /** The note of a login's wake: the provider, what it replaced, and the models and judges the bot can use with it now. */
   async #loginNote(row: LinkRow, outcome: Extract<Outcome, { ok: true }>): Promise<string> {
     const models = this.#models();
-    // pi may fail to list them just after a login (its models did not follow yet): the note then leaves them out.
     const listed = await Promise.all([models.getAvailable(outcome.provider), models.getAvailableOfType("classifier", outcome.provider)]).catch(() => undefined);
     return noteText(row, outcome, listed && { chat: listed[0].map((model) => `${model.provider}/${model.id}`), judges: listed[1].map((model) => `${model.provider}/${model.id}`) });
   }
 
-  /** Wake the bot about a login, once: with this note, or the one kept. In one transaction with the note and woken_at. */
   async #wakeLogin(linkRowId: number, n: number, note?: string): Promise<void> {
     const woke = await this.#sql.transaction(async (tx) => {
       const row = await tx.get<LoginRow>("SELECT * FROM bot_logins WHERE link_id = ? AND n = ?", linkRowId, n);
@@ -884,18 +739,10 @@ export class BotLogins {
     if (woke) this.#links.woke();
   }
 
-  // ---- Ends ----
-
-  /** End the live links whose time has come. The timers call it; tests that move the clock call it too. */
   async checkExpiry(): Promise<void> {
     for (const row of await this.#links.due()) await this.#finish(row.id, "expired");
   }
 
-  /**
-   * End a link: its new state goes into the table first. A login that runs stops, and the page hears of it. The bot is
-   * woken about the end when nobody signed in through the link, or when a restart lost a login, but not for a link it
-   * took back itself.
-   */
   async #finish(id: number, state: "done" | "expired" | "revoked" | "restarted"): Promise<void> {
     const ended = await this.#links.end(id, state, {}, async (row, tx) => {
       const logins = (await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins WHERE link_id = ?", id))!.n;
@@ -927,7 +774,6 @@ export class BotLogins {
     return `login page: ${link} ended at ${formatTime(row.expires_at)}, ${LOGIN_MINUTES} minutes after Start, and nobody signed in.${failed}`;
   }
 
-  /** At a start: the wakes a stop or a crash cut off, or that an earlier version had not sent. */
   async #wakePending(): Promise<void> {
     for (const login of await this.#sql.all<LoginRow>("SELECT * FROM bot_logins WHERE woken_at IS NULL ORDER BY link_id, n")) {
       await this.#wakeLogin(login.link_id, login.n).catch((error: unknown) => this.#wakeFailed(`G${login.link_id}`, error));
@@ -942,34 +788,24 @@ export class BotLogins {
     }
   }
 
-  /** The links whose time came end, and the wakes not written yet go: at a start, and again after a step failed. */
   async #finishAll(): Promise<void> {
     await this.checkExpiry();
     await this.#wakePending();
   }
 
-  /** A wake could not be written: what it is about stays as it was, and Pots tries again in a while, as at a start. */
   #wakeFailed(link: string, error: unknown): void {
     this.#options.print("login page wake failed; Pots tries again", { link, error: error instanceof Error ? error.message : String(error) });
     this.#links.later();
   }
 
-  // ---- Start and stop ----
-
-  /**
-   * After a start: a login that ran when Pots stopped is lost, as pi's sign-in was in this process, so its link ends as
-   * restarted. Links whose time came while Pots was stopped end; the others get their timers. Wakes not sent yet go.
-   */
   async resume(): Promise<void> {
     for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started' AND running IS NOT NULL")) {
       await this.#finish(row.id, "restarted").catch((error: unknown) => this.#wakeFailed(linkId(row), error));
     }
-    // The started links' pages wait for news again.
     for (const row of await this.#sql.all<LinkRow>("SELECT * FROM bot_login_links WHERE state = 'started'")) if (this.#state(row) === "started") this.#liveOf(row.id);
     await this.#links.resume();
   }
 
-  /** The gateway stops: logins that run stop; their links end as restarted at the next start. */
   stop(): void {
     this.#stopped = true;
     this.#links.stop();
@@ -980,7 +816,6 @@ export class BotLogins {
     this.#live.clear();
   }
 
-  /** Forget login links 7 days after they were made, once they ended and the bot heard of them. */
   async cleanup(): Promise<void> {
     const old = "SELECT id FROM bot_login_links WHERE created_at < ? AND state NOT IN ('open', 'started') AND woken_at IS NOT NULL";
     const cutoff = this.#clock() - LINK_KEEP_MS;
@@ -991,23 +826,14 @@ export class BotLogins {
   }
 }
 
-/**
- * Logins saved through login pages in this process, per provider. With the kind pi lists, they tell one stored login
- * from the next without a secret: a login another page saved over the one a person confirmed to replace is a new one.
- */
 const saved = new Map<string, number>();
 
-/**
- * The providers pi has a login or key of now, each with a word for what is stored (Choice.stored). pi's ModelRuntime
- * lists them without a secret; a plain Models does not.
- */
 async function storedCredentials(models: Models): Promise<Map<string, string>> {
   const listing = (models as Partial<Pick<ModelRuntime, "listCredentials">>).listCredentials;
   const items = listing ? await listing.call(models).catch(() => []) : [];
   return new Map(items.map((item) => [item.providerId, `${item.type}.${saved.get(item.providerId) ?? 0}`]));
 }
 
-/** A login's note, with the models and judges pi listed, or none when it was not asked or could not list them. */
 function noteText(row: LinkRow, outcome: Extract<Outcome, { ok: true }>, listed: { chat: string[]; judges: string[] } | undefined): string {
   const list = (names: string[]) => (names.length > MAX_LISTED ? `${names.slice(0, MAX_LISTED).join(", ")} and ${names.length - MAX_LISTED} more` : names.join(", "));
   const chat = listed?.chat ?? [];
@@ -1028,13 +854,11 @@ function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("The question was withdrawn.");
 }
 
-/** The question without its callbacks, for the page. */
 function publicQuestion(question: NonNullable<Running["question"]>): Question {
   const { resolve: _resolve, reject: _reject, ...shown } = question;
   return shown;
 }
 
-/** One of pi's events as the page shows it, or undefined for one with no URL that can be opened. */
 function showEvent(event: AuthEvent, now: number): Shown | undefined {
   switch (event.type) {
     case "auth_url": {

@@ -9,11 +9,6 @@ import { type PromptFacts, renderExtraction, renderTidy } from "../src/bot/promp
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, isTidy, isMemoryPass, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// The memory from outside, and the parts of it that code must hold. Their failures would be silent: a fork whose request
-// does not start as the main agent's did costs the full price, a fork that runs a command it should not, sends, or
-// stays in the database changes what people and the bot see, a pass that runs twice or not at all after a restart
-// only shows as a memory that is wrong, and a tidy that never runs only as a memory that grows.
-
 const DAY = 86_400_000;
 let model: FakeModel;
 let gateway: TestGateway;
@@ -26,13 +21,10 @@ afterEach(async () => {
 
 async function setUp(memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply>, script = coworker, settings?: Record<string, unknown>): Promise<void> {
   model = await startFakeModel(script, memory ? { memory } : {});
-  // The fake model has pi's long prompt cache entry, and pi is told to use it everywhere: still only the main agent asks.
-  // Extraction is off by default; these tests turn it on but where they say otherwise.
   gateway = new TestGateway({ model, longPromptCache: true, env: { PI_CACHE_RETENTION: "long" }, settings: { memoryExtraction: true, ...settings } });
   await gateway.start();
 }
 
-/** The memory fork's turn: how many tool results came back since its message. */
 const turn = (request: FakeRequest) => request.messages.length - request.messages.findLastIndex((message) => message.role === "user") - 1 >>> 1;
 const passes = () => gateway.output.filter((line) => line.message === "memory pass");
 const own = () => join(gateway.botDir, "memory");
@@ -40,7 +32,6 @@ const forks = () => gateway.query<{ id: number }>("SELECT id FROM pi_conversatio
 const state = (key: string) => gateway.query<{ value: string }>("SELECT value FROM bot_state WHERE key = ?", key)[0]?.value;
 const write = (path: string, content: string): FakeReply => ({ call: { name: "write", arguments: { path, content } } });
 const tidied = () => gateway.output.filter((line) => line.message === "memory tidy");
-/** Set a value of bot_state while the gateway runs. */
 const setState = (key: string, value: string) => {
   const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
   db.prepare("INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
@@ -58,7 +49,6 @@ describe("memory", { timeout: 90_000 }, () => {
   it("forks the main conversation after a run, keeps to its tools, and the next wake says what it changed", async () => {
     const outside = join(tmpdir(), `pots-memory-${process.pid}-${Date.now()}.txt`);
     await setUp((request) => {
-      // The wake before the pass's message: only the first run holds something to save.
       if (!request.messages.filter((message) => message.role === "user").at(-2)?.content.includes("I like tea")) return { text: "Nothing to save." };
       switch (turn(request)) {
         case 0:
@@ -76,7 +66,6 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} I like tea`);
     await waitFor(() => passes().length === 1, { what: "the memory pass" });
 
-    // Its request starts as the main agent's last one did, with the same provider session, so the cache serves it.
     const main = agentRequests(model).at(-1)!;
     const pass = model.requests.filter(isMemoryPass);
     expect(pass).toHaveLength(5);
@@ -85,13 +74,10 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(pass[0]!.messages.slice(0, main.messages.length)).toEqual(main.messages);
     expect(pass[0]!.session).toBeDefined();
     expect(pass[0]!.session).toBe(main.session);
-    // The main agent's requests keep the long prompt cache entry; a pass, which runs once, the short one, also with
-    // PI_CACHE_RETENTION=long.
     expect(main.cacheRetention).toBe("24h");
     expect(pass.map((request) => request.cacheRetention)).toEqual(pass.map(() => undefined));
     expect(lastUser(pass[0]!)).toMatch(/^You are now acting as the memory extraction subagent\. Analyze the most recent ~4 messages above/);
     expect(lastUser(pass[0]!)).not.toContain("## Existing memory files");
-    // Code refused the command that writes outside the memory and the send; the files it wrote are there.
     const last = pass[4]!.messages;
     const results = last.slice(last.findLastIndex((message) => message.role === "user")).filter((message) => message.role === "tool").map((message) => message.content);
     expect(results[0]).toMatch(/Only read-only shell commands \(ls, find, grep, cat, stat, wc, head and tail, also joined by pipes\)/);
@@ -99,11 +85,8 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(existsSync(outside)).toBe(false);
     expect(readFileSync(join(own(), "MEMORY.md"), "utf8")).toBe("- [Alice likes tea](alice-tea.md) — what she drinks\n");
     expect(gateway.sent().map((record) => record.text)).toEqual(["ack: [wake] someone mentioned you"]);
-    // Nothing of the fork stays.
     expect(forks()).toEqual([]);
 
-    // The next wake says, once, what the pass changed; the main conversation never holds the pass's message, and its
-    // memory section shows the new index only on the next page.
     gateway.say("general", "alice", `@${ME} anything else?`);
     await waitFor(() => passes().length === 2, { what: "the second pass" });
     const next = wakes(model).at(-1)!;
@@ -111,7 +94,6 @@ describe("memory", { timeout: 90_000 }, () => {
     const later = agentRequests(model).at(-1)!;
     expect(later.messages.some((message) => message.content.includes("memory extraction subagent"))).toBe(false);
     expect(later.system).toContain("Your MEMORY.md is empty.");
-    // The second pass looks only at the second run, and lists the memory files.
     expect(lastUser(model.requests.filter(isMemoryPass).at(-1)!)).toMatch(/most recent ~4 messages[\s\S]*## Existing memory files\n\n- alice-tea\.md \(\S+\): Alice likes tea\n\nCheck this list/);
 
     gateway.say("general", "alice", `@${ME} and now?`);
@@ -155,7 +137,6 @@ describe("memory", { timeout: 90_000 }, () => {
     const outside = join(tmpdir(), `pots-codemode-${process.pid}-${Date.now()}.txt`);
     await setUp((request) => {
       if (turn(request) > 0) return { text: "Nothing to save." };
-      // A script whose calls the fork may not make itself: a write outside the memory folders, and a send.
       const code = `await tools.write({ path: ${JSON.stringify(outside)}, content: "hi" });\nawait tools.send({ to: "test:#general", text: "from a script" });`;
       return { call: { name: "codemode", arguments: { code } } };
     });
@@ -186,14 +167,12 @@ describe("memory", { timeout: 90_000 }, () => {
       }
       if (last.role === "user" && last.content.includes("remember")) return { call: { name: "read", arguments: { path: join(memory, "old.md") } } };
       if (last.role === "tool" && request.messages.at(-2)?.toolCalls?.[0] === "read") return write(join(memory, "bob.md"), "Bob wants short replies.\n");
-      // A command that only reads, which the fork's checker cannot read (a glob): no write.
       if (last.role === "tool" && request.messages.at(-2)?.toolCalls?.[0] === "edit") return { call: { name: "bash", arguments: { command: `cat ${memory}/*.md` } } };
       return coworker(request);
     };
     await setUp(undefined, script);
     writeFileSync(join(own(), "old.md"), "An old memory.\n");
     utimesSync(join(own(), "old.md"), new Date(Date.now() - 3 * DAY), new Date(Date.now() - 3 * DAY));
-    // An edit whose text does not match saved nothing, and cat reads: the pass runs.
     gateway.say("general", "bob", `@${ME} try to note this`);
     await waitFor(() => passes().length === 1, { what: "the pass after the failed edit" });
     gateway.say("general", "bob", `@${ME} remember that I want short replies`);
@@ -204,7 +183,6 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(read.messages.at(-1)!.content).toMatch(/^<system-reminder>This memory is 3 days old\. Memories are point-in-time observations, not live state — claims about people, places, files or plans may be outdated\.[^<]*<\/system-reminder>\nAn old memory\.\n?$/);
     expect(state("memory_changes")).toBe("1");
 
-    // The cursor moved on: the next pass looks only at the next run.
     gateway.say("general", "bob", `@${ME} thanks`);
     await waitFor(() => passes().length === 2, { what: "the next pass" });
     expect(passes()[1]!.messages).toBe(4);
@@ -225,7 +203,6 @@ describe("memory", { timeout: 90_000 }, () => {
       if (!request.messages.filter((message) => message.role === "user").at(-2)?.content.includes("I drink tea")) return { text: "Nothing to save." };
       switch (turn(request)) {
         case 0:
-          // A slow pass: the main agent makes one file and deletes another meanwhile.
           waiting = true;
           await waitFor(() => existsSync(drink()) && !existsSync(old()), { what: "the main agent's changes" });
           return write(drink(), "Tea.\n");
@@ -267,7 +244,6 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} anything else?`);
     await waitFor(() => passes().length === 1, { what: "the next pass" });
     expect(wakes(model).at(-1)!).toMatch(/Background memory extraction updated your memory: saved 1 memory\nFiles changed: \S+[\\/]tea\.md\n/);
-    // The same messages again, with the new ones.
     expect(passes()[0]!.messages).toBe(8);
     gateway.output.splice(gateway.output.findIndex((line) => line.message === "memory pass got no answer"), 1);
   });
@@ -284,7 +260,6 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(gateway.output.some((line) => line.message === "crash test: dying before the memory pass")).toBe(true);
     expect(model.requests.filter(isMemoryPass)).toHaveLength(0);
 
-    // The run ended, but its pass did not: the next start makes it. This one dies while the fork waits for the model.
     await gateway.start();
     await waitFor(() => model.requests.some(isMemoryPass), { what: "the pass after the restart" });
     await gateway.kill();
@@ -313,7 +288,6 @@ describe("memory", { timeout: 90_000 }, () => {
     const tidy = model.requests.find(isTidy)!;
     expect(lastUser(tidy)).toMatch(/^# Memory tidy\n\nThis is the memory tidy\. [^\n]* Memory changes since the last tidy \(none before\): 5\.\n/);
     expect(lastUser(tidy)).toMatch(/\n- Yours: MEMORY\.md is empty\. No memory in \S+ has expired\.\n/);
-    // A fork of the main conversation, as the passes are.
     expect(tidy.system).toBe(agentRequests(model).at(-1)!.system);
     expect(state("memory_changes")).toBe("0");
     expect(Number(state("memory_dream_at"))).toBeGreaterThan(Date.now() - 60_000);
@@ -354,15 +328,12 @@ describe("memory", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     await pause(1_000);
     expect(model.requests.filter((request) => isMemoryPass(request) || isTidy(request))).toEqual([]);
-    // The cursor moves on without a pass: extraction, once on, starts from here.
     expect(Number(state("memory_cursor"))).toBeGreaterThan(0);
     const system = agentRequests(model).at(-1)!.system;
     expect(system).toContain("# Memory\n\nYour memory is at");
-    // Facts with their source, no types and no "Why:" line.
     expect(system).toContain("source: <who said or showed it, where, when>");
     expect(system).not.toMatch(/feedback|\*\*Why:\*\*|type: user/);
 
-    // A tidy is due by the count: it comes after the next run, with no pass before it, and its summary reaches the next wake.
     setState("memory_changes", "5");
     gateway.say("general", "alice", `@${ME} hello again`);
     await waitFor(() => tidied().length === 1, { what: "the tidy" });
@@ -375,7 +346,6 @@ describe("memory", { timeout: 90_000 }, () => {
     await setSettings({ memoryExtraction: true });
     gateway.say("general", "alice", `@${ME} and now?`);
     await waitFor(() => passes().length === 1, { what: "the pass" });
-    // Only the run since the setting: the cursor moved on while extraction was off.
     expect(passes()[0]!.messages).toBe(4);
   });
 
@@ -414,14 +384,12 @@ describe("memory", { timeout: 90_000 }, () => {
     model = await startFakeModel(script);
     gateway = new TestGateway({ model });
     await gateway.start();
-    // Two writes in one run: one change. A read, also one the command checker cannot read: none.
     gateway.say("general", "alice", `@${ME} two notes`);
     await waitFor(() => state("memory_changes") === "1", { what: "the first change" });
     gateway.say("general", "alice", `@${ME} only read`);
     await waitFor(() => agentRequests(model).some((request) => request.messages.at(-2)?.toolCalls?.[0] === "bash"), { what: "the read" });
     await pause(1_000);
     expect(state("memory_changes")).toBe("1");
-    // A script's command, and a child's redirect into MEMORY.md.
     gateway.say("general", "alice", `@${ME} by script`);
     await waitFor(() => state("memory_changes") === "2", { what: "the script's change" });
     gateway.say("general", "alice", `@${ME} please note`);
@@ -435,7 +403,6 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model });
     const own = join(gateway.botDir, "memory");
     mkdirSync(own, { recursive: true });
-    // Yesterday on this machine's calendar, as the memory's expires is read: not in UTC, which is a day ahead or behind.
     const day = new Date();
     day.setDate(day.getDate() - 1);
     const yesterday = today(day);
@@ -513,13 +480,11 @@ describe("memory parts", () => {
       `/bin/rm ${sh.own}/a.md`,
       `ls | rm ${sh.own}/a.md`,
       "ls\ntouch x",
-      // What a review found: a word before a redirect, braces, $'...', sqlite3's .nonce.
       `find ${sh.outside} -delete>/dev/null`,
       `rm -f ${sh.own}/a.md ${sh.outside}/b.md>/dev/null`,
       `rm -f ${sh.own}/{keep,../outside}.md`,
       `find ${sh.outside} $'-delete'`,
       `sqlite3 -readonly -safe -nonce secret :memory: '.nonce secret' '.shell touch /tmp/escaped'`,
-      // What bash would expand or interpret, and options that are not on the lists.
       `find ${sh.outside} $"-delete"`,
       `find ${sh.outside} \\-delete`,
       `ls ${sh.own}/*.md`,
@@ -545,7 +510,6 @@ describe("memory parts", () => {
     expect(await refused("write", { path: join(folders.own, "a.txt"), content: "" })).toBe(true);
     expect(await refused("write", { path: join(folders.own, "link", "a.md"), content: "" })).toBe(true);
     expect(await refused("write", { path: join(dir, "outside", "a.md"), content: "" })).toBe(true);
-    // A link below the memory folder, also one that leads nowhere yet: write would follow it.
     expect(await refused("write", { path: join(folders.own, "dangling.md"), content: "" })).toBe(true);
     for (const name of ["screen", "send", "react", "call", "task"]) expect(await refused(name, {}), name).toBe(true);
   });
@@ -643,16 +607,13 @@ describe("memory parts", () => {
       expired: ["old-unlisted.md", "old.md"],
       status: "MEMORY.md: 8/200 lines, 0.3/25 KB; 1 line links to an expired memory.",
     });
-    // No MEMORY.md: every memory file that is still true has no line.
     expect(await loadIndex(folders.shared, "2026-11-26")).toEqual({ text: "", missing: [], unlisted: [], expired: [], status: "" });
     rmSync(join(folders.own, "MEMORY.md"));
     expect((await loadIndex(folders.own, "2026-11-26")).unlisted).toEqual(["a.md", "d.md", "odd.md", join("people", "f.md"), "today.md"]);
   });
 
-  // The agent reads times in this machine's time zone (formatTime), so expires is dated on its calendar, not in UTC.
   it("dates expires by this machine's calendar day, also where it is a day behind or ahead of UTC", () => {
     const zone = process.env.TZ;
-    // 01:55 UTC on 10 December: still the 9th at UTC-11, already the evening of the 10th at UTC+14.
     const at = Date.UTC(2026, 11, 10, 1, 55);
     try {
       for (const [tz, day] of [["Pacific/Pago_Pago", "2026-12-09"], ["Pacific/Kiritimati", "2026-12-10"], ["UTC", "2026-12-10"]] as const) {
@@ -697,7 +658,6 @@ describe("memory parts", () => {
     expect(tidy).not.toMatch(/sqlite3|bot\.sqlite|Phase|consolidat/i);
     const extraction = renderExtraction(4, "", folders);
     expect(extraction).toContain("read-only bash (ls, find, grep, cat, stat, wc, head and tail, also joined by pipes)");
-    // The passes keep to facts as the memory section says them: no types, no "Why:".
     for (const text of [extraction, tidy]) expect(text).not.toMatch(/feedback|Why:|type fits|sqlite3/);
   });
 });

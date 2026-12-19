@@ -8,9 +8,6 @@ import type { ChannelSink } from "../src/core/channel.ts";
 import { CLAIM_LINE } from "../src/core/env-file.ts";
 import { homedir } from "node:os";
 
-// The person's side of a bot's terminal DM (src/channels/terminal/dm.ts), which pots chat and the chat page both use:
-// two clients of one file see every line, a request for secrets is answered once, and files are kept for the channel.
-
 const dirs: string[] = [];
 const temp = () => {
   const dir = mkdtempSync(join(tmpdir(), "pots-dm-"));
@@ -21,7 +18,6 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A line as the terminal channel writes the bot's: a message, or a request for secrets. */
 const botLine = (dm: TerminalDm, line: Record<string, unknown>) => {
   mkdirSync(dm.dir, { recursive: true });
   const record = { id: `m-${Math.random().toString(36).slice(2)}`, type: "message", at: Date.now(), place: dm.place, person: "bot", ...line };
@@ -37,7 +33,6 @@ describe("the terminal DM", () => {
     chat.say("from pots chat");
     page.say("from the page");
     botLine(chat, { text: "hello both" });
-    // A line of another person's DM is not this DM's.
     botLine(new TerminalDm(bot, "bob"), { text: "not yours" });
     for (const client of [chat, page]) expect(client.read().lines.map((line) => [line.from, line.text])).toEqual([["you", "from pots chat"], ["you", "from the page"], ["bot", "hello both"]]);
     const cursor = page.read().cursor;
@@ -45,7 +40,6 @@ describe("the terminal DM", () => {
     chat.say("later");
     expect(page.changedSince(cursor)).toBe(true);
     expect(page.read(cursor).lines.map((line) => line.text)).toEqual(["later"]);
-    // A half-written line waits until it ends.
     appendFileSync(page.file, '{"id":"m-half"');
     expect(page.read(page.end()).lines).toEqual([]);
   });
@@ -61,7 +55,6 @@ describe("the terminal DM", () => {
     expect(first).toEqual({ saved: ["SLACK_APP_TOKEN"], skipped: ["SLACK_BOT_TOKEN"], path: join(secrets, "slack.env") });
     expect(chat.answerSecret(asked.id, { SLACK_APP_TOKEN: "other", SLACK_BOT_TOKEN: "other" }, "pots chat", secrets)).toBe("answered");
     expect(readFileSync(join(secrets, "slack.env"), "utf8")).toBe("SLACK_APP_TOKEN=xapp-1\n");
-    // Windows has no such modes.
     if (process.platform !== "win32") expect((statSync(join(secrets, "slack.env")).mode & 0o777).toString(8)).toBe("600");
     const answer = chat.read().lines.at(-1)!;
     expect(answer).toMatchObject({ from: "you", answers: asked.id, saved: ["SLACK_APP_TOKEN"], skipped: ["SLACK_BOT_TOKEN"], text: `(the chat page: wrote SLACK_APP_TOKEN to ${join(secrets, "slack.env")}; skipped SLACK_BOT_TOKEN)` });
@@ -125,7 +118,6 @@ describe("the terminal DM", () => {
     botLine(dm, { type: "reaction_added", message: hello.id, emoji: "white_check_mark" });
     botLine(dm, { type: "reaction_added", message: hello.id, emoji: "eyes" });
     botLine(dm, { type: "reaction_removed", message: hello.id, emoji: "eyes" });
-    // A request the bot deleted is not open any more, in pots chat and on the page.
     botLine(dm, { type: "delete", message: ask.id });
     expect(dm.read().lines.find((line) => line.type === "reaction_added")?.emoji).toBe("✅");
     const history = new TerminalDm(bot, "mia").history(10).lines;
@@ -151,12 +143,9 @@ describe("the terminal DM", () => {
     const lost = botLine(dm, { text: "Other key?", secret: { file: "b.env", keys: ["B"] } });
     mkdirSync(join(bot, "answered"), { recursive: true });
     mkdirSync(secrets, { recursive: true });
-    // The crash came after the values and their claim were written, before the line to the bot.
     writeFileSync(join(secrets, "a.env"), `A=value\n${CLAIM_LINE}c-1\n`);
     writeFileSync(join(bot, "answered", written.id), JSON.stringify({ claim: "c-1", path: join(secrets, "a.env"), saved: ["A"], skipped: [], by: "the chat page" }));
-    // The crash came after the claim, before the values.
     writeFileSync(join(bot, "answered", lost.id), JSON.stringify({ claim: "c-2", path: join(secrets, "b.env"), saved: ["B"], skipped: [], by: "pots chat" }));
-    // A claim of now may be an answer that is being written.
     expect(dm.answerSecret(lost.id, { B: "x" }, "the chat page", secrets)).toBe("answered");
     const old = new Date(Date.now() - dmTimes.staleClaimMs - 1_000);
     for (const id of [written.id, lost.id]) utimesSync(join(bot, "answered", id), old, old);
@@ -167,7 +156,6 @@ describe("the terminal DM", () => {
     expect(dm.answerSecret(lost.id, { B: "new" }, "the chat page", secrets)).toMatchObject({ saved: ["B"] });
   });
 
-  // A folder this user cannot write to: POSIX modes, and not root, which may write anyway.
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("takes a claim that cannot be made as a failure, not as an answer", () => {
     const bot = temp();
     const dm = new TerminalDm(bot, "mia");

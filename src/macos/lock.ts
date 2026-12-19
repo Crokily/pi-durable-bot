@@ -70,7 +70,6 @@ const mac: MacSystem = {
 const LOCKED = "This Mac is locked. Your clicks and keys do not reach the apps.";
 const SETUP = `${LOCKED} With the person's OK, Pots can use their Mac login to unlock it for screen commands. See the desktop-page skill.`;
 
-/** One per gateway. The bot that took the screen supplies its current settings, never another bot's credentials. */
 export class MacLock {
   readonly #system: MacSystem;
   readonly #leases: () => ScreenLeases;
@@ -88,7 +87,6 @@ export class MacLock {
     this.#secrets = options.home ? join(options.home, "secrets") : SECRETS_DIR;
   }
 
-  /** Even a single conversation can issue several screen commands at once. */
   beforeScreen(vnc: VncSetting | undefined, held: () => boolean): Promise<string | undefined> {
     const turn = this.#turn.then(() => this.#beforeScreen(vnc, () => !this.#stopping && held()));
     this.#turn = turn.catch(() => {});
@@ -102,12 +100,9 @@ export class MacLock {
     if (!session || session.uid !== person.uid || !Number.isInteger(session.login)) {
       return vnc?.unlock ? "Pots could not confirm that this Mac is showing its user's session. It did not try to unlock the screen." : undefined;
     }
-    // Someone may have locked it again while our connection was up. Start the next share with the screen locked.
     if (session.locked) this.#disconnect();
     if (!vnc?.unlock || !vnc.passwordFile) return session.locked ? SETUP : undefined;
     const file = vncPasswordPath(vnc.passwordFile, this.#secrets);
-    // Remember a refusal across restarts without storing a password or its hash. Screen Sharing and the lock screen
-    // are separate sign-ins. Seeing the screen unlocked clears a lock-screen attempt, not a refused account login.
     const tried = join(this.#home, "vnc", `mac-tried-${createHash("sha256").update(file).digest("hex").slice(0, 16)}`);
     const last = existsSync(tried) ? readFileSync(tried, "utf8") : undefined;
     if (!session.locked) {
@@ -156,12 +151,10 @@ export class MacLock {
       await this.#system.sleep(2_000);
       if (!(await locked())) return keep();
       if (!held()) return;
-      // Command-A: replace a password someone started, rather than appending ours to it.
       await keys.press(0x61, KEYSYM.super);
       if (!(await locked())) return keep();
       if (!held()) return;
       keys.type(password.toString());
-      // Never send Return if the person unlocked in the meantime.
       if (!(await locked())) return keep();
       if (!held()) return;
       writePrivateFile(tried, `screen:${stamp}`);
@@ -178,21 +171,17 @@ export class MacLock {
         writePrivateFile(tried, `refused:${stamp}`);
         return refused;
       }
-      // Never put a server's response in the command's output.
       return `Pots could not unlock this Mac. ${problem}`;
     } finally {
       keys?.close();
     }
   }
 
-  /** A person on a desktop page keeps the screen in use too. */
   checkRelease(): void {
     if (!this.#connection) return;
     try {
       if (this.#leases().holder("macos")) return;
-    } catch {
-      // If we cannot tell, don't leave the screen unlocked.
-    }
+    } catch {}
     this.#disconnect();
   }
 

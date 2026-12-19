@@ -24,16 +24,13 @@ export interface ToolEnvironment {
   native: boolean;
 }
 
-/** The tool environment of each model request, by the abort signal of its task, as CacheRetentions finds conversations. */
 export class ToolEnvironments {
   readonly #requests = new WeakMap<AbortSignal, ToolEnvironment>();
 
-  /** A request of a conversation goes out next, with the abort signal of its task. */
   request(signal: AbortSignal | undefined, environment: ToolEnvironment): void {
     if (signal) this.#requests.set(signal, environment);
   }
 
-  /** The models for pi-durable: a request gets its conversation's tool environment. */
   wrap(models: Models): Models {
     const streamSimple: Models["streamSimple"] = (model, context, options) => {
       const environment = options?.signal ? this.#requests.get(options.signal) : undefined;

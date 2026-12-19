@@ -1,14 +1,9 @@
 import type { DesktopView } from "./desktop.ts";
 
-// The desktop page: Pots' own HTML, never the bot's. The page is a shell: kit/desktop/desktop.js draws the person's view
-// of the desktop with noVNC (kit/desktop/novnc.js), and talks to Pots under the link's path (state, start, end, ws).
-// What the bot wrote shows only as text. The page's words come from here, in the person's language when Pots has it.
-
 export type Lang = "en" | "zh";
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 
-/** The person's language: the first of the browser's languages that Pots has words for, else English. */
 export function pickLang(acceptLanguage: string | undefined): Lang {
   const ranges = (acceptLanguage ?? "")
     .split(",")
@@ -26,10 +21,6 @@ export function pickLang(acceptLanguage: string | undefined): Lang {
   return "en";
 }
 
-/**
- * The page's words. {bot}, {time}, {n} and the like are filled in where they are used; {bots} is the bot's name with the
- * possessive, as English writes it: Coly's desktop, Pots' desktop.
- */
 const WORDS = {
   en: {
     title: "{bots} desktop",
@@ -209,14 +200,9 @@ type Words = Record<keyof (typeof WORDS)["en"], string>;
 
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
 
-/** A name with the English possessive: "Coly's", and "Pots'" for a name that ends in s. */
 export const possessive = (name: string) => (/s$/i.test(name) ? `${name}'` : `${name}'s`);
 
-/**
- * The headers of the desktop page and its answers: its scripts and styles come from this address only, it talks only
- * to this address (also by WebSocket, which some browsers do not count as 'self'), no page can frame it, and no other
- * window keeps a handle on it.
- */
+// connect-src names ws:// and wss:// hosts too: some browsers do not count a WebSocket to this address as 'self'.
 export function desktopHeaders(hosts: readonly (string | undefined)[]): Record<string, string> {
   const socket = [...new Set(hosts.filter((host): host is string => !!host && /^[A-Za-z0-9.:[\]-]+$/.test(host)))].map((host) => ` wss://${host} ws://${host}`).join("");
   return {
@@ -228,7 +214,6 @@ export function desktopHeaders(hosts: readonly (string | undefined)[]): Record<s
   };
 }
 
-/** What the page's script needs, as JSON in the page. */
 interface DesktopFacts {
   bot: string;
   lang: Lang;
@@ -236,18 +221,12 @@ interface DesktopFacts {
   input: string | null;
   area: readonly number[] | null;
   minutes: number;
-  /** process.platform of the computer whose desktop it is. */
   remote: string;
   words: Omit<Words, "tunnel">;
 }
 
-/** A line that starts with a number or a bullet, such as "1.", "2)", "(3)", "①" or "- ": the mark, and the rest. */
 const STEP = /^\s*(\d{1,2}[.)、）:：](?!\d)|[(（]\d{1,2}[)）]|[\u2460-\u2473\u2776-\u2793]|[-*•·–](?=\s))\s*(\S.*)$/;
 
-/**
- * The bot's text as HTML, for the start screen and the page's panel: a paragraph per line as the bot wrote it, and a
- * line that starts with a number or a bullet hangs under its mark, so steps read as a list.
- */
 export function textHtml(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
@@ -261,17 +240,14 @@ export function textHtml(text: string): string {
     .join("");
 }
 
-/** Text of more than one line, or longer than about two lines of a phone, reads better in the regular weight. */
 export function isLongText(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.includes("\n")) return true;
   let width = 0;
-  // A Chinese, Japanese or Korean character is about as wide as two Latin letters.
   for (const char of trimmed) width += /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(char) ? 2 : 1;
   return width > 90;
 }
 
-/** The kit's folder, relative to a desktop link's page (/d/<token>/), which keeps any path a proxy puts in front. */
 const KIT = "../../__pots/kit/desktop/";
 
 function page(lang: Lang, title: string, body: string, head = ""): string {
@@ -293,10 +269,8 @@ ${body}
 `;
 }
 
-/** The page of a link that is open or started: the start screen, and the script that does the rest. */
 export function renderDesktopPage(view: DesktopView, botName: string, options: { lang: Lang; quickTunnel: boolean; remote: string }): string {
   const words = Object.fromEntries(Object.entries(WORDS[options.lang]).map(([key, text]) => [key, fill(text, { bot: botName, bots: possessive(botName) })])) as Words;
-  // The page says it only when it is so; the script has no use for it.
   const { tunnel, ...scriptWords } = words;
   const facts: DesktopFacts = {
     bot: botName,
@@ -331,7 +305,6 @@ export function renderDesktopPage(view: DesktopView, botName: string, options: {
   );
 }
 
-/** The page of a link that ended, or of none. */
 export function renderDesktopEnded(state: "done" | "cannot" | "expired" | "revoked" | "missing", botName: string, lang: Lang): string {
   const words = WORDS[lang];
   const [title, text] =

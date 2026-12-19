@@ -8,10 +8,6 @@ import { failureText } from "./errors.ts";
 import { db } from "./log.ts";
 import { LINK } from "./telemetry.ts";
 
-/**
- * Every span of the gateway, in the bot's SQLite file. `pots trace` shows them; the agent can read them with SQL.
- * Times are Unix ms. status: ok, error or interrupted. attributes: JSON. links: JSON list of {trace_id, span_id}.
- */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS gw_spans (
   span_id TEXT PRIMARY KEY,
@@ -29,12 +25,9 @@ CREATE INDEX IF NOT EXISTS gw_spans_trace ON gw_spans (trace_id);
 CREATE INDEX IF NOT EXISTS gw_spans_name ON gw_spans (name, start_at);
 `;
 
-/** Spans older than this are deleted. */
 export const SPAN_RETENTION_DAYS = 7;
-/** Ended spans are written in batches this often. */
 const FLUSH_MS = 1_000;
 const PRUNE_MS = 3_600_000;
-/** How many wakes are remembered for linking sends to them; older ones are looked up in gw_spans. */
 const REMEMBERED_WAKES = 1_000;
 
 interface EndedSpan {
@@ -53,7 +46,6 @@ interface EndedSpan {
 const ms = (nanos: bigint) => Number(nanos / 1_000_000n);
 const json = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => (typeof item === "bigint" ? Number(item) : item));
 
-/** A span of the tracer below it (OTLP or Effect's own), also handed to the store when it ends. */
 class StoredSpan implements Tracer.Span {
   readonly _tag = "Span";
   readonly #inner: Tracer.Span;
@@ -135,11 +127,6 @@ class StoredSpan implements Tracer.Span {
   }
 }
 
-/**
- * Tracing for one bot. Every span goes to gw_spans in the bot's SQLite file, kept SPAN_RETENTION_DAYS days. With the
- * standard OpenTelemetry variables set (OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT), the spans
- * are also exported over OTLP, to Jaeger, Grafana Tempo, Honeycomb or any other OpenTelemetry tool.
- */
 export function tracingLayer(sql: Sql, bot: string) {
   const store = Layer.effect(
     Tracer.Tracer,
@@ -179,8 +166,6 @@ export function tracingLayer(sql: Sql, bot: string) {
         Effect.catch((error) => Effect.sync(() => print("trace cleanup failed", { error: error.message }))),
       );
 
-      // Writing and cleaning up follow the wall clock, not Effect's Clock: they are about the disk, and a test's
-      // TestClock must not make them run once per simulated second.
       yield* prune;
       const flushing = setInterval(() => void Effect.runPromise(flush), FLUSH_MS).unref();
       const pruning = setInterval(() => void Effect.runPromise(prune), PRUNE_MS).unref();
@@ -204,7 +189,6 @@ export function tracingLayer(sql: Sql, bot: string) {
     Layer.provide(OtlpSerialization.layerJson),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(ConfigProvider.layer(env)),
-    // A wrong OTEL_ variable must not stop the bot: it runs without the export, and says why.
     Layer.catchCause((cause) =>
       Layer.effectDiscard(
         Effect.gen(function* () {
@@ -217,20 +201,10 @@ export function tracingLayer(sql: Sql, bot: string) {
   return store.pipe(Layer.provide(otlp));
 }
 
-/**
- * The span of each wake, by the agent's submission ID. A send during an agent run belongs to the wakes the run works
- * on, so its span joins their trace: one trace shows a wake from the events to the messages the bot sent. Recent wakes
- * are in memory; older ones, and those from before a restart, are found in gw_spans.
- */
 export class WakeSpans extends Context.Service<
   WakeSpans,
   {
-    /**
-     * A wake took this submission: the agent's sends for it join the wake's trace, and the wake links to the agent's run,
-     * also when that run started before a crash and goes on in its first trace.
-     */
     remember(submission: string, wake: Tracer.AnySpan, run: Tracer.AnySpan | undefined): void;
-    /** The spans of the wakes with these submission IDs that are known, in the same order. */
     find(submissions: readonly string[]): Effect.Effect<Tracer.AnySpan[]>;
   }
 >()("pots/gateway/WakeSpans") {

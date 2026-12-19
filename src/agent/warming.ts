@@ -2,17 +2,14 @@ import type { Api, AssistantMessage, Context as ModelContext, Model, Models, Sim
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { type Log, piFeatureOff, piModule } from "./models.ts";
 
-/** pi's setting cacheWarming: "idle" by default, as in pi. */
 export type CacheWarmingMode = "off" | "streaming" | "idle";
 
-/** pi's CacheWarmer (pi-coding-agent's core/cache-warmer.js): the pi CLI's warming of one session's prompt cache. */
 interface PiCacheWarmer {
   start(request: { model: Model<Api>; context: ModelContext; options: SimpleStreamOptions }, isCurrent: () => boolean): void;
   onAgentSettled(): void;
   cancel(): void;
 }
 
-/** What pi's CacheWarmer reads of its session: the usage of the last answer, for the prompt size; and where it writes a warm's usage. */
 interface WarmerSession {
   getBranch(): { type: "message"; message: { role: "assistant"; usage: Usage } }[];
   appendUsage(kind: string, provider: string, model: string, usage: Usage): unknown;
@@ -22,31 +19,18 @@ type CacheWarmerClass = new (models: Models, session: WarmerSession, getMode: ()
 
 interface Warmed {
   warmer: PiCacheWarmer;
-  /** Of the conversation's last answer, also a failed one. */
   usage?: Usage;
-  /** The abort signal of the request the warmer repeats now, as `start` gave it. */
   repeats?: AbortSignal;
-  /** The conversation's last warm: when it went out, and the abort signal of the request it repeats. */
   warm?: { at: number; of: AbortSignal | undefined };
 }
 
-/**
- * pi's prompt cache warming, for the main agent and its children, as the pi CLI warms its session: shortly before the
- * provider's cache entry of a conversation's last request expires, the same request goes out again with a one-token
- * answer, while it pays for itself by pi's numbers. During a run up to an hour after the request, after the run up to 30
- * minutes; pi's setting cacheWarming (off, streaming, idle) is the switch, shared with the pi CLI. Memory passes,
- * compaction and the judge are not warmed. A warm is a model request like the others, in `pots trace`.
- */
 export class CacheWarming {
   readonly #Warmer: CacheWarmerClass;
   readonly #models: Models;
   readonly #mode: () => CacheWarmingMode;
-  /** Whether a conversation may be warmed now: the main one, or a child that is not stopped. */
   readonly #warmable: (conversation: string) => boolean;
   readonly #warmed = new Map<string, Warmed>();
-  /** The request of a warmable conversation that is about to go out, by its task's abort signal. */
   readonly #requests = new WeakMap<AbortSignal, string>();
-  /** A conversation's warm of the request of this abort signal worked: it went out at this time. */
   onWarmed: ((conversation: string, request: AbortSignal, at: number) => void) | undefined;
 
   private constructor(Warmer: CacheWarmerClass, models: Models, mode: () => CacheWarmingMode, warmable: (conversation: string) => boolean) {
@@ -56,10 +40,6 @@ export class CacheWarming {
     this.#warmable = warmable;
   }
 
-  /**
-   * models: what warms send, as the requests they repeat went. Undefined when pi's CacheWarmer cannot be found: then
-   * nothing is warmed, and log says so once. load: pi's module, or a test's.
-   */
   static async open(
     models: Models,
     mode: () => CacheWarmingMode,
@@ -77,7 +57,6 @@ export class CacheWarming {
     }
   }
 
-  /** The models for pi-durable: a request that `request` announced starts warming its conversation. */
   wrap(models: Models): Models {
     const streamSimple: Models["streamSimple"] = (model, context, options) => {
       const conversation = options?.signal ? this.#requests.get(options.signal) : undefined;
@@ -108,12 +87,10 @@ export class CacheWarming {
     });
   }
 
-  /** A request of the conversation goes out next, with the abort signal of its task. */
   request(conversation: string, signal: AbortSignal | undefined): void {
     if (signal && this.#warmable(conversation)) this.#requests.set(signal, conversation);
   }
 
-  /** The conversation's request got its answer. An answer without tool calls ends the run. */
   response(conversation: string, message: AssistantMessage): void {
     const warmed = this.#warmed.get(conversation);
     if (!warmed) return;
@@ -123,7 +100,6 @@ export class CacheWarming {
     if (message.stopReason !== "toolUse") warmed.warmer.onAgentSettled();
   }
 
-  /** Stop warming one conversation, as when its context changes without a request, or all of them. */
   cancel(conversation?: string): void {
     for (const [key, warmed] of this.#warmed) {
       if (conversation !== undefined && key !== conversation) continue;
@@ -137,14 +113,12 @@ export class CacheWarming {
     if (!warmed) {
       const session: WarmerSession = {
         getBranch: () => (warmed?.usage ? [{ type: "message", message: { role: "assistant", usage: warmed.usage } }] : []),
-        // pi's warmer appends a warm's usage when the warm worked. Its model request is a span in `pots trace`, like
-        // every request; nothing else keeps it.
+        // pi's warmer appends a warm's usage when the warm worked.
         appendUsage: () => {
           if (warmed?.warm?.of) this.onWarmed?.(conversation, warmed.warm.of, warmed.warm.at);
           return undefined;
         },
       };
-      // The warmer's own requests are the warms: when each went out.
       const models = this.#models;
       const streamSimple: Models["streamSimple"] = (model, context, options) => {
         if (warmed) warmed.warm = { at: Date.now(), of: warmed.repeats };

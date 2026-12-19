@@ -2,25 +2,16 @@ import { createDecipheriv, createHash, getDiffieHellman, randomBytes } from "nod
 import { createServer, type Server, type Socket } from "node:net";
 import { dhKeyPair, dhPublicKey, dhPublicValue, dhSecret, Reader, vncAuthResponse } from "../../src/pages/rfb.ts";
 
-// A VNC server for tests, on 127.0.0.1: the RFB handshake of a chosen version and sign-in, ServerInit, and the client
-// messages a desktop page and Pots send. It records what each connection did, can change its desktop's size when a
-// client asks (ExtendedDesktopSize), and tells its other clients when it does, as TigerVNC does.
-
 export interface FakeVncOptions {
-  /** The version it speaks, such as "003.008", "003.007", "003.003" or Apple's "003.889". */
   readonly version?: string;
-  /** The sign-in types it offers. */
   readonly security?: readonly number[];
-  /** The password for VncAuth, and with user for Apple Remote Desktop's sign-in (30). */
   readonly password?: string;
-  /** The user name for Apple Remote Desktop's sign-in (30). */
   readonly user?: string;
   /**
    * The Diffie-Hellman group of Apple Remote Desktop's sign-in: RFC 2409's 1024-bit group with generator 2 (by default),
    * or RFC 3526's 4096-bit group with generator 5, as recent macOS offers.
    */
   readonly dhGroup?: "modp2" | "modp16-g5";
-  /** Whether it tells its layout and takes SetDesktopSize. */
   readonly resizable?: boolean;
   readonly width?: number;
   readonly height?: number;
@@ -38,12 +29,10 @@ export interface FakeVncOptions {
   readonly rawRowLimit?: number;
 }
 
-/** Zeros, the pixels of every rectangle it sends, a piece at a time. */
 const ZEROS = Buffer.alloc(64 * 1024);
 
 export interface FakeConnection {
   shared?: boolean;
-  /** The sign-in type the client chose. */
   type?: number;
   signedIn: boolean;
   encodings: number[];
@@ -51,7 +40,6 @@ export interface FakeConnection {
   pointers: { x: number; y: number; mask: number }[];
   resizes: { width: number; height: number }[];
   requests: { incremental: boolean; x: number; y: number; width: number; height: number }[];
-  /** The bytes per pixel it sends this connection: 4, its own format, until the client sets another. */
   bytesPerPixel: number;
   closed: boolean;
 }
@@ -84,7 +72,6 @@ export class FakeVnc {
     return (this.#server.address() as { port: number }).port;
   }
 
-  /** Connections open now. */
   get open(): number {
     return [...this.#live].length;
   }
@@ -195,7 +182,6 @@ export class FakeVnc {
         const decipher = createDecipheriv("aes-128-ecb", key, null);
         decipher.setAutoPadding(false);
         const plain = Buffer.concat([decipher.update(answer.subarray(0, 128)), decipher.final()]);
-        // Each field is 64 bytes and must end in a zero byte within them.
         const field = (at: number) => {
           const end = plain.subarray(at, at + 64).indexOf(0);
           return end === -1 ? undefined : plain.subarray(at, at + end).toString("utf8");
@@ -254,7 +240,6 @@ export class FakeVnc {
           const incremental = request[0] === 1;
           const [x, y, width, height] = [request.readUInt16BE(1), request.readUInt16BE(3), request.readUInt16BE(5), request.readUInt16BE(7)];
           connection.requests.push({ incremental, x, y, width, height });
-          // Each rectangle: its header, and how many bytes of zeros follow as its pixels.
           const rects: { head: Buffer; pixels: number }[] = [];
           if (!incremental) {
             const areas = options.displays ?? [{ x, y, width: 1, height: 1 }];
@@ -272,7 +257,6 @@ export class FakeVnc {
               if (options.rawRowLimit !== undefined && (right - left) * connection.bytesPerPixel > options.rawRowLimit) throw new Error("raw row too long");
               rects.push({ head, pixels: (right - left) * (bottom - top) * connection.bytesPerPixel });
             }
-            // An area on no display: no answer at all.
             if (rects.length === 0) continue;
             if (options.resizable && connection.encodings.includes(-308)) rects.push({ head: this.#layoutRect(0, 0), pixels: 0 });
           }

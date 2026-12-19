@@ -9,18 +9,11 @@ import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 
-/** Slack message metadata type on messages the bot sends. The payload holds the send ID. */
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
 
-/**
- * Markdown read and written as the Chat SDK does (remark with GFM), and with emphasis that touches Chinese, Japanese or
- * Korean punctuation, as Slack shows it: "*日立列出的问题：*车队" is bold in Slack, and CommonMark alone reads its
- * asterisks as text.
- */
 const markdownReader = unified().use(remarkParse).use(remarkGfm).use(remarkCjkFriendly);
 const markdownWriter = unified().use(remarkStringify).use(remarkGfm).use(remarkCjkFriendly);
 
-/** A message's formatted text as Markdown. */
 export function markdownOfAst(ast: Message<unknown>["formatted"]): string {
   return markdownWriter.stringify(ast);
 }
@@ -29,22 +22,7 @@ const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payloa
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;
 
-/**
- * The Chat SDK Slack adapter, used only to translate between Slack and plain text.
- * Changes to its behavior:
- * - Socket events, interactions and slash commands go to `onSocketEvent`, which stores them, before the ack. The SDK
- *   acks first and routes through Chat handlers; this bot does neither.
- * - Posts made inside `postWithSendId` carry the send ID as message metadata, so a send can be found again. Such a post
- *   is not tried again when Slack's answer did not come (no answer, a broken connection, an HTTP error): Slack may have
- *   taken it. The channel looks for it by its send ID before it posts again. "Too many requests" is still tried again.
- * - Link previews are not awaited: the SDK waits for unfurls that only its own handlers would store.
- * - Slack's mrkdwn is read with emphasis next to CJK punctuation, as Slack shows it (markdownReader).
- * - A bare @name stays as written. The SDK makes it a Slack mention: of a person whose name it has seen, or else
- *   "<@name>", which Slack shows as that text when no person has that ID. The bot mentions people by address, which the
- *   channel turns into Slack mentions itself.
- */
 export class GatewaySlackAdapter extends SlackAdapter {
-  /** Every event, interaction and slash command, before the ack. */
   onSocketEvent?: (body: Record<string, unknown>, type: string) => Promise<void>;
   onSocketError?: (error: unknown) => void;
 
@@ -99,12 +77,10 @@ export class GatewaySlackAdapter extends SlackAdapter {
     return links;
   }
 
-  /** Post Markdown into a Chat SDK thread ID, with the send ID in the message metadata. */
   postWithSendId(threadId: string, markdown: string, sendId: string) {
     return pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown }));
   }
 
-  /** A Slack message as plain text: names, mentions and formatting resolved. */
   translate(event: SlackEvent): Promise<Message<unknown>> {
     return this.parseSlackMessage(event, this.encodeThreadId({ channel: event.channel ?? "", threadTs: event.thread_ts ?? event.ts ?? "" }));
   }

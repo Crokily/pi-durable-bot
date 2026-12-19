@@ -7,9 +7,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeRequest, isMemoryPass, startFakeModel } from "./support/fake-model.ts";
 import { ME, TestGateway, waitFor } from "./support/gateway.ts";
 
-// What the agent gets as a pi session would, seen from outside: AGENTS.md and skills found the way the pi CLI finds
-// them, and images that read shrinks to fit the model.
-
 let model: FakeModel;
 let gateway: TestGateway;
 
@@ -28,7 +25,6 @@ function skill(dir: string, name: string, description: string): string {
   return file;
 }
 
-/** A black grayscale PNG of this size. */
 function png(width: number, height: number): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
@@ -62,7 +58,6 @@ describe("pi's context files, skills and images", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     const first = lastPrompt();
     expect(first).toContain("<project_context>");
-    // pi's order: the global file, then from the root down to the working directory.
     expect(first.indexOf("Everyone here uses metric units.")).toBeLessThan(first.indexOf(`<project_instructions path="${agents}">\nI keep it short.`));
     expect(first).toContain(`<name>release-notes</name>\n    <description>Write release notes. Use when a version ships.</description>\n    <location>${release}</location>`);
 
@@ -78,7 +73,6 @@ describe("pi's context files, skills and images", { timeout: 90_000 }, () => {
   it("names the model each request goes to in pi's model section, by its name in the catalog, also after bot.json changes it", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, moreModels: true });
-    // A model with a name of its own, which pi's section gives with its ID.
     const catalog = join(gateway.home, "pi", "models.json");
     const models = JSON.parse(readFileSync(catalog, "utf8")) as { providers: { fake: { models: { id: string; name?: string }[] } } };
     models.providers.fake.models.find(({ id }) => id === "other")!.name = "Other Model";
@@ -150,7 +144,6 @@ describe("pi's grep and find", { timeout: 90_000 }, () => {
 });
 
 describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
-  /** A request without its answer cap, to compare a warm with the request it repeats. */
   const body = ({ maxTokens: _, at: _at, ...rest }: FakeRequest) => rest;
   const warms = () => model.requests.filter((request) => request.maxTokens === 1);
 
@@ -163,17 +156,14 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     // pi warms at 90% of the entry's lifetime, keeping at least 10 seconds: here every 2 seconds.
     await waitFor(() => warms().length >= 2, { timeout: 20_000, what: "two warms" });
     const real = agentRequests(model).filter((request) => request.maxTokens !== 1);
-    // With the long entry the main agent's request asked for: pi times the warms by its lifetime.
     expect(real.at(-1)!.cacheRetention).toBe("24h");
     for (const warm of warms()) expect(body(warm)).toEqual(body(real.at(-1)!));
     expect(model.requests.filter((request) => request.maxTokens !== 1 && isMemoryPass(request)).length).toBeGreaterThan(0);
     expect(gateway.sent()).toHaveLength(1);
-    // A warm is a model request in pots trace, beside the request it repeats: under the same step of the run.
     const beside = () =>
       gateway.query<{ n: number }>("SELECT max(n) AS n FROM (SELECT count(*) AS n FROM gw_spans WHERE name = 'pi.ai.request' GROUP BY parent_id)")[0]!.n;
     await waitFor(() => beside() >= 3, { what: "the warms' spans" });
 
-    // The pi CLI's switch: settings.json is read again within seconds, without a restart.
     writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ cacheWarming: "off" }));
     await new Promise((resolve) => setTimeout(resolve, 8_000));
     const after = warms().length;
@@ -191,7 +181,6 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     await waitFor(() => warms().length >= 1, { timeout: 20_000, what: "a warm" });
 
-    // A failure reports no usage: pi's last answer then has no prompt size, and its warming stops.
     down = true;
     gateway.say("general", "alice", `@${ME} and now?`);
     await waitFor(() => failedRuns() === 1, { what: "the failed run" });
@@ -199,7 +188,6 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     await new Promise((resolve) => setTimeout(resolve, 6_000));
     expect(warms()).toHaveLength(after);
 
-    // The failure was the test's own.
     gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "agent run failed"));
   });
 
@@ -217,7 +205,6 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
 
 describe("the idle cache wake", { timeout: 120_000 }, () => {
   const isIdleWake = (request: FakeRequest) => request.messages.at(-1)?.content.includes("[wake] your main conversation's prompt cache was to run out at about") === true;
-  /** A gateway on the fake model with a 1M window, an entry of 12 seconds and no warming. */
   const start = async (promptTokens: number | (() => number)) => {
     model = await startFakeModel(coworker, { promptTokens });
     gateway = new TestGateway({ model, promptCacheSeconds: 12 });
@@ -231,34 +218,26 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
   const idleWakes = () => agentRequests(model).filter(isIdleWake);
 
   it("wakes the main agent once per idle stretch, before its cache entry ends, when its context is large", async () => {
-    // 250k tokens in a 1M window, and an entry of 12 seconds: the wake comes 10 seconds after the last request.
     await start(250_000);
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     const last = agentRequests(model).at(-1)!;
     await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
     const wake = idleWakes()[0]!;
-    // 10 seconds after the last request: no minute has passed, and the entry ends 2 seconds later.
     expect(wake.at - last.at).toBeGreaterThanOrEqual(9_500);
     expect(wake.at - last.at).toBeLessThan(12_000);
-    // Priced as the fake model is: $1 a token in, without a cache write price, and $0.001 a token read from the cache. The
-    // tokens are the last request's prompt and answer: this wake reads the prompt and sends the answer again as input.
     expect(wake.messages.at(-1)!.content).toContain(
       "Note: Your main conversation has had no model request for 0 min, and its context is about 250k tokens. Its prompt cache (12 s) would have run out at about",
     );
     expect(wake.messages.at(-1)!.content).toContain("and Pots does not wake you for it again. After it runs out, your next wake sends all of it again at the full input price (about $250010.00); this wake reads it from the cache and writes only your last answer after it (about $260.00).");
-    // A timed wake like the others: in bot_timers, fired, and in the gateway's output.
     const rows = () => gateway.query<{ source: string; state: string; request_id: string }>("SELECT source, state, request_id FROM bot_timers WHERE source = 'prompt-cache'");
     await waitFor(() => rows()[0]?.state === "fired", { what: "the fired wake" });
-    // Its ID holds when the entry ends: 12 seconds after the last request.
     expect(Number(rows()[0]!.request_id.slice("prompt-cache:".length)) - last.at).toBeGreaterThan(11_000);
     expect(gateway.output.some((line) => line.message === "timer fired" && line.source === "prompt-cache")).toBe(true);
 
-    // The agent kept its context: its answer to the wake starts no new stretch, so no second wake comes.
     await new Promise((resolve) => setTimeout(resolve, 14_000));
     expect(idleWakes()).toHaveLength(1);
 
-    // A message wakes it, and its requests start a new stretch.
     gateway.say("general", "alice", `@${ME} and now?`);
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
     await waitFor(() => idleWakes().length === 2, { timeout: 20_000, what: "the second idle cache wake" });
@@ -283,7 +262,6 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     await new Promise((resolve) => setTimeout(resolve, 13_000));
     expect(idleWakes()).toEqual([]);
-    // The same gateway: the next run's requests report 200k.
     tokens = 200_000;
     gateway.say("general", "alice", `@${ME} more`);
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
@@ -296,7 +274,6 @@ describe("pi's request identity", { timeout: 90_000 }, () => {
   it("names Pots, not pi, to OpenRouter", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, settings: { memoryExtraction: true } });
-    // pi's openrouter provider, pointed at the fake model.
     const modelsFile = join(gateway.home, "pi", "models.json");
     const models = JSON.parse(readFileSync(modelsFile, "utf8")) as { providers: Record<string, unknown> };
     models.providers.openrouter = { baseUrl: model.url, api: "openai-completions", apiKey: "fake", models: [{ id: "coworker", contextWindow: 128_000 }] };
@@ -306,7 +283,6 @@ describe("pi's request identity", { timeout: 90_000 }, () => {
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    // The main agent's requests and the memory pass's.
     await waitFor(() => model.requests.some(isMemoryPass), { what: "the memory pass" });
     for (const request of model.requests) expect(request.app).toEqual({ title: "Pots", referer: "https://pots.sh" });
   });
@@ -314,7 +290,6 @@ describe("pi's request identity", { timeout: 90_000 }, () => {
 
 describe("pi's network settings", { timeout: 90_000 }, () => {
   it("reaches the model through the proxy of pi's setting httpProxy", async () => {
-    // A proxy that tunnels what it is asked to, and notes where to.
     const tunnels: string[] = [];
     const proxy = createServer((_req, res) => res.writeHead(405).end());
     proxy.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {

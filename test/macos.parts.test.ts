@@ -10,7 +10,6 @@ import { KEYSYM } from "../src/pages/rfb.ts";
 import { waitFor } from "./support/gateway.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
-// The real RFB client and a server of the test's own. No connection to this computer's screen, even on a Mac.
 const holder = { bot: "/bots/ada", name: "Ada", agent: "the main agent", conversation: "1" };
 const user = userInfo().username.toUpperCase();
 const password = "aB!7é好";

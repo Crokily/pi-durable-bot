@@ -7,13 +7,8 @@ import { MODEL_NOTES, notedModels, paidBy } from "../src/bot/model-notes.ts";
 import { childSection, modelNotes, type PromptFacts, workSection } from "../src/bot/prompt.ts";
 import { firstWake } from "../src/bot/new-bot.ts";
 
-/** A check that throws, or never answers. */
 type Fails = "throws" | "hangs";
 
-/**
- * pi's models: the catalog, and how each provider is signed in (none: not signed in). checks: a provider whose
- * getAvailable or checkAuth throws or never answers.
- */
 function fakeModels(
   catalog: { provider: string; id: string; cost?: number }[],
   auth: Record<string, { type: "oauth" | "api_key"; subscription?: string; source?: string }>,
@@ -46,7 +41,6 @@ describe("Pots' notes on models", () => {
         { provider: "openrouter", id: "anthropic/claude-opus-5-5", cost: 4 },
         { provider: "ollama", id: "qwen3:8b" },
         { provider: "my-endpoint", id: "gemini-4-neon" },
-        // pi's Google AI Ultra login, which Pots does not offer: signed in with the pi command line, it gets no note.
         { provider: "google-ai-ultra", id: "gemini-4-neon" },
       ],
       {
@@ -71,7 +65,6 @@ describe("Pots' notes on models", () => {
     ]);
     const text = modelNotes(noted);
     expect(text).toContain("What people say about models, in AGENTS.md, comes first.");
-    // The same model through two subscriptions: each is named, so the agent knows whose limits a choice uses.
     expect(text).toContain(
       "Subscriptions, by provider: anthropic = Anthropic (Claude Pro/Max), agy = Google AI subscription (Antigravity), openai-codex = OpenAI (ChatGPT Plus/Pro); each has usage limits of its own, which every bot here shares.",
     );
@@ -110,7 +103,6 @@ describe("Pots' notes on models", () => {
       50,
     );
     expect(noted.flatMap(({ models }) => models)).toEqual([
-      // Its sign-in could not be checked: not taken for a model paid by the token.
       { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: undefined },
       { ref: "openrouter/openai/gpt-6.3-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
     ]);

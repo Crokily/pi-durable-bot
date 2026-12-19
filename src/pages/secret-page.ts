@@ -2,10 +2,6 @@ import { createHash } from "node:crypto";
 import { possessive } from "./desktop-page.ts";
 import type { SecretView } from "./store.ts";
 
-// The password page: Pots' own HTML, never the bot's. A plain form; its one script, pinned by its hash, only shows or
-// hides what was typed in a field. Without it the form works the same, with the values masked.
-
-/** Shows the eye buttons, and turns a field to plain text and back; every field is masked again when the form is sent. */
 const SCRIPT = `const show = (button, shown) => {
   document.getElementById(button.getAttribute("aria-controls")).type = shown ? "text" : "password";
   button.setAttribute("aria-pressed", String(shown));
@@ -63,7 +59,6 @@ button.reveal[aria-pressed="true"] .shown { display: inline; }
 .problem { color: #b3261e; font-weight: 600; margin: 0 0 0.5rem; }
 `;
 
-// The eye: open while the value is masked (press to show), struck through while it shows (press to hide).
 const EYE = `<svg class="masked" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><svg class="shown" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg>`;
 
 function page(title: string, body: string, script = ""): string {
@@ -82,7 +77,6 @@ function page(title: string, body: string, script = ""): string {
 `;
 }
 
-/** What the person sees while the link is open: one masked field per key, and the facts about where the values go. */
 export function renderSecretForm(link: SecretView, botName: string, options: { quickTunnel: boolean; now: number; problem?: string }): string {
   const minutes = Math.max(1, Math.ceil((link.expiresAt - options.now) / 60_000));
   const fields = link.keys

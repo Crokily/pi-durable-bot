@@ -9,10 +9,6 @@ import { piModule } from "../src/agent/models.ts";
 import { botPaths } from "../src/bot/definition.ts";
 import { folderSection, type PromptFacts, workSection } from "../src/bot/prompt.ts";
 
-// The skills and the page kit that come with Pots: what each skill says about itself, that pi's loader finds them for
-// every bot, from the source tree and from the package as npm packs it (Astra A12), and that the prompt points to them.
-// Also the skill for pi users (pi-package/skills), which pi loads through the package's pi manifest.
-
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = ["desktop-page", "discord-channel", "email-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel", "whatsapp-channel"];
 const PI_SKILLS = ["pots-setup"];
@@ -23,12 +19,10 @@ afterAll(() => rmSync(work, { recursive: true, force: true }));
 /** pi's rules for a skill name (the Agent Skills spec). */
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-// pi's own front matter parser, without the seconds that pi's whole entry takes to load.
 const { parseFrontmatter } = (await import(piModule("./utils/frontmatter.js"))) as {
   parseFrontmatter(content: string): { frontmatter: Record<string, string> };
 };
 
-/** A skill's front matter as pi reads it. pi skips a skill whose YAML does not parse, such as a plain value with ": ". */
 function frontMatter(file: string): Record<string, string> {
   return parseFrontmatter(readFileSync(file, "utf8")).frontmatter;
 }
@@ -38,11 +32,6 @@ interface Loaded {
   warnings: { message: string; warnings?: string }[];
 }
 
-/**
- * pi's skills section as a bot gets it, from the resources module at moduleUrl, once for each of the given pi folders
- * (PI_CODING_AGENT_DIR), in one process of its own, since loading pi takes seconds. Its home folder is empty, so the
- * skills of the computer that runs the test stay out.
- */
 function loadSkills(moduleUrl: string, name: string, piDirs: string[]): Loaded[] {
   const home = join(work, name, "home");
   const workspace = join(work, name, "workspace");
@@ -68,14 +57,12 @@ function loadSkills(moduleUrl: string, name: string, piDirs: string[]): Loaded[]
   return JSON.parse(result.stdout) as Loaded[];
 }
 
-/** The <location> of each skill in pi's skills section, by name. */
 function locations(section: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const match of section.matchAll(/<name>([^<]+)<\/name>[\s\S]*?<location>([^<]+)<\/location>/g)) out[match[1]!] = match[2]!;
   return out;
 }
 
-/** A gzipped tar as npm pack writes it, unpacked into dest without its first folder ("package/"). */
 function unpack(tarball: string, dest: string): void {
   const tar = gunzipSync(readFileSync(tarball));
   let longPath: string | undefined;
@@ -122,7 +109,6 @@ describe("the skills that come with Pots", () => {
         expect(existsSync(resolve(dirname(file), target)), `${name}: ${target}`).toBe(true);
       }
       expect(text).not.toContain("docs/channels");
-      // An env file holds values as typed, so sourcing it would run a value's $(…); a skill reads one line instead.
       for (const line of text.split("\n")) expect(line, `${name} sources a file: ${line}`).not.toMatch(/(^|[\s;&|(`])(source|\.)\s+["']?[~$/\w.-]*(\.env|secrets)/);
     }
   });
@@ -151,7 +137,6 @@ describe("the skills that come with Pots", () => {
     () => {
       const packed = join(work, "packed");
       mkdirSync(packed);
-      // The build that npm's prepare script runs before it packs, run here, which is twice as fast as npm doing it.
       const build = spawnSync(process.execPath, [join(repo, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.build.json"], { cwd: repo, encoding: "utf8" });
       if (build.status !== 0) throw new Error(`the build failed: ${build.stdout}${build.stderr}`);
       const windows = process.platform === "win32";
@@ -164,8 +149,6 @@ describe("the skills that come with Pots", () => {
       const tarball = readdirSync(packed).find((file) => file.endsWith(".tgz"));
       expect(tarball).toBeDefined();
 
-      // Installed as npm installs it, into node_modules of a folder of its own; its dependencies are this checkout's,
-      // which keeps the test quick.
       const installed = join(work, "app", "node_modules", "pi-durable-bot");
       unpack(join(packed, tarball!), installed);
       symlinkSync(join(repo, "node_modules"), join(installed, "node_modules"), "junction");
@@ -173,7 +156,6 @@ describe("the skills that come with Pots", () => {
       for (const name of SKILLS) expect(existsSync(join(installed, "skills", name, "SKILL.md")), name).toBe(true);
       expect(existsSync(join(installed, "skills", "slack-channel", "slack-app-manifest.json"))).toBe(true);
       expect(existsSync(join(installed, "skills", "pages", "shot.mjs"))).toBe(true);
-      // The Feishu skill's script finds the Feishu SDK from the installed package.
       const register = spawnSync(process.execPath, [join(installed, "skills", "feishu-channel", "register.mjs"), "--help"], { cwd: work, encoding: "utf8" });
       expect(register.stderr).toBe("");
       expect(register.stdout).toContain("usage: node register.mjs --env");
@@ -183,14 +165,11 @@ describe("the skills that come with Pots", () => {
       expect(readFileSync(join(installed, "kit", "pots.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.js"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots.css"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots.css"), "utf8"));
       expect(readFileSync(join(installed, "kit", "pots-ui.js"), "utf8")).toBe(readFileSync(join(repo, "kit", "pots-ui.js"), "utf8"));
-      // The desktop page's script, noVNC, and noVNC's license texts.
       for (const file of ["desktop.js", "touch.js", "desktop.css", "novnc.js", "novnc/LICENSE.txt", "novnc/LICENSE.MPL-2.0", "novnc/LICENSE.pako"]) {
         expect(readFileSync(join(installed, "kit", "desktop", file), "utf8"), file).toBe(readFileSync(join(repo, "kit", "desktop", file), "utf8"));
       }
       expect(existsSync(join(installed, "docs", "channels"))).toBe(false);
 
-      // A pi user who installs the package as a pi package: pi reads it from its settings and finds pots-setup through
-      // the package's pi manifest; a skill whose front matter does not parse would be a warning and missing here.
       const piUser = join(work, "installed", "pi-user");
       mkdirSync(piUser, { recursive: true });
       writeFileSync(join(piUser, "settings.json"), JSON.stringify({ packages: [installed] }));
@@ -242,7 +221,6 @@ describe("the pages skill", () => {
     expect(kit).toContain("There is no shared stylesheet. Write each page's HTML and CSS yourself, for its content");
     expect(display).toContain("decide who reads this page and what they do with it");
     expect(display).toContain("There is no set opening, and an earlier page is not a template for the next one.");
-    // The classes of the old shared look are gone from the skill; the stylesheet stays only for pages that link it.
     expect(text).not.toMatch(/(?<!data-)pots-(eyebrow|meta|stats?|toc|cols|grid|card|note|steps|points|wide|approve|comment)\b/);
     expect(text).not.toContain('href="../../__pots/kit/pots.css"');
     expect(text).not.toMatch(/meal|Coly/i);

@@ -1,5 +1,3 @@
-// A process that opens a bot's pages in its bot.sqlite, as the gateway does at its start, and adds the columns an
-// earlier version did not have. It prints "opened", then "done" or the error.
 import { join } from "node:path";
 import { openDatabase } from "../../src/agent/agent.ts";
 import { BotPages } from "../../src/pages/store.ts";

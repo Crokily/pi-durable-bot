@@ -10,19 +10,11 @@ import { readSecrets, writeSecrets } from "../core/env-file.ts";
 import { encodeVncPasswordFile, VNC_HOST, VncError, type VncTarget } from "../pages/rfb.ts";
 import { adminAvailable, runAsAdmin, system32 } from "./admin.ts";
 
-// Pots' own VNC server on Windows, for desktop pages and for unlocking the screen: UltraVNC (GPL-3), the official
-// release pinned to one version, checked against its published SHA-256 and the SHA-256 of each file Pots takes from it,
-// as cloudflared is. Pots ships no part of it; it downloads it the first time a bot needs it. With administrator rights
-// (pots admin) it is a Windows service, run from Program Files: it shows the sign-in screen and Windows' prompts, and
-// Pots starts it only while it is used. Without them it runs as this user from POTS_HOME\bin, and shows only the
-// desktop. Either way it listens on this computer only, with a password that only Pots knows.
-
 export const ULTRAVNC_VERSION = "1.8.3.2";
 
 export interface UltraVncRelease {
   readonly url: string;
   readonly sha256: string;
-  /** The 64-bit server's files Pots takes from the archive, by their path in it, with their SHA-256. */
   readonly files: Readonly<Record<string, string>>;
 }
 
@@ -37,25 +29,17 @@ export const ULTRAVNC: UltraVncRelease = {
   },
 };
 
-/** The Windows service. Its settings file is named after it, next to its program. */
 export const VNC_SERVICE = "PotsVnc";
-/** The password file, in the secrets folder. */
 export const VNC_PASSWORD_FILE = "pots-vnc.env";
-/** The first port tried; the next free one is taken when it is in use. */
 const FIRST_PORT = 5909;
 const DOWNLOAD_MS = 5 * 60_000;
-/** How long Pots waits for the server to listen: the service starts its server in the person's session, which takes seconds. */
 const LISTEN_MS = 30_000;
-/** How long the server keeps running after its last use, so that uses close together do not start it again. */
 export const VNC_GRACE_MS = 30_000;
 
 export type VncMode = "service" | "portable";
 
 const execFileAsync = promisify(execFile);
 
-// ---- The download ----
-
-/** The contents of one file in a zip archive, by its path; undefined when it is not there. Stored or deflated. */
 export function unzipEntry(archive: Buffer, path: string): Buffer | undefined {
   let end = -1;
   for (let at = archive.length - 22; at >= Math.max(0, archive.length - 22 - 65_535); at--) {
@@ -91,16 +75,10 @@ export function unzipEntry(archive: Buffer, path: string): Buffer | undefined {
 const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-/** The folder of the pinned version's files in binDir. */
 export const ultraVncDir = (binDir = BIN_DIR, version = ULTRAVNC_VERSION) => join(binDir, `ultravnc-${version}`);
 
-/** One download at a time per folder, in this process. */
 const downloading = new Map<string, Promise<string>>();
 
-/**
- * The pinned UltraVNC's server files in binDir, downloaded when they are not there: the archive is checked against its
- * SHA-256, then each file Pots takes from it, and only then is the folder put in place.
- */
 export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRelease; version?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}): Promise<string> {
   const release = options.release ?? ULTRAVNC;
   const dir = ultraVncDir(binDir, options.version);
@@ -142,8 +120,6 @@ export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRe
   return download;
 }
 
-// ---- Its settings ----
-
 /** A password in UltraVNC's settings file: as vncpasswd writes it, in hex, with Windows' checksum byte after it. */
 export function ultraVncPassword(password: string): string {
   const bytes = encodeVncPasswordFile(Buffer.from(password, "latin1"));
@@ -151,10 +127,6 @@ export function ultraVncPassword(password: string): string {
   return Buffer.concat([bytes, Buffer.from([sum])]).toString("hex").toUpperCase();
 }
 
-/**
- * UltraVNC's settings: this computer only, with the password, no web server, no file transfer, no tray icon, and
- * nobody asked to accept a connection.
- */
 export function ultraVncSettings({ port, password }: { port: number; password: string }): string {
   return [
     "; Written by Pots: its own VNC server, for desktop pages and for unlocking the screen. Pots writes it anew.",
@@ -187,15 +159,8 @@ export function ultraVncSettings({ port, password }: { port: number; password: s
   ].join("\r\n");
 }
 
-/** The service's program and settings, as the install script puts them. */
 export const serviceDir = () => join(process.env.ProgramFiles ?? "C:\\Program Files", "Pots", "UltraVNC");
 
-/**
- * The PowerShell that installs or updates the service, with administrator rights: the files into Program Files, where
- * only administrators can change them, since the service runs them as SYSTEM; their SHA-256 checked there; the settings
- * file readable only by SYSTEM and administrators; started by hand; this user allowed to start and stop it; a firewall
- * rule that keeps it off the network, so Windows asks nobody about it.
- */
 export function serviceScript(): string {
   return `param([string]$Source, [string]$Settings, [string]$Hashes)
 $ErrorActionPreference = 'Stop'
@@ -240,7 +205,6 @@ if (-not (Get-NetFirewallRule -Name 'PotsVnc' -ErrorAction SilentlyContinue)) {
 `;
 }
 
-/** The PowerShell that removes the service, its files and its firewall rule, with administrator rights. */
 export function removalScript(): string {
   return `$ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -262,25 +226,16 @@ if ((Test-Path $parent) -and -not (Get-ChildItem $parent)) { Remove-Item -Force 
 `;
 }
 
-// ---- Running it ----
-
-/** Pots' VNC server while it is used. */
 export interface VncUse {
   readonly target: VncTarget;
   readonly mode: VncMode;
-  /** The server may stop: once nothing else uses it, after a while. */
   release(): void;
 }
 
 export interface OwnVnc {
-  /**
-   * Make sure the server runs and keep it running until release(). With lockScreen, only the service will do, since
-   * only it shows the sign-in screen.
-   */
   acquire(options?: { lockScreen?: boolean }): Promise<VncUse>;
 }
 
-/** Whether something listens on the port of this computer. */
 function listening(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ host: VNC_HOST, port });
@@ -323,7 +278,6 @@ interface State {
   port: number;
 }
 
-/** Pots' own VNC server on this computer: one for every bot of the gateway. */
 export class PotsVnc implements OwnVnc {
   readonly #home: string;
   readonly #bin: string;
@@ -333,7 +287,6 @@ export class PotsVnc implements OwnVnc {
   #running: Promise<VncMode> | undefined;
   #stopTimer: ReturnType<typeof setTimeout> | undefined;
   #portable: ChildProcess | undefined;
-  /** Starts and stops, one after another. */
   #lifecycle: Promise<unknown> = Promise.resolve();
 
   constructor(options: { home?: string; bin?: string; secrets?: string; print?: (message: string, data?: Record<string, unknown>) => void } = {}) {
@@ -387,10 +340,6 @@ export class PotsVnc implements OwnVnc {
     }
   }
 
-  /**
-   * At the gateway's start: what a gateway that crashed left running is stopped, the service once nothing used it for a
-   * while, a server that ran as this user at once.
-   */
   async adoptLeftovers(): Promise<void> {
     if (process.platform !== "win32") return;
     const pidFile = join(this.#dir, "portable.pid");
@@ -408,7 +357,6 @@ export class PotsVnc implements OwnVnc {
     }
   }
 
-  /** The port, chosen once: the first one from 5909 that nothing listens on. */
   #state(): State {
     const file = join(this.#home, "vnc.json");
     try {
@@ -481,16 +429,11 @@ export class PotsVnc implements OwnVnc {
     return "portable";
   }
 
-  /**
-   * Whether the service is there with the pinned files and these settings: installed or brought up to date when
-   * pots admin works, which it needs. False when it is not there and cannot be.
-   */
   async #serviceReady(settings: string, files: string): Promise<boolean> {
     const marker = join(this.#dir, "service.sha256");
     const wanted = sha256(Buffer.from(`${ULTRAVNC_VERSION}\n${settings}`));
     const program = join(serviceDir(), "winvnc.exe");
     const installed = (await serviceState()) !== undefined && existsSync(program) && sha256(readFileSync(program)) === ULTRAVNC.files["x64/winvnc.exe"];
-    // The settings file can only be read by administrators; what Pots wrote into it is kept as a hash.
     if (installed && readText(marker) === wanted) return true;
     if (!adminAvailable()) return false;
     mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
@@ -517,7 +460,6 @@ export class PotsVnc implements OwnVnc {
     return true;
   }
 
-  /** The gateway stops: stop the server now, also while a link uses it; after the start the link starts it again. */
   async close(): Promise<void> {
     clearTimeout(this.#stopTimer);
     this.#users = 0;
@@ -548,7 +490,6 @@ const STOPPED = 1;
 const STOP_PENDING = 3;
 const RUNNING = 4;
 
-/** The service's state, as sc query gives it (1 stopped, 2 starting, 3 stopping, 4 running); undefined when there is no service. */
 async function serviceState(): Promise<number | undefined> {
   const query = await sc(["query", VNC_SERVICE]);
   if (query.code !== 0) return undefined;
@@ -566,7 +507,6 @@ async function waitState(wanted: number, ms = LISTEN_MS): Promise<boolean> {
   }
 }
 
-/** Stop the service and wait until Windows says it stopped. */
 async function stopService(print: (message: string, data?: Record<string, unknown>) => void): Promise<void> {
   const stopped = await sc(["stop", VNC_SERVICE]);
   // 1062: it was not running.
@@ -583,7 +523,6 @@ function readText(file: string): string {
   }
 }
 
-/** Remove the service, its files and its firewall rule, through pots admin; false when it could not. */
 export async function removeVncService(home = POTS_HOME): Promise<boolean> {
   if ((await serviceState()) === undefined && !existsSync(serviceDir())) return true;
   if (!adminAvailable()) return false;

@@ -18,14 +18,8 @@ import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
 import type { PotsVnc } from "./windows/ultravnc.ts";
 
-// The gateway: runs every bot folder in ~/.pots/bots. A folder with a bot.json is a bot. Checks the folders every few
-// seconds, so a new folder starts a bot, a removed one stops it, and a changed bot.json applies while running. A pi
-// extension added to settings.json in the meantime is loaded first, so a bot can use its provider at once.
-
 const SCAN_MS = 5_000;
-/** A bot that failed to start is tried again after this long (for example while the network is not up yet). */
 const RETRY_MS = 60_000 * TIME_SCALE;
-/** The `pots` command line next to this file: src/cli/pots.ts, or dist/cli/pots.js in the built package. */
 const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
 
 function print(bot: string | undefined) {
@@ -52,27 +46,21 @@ function writePotsCommand(): string {
   return command;
 }
 
-/** Run the gateway until SIGTERM or SIGINT, or on Windows a stop request. Only one gateway runs per POTS_HOME. */
 export async function runGateway(): Promise<void> {
   mkdirSync(BOTS_DIR, { recursive: true, mode: 0o700 });
   const other = runningGateway();
   if (other !== undefined && other !== process.pid) throw new Error(`a gateway is already running for ${POTS_HOME} (process ${other})`);
   writeFileSync(PID_FILE, `${process.pid}\n`);
-  // A stop is taken from the start: one that comes while the gateway starts, when its bots may already run commands,
-  // stops it as a later one does, once what it stops is there. Without a handler, Node would end the process at once.
   let stopAsked: string | undefined;
   let onStop = (signal: string): void => void (stopAsked ??= signal);
   process.on("SIGTERM", () => onStop("SIGTERM"));
   process.on("SIGINT", () => onStop("SIGINT"));
   const potsCommand = writePotsCommand();
   const log = print(undefined);
-  // One watch on every model request of the process: a wait time a provider names, and a model Pots stopped asking,
-  // hold for every bot, child and judge, and a new login in pi's auth.json ends them.
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();
   const models = availability.wrap(await openModels(log));
-  // In the background: the bots start with the models pi has stored, and a pi extension's provider adds those it learns now.
   void refreshExtensionModels(models).then(
     (errors) => {
       for (const [provider, error] of errors) log("a pi extension's provider could not list its models", { provider, error: error.message });
@@ -80,14 +68,11 @@ export async function runGateway(): Promise<void> {
     (error: unknown) => log("the models of pi extensions could not be refreshed", { error: String(error) }),
   );
   const settings = await piSettings();
-  // One page server for every bot, on its kept port; a port that is taken is reported, and the bots run without it.
   const pages = new PageHost({ home: POTS_HOME, settingsFile: SETTINGS_FILE, binDir: BIN_DIR, print: log, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR });
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
-  /** The running bots and the bot.json text they run, which is none after an apply that failed. */
   const running = new Map<string, { bot: Bot; text: string | undefined }>();
-  /** Bots whose bot.json could not be read (the error) or used (the bot.json text and when it failed). */
   const invalid = new Map<string, string>();
   const failed = new Map<string, { text: string; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
@@ -96,10 +81,8 @@ export async function runGateway(): Promise<void> {
   let timer: ReturnType<typeof setInterval> | undefined;
   let setupStore: Awaited<ReturnType<typeof openSetupStore>> | undefined;
 
-  /** The last reason settings.json could not be read for its extensions, so it is printed once. */
   let settingsError: string | undefined;
 
-  /** Load the pi extensions added to settings.json since the start, and list the models their providers learn now. */
   async function loadExtensions(): Promise<void> {
     let loaded: Awaited<ReturnType<typeof loadAddedExtensions>>;
     try {
@@ -154,14 +137,11 @@ export async function runGateway(): Promise<void> {
       invalid.delete(id);
       const current = running.get(id);
       if (current && current.text === read.text) {
-        // Back to the definition that runs: nothing to apply, and no error left.
         failed.delete(id);
         if (existsSync(paths.definitionError)) await unlink(paths.definitionError).catch(() => {});
         continue;
       }
       const failure = failed.get(id);
-      // A running bot whose apply failed keeps its definition, and tries the file again when it changes: trying it on a
-      // timer would stop a working channel each time to try its replacement again.
       if (failure && failure.text === read.text && (current || Date.now() - failure.at < RETRY_MS)) continue;
       try {
         if (current) {
@@ -183,7 +163,6 @@ export async function runGateway(): Promise<void> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failed.set(id, { text: read.text, at: Date.now() });
-        // Part of it may have been applied: the next reload applies the file, also when it is back to the text that ran.
         if (current) current.text = undefined;
         print(id)(current ? "applying bot.json failed" : "bot start failed", { error: message });
         await writeWhole(paths.definitionError, `${message}\n`);
@@ -196,10 +175,6 @@ export async function runGateway(): Promise<void> {
     return scanning;
   }
 
-  /**
-   * Start the bot of this folder now, for the setup page: a scan at once, not at the next one. A start that failed is
-   * tried again. Resolves when the bot runs; else throws why it does not, as its bot.json.error says.
-   */
   async function startNow(id: string): Promise<void> {
     failed.delete(id);
     await rescan();
@@ -215,7 +190,6 @@ export async function runGateway(): Promise<void> {
     log("shutdown", { signal });
     clearInterval(timer);
     const deadline = setTimeout(() => process.exit(1), 25_000);
-    // Pots' service stopped on purpose, not restarted: what the bots' commands left running stops too, once they stopped.
     const support = await foundScopeSupport();
     const onPurpose = signal === "SIGTERM" ? stoppingOnPurpose(support) : Promise.resolve(false);
     await scanning;
@@ -240,11 +214,8 @@ export async function runGateway(): Promise<void> {
 
   await rescan();
   if (stopping) return;
-  // A screen that the last gateway unlocked and did not lock again, before a crash, is locked once nobody holds it: looked
-  // at once the bots run, so that a person who held the screen through a desktop page holds it again.
   void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
   timer = setInterval(() => void rescan(), SCAN_MS);
-  // The gateway's own pages: the setup links of pots init, before any bot exists.
   setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
     log("setup pages failed", { error: String(error) });
     return undefined;
@@ -256,23 +227,17 @@ export async function runGateway(): Promise<void> {
   }
 
   process.on("unhandledRejection", (error) => log("unhandled rejection", { error: String(error) }));
-  // The gateway's own control endpoint, as the bots have theirs: the pots command asks it for what only this process
-  // can do. Windows has no SIGTERM: pots service asks over the named pipe instead, and waits for this process to end.
-  // The shutdown begins once the answer is written.
   control = new ControlServer(gatewayControl(process.pid), {
     "POST /stop": async () => {
       setImmediate(() => void shutdown("stop request"));
       return "stopping";
     },
     "GET /version": async () => ({ version: VERSION }),
-    // pots init and pots chat --link: how a link for another device would go, before it asks for one, so it can say so first.
     "GET /setup/address": async () => pages.addresses(),
-    // pots init: a setup link, for this computer's browser (local), over the local network (lan), or for any device.
     "POST /setup/link": async (body) => {
       const language = body.language === "zh" || body.language === "pt" ? body.language : "en";
       return pages.setupLink({ local: body.local === true, lan: body.lan === true, language, person: userInfo().username });
     },
-    // pots init, while it waits: what happens to its link.
     "POST /setup/state": async (body) => pages.setupState(String(body.link ?? "")),
   });
   await control.start().catch((error: unknown) => {
@@ -283,10 +248,6 @@ export async function runGateway(): Promise<void> {
   log("started", { home: POTS_HOME, bots: [...running.keys()] });
 }
 
-/**
- * On Windows, what every bot shares: Pots' own VNC server and the lock screen. The launcher of pots admin's task is
- * written again, so the task runs this node and this package after an upgrade.
- */
 async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {
   const { writeAdminLauncher } = await import("./windows/admin.ts");
   const { PotsVnc } = await import("./windows/ultravnc.ts");
@@ -302,7 +263,6 @@ async function windowsParts(log: (message: string, data?: Record<string, unknown
   return { vnc, lock: new WindowsLock({ vnc: () => vnc, leases: () => ScreenLeases.shared(), screen: "windows", print: log }) };
 }
 
-/** Write a file whole: to a part file first, then renamed, so that no reader sees it half written. */
 async function writeWhole(path: string, text: string): Promise<void> {
   const part = `${path}.part`;
   await writeFile(part, text)

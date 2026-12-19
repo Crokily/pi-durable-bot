@@ -6,20 +6,8 @@ import { platformFile } from "../src/channels/test/index.ts";
 import { type FakeModel, type FakeReply, type FakeRequest, isChild, newTexts, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// The typing people see while the bot works, from outside: a real gateway on the test channel, which writes each show
-// and stop of its sign to working.jsonl, shown again every second.
-
 const isJudge = (request: FakeRequest) => request.system.startsWith("You judge events");
 
-/**
- * The judge: "pricing" is related and needs an answer (0.9), "maybe" is related and may need one (0.6), the rest not.
- * The main agent answers a wake in its place, except: "stay quiet" (no send); "wait for go" (it waits until the file go
- * is in its workspace, then answers); "send first" (it answers, then waits for go); "research and tell" (a child that
- * wakes it with pots wake, whose note it passes on); "research slowly" (the same, but the child waits for go first);
- * "research twice" (the same, but on the first report it starts a second child, whose report it passes on);
- * "answer natively" (it posts with call, not send, then waits for go). "write to me" with "wait for go": the reply goes
- * to alice, the person, not to the place.
- */
 function script(request: FakeRequest): FakeReply {
   if (isJudge(request)) {
     const texts = newTexts(request);
@@ -39,7 +27,6 @@ function script(request: FakeRequest): FakeReply {
   const went = request.messages.some((message) => message.role === "tool" && message.content.includes("went"));
   const sent = request.messages.filter((message) => message.toolCalls?.includes("send")).length;
   const waitForGo = { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.2; done; echo went" } } };
-  // Also as new events in a place it works on (a steer), which go into the run as they are.
   if (last?.role === "user" && last.content.includes("stay quiet")) return { text: "nothing to say" };
   if (wake.includes("wait for go")) {
     if (!went) return last?.role === "tool" && !last.content.includes("went") ? { text: "waiting" } : waitForGo;
@@ -90,14 +77,12 @@ interface Sign {
   readonly at: number;
 }
 
-/** What the platform showed of the bot's typing, in order. */
 function signs(): Sign[] {
   const file = join(gateway.platformDir, "working.jsonl");
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Sign);
 }
 
-/** The signs, with shows again at the same address as one: "show <to>" and "stop <to>". */
 function steps(): string[] {
   const out: string[] = [];
   for (const sign of signs()) {
@@ -107,7 +92,6 @@ function steps(): string[] {
   return out;
 }
 
-/** A person clicks a button of the bot's on a message. */
 function click(place: string, person: string, message: string): void {
   appendFileSync(platformFile(gateway.platformDir), `${JSON.stringify({ id: `e-${randomUUID()}`, at: Date.now(), type: "interaction", place, person, message, text: "clicked Approve" })}\n`);
 }
@@ -124,7 +108,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     go();
     await waitFor(() => gateway.sent().length === 1 && stopped(), { what: "the reply and the stop" });
     expect(steps()).toEqual([`show test:#general/${id}`, `stop test:#general/${id}`]);
-    // The typing stops before the message goes out: no show reaches the platform after it.
     const reply = gateway.sent()[0]!;
     expect(signs().filter((sign) => sign.type === "show").at(-1)!.at).toBeLessThanOrEqual(reply.at);
     await pause(1_500);
@@ -165,7 +148,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     await waitFor(() => gateway.sent().length === 2 && stopped(), { what: "the reply to the very likely one" });
     expect(steps()).toEqual([`show test:#general/${pricing}`, `stop test:#general/${pricing}`]);
 
-    // A wake with no place: a pots wake from a command.
     gateway.pots("wake", "--note", "check the build");
     await waitFor(() => wakes(model).some((text) => text.includes("check the build")), { what: "the timed wake" });
     await pause(2_000);
@@ -184,7 +166,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please research and tell`);
     await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && stopped() && steps().length >= 4, { what: "the report" });
-    // The first run started the child and ended; the child's wake showed it again on the same message.
     expect(steps()).toEqual([`show test:#general/${id}`, `stop test:#general/${id}`, `show test:#general/${id}`, `stop test:#general/${id}`]);
   });
 
@@ -209,7 +190,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     const id = gateway.say("general", "alice", `@${ME} please answer natively`);
     await waitFor(() => gateway.sent().length === 1 && stopped(), { what: "the post and the stop" });
     expect(steps()).toEqual([`show test:#general/${id}`, `stop test:#general/${id}`]);
-    // The channel stopped the typing right before it posted.
     expect(signs().find((sign) => sign.type === "stop")!.at).toBeLessThanOrEqual(gateway.sent()[0]!.at);
     await pause(2_000);
     expect(steps()).toHaveLength(2);
@@ -229,7 +209,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     expect(signs().find((sign) => sign.type === "stop")!.at).toBeLessThanOrEqual(reply.at);
   });
 
-  // Telegram gives times to the second: an older message of the bot's can have the same time as the mention.
   it("goes on when an old message of the bot's with the same time as the mention comes into the log late", async () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please wait for go`);
@@ -247,7 +226,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please wait for go`);
     await waitFor(() => signs().length >= 1, { what: "the sign" });
-    // A message of the bot's from before the mention, which the platform gives only now.
     appendFileSync(
       platformFile(gateway.platformDir),
       `${JSON.stringify({ id: `m-${randomUUID()}`, at: Date.now() - 60_000, type: "message", place: "general", person: ME, text: "an old answer" })}\n`,
@@ -283,7 +261,6 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please research twice`);
     await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 43") && stopped() && steps().length >= 6, { what: "the second report" });
-    // Each wake, also the second child's, shows on the message, never on the bare place.
     expect(steps()).toEqual(Array.from({ length: 3 }, () => [`show test:#general/${id}`, `stop test:#general/${id}`]).flat());
   });
 

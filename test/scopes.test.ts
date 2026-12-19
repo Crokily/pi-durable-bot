@@ -8,14 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// Each command of a bot in a systemd scope of its own (src/agent/scopes.ts), from outside: where the commands run, what
-// a stop, a crash and a restart of the gateway end and leave, what the next wake says, and the gateway as a systemd
-// service stopped on purpose and restarted. These need Linux with a systemd user manager, as a desktop or a server with
-// lingering has; elsewhere commands run as before, and the last test checks that.
-
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 
-/** Whether this computer can run a command in a scope of the user manager. */
 function scopesWork(): boolean {
   if (process.platform !== "linux") return false;
   try {
@@ -48,13 +42,9 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
 
-/** This test's node, for commands that run a process of their own. */
 const node = `"${process.execPath}"`;
-/** A process that writes its ID to the file and stays a minute, so it ends by itself also if the test fails. */
 const stay = (file: string) => `${node} -e "require('fs').appendFileSync('${file}', process.pid + '\\n'); setTimeout(() => {}, 60000)"`;
-/** A command that leaves a process of its own session running, and returns. */
 const LEAVE = `setsid ${stay("left.pid")} > /dev/null 2>&1 & echo left one`;
-/** A command that Pots waits on, and that started a process outside its process group, which an interrupt does not end. */
 const WAIT = `setsid ${stay("outside.pid")} > /dev/null 2>&1 & ${stay("waited.pid")}`;
 /**
  * Commands with what systemd-run expands in a scope's command when it expands: ${…} and $$, and an argument that starts
@@ -63,7 +53,6 @@ const WAIT = `setsid ${stay("outside.pid")} > /dev/null 2>&1 & ${stay("waited.pi
 const DOLLARS = `f=report.txt; echo "\${f%.txt} \${#f} $$ $(cat /proc/self/cgroup)" > dollars.txt`;
 const LEADING_DOLLAR = `$BASH -c 'echo "\${0##*/} $$ $(cat /proc/self/cgroup)"' > leading.txt`;
 
-/** The agent runs a command for "leave one running", "wait long", "where are you" and "dollars", and answers what comes back with "done". */
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
   if (last?.role !== "user") return { text: "done" };
@@ -110,7 +99,6 @@ async function setUp(env?: Record<string, string | undefined>): Promise<void> {
   await gateway.start();
 }
 
-/** Run the two commands: one leaves a process, the other runs until the gateway ends. */
 async function leaveAndWait(): Promise<void> {
   gateway.say("dm-alice", "alice", "leave one running");
   await waitFor(() => pids("left.pid").length === 1, { what: "the process the command leaves" });
@@ -142,7 +130,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
       writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\nexec '${real}' --expand-environment=yes "$@"\n`);
       chmodSync(join(bin, "systemd-run"), 0o755);
       await setUp({ PATH: `${bin}:${process.env.PATH}` });
-      // In a scope, so through systemd-run.
       const scope = new RegExp(`/app-pots\\.slice/${gateway.slice.replaceAll(".", "\\.")}/pots-${key()}-coworker-\\d+-[0-9a-z]+\\.scope$`, "m");
       gateway.say("dm-alice", "alice", "dollars");
       const dollars = await written("dollars.txt", "the command");
@@ -163,7 +150,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     await setUp();
     await leaveAndWait();
     await gateway.kill();
-    // The commands are not in the gateway's cgroup, so they outlive it.
     expect([pid("left.pid"), pid("waited.pid"), pid("outside.pid")].every(alive)).toBe(true);
     await gateway.start();
     await waitFor(() => !alive(pid("waited.pid")) && !alive(pid("outside.pid")), { what: "the command Pots waited on to stop, with what it started" });
@@ -178,7 +164,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
         `\\n\\nWhen Pots started at .+, commands you ran before it stopped had left these running, each in its systemd scope:\\n- pots-${key()}-coworker-\\d+-[0-9a-z]+\\.scope: started .+, 1 process; the oldest: .*node.* -e .*left\\.pid.*\\nThey run until they end or you stop them \\(systemctl --user stop <scope>\\)\\.`,
       ),
     );
-    // Once.
     gateway.say("dm-alice", "alice", "and again");
     await waitFor(() => wakes(model).length > before + 1, { what: "the wake after" });
     expect(wakes(model).at(-1)).not.toContain("left these running");
@@ -203,7 +188,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     gateway = new TestGateway({ model });
     const unit = `pots-test-${randomUUID().slice(0, 8)}.service`;
     const systemctl = (...args: string[]) => execFileSync("systemctl", ["--user", ...args], { encoding: "utf8", timeout: 60_000 });
-    // The environment the tests give a gateway, without the desktop's variables that the user manager has.
     const env = Object.entries({ ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), NO_COLOR: "1" }).flatMap(([name, value]) =>
       value === undefined || /^(DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|_)$/.test(name) || /\n/.test(value) ? [] : [`--setenv=${name}=${value}`],
     );
@@ -213,7 +197,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
         const result = await gateway.run(args);
         if (result.status !== 0) throw new Error(result.stderr);
       };
-      // The first works once the bot runs.
       const deadline = Date.now() + 20_000;
       for (;;) {
         try {
@@ -232,7 +215,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
       await pause(500);
       expect(alive(pid("left.pid"))).toBe(true);
 
-      // The restarted gateway runs: its routines' runs go on.
       const runs = () => gateway.query<{ n: number }>("SELECT count(*) AS n FROM bot_routine_runs WHERE routine = 'leave'")[0]!.n;
       const after = runs();
       await waitFor(() => runs() > after, { what: "a run of the restarted gateway" });
@@ -243,7 +225,6 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
       try {
         execFileSync("systemctl", ["--user", "stop", unit], { stdio: "ignore", timeout: 60_000 });
       } catch {
-        // stopped and collected
       }
     }
   });
@@ -254,8 +235,6 @@ describe.runIf(process.platform === "linux")("commands without a systemd user ma
     // Without XDG_RUNTIME_DIR and the session bus, systemd-run --user finds no user manager.
     await setUp({ XDG_RUNTIME_DIR: undefined, DBUS_SESSION_BUS_ADDRESS: undefined });
     gateway.say("dm-alice", "alice", "where are you");
-    // The command stays where the gateway runs, which is where this test runs: also inside a Pots scope, when the suite
-    // runs from a bot's shell, it is not moved into a scope of its own.
     expect(await written("where.txt", "the command")).toBe(readFileSync("/proc/self/cgroup", "utf8"));
     expect(agentRequests(model)[0]!.system).not.toContain("systemd scope");
     await gateway.stop();

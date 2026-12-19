@@ -6,17 +6,12 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gunzipSync } from "node:zlib";
 
-// cloudflared, the program that makes a Cloudflare Quick Tunnel: one already on this computer, or the official release
-// for this OS and processor, pinned to one version, checked against its published SHA-256 and only then put in place.
-
 export const CLOUDFLARED_VERSION = "2026.10.7";
 
 interface Asset {
-  /** The release asset's file name. */
   readonly name: string;
   /** SHA-256 of the program, as the release notes publish it. For a .tgz, that is the program inside it. */
   readonly sha256: string;
-  /** For a .tgz: SHA-256 of the archive itself, as GitHub lists the asset's digest. Checked before it is opened. */
   readonly archiveSha256?: string;
 }
 
@@ -42,12 +37,10 @@ const ASSETS: Record<string, Asset> = {
 };
 
 const RELEASES = "https://github.com/cloudflare/cloudflared/releases/download";
-/** A download that takes longer than this is stopped. */
 const DOWNLOAD_MS = 5 * 60_000;
 
 const programName = (platform: NodeJS.Platform) => (platform === "win32" ? "cloudflared.exe" : "cloudflared");
 
-/** cloudflared in binDir (Pots' own copy), then on PATH; undefined when there is none. */
 function findCloudflared(binDir: string, platform = process.platform, path = process.env.PATH ?? ""): string | undefined {
   const name = programName(platform);
   for (const dir of [binDir, ...path.split(delimiter).filter(Boolean)]) {
@@ -55,7 +48,6 @@ function findCloudflared(binDir: string, platform = process.platform, path = pro
     try {
       if (statSync(file).isFile()) return file;
     } catch {
-      // not here
     }
   }
   return undefined;
@@ -64,19 +56,14 @@ function findCloudflared(binDir: string, platform = process.platform, path = pro
 export interface DownloadOptions {
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
-  /** Where the release assets are; tests point it at a server of their own. */
   readonly releases?: string;
-  /** Pinned assets by platform-arch; tests give their own. */
   readonly assets?: Record<string, Asset>;
   readonly print?: (message: string, data?: Record<string, unknown>) => void;
-  /** PATH to look in first; tests give their own. */
   readonly path?: string;
 }
 
-/** One download at a time per folder, in this process: the gateway is the only one that downloads. */
 const downloading = new Map<string, Promise<string>>();
 
-/** cloudflared on this computer, or downloaded into binDir. */
 export function ensureCloudflared(binDir: string, options: DownloadOptions = {}): Promise<string> {
   const found = findCloudflared(binDir, options.platform, options.path);
   if (found) return Promise.resolve(found);
@@ -87,18 +74,12 @@ export function ensureCloudflared(binDir: string, options: DownloadOptions = {})
   return download;
 }
 
-/**
- * Download the pinned release for this OS and processor into binDir: to a temporary file, checked against its SHA-256,
- * made executable, and only then renamed to its place, so an interrupted download never leaves a program that does not
- * work. A .tgz (macOS) is opened here, in memory, after the archive's own SHA-256 was checked.
- */
 export async function downloadCloudflared(binDir: string, options: DownloadOptions = {}): Promise<string> {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const asset = (options.assets ?? ASSETS)[`${platform}-${arch}`];
   if (!asset) throw new Error(`there is no cloudflared release for ${platform}-${arch}; install cloudflared yourself and put it on PATH`);
   await mkdir(binDir, { recursive: true });
-  // What an earlier download left when it was cut off.
   for (const name of await readdir(binDir)) if (/^cloudflared\.[0-9a-f]+\.(?:download|part)$/.test(name)) await rm(join(binDir, name), { force: true });
 
   const url = `${options.releases ?? RELEASES}/${CLOUDFLARED_VERSION}/${asset.name}`;
@@ -142,10 +123,6 @@ export async function downloadCloudflared(binDir: string, options: DownloadOptio
   return target;
 }
 
-/**
- * The contents of the regular file whose last path part is name, from a tar archive (ustar, with pax or GNU long-name
- * entries skipped). Only read, never written anywhere by its own path.
- */
 export function untar(archive: Buffer, name: string): Buffer | undefined {
   let offset = 0;
   while (offset + 512 <= archive.length) {

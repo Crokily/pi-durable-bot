@@ -11,10 +11,6 @@ import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happeni
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
 
-// The Teams adapter against a fake of Microsoft's services on this computer (Teams' Bot Connector, Microsoft Graph and a
-// file host), with Socket Mode's sockets replaced by fakes that the SDK drives as it drives real ones, and HTTP mode
-// served by a fake page server. Activities are shaped as Microsoft's docs show them. Nothing here reaches Microsoft.
-
 const CLIENT_ID = "11111111-2222-3333-4444-555555555555";
 const BOT = { id: `28:${CLIENT_ID}`, name: "Pots" };
 const ALICE = { id: "29:alice", aadObjectId: "aad-alice", name: "Alice" };
@@ -26,7 +22,6 @@ const DM = "a:dm-alice";
 const TEAM = { id: CHANNEL, aadGroupId: "team-aad-1", name: "Lab" };
 const TIME = "2026-11-16T01:00:00.000Z";
 
-/** A token as the SDK takes one: a JWT, unsigned, which the fake never checks. */
 function fakeToken(scope: string | string[]): string {
   const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return `${part({ alg: "none" })}.${part({ aud: String(scope), exp: Math.floor(Date.now() / 1000) + 3600, appid: CLIENT_ID })}.sig`;
@@ -59,8 +54,6 @@ const inChannel = (fields: Record<string, unknown> = {}, root = "1731800000001")
 
 const inDm = (fields: Record<string, unknown> = {}) => activity({ conversation: { id: DM, conversationType: "personal", tenantId: TENANT }, ...fields });
 
-/** A sink like the gateway's: it drops a known event ID, and keeps raws as JSON, as the inbox does. */
-/** sending: told when the adapter is about to post in a place. */
 function memorySink(
   options: {
     lastAlive?: number;
@@ -96,7 +89,6 @@ function memorySink(
   return { sink, events, logs };
 }
 
-/** The fake page server: the handler the channel serves, called as the page server calls it. */
 function fakeHttp() {
   let handler: ((request: ChannelRequest) => Promise<ChannelResponse>) | undefined;
   const http: ChannelHttp = {
@@ -113,17 +105,12 @@ function fakeHttp() {
   return { http, post, served: () => handler !== undefined };
 }
 
-/**
- * Socket Mode's sockets: each is ready at once, or when the test lets it (hold); send gives an envelope to the first
- * one, as Teams would.
- */
 function fakeSockets() {
   const sockets: { handlers: SocketHandlers; stopped: boolean }[] = [];
   const holds = new Map<number, Promise<void>>();
   let envelope = 0;
   return {
     sockets,
-    /** The socket made as the index-th (from 0) is ready only once the returned function runs. */
     hold: (index: number) => {
       let release!: () => void;
       holds.set(index, new Promise<void>((resolve) => (release = resolve)));
@@ -148,7 +135,6 @@ function fakeSockets() {
   };
 }
 
-/** A POST with a Host header of the test's choosing, which fetch does not send: as a proxy or a tunnel sends it. Its status. */
 function postWithHost(url: string, host: string, body: unknown): Promise<number> {
   return new Promise((resolve, reject) => {
     const sent = request(url, { method: "POST", headers: { host, "content-type": "application/json" } }, (response) => {
@@ -173,7 +159,6 @@ afterEach(async () => {
   cleanup = [];
 });
 
-/** A started adapter on the fake, in Socket Mode or HTTP mode, and the sink it stores into. */
 async function connect(
   options: Parameters<typeof memorySink>[0] & { mode?: "socket" | "http"; playground?: boolean; state?: unknown; endpoints?: Partial<TeamsEndpoints>; before?: (sockets: ReturnType<typeof fakeSockets>) => void } = {},
 ) {
@@ -182,7 +167,6 @@ async function connect(
   const dir = mkdtempSync(join(tmpdir(), "pots-teams-"));
   writeFileSync(join(dir, "teams.env"), `CLIENT_ID=${CLIENT_ID}\nCLIENT_SECRET=secret-value\nTENANT_ID=${TENANT}\n`);
   if (options.state) {
-    // What an earlier start learned.
     mkdirSync(join(dir, "channels"));
     writeFileSync(join(dir, "channels", "teams.json"), JSON.stringify(options.state));
   }
@@ -207,7 +191,6 @@ async function connect(
   return { fake, channel, sink, events, logs, sockets, web, dir };
 }
 
-/** What the adapter makes of the stored events. */
 async function translated(channel: TeamsChannel, events: { raw: unknown }[]): Promise<Happening[]> {
   return (await Promise.all(events.map((event) => channel.translate(event.raw)))).flat();
 }
@@ -227,7 +210,6 @@ describe("Teams: receiving", () => {
     await ack;
     expect(acked?.status).toBe(200);
     expect(events.map((event) => event.id)).toEqual([`message:${CHAT}/1731800000001`]);
-    // The same activity again is stored once.
     await sockets.send(activity({}));
     expect(events).toHaveLength(1);
     const failed = await sockets.send(activity({ id: "1731800000009" }));
@@ -236,7 +218,6 @@ describe("Teams: receiving", () => {
   });
 
   it("keeps replies with the same ID in two threads of a channel apart, and their edits", async () => {
-    // Graph keeps a message ID unique only in its chat, channel or thread.
     const { sockets, events } = await connect();
     await sockets.send(inChannel({ id: "1731800000001" }, "1731800000001"));
     await sockets.send(inChannel({ id: "1731800000050", text: "in A" }, "1731800000010"));
@@ -292,7 +273,6 @@ describe("Teams: receiving", () => {
     ]);
   });
 
-  // A request with a token would make the SDK fetch Microsoft's signing keys, so only one without is tried here.
   it("takes HTTP requests on the page server only with Microsoft's signature", async () => {
     const { web, events, logs, channel } = await connect({ mode: "http" });
     expect(channel.path).toBe("/channel/ada/teams");
@@ -313,19 +293,15 @@ describe("Teams: receiving", () => {
       fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     expect((await post(activity({ serviceUrl: fake.serviceUrl }))).status).toBe(200);
     expect(events).toHaveLength(1);
-    // Through a proxy or a tunnel, by a name of its own, from a browser page, or not JSON: refused.
     expect((await post(activity({ id: "1731800000002" }), { "x-forwarded-for": "203.0.113.5" })).status).toBe(403);
     expect(await postWithHost(url, "pots.example.ts.net", activity({ id: "1731800000003" }))).toBe(403);
     expect((await post(activity({ id: "1731800000004" }), { origin: "https://evil.example" })).status).toBe(403);
     expect((await fetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(activity({ id: "1731800000005" })) })).status).toBe(415);
     expect(events).toHaveLength(1);
-    // The bot learns its own ID from the first activity.
     expect(channel.me?.address).toBe(`teams:@${BOT.id}`);
-    // Its answer goes to the service URL the request named, with no token: playground mode has none.
     fake.route("POST", "/teams/v3/conversations/([^/]+)/activities", () => ({ id: "1731800000900" }));
     await channel.send(`teams:#${CHAT}`, "hi", "s1");
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")[0]!.auth).toBeUndefined();
-    // What it learned is kept apart from a real app's.
     expect(readFileSync(join(dir, "channels", "teams.playground.json"), "utf8")).toContain(CHAT);
     expect(() => statSync(join(dir, "channels", "teams.json"))).toThrow();
   });
@@ -385,15 +361,12 @@ describe("Teams: what each activity becomes", () => {
     expect(reply).toMatchObject({ message: `teams:#${CHANNEL}/1731800000001/1731800000002`, thread: `teams:#${CHANNEL}/1731800000001`, threadRoot: `teams:#${CHANNEL}/1731800000001`, mentionsMe: false });
     expect(chat).toMatchObject({ place: { address: `teams:#${CHAT}`, kind: "group", name: "Release" }, message: `teams:#${CHAT}/1731800000003`, text: "in the chat" });
     expect(dm).toMatchObject({ place: { address: `teams:#${DM}`, kind: "dm", name: "Alice" }, text: "hi **there**" });
-    // A thread's root as Teams names it in channelData.replyChain, also where the conversation ID does not say (threads in
-    // chats). A message in a chat's thread keeps its chat address and event ID: Graph gives it without its thread.
     await sockets.send(
       activity({ id: "1731800000011", text: "in a chat thread", conversation: { id: CHAT, conversationType: "groupChat", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, replyChain: { id: "1731800000003" } } }),
     );
     expect(events.at(-1)!.id).toBe(`message:${CHAT}/1731800000011`);
     const [inChatThread] = (await translated(channel, events)).slice(-1);
     expect(inChatThread).toMatchObject({ message: `teams:#${CHAT}/1731800000011`, thread: `teams:#${CHAT}/1731800000003`, threadRoot: `teams:#${CHAT}/1731800000003` });
-    // The root itself, which names its own chain, is in no thread; a reply in a channel's thread named only by its chain keeps its compound address.
     await sockets.send(activity({ id: "1731800000003", type: "messageUpdate", channelData: { tenant: { id: TENANT }, eventType: "editMessage", replyChain: { id: "1731800000003" } } }));
     await sockets.send(activity({ id: "1731800000012", conversation: { id: CHANNEL, conversationType: "channel", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, team: TEAM, channel: { id: CHANNEL }, replyChain: { id: "1731800000001" } } }));
     const [rootEdit, channelReply] = (await translated(channel, events)).slice(-2);
@@ -412,11 +385,8 @@ describe("Teams: what each activity becomes", () => {
     await sockets.send(activity({ id: "1731800000007", text: "done", from: { id: "28:other-app", name: "CI" }, conversation: chat }));
     const [reply, app] = await translated(channel, events);
     expect(reply).toMatchObject({ message: `teams:#${CHAT}/1731800000006`, replyTo: `teams:#${CHAT}/1731800000005`, text: "yes, today", person: { address: "teams:@aad-alice", bot: false } });
-    // The quote as Teams shows it above the reply: who wrote the quoted message, and its preview.
     expect(reply!.quote).toEqual({ author: "Bob", text: "ship it?" });
     expect(reply!.thread).toBeUndefined();
-    // The quote cut to its ID, author and time, for a log that keeps no copy of its author's words; the plain text, which
-    // mixes the quote and the reply, left out.
     const cut = JSON.stringify(reply!.nested!.raw);
     expect(reply!.nested!.person).toBe("teams:@aad-bob");
     expect(cut).not.toContain("ship it?");
@@ -425,10 +395,8 @@ describe("Teams: what each activity becomes", () => {
         '<span itemprop="time" itemid="1731800000005"></span></blockquote><p>yes, today</p></div>',
     );
     expect(JSON.stringify(reply!.raw)).toContain("ship it?");
-    // A quote as Teams gives it in an entity, with a preview: only its ID, author and time are left.
     const entity = { type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", preview: "ship it?", time: "2024-11-17T00:00:00Z", isReplyDeleted: false } };
     await sockets.send(activity({ id: "1731800000008", text: '<quoted messageId="1731800000005"/> no', entities: [entity], conversation: chat }));
-    // The same quote in the HTML and in an entity that does not name its author: one quote, by the author the HTML names.
     const both = { type: "quotedReply", quotedReply: { messageId: "1731800000005", preview: "ship it?" } };
     await sockets.send(activity({ id: "1731800000009", text: "ship it?yes", attachments: [{ contentType: "text/html", content: `<div>${quote}<p>yes</p></div>` }], entities: [both], conversation: chat }));
     const [quotedInEntity, quotedTwice] = (await translated(channel, events)).slice(-2);
@@ -438,7 +406,6 @@ describe("Teams: what each activity becomes", () => {
       person: "teams:@29:bob",
       raw: { ...(quotedInEntity!.raw as object), entities: [{ type: "quotedReply", quotedReply: { messageId: "1731800000005", senderId: "29:bob", senderName: "Bob", time: "2024-11-17T00:00:00Z" } }] },
     });
-    // The entity alone gives the quoted message and its quote.
     expect(quotedInEntity).toMatchObject({ replyTo: `teams:#${CHAT}/1731800000005`, quote: { author: "Bob", text: "ship it?" } });
     expect(app).toMatchObject({ person: { address: "teams:@28:other-app", name: "CI", bot: true } });
     expect(app!.replyTo).toBeUndefined();
@@ -513,7 +480,6 @@ describe("Teams: what each activity becomes", () => {
 
   it("gives the bot token only to the Bot Connector's address that Teams' events gave, never to another Traffic Manager host", async () => {
     const { channel } = await connect();
-    // Anyone with Azure can make a *.trafficmanager.net name that points at a server of their own.
     const real = globalThis.fetch;
     const reached: { url: string; auth: string | null }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -534,7 +500,6 @@ describe("Teams: what each activity becomes", () => {
 describe("Teams: sending", () => {
   it("posts to a channel, a thread, a chat and a person, as Teams' Markdown with mentions", async () => {
     const { sockets, channel, fake } = await connect();
-    // The channel learns the service URL, the team and the people from events.
     await sockets.send(inChannel({}));
     await sockets.send(activity({ id: "1731800000003", from: BOB }));
     let next = 1731800000100;
@@ -565,7 +530,6 @@ describe("Teams: sending", () => {
     expect(fake.requested("POST", "/teams/v3/conversations").map((request) => request.body)).toEqual([
       { isGroup: false, bot: { id: BOT.id }, members: [{ id: ALICE.id }], tenantId: TENANT, channelData: { tenant: { id: TENANT } } },
     ]);
-    // The DM is kept, also for the next start.
     await channel.send("teams:@aad-alice", "again", "s6");
     expect(fake.requested("POST", "/teams/v3/conversations")).toHaveLength(1);
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").map((request) => request.path)).toEqual([
@@ -577,7 +541,6 @@ describe("Teams: sending", () => {
       "/teams/v3/conversations/a:new-dm/activities",
     ]);
 
-    // An address written with an extra @ mentions all the same.
     await channel.send(`teams:#${CHANNEL}`, "Hi <@teams:@aad-bob>", "s7");
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
       text: "Hi <at>Bob</at>",
@@ -588,7 +551,6 @@ describe("Teams: sending", () => {
   it("replies in a chat's thread at its address, at a reply in it, and keeps a message with no thread a chat message", async () => {
     const root = "1731800000003";
     const chained = (id: string) => ({ id, conversation: { id: CHAT }, channelData: { replyChain: { id: root } } });
-    // What the log keeps: the root and a reply in its thread, a reply in it alone, and a message in no thread.
     const logged: Record<string, unknown[]> = {
       [`teams:#${CHAT}/${root}`]: [chained("1731800000011"), chained(root)],
       [`teams:#${CHAT}/1731800000011`]: [chained("1731800000011")],
@@ -617,7 +579,6 @@ describe("Teams: sending", () => {
   it("replies in a chat's thread at a reply whose last copy (a Graph edit) does not name the chain: by the thread the log has it in", async () => {
     const root = "1731800000003";
     const reply = `teams:#${CHAT}/1731800000011`;
-    // Graph's copy of the edit has no channelData; the log still has the reply in the thread.
     const { sockets, channel, fake } = await connect({
       logged: (message) => (message === reply ? [{ id: "1731800000011", body: { content: "edited" } }] : []),
       threadOf: (message) => (message === reply ? `teams:#${CHAT}/${root}` : undefined),
@@ -652,7 +613,6 @@ describe("Teams: sending", () => {
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities").at(-1)!.body).toMatchObject({
       text: "见 [https://example.com/a](https://example.com/a)，看看。链接：[https://example.com/b](https://example.com/b)",
     });
-    // Not when the links make a text that fit too long: two URLs as two links take one byte more than as one.
     const full = `${"x".repeat(27933)} https://e.co/a、https://e.co/b`;
     expect(channel.checkText(`teams:#${CHAT}`, full)).toBeUndefined();
     await channel.send(`teams:#${CHAT}`, full, "s2");
@@ -696,7 +656,6 @@ describe("Teams: sending", () => {
       expect(String(error)).toMatch(said);
       expect(posts()).toBe(before + 1);
     }
-    // Other requests are still tried again.
     let tries = 0;
     fake.route("PUT", "/teams/v3/conversations/.*/reactions/.*", () => (++tries < 2 ? NO_ANSWER : undefined));
     await channel.react(`teams:#${CHAT}/1731800000005`, "👍", false);
@@ -704,7 +663,6 @@ describe("Teams: sending", () => {
   });
 
   it("posts a message again when no connection to Teams was made, until the retry time", async () => {
-    // A port nothing listens on: each try is refused before it sends.
     const closed = createServer();
     await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
     const { port } = closed.address() as AddressInfo;
@@ -729,7 +687,6 @@ describe("Teams: sending", () => {
     failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), connectError("EHOSTUNREACH")]) }));
     expect((await channel.send(`teams:#${CHAT}`, "hi", "s2")).message).toBe(`teams:#${CHAT}/1731800000200`);
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
-    // One address took the connection and then it broke: the message may have been sent.
     failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })]) }));
     await expect(channel.send(`teams:#${CHAT}`, "hi", "s3")).rejects.toThrow(/may have been sent/);
     expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
@@ -742,7 +699,6 @@ describe("Teams: sending", () => {
     await until(() => fake.requested("POST", "/teams/v3/conversations/.*/activities").length === 1);
     await channel.stop();
     expect(String(await sending)).toBe("Error: channel teams stopped; the message may have been sent");
-    // A send after the stop sends nothing, and says only that.
     expect(String(await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure))).not.toContain("may have been sent");
   });
 
@@ -783,7 +739,6 @@ describe("Teams: sending", () => {
     await expect(channel.call("teams.send", {})).rejects.toThrow(/call takes/);
   });
 
-  // Codex's review: a direct reply (POST …/activities/<ID>) was not stored, so the typing it answers went on.
   it("call: stores a message posted as a direct reply as the bot's own, a reply to that activity, and says where it posts first", async () => {
     const said: string[] = [];
     let fake!: Awaited<ReturnType<typeof connect>>["fake"];
@@ -791,7 +746,6 @@ describe("Teams: sending", () => {
     fake = connected.fake;
     fake.route("POST", "/teams/v3/conversations/([^/]+)/activities/([^/]+)", () => ({ id: "1731800000400" }));
     await connected.channel.call(`POST /v3/conversations/${CHAT}/activities/1731800000100`, { type: "message", text: "a reply" });
-    // Typing is no message: not stored, and nothing said.
     await connected.channel.call(`POST /v3/conversations/${CHAT}/activities/1731800000100`, { type: "typing" });
     expect(connected.events.map((event) => event.id)).toEqual([`sent:${CHAT}/1731800000400`]);
     expect(connected.events[0]!.raw.activity).toMatchObject({ id: "1731800000400", replyToId: "1731800000100", text: "a reply" });
@@ -833,8 +787,6 @@ describe("Teams: backfill", () => {
       places: [`teams:#${CHANNEL}`, `teams:#${CHAT}`, `teams:#${DM}`],
       newest: { [`teams:#${CHANNEL}`]: `teams:#${CHANNEL}/${newestChannel}`, [`teams:#${CHAT}`]: `teams:#${CHAT}/${newestChat}` },
     });
-    // Two pages of threads, newest change first, with their replies; the second has nothing newer, so the third is not
-    // read. One root gives no replies (Graph did not expand them): they are read on their own.
     fake.route("GET", "/graph/v1.0/teams/team-aad-1/channels/[^/]+/messages", (request) => {
       if (!request.query.has("page")) expect(request.query.get("$expand")).toBe("replies");
       return request.query.get("page") === "2"
@@ -865,7 +817,6 @@ describe("Teams: backfill", () => {
   it("reads a new reply under an old root that did not change, and the pages after it", async () => {
     const since = 1731800000000;
     const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHANNEL}`] });
-    // Graph orders threads by their last change, replies included: an old, unchanged root comes first for its new reply.
     fake.route("GET", "/graph/v1.0/teams/team-aad-1/channels/[^/]+/messages", (request) =>
       request.query.get("page") === "2"
         ? { value: [graphMessage(since - 3000, { replies: [graphMessage(since + 10, { replyToId: String(since - 3000) })] })] }
@@ -882,7 +833,6 @@ describe("Teams: backfill", () => {
   it("keeps replies with the same ID and change time in two threads apart", async () => {
     const since = 1731800000000;
     const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHANNEL}`] });
-    // Graph keeps a message ID unique only in its chat, channel or thread: two threads can each have a reply with this one.
     const reply = (root: number) => graphMessage(since + 50, { replyToId: String(root), body: { contentType: "html", content: `<p>in ${root}</p>` } });
     fake.route("GET", "/graph/v1.0/teams/team-aad-1/channels/[^/]+/messages", () => ({
       value: [graphMessage(since - 1000, { replies: [reply(since - 1000)] }), graphMessage(since - 2000, { replies: [reply(since - 2000)] })],
@@ -903,7 +853,6 @@ describe("Teams: backfill", () => {
     const since = 1731800000000;
     const { channel, fake, events, sink, sockets } = await connect({ state, lastAlive: since, places: [`teams:#${CHAT}`] });
     await sockets.send(activity({ id: String(since + 50), text: "live", channelData: { tenant: { id: TENANT }, replyChain: { id: String(since + 10) } } }));
-    // A chat message from Graph has no replyToId; one that had would still be the same message.
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({ value: [graphMessage(since + 50), graphMessage(since + 60, { replyToId: String(since + 10) })] }));
     await channel.backfill(sink);
     expect(events.map((event) => event.id)).toEqual([`message:${CHAT}/${since + 50}`, `history:${CHAT}/${since + 50}:${at(since + 50)}`, `history:${CHAT}/${since + 60}:${at(since + 60)}`]);
@@ -927,12 +876,10 @@ describe("Teams: backfill", () => {
     await channel.backfill(sink);
     expect(events.map((event) => event.id)).toEqual([`history:${other}/1731800000100:${at(1731800000100)}`]);
     expect(fake.requested("GET", "/graph/v1.0/teams/team-aad-1/channels/.*")[0]!.path).toContain(encodeURIComponent(other));
-    // A channel no event put in a team: asked by its own ID, as Chat SDK does; Teams does not know it, so it is skipped.
     expect(fake.requested("GET", "/teams/v3/teams/19:lone@thread.tacv2")).toHaveLength(1);
     expect(logs.some((line) => line.includes("backfill skipped a place") && line.includes("19:lone"))).toBe(true);
     expect(JSON.parse(readFileSync(join(dir, "channels", "teams.json"), "utf8")).conversations[other].team).toEqual({ id: CHANNEL, aadGroupId: "team-aad-1", name: "Lab" });
 
-    // An event of another channel of the team, with the team's group ID, gives it to every channel of the team.
     const third = "19:third@thread.tacv2";
     await sockets.send(inChannel({ id: "1731800000300", conversation: { id: third, conversationType: "channel", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, team: { id: "19:team-b@thread.tacv2" } } }));
     await sockets.send(inChannel({ id: "1731800000301", conversation: { id: "19:team-b@thread.tacv2", conversationType: "channel", tenantId: TENANT }, channelData: { tenant: { id: TENANT }, team: { id: "19:team-b@thread.tacv2", aadGroupId: "team-aad-b" } } }));
@@ -974,14 +921,12 @@ describe("Teams: backfill", () => {
     expect(asked).toMatchObject({ message: `teams:#${CHAT}/${since + 1}`, person: { address: "teams:@app-ci", name: "CI", bot: true } });
     expect(quoted).toMatchObject({ message: `teams:#${CHAT}/${since + 2}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes", person: { bot: false } });
     expect(referenced).toMatchObject({ message: `teams:#${CHAT}/${since + 3}`, replyTo: `teams:#${CHAT}/${since + 1}`, text: "yes, today" });
-    // Either way the quote, cut for a log that keeps no copy of its author's words, has no text of it left.
     expect(asked!.nested).toBeUndefined();
     for (const each of [quoted, referenced]) {
       expect(JSON.stringify(each!.raw)).toContain("ship it?");
       expect(JSON.stringify(each!.nested!.raw)).not.toContain("ship it?");
     }
     expect(referenced!.nested).toMatchObject({ person: "teams:@aad-bob" });
-    // A quote in the body of another message than the attachment's: two authors, so none named.
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({
       value: [graphMessage(since + 4, { body: { contentType: "html", content: `<div>${quote}<p>and this</p></div><attachment id="${since + 3}"></attachment>` }, attachments: [{ ...reference, id: String(since + 3) }] })],
     }));
@@ -1044,7 +989,6 @@ describe("Teams: backfill", () => {
 
   it("after regions' sockets drop together, each reads from its own drop, also the one that comes back later", async () => {
     let release!: () => void;
-    // The first three sockets are the regions'; of the two made again, the second comes back a second later.
     const { fake, sockets } = await connect({ state, places: [`teams:#${CHAT}`], before: (made) => (release = made.hold(4)) });
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({ value: [] }));
     const dropped = Date.now();
@@ -1091,9 +1035,6 @@ describe("Teams: backfill", () => {
     const { channel, fake, events, sink } = await connect({ state, lastAlive: since, places: [`teams:#${CHANNEL}`] });
     const reply = (id: number, fields: Record<string, unknown> = {}) => graphMessage(id, { replyToId: String(root), ...fields });
     const unchanged = (from: number) => Array.from({ length: 50 }, (_each, index) => reply(from + index));
-    // The expanded replies and the next page of them changed nothing; the page after has an old reply edited while Pots
-    // was down. The thread is on the first page of roots for it, so the next page of roots is read too, and its page
-    // after, which has nothing changed, ends the reading.
     fake.route("GET", "/graph/v1.0/teams/team-aad-1/channels/[^/]+/messages", (request) => {
       const page = request.query.get("page");
       if (page === "2") return { value: [graphMessage(since + 50, { replies: [] })], "@odata.nextLink": `${fake.graph}/teams/team-aad-1/channels/x/messages?page=3` };
@@ -1123,7 +1064,6 @@ describe("Teams: backfill", () => {
     const before = 1731800000000;
     const { channel, fake, sink, sockets, events, dir } = await connect({ state, lastAlive: before - 60_000, places: [`teams:#${CHAT}`], newest: { [`teams:#${CHAT}`]: `teams:#${CHAT}/${before}` } });
     const kept = () => JSON.parse(readFileSync(join(dir, "channels", "teams.json"), "utf8")).recovering;
-    // While Pots was down, two messages came; Graph gives their first page, then refuses the next.
     let refuse = true;
     fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", (request) =>
       request.query.get("page") === "1"
@@ -1136,13 +1076,11 @@ describe("Teams: backfill", () => {
     expect(events).toEqual([]);
     expect(kept()).toEqual({ [CHAT]: before });
 
-    // A live message comes after: the log's newest message is now past the two that were not read.
     await sockets.send(activity({ id: String(before + 100), timestamp: at(before + 100) }));
     expect(events.map((event) => event.id)).toEqual([`message:${CHAT}/${before + 100}`]);
     expect(kept()).toEqual({ [CHAT]: before });
     await channel.stop();
 
-    // The next start, with the live message as the newest logged one: it reads from where the failed backfill began.
     refuse = false;
     const again = new TeamsChannel("teams", { secrets: join(dir, "teams.env"), mode: "socket", playground: false }, { botDir: dir, botName: "Pots", http: fakeHttp().http, log: () => {} }, {
       serviceUrl: fake.serviceUrl,
@@ -1157,7 +1095,6 @@ describe("Teams: backfill", () => {
     const filters = fake.requested("GET", "/graph/v1.0/chats/[^/]+/messages").flatMap((request) => request.query.get("$filter") ?? []);
     expect(filters).toEqual([`lastModifiedDateTime gt ${at(before)}`, `lastModifiedDateTime gt ${at(before)}`]);
     expect(later.events.map((event) => event.raw.message.id)).toEqual([String(before + 10), String(before + 20)]);
-    // Read whole: the next backfill starts from the log again.
     expect(kept()).toEqual({});
   });
 
@@ -1177,14 +1114,12 @@ describe("Teams: backfill", () => {
       process.off("unhandledRejection", onUnhandled);
     });
     const already = gettings.length;
-    // Two sends and a Graph call, each tried again after each try's time runs out.
     const tries = [channel.send(`teams:#${CHAT}`, "one", "s1"), channel.send(`teams:#${CHAT}`, "two", "s2"), channel.call("graph:GET /me", {})];
     const ended = await Promise.allSettled(tries);
     expect(ended.map((each) => each.status === "rejected" && /did not answer: .*gave up/.test(String(each.reason)))).toEqual([true, true, true]);
     const started = gettings.slice(already);
     expect(started.map((each) => each.scope.includes("graph") ? "graph" : "bot").sort()).toEqual(["bot", "graph"]);
     await channel.stop();
-    // The SDK takes no signal: the getting ends after stop. A token sends nothing, and an error is taken.
     started[0]!.resolve("late");
     started[1]!.reject(new Error("login refused"));
     await sleep(100);

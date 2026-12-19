@@ -25,33 +25,17 @@ import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
-// Addresses (only this file parses them):
-//   place    <id>:#<chat ID>                telegram:#-1001234567890  (a group, a channel, or the private chat with a person)
-//   message  <id>:#<chat ID>/<message ID>   telegram:#-1001234567890/42
-//   person   <id>:@<user ID>                telegram:@123456789       (a chat that posts as itself, such as a channel: its chat ID)
-// A thread is a forum topic, by the address of the service message that created it, which is logged as a notice, not as
-// a message. The General topic, which no message created, is <id>:#<chat ID>/1: Telegram's ID for it. Outside topics
-// there are no threads: a reply is a message in the chat that answers another one (replyTo).
-// A private chat has the ID of the person in it.
-
-/** A message as this file reads it: the SDK's type, with the service fields used here. */
 type TgMessage = TelegramMessage & {
   reply_markup?: { inline_keyboard?: { text?: string; callback_data?: string }[][] };
   reply_to_message?: TgMessage;
   new_chat_members?: TelegramUser[];
   left_chat_member?: TelegramUser;
   forum_topic_created?: { name: string };
-  /** In a group that became a supergroup: the supergroup's chat ID. */
   migrate_to_chat_id?: number;
-  /** In a supergroup that was a group: the group's chat ID. */
   migrate_from_chat_id?: number;
-  /** On a service message: the message pinned, as Telegram gives it (with its text, unless it is no longer accessible). */
   pinned_message?: Pick<TgMessage, "message_id"> & Partial<TgMessage>;
-  /** A reply to a message of another chat: who sent that message and where (and copies of its media). */
   external_reply?: { origin?: MessageOrigin; chat?: TelegramChat; message_id?: number };
-  /** The part of the message answered that a reply quotes. */
   quote?: { text?: string };
-  /** On a forwarded message: who sent the original. */
   forward_origin?: MessageOrigin;
   caption?: string;
   new_chat_title?: string;
@@ -73,7 +57,6 @@ type TgMessage = TelegramMessage & {
   chat_background_set?: object;
 };
 
-/** Who sent a message, as Telegram gives it for a reply to another chat. */
 interface MessageOrigin {
   type: string;
   date?: number;
@@ -83,10 +66,8 @@ interface MessageOrigin {
   chat?: TelegramChat;
 }
 
-/** What a copy of another message inside one keeps when it is cut (#nested): its ID, author, chat, topic and time. */
 const NESTED_KEPT = ["message_id", "message_thread_id", "is_topic_message", "from", "sender_chat", "chat", "date"] as const;
 
-/** A chat as this file reads it: the SDK's type, with whether a supergroup has topics. */
 type TgChat = TelegramChat & { is_forum?: boolean };
 
 /** The bot, from getMe. has_topics_enabled: its private chats have topics. */
@@ -98,7 +79,6 @@ interface ChatMember {
   user: TelegramUser;
 }
 
-/** An update as Telegram sends it, with the types this channel asks for. */
 interface Update {
   update_id: number;
   message?: TgMessage;
@@ -110,13 +90,8 @@ interface Update {
   callback_query?: TelegramCallbackQuery & { message?: TgMessage };
 }
 
-/**
- * What the inbox stores for this channel: an update as Telegram sent it, or a message this bot sent, by send (with its
- * send ID) or by call.
- */
 type Raw = Update | { sent: TgMessage; sendId?: string };
 
-/** A file of a message, as Telegram describes it. */
 interface TgFile {
   file_id: string;
   file_size?: number;
@@ -130,11 +105,8 @@ const MAX_RICH = 32768;
 const MAX_TEXT = 4096;
 /** message_reaction comes only when asked for, and only in chats where the bot is an admin. */
 const UPDATES = ["message", "edited_message", "channel_post", "edited_channel_post", "message_reaction", "my_chat_member", "callback_query"];
-/** How long one getUpdates waits for new updates, in seconds. */
 const POLL_SECONDS = 50;
-/** How many entries each memory of this adapter (topics, people, chats) keeps; the oldest go first. */
 const REMEMBER = 50_000;
-/** Bot API parameters that take a file, and the field of an InputMedia that does. */
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
 
 /**
@@ -144,23 +116,15 @@ const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation",
  */
 const GENERAL_TOPIC = 1;
 
-/** The forum topic of a message: its message_thread_id, or the General topic for any other message of a forum supergroup. */
 function topicOf(m: TgMessage): number | undefined {
   if (m.is_topic_message && m.message_thread_id) return m.message_thread_id;
   return m.chat.type === "supergroup" && (m.chat as TgChat).is_forum ? GENERAL_TOPIC : undefined;
 }
 
-/** message_thread_id for a send to a topic; none for the General topic, which is where a send without one goes. */
 function inTopic(topic: number | undefined): { message_thread_id?: number } {
   return topic && topic !== GENERAL_TOPIC ? { message_thread_id: topic } : {};
 }
 
-/**
- * A forum topic's name, where a message gives it: the service message that created the topic or renamed it, or one in
- * the topic that answers nothing, which Telegram gives as a reply to the topic's first message. The General topic's
- * name is "General", as the app shows it, unless the message renames it or the log has a name for it already (named),
- * such as one a rename gave.
- */
 function topicName(m: TgMessage, named: boolean): string | undefined {
   if (topicOf(m) === GENERAL_TOPIC) return m.forum_topic_edited?.name ?? (named ? undefined : "General");
   return m.forum_topic_created?.name ?? m.forum_topic_edited?.name ?? (m.reply_to_message?.message_id === m.message_thread_id ? m.reply_to_message?.forum_topic_created?.name : undefined);
@@ -177,7 +141,6 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
-/** apiUrl: Telegram's Bot API server. Only tests give another one, a fake server. */
 export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
   return new TelegramChannel(config.id, secretsFile(config), apiUrl);
 }
@@ -193,11 +156,8 @@ class TelegramChannel implements ChannelAdapter {
   #polling?: Promise<void>;
   /** Where messages the bot sends with call are stored: Telegram does not send the bot its own messages. */
   #sink?: ChannelSink;
-  /** The forum topic of messages seen since the start, by "<chat ID>/<message ID>", so that a reply stays in its topic. */
   readonly #topics = new Map<string, number>();
-  /** The General topics, by thread address, that the log has a name for. */
   readonly #namedGeneral = new Set<Address>();
-  /** People and chats seen since the start, by ID, and people by lowercase username, for mentions. */
   readonly #people = new Map<string, TelegramUser>();
   readonly #usernames = new Map<string, string>();
   readonly #chats = new Map<string, TgChat>();
@@ -285,13 +245,6 @@ class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * Answer a button press as soon as it is stored, with no text: until it is answered, Telegram shows the button
-   * loading. A press is answered once; Telegram refuses a second answer. On the first once: press that wakeFrom allows,
-   * the adapter itself removes the once: buttons and, when it finds the pressed label, adds a disabled "✓ label — name"
-   * button; any other result the bot shows with call (editMessageText, editMessageReplyMarkup or sendMessage). A press
-   * given again after a crash is answered again, and Telegram refusing that is only logged.
-   */
   #answerCallback(sink: ChannelSink, query: NonNullable<Update["callback_query"]>, first: boolean): void {
     void this.#api("answerCallbackQuery", { callback_query_id: query.id }).catch((error: unknown) =>
       sink.log("button press not answered", { error: error instanceof Error ? error.message : String(error) }),
@@ -316,8 +269,6 @@ class TelegramChannel implements ChannelAdapter {
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
   }
-
-  // ---- Addresses ----
 
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
@@ -346,8 +297,6 @@ class TelegramChannel implements ChannelAdapter {
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
-  // ---- Translate ----
-
   /** Telegram sends no event when a message is deleted, so there are no deletes. */
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!this.#sdk) throw new Error(`channel ${this.id} is not started`);
@@ -364,12 +313,6 @@ class TelegramChannel implements ChannelAdapter {
     return [];
   }
 
-  /**
-   * A new message. A service message about people who came or left is a join or a leave; the bot's own come as
-   * my_chat_member, with who did it. Other service messages, such as a pin or a new group name, are system events: a
-   * notice from Telegram, not words someone wrote. A service message of a kind not known here is a message without
-   * text; its raw says what it is.
-   */
   #posted(m: TgMessage): Happening[] {
     const notice = this.#notice(m);
     if (notice !== undefined) return [this.#system(m, notice)];
@@ -380,11 +323,6 @@ class TelegramChannel implements ChannelAdapter {
     return [...joined, ...left];
   }
 
-  /**
-   * What a service message says, in words, or undefined when it is not one of these. A group becomes a supergroup
-   * when, for example, topics are turned on: the supergroup is a new chat with a new ID, so a new address, and the group
-   * takes no more messages. Telegram says so with a service message in each chat.
-   */
   #notice(m: TgMessage): string | undefined {
     if (m.forum_topic_created) return `created the topic "${m.forum_topic_created.name}"`;
     if (m.migrate_to_chat_id !== undefined) return `became a supergroup with a new address: ${this.place(String(m.migrate_to_chat_id))}`;
@@ -412,7 +350,6 @@ class TelegramChannel implements ChannelAdapter {
     return undefined;
   }
 
-  /** A service message as a system event. A pin is about the message that was pinned. */
   #system(m: TgMessage, text: string): Happening {
     const chat = String(m.chat.id);
     this.#learnTopics(m);
@@ -424,7 +361,6 @@ class TelegramChannel implements ChannelAdapter {
       place: this.#place(m.chat),
       message: this.message(chat, m.pinned_message?.message_id ?? m.message_id),
       ...(thread ? { thread, ...(threadName !== undefined ? { threadName } : {}) } : {}),
-      // A service message on behalf of a chat (a channel, an anonymous admin, an upgraded group) names no person.
       ...(m.from && !m.sender_chat ? { person: this.#person(m.from) } : {}),
       fromMe: m.from?.id === this.#bot!.id && !m.sender_chat,
       text,
@@ -440,7 +376,6 @@ class TelegramChannel implements ChannelAdapter {
     const thread = this.#threadOf(m);
     const threadName = thread ? topicName(m, this.#namedGeneral.has(thread)) : undefined;
     const answered = this.#answered(m);
-    // A message on behalf of a chat (a channel post, an anonymous admin) has that chat as its sender.
     const author = m.sender_chat ? this.#chatAsPerson(m.sender_chat) : m.from ? this.#person(m.from) : undefined;
     return {
       kind,
@@ -463,12 +398,6 @@ class TelegramChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * Other people's messages that a message holds a copy of: the one it answers (also in another chat), the part of it
-   * that it quotes, and the one a pin is about, with what that copy quotes in turn. Not a topic's first message, which
-   * only names the topic, nor the bot's own. Their authors, and the message with each copy cut to its ID, author, chat,
-   * topic and time.
-   */
   #nested(m: TgMessage): { nested?: NonNullable<Happening["nested"]> } {
     const authors: (Address | undefined)[] = [];
     const by = (id: number | undefined, user?: TelegramUser) => {
@@ -481,7 +410,6 @@ class TelegramChannel implements ChannelAdapter {
     const inner = this.#answered(m) !== undefined ? m.reply_to_message : m.pinned_message;
     if (inner) {
       by(inner.sender_chat?.id ?? inner.from?.id, inner.sender_chat ? undefined : inner.from);
-      // What the copy answers in another chat, and what it quotes of the message it answers, which it does not name.
       if (inner.external_reply) byOrigin(inner.external_reply.origin);
       else if (inner.quote) authors.push(undefined);
       raw[inner === m.reply_to_message ? "reply_to_message" : "pinned_message"] = cut(inner);
@@ -491,15 +419,10 @@ class TelegramChannel implements ChannelAdapter {
       byOrigin(external.origin);
       raw.external_reply = { origin: external.origin, chat: external.chat, message_id: external.message_id };
     }
-    // A quote of a message Telegram no longer gives.
     if (quote && !inner && !external) authors.push(undefined);
     return nestedOf(authors, raw);
   }
 
-  /**
-   * The header Telegram draws above a reply: the answered message's author and text, or only the part the reply quotes;
-   * for a reply to another chat, who sent that message there.
-   */
   #quote(m: TgMessage): { quote?: NonNullable<Happening["quote"]> } {
     const inner = this.#answered(m) !== undefined ? m.reply_to_message : undefined;
     const author = inner
@@ -513,16 +436,9 @@ class TelegramChannel implements ChannelAdapter {
         : undefined;
     const text = m.quote?.text ?? (inner ? (inner.text ?? inner.caption) : undefined);
     if (!inner && !m.external_reply && !m.quote) return {};
-    // Only the part the reply quotes, which its author chose; else the answered message's whole text.
     return { quote: { ...(author ? { author } : {}), ...(text ? { text } : {}), ...(m.quote?.text ? { part: true } : {}) } };
   }
 
-  /**
-   * The thread of a message: its forum topic, by the topic's first message, a conversation of its own in Telegram. This
-   * holds also for a reply to another message in the topic. Outside topics there is none: a reply there is a message
-   * of the chat that shows what it answers, not a thread (#answered). In a forum, a message in no other topic is in
-   * the General topic.
-   */
   #threadOf(m: TgMessage): Address | undefined {
     const topic = topicOf(m);
     return topic ? this.message(String(m.chat.id), topic) : undefined;
@@ -538,7 +454,6 @@ class TelegramChannel implements ChannelAdapter {
     return answered.message_id;
   }
 
-  /** Whether the log has a name for the General topic a message is in, once per topic: a later rename is a message too. */
   async #knowGeneralName(m: TgMessage | undefined): Promise<void> {
     if (!m || topicOf(m) !== GENERAL_TOPIC) return;
     const thread = this.#threadOf(m)!;
@@ -546,7 +461,6 @@ class TelegramChannel implements ChannelAdapter {
     if (m.forum_topic_edited?.name || (await this.#sink?.threadName?.(thread).catch(() => undefined)) !== undefined) this.#namedGeneral.add(thread);
   }
 
-  /** Remember the forum topic of a message and of the message it answers, for replies to them. */
   #learnTopics(m: TgMessage): void {
     for (const each of [m, m.reply_to_message]) {
       const topic = each ? topicOf(each) : undefined;
@@ -557,7 +471,6 @@ class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  /** People the text mentions: with a text_mention (a person without a username), or with an @username seen before. */
   #mentions(m: TgMessage): Address[] {
     const text = m.text ?? m.caption ?? "";
     const people = new Set<string>();
@@ -571,7 +484,6 @@ class TelegramChannel implements ChannelAdapter {
     return [...people].map((user) => this.person(user));
   }
 
-  /** Someone's reactions to a message changed: one happening per reaction added or removed. Bots' reactions do not come. */
   #reactions(r: TelegramMessageReactionUpdated): Happening[] {
     const key = (reaction: { type: string; emoji?: string; custom_emoji_id?: string }) =>
       reaction.type === "emoji" ? reaction.emoji! : reaction.type === "custom_emoji" ? `custom:${reaction.custom_emoji_id}` : reaction.type;
@@ -592,10 +504,6 @@ class TelegramChannel implements ChannelAdapter {
     ];
   }
 
-  /**
-   * The bot was added to or removed from a chat, or, in a private chat, unblocked or blocked. Other changes, such as
-   * becoming an admin, give nothing.
-   */
   #membership(update: NonNullable<Update["my_chat_member"]>): Happening[] {
     const was = isMember(update.old_chat_member);
     const is = isMember(update.new_chat_member);
@@ -617,10 +525,6 @@ class TelegramChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * A press on a button under a message (an inline keyboard), already answered when it was stored. The text names the
-   * button: its label, found in the message's keyboard, and its callback_data.
-   */
   #interaction(query: NonNullable<Update["callback_query"]>, at: number): Happening {
     const m = query.message;
     if (m) this.#learnTopics(m);
@@ -645,7 +549,6 @@ class TelegramChannel implements ChannelAdapter {
     if (user.id === this.#bot?.id) return this.me!;
     remember(this.#people, String(user.id), user);
     if (user.username) remember(this.#usernames, user.username.toLowerCase(), String(user.id));
-    // The app shows the name; the username, by which people mention them, is the other name.
     const full = fullName(user);
     const name = full || user.username;
     const username = user.username ? `@${user.username}` : undefined;
@@ -661,21 +564,14 @@ class TelegramChannel implements ChannelAdapter {
   #place(chat: TelegramChat): PlaceInfo {
     remember(this.#chats, String(chat.id), chat);
     const name = chat.title ?? (fullName(chat) || chat.username);
-    // A group shows one history; a group with topics, a list of topics; a channel, its posts.
     const kind = chat.type === "private" ? "dm" : chat.type === "channel" ? "channel" : (chat as TgChat).is_forum ? "forum" : "group";
     return { address: this.place(String(chat.id)), kind, ...(name ? { name } : {}) };
   }
-
-  // ---- Send ----
 
   checkText(_to: Address, text: string): string | undefined {
     return tooLong(richLength(this.#outgoing(text)), MAX_RICH);
   }
 
-  /**
-   * The bot's Markdown as a rich message (Bot API 10.1). When Telegram does not take a rich message for this send, it
-   * goes as a plain message with MarkdownV2, whose limit is lower. A text over the limit is refused, never cut.
-   */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const target = await this.#target(to);
     await this.#lookUp(text, target.chat);
@@ -709,10 +605,6 @@ class TelegramChannel implements ChannelAdapter {
     return { message: this.message(chat, sent.message_id), place: this.place(chat), raw: { sent, sendId } satisfies Raw };
   }
 
-  /**
-   * A plain message with MarkdownV2, for a send Telegram did not take as a rich message (why). When Telegram cannot
-   * read the MarkdownV2 either, the text goes without formatting, as the SDK does.
-   */
   async #sendPlain(params: Record<string, unknown>, markdown: string, why: TelegramError): Promise<TgMessage> {
     const check = (length: number) => {
       if (length <= MAX_TEXT) return;
@@ -766,7 +658,6 @@ class TelegramChannel implements ChannelAdapter {
     const parsed = this.#parse(to);
     if ("user" in parsed) return { chat: parsed.user };
     if (parsed.message === undefined) return { chat: parsed.chat };
-    // The General topic: a message in it, which is where a send without a topic goes.
     if (parsed.message === GENERAL_TOPIC && (await this.#hasTopics(parsed.chat)) === true) return { chat: parsed.chat, topic: GENERAL_TOPIC };
     const topic = this.#topics.get(`${parsed.chat}/${parsed.message}`) ?? (await this.#topicFromLog(to, parsed.chat, parsed.message));
     if (topic === parsed.message) return { chat: parsed.chat, topic };
@@ -774,10 +665,6 @@ class TelegramChannel implements ChannelAdapter {
     return { chat: parsed.chat, reply: parsed.message, anyway: (await this.#hasTopics(parsed.chat)) === false };
   }
 
-  /**
-   * The forum topic of a message this adapter has not seen since the start, from what the log keeps of it and of its
-   * thread (a topic's thread is the topic). Only in a chat with topics; undefined when the log does not say.
-   */
   async #topicFromLog(address: Address, chat: string, message: number): Promise<number | undefined> {
     if (!this.#sink || (await this.#hasTopics(chat)) !== true) return undefined;
     const raws = await this.#sink.logged(address).catch(() => []);
@@ -788,10 +675,6 @@ class TelegramChannel implements ChannelAdapter {
     return this.#topics.get(`${chat}/${message}`);
   }
 
-  /**
-   * Whether a chat has forum topics: a supergroup that is a forum, or a private chat when the bot has topics in them.
-   * A chat this adapter has not seen is looked up once. Undefined when Telegram does not say.
-   */
   async #hasTopics(chat: string): Promise<boolean | undefined> {
     // Only private chats have positive IDs.
     if (!chat.startsWith("-")) return this.#bot?.has_topics_enabled === true;
@@ -807,7 +690,6 @@ class TelegramChannel implements ChannelAdapter {
     return known.is_forum === true;
   }
 
-  /** Person and place addresses in angle brackets, also when written with an extra @ (<@telegram:@123>), for #outgoing. */
   get #named(): RegExp {
     return new RegExp(`<@?${this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:([@#])(-?\\d+)>`, "g");
   }
@@ -830,7 +712,6 @@ class TelegramChannel implements ChannelAdapter {
     return keepLineBreaks(named);
   }
 
-  /** Look up the people and chats a text names that this adapter has not seen: a person as a member of the chat sent to. */
   async #lookUp(text: string, chat: string): Promise<void> {
     for (const [, sign, id] of text.matchAll(this.#named)) {
       const person = sign === "@" && !id!.startsWith("-");
@@ -839,7 +720,6 @@ class TelegramChannel implements ChannelAdapter {
         if (person) this.#person((await this.#api<{ user: TelegramUser }>("getChatMember", { chat_id: chat, user_id: Number(id) })).user);
         else this.#place(await this.#api<TelegramChat>("getChat", { chat_id: id }));
       } catch {
-        // Not found: the mention is written without a name.
       }
     }
   }
@@ -856,7 +736,6 @@ class TelegramChannel implements ChannelAdapter {
       await this.#api("setMessageReaction", { chat_id: parsed.chat, message_id: parsed.message, reaction });
     } catch (error) {
       if (!(error instanceof TelegramError)) throw error;
-      // Already as asked.
       if (/not modified/i.test(error.description)) return;
       if (/REACTION_INVALID/.test(error.description)) {
         throw new Error(`${error.message}: Telegram allows only some emoji as reactions, such as 👍 ❤ 🔥 🎉 🙏 👀 🤔 👌, and a chat can allow fewer`);
@@ -865,18 +744,8 @@ class TelegramChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * Any Bot API method, with the token kept here, for example sendPhoto, getFile or pinChatMessage. A file parameter
-   * (photo, document, …, or the media of an InputMedia) given as a local path ("/…", "C:\…" on Windows, or "~/…") is
-   * uploaded; a file ID or a URL is passed on as it is.
-   */
-  /**
-   * Call a Bot API method. A message it sends or edits (sendPhoto, sendMediaGroup, editMessageText…) is stored as the
-   * bot's own, as Discord and Slack send theirs back; a store that fails is logged, and the call still succeeds.
-   */
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
     const uploads = await withUploads(params);
-    // A message the bot posts: the typing there stops first.
     const chat = /^send(?!ChatAction)/.test(method) ? String(params.chat_id ?? "") : "";
     if (/^-?\d+$/.test(chat)) await this.#sink?.sending(this.place(chat));
     const result = await this.#api(method, uploads);
@@ -907,8 +776,6 @@ class TelegramChannel implements ChannelAdapter {
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
 
-  /** Call a Bot API method. Too many requests (429): wait as long as Telegram says, up to a minute, and try twice more. */
-  /** retry: wait and try again, at most 3 times, when Telegram says to wait a little. */
   async #api<T>(method: string, params: Record<string, unknown> | FormData = {}, signal?: AbortSignal, retry = true): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);
     for (let attempt = 1; ; attempt++) {
@@ -944,11 +811,9 @@ class TelegramChannel implements ChannelAdapter {
   }
 }
 
-/** An error answer of the Bot API. */
 class TelegramError extends Error {
   readonly code: number;
   readonly description: string;
-  /** Seconds to wait, for too many requests. */
   readonly retryAfter: number | undefined;
 
   constructor(method: string, code: number, description: string, retryAfter: number | undefined) {
@@ -963,7 +828,6 @@ function isMember(member: ChatMember): boolean {
   return ["creator", "administrator", "member"].includes(member.status) || (member.status === "restricted" && member.is_member === true);
 }
 
-/** Who sent a forwarded or answered message elsewhere, as Telegram names them; "" when it hides them. */
 function originName(origin: MessageOrigin): string {
   return (origin.sender_user ? fullName(origin.sender_user) : "") || origin.sender_user_name || origin.sender_chat?.title || origin.chat?.title || "";
 }
@@ -976,10 +840,6 @@ function fullName(who: { first_name?: string; last_name?: string }): string {
   return [who.first_name, who.last_name].filter(Boolean).join(" ");
 }
 
-/**
- * The files of a message, with a name and type where Telegram gives none. The URL names the file by its ID, and
- * fetchFile understands it, so the URL never holds the token.
- */
 function files(m: TgMessage): { files?: FileInfo[] } {
   const sticker = m.sticker?.is_video ? ["sticker.webm", "video/webm"] : m.sticker?.is_animated ? ["sticker.tgs", "application/x-tgsticker"] : ["sticker.webp", "image/webp"];
   const all: [TgFile | undefined, string | undefined, string | undefined][] = [
@@ -1055,7 +915,6 @@ function shownLength(text: string): number {
       const mark = text.startsWith("```", i) ? "```" : "`";
       let j = i + mark.length;
       if (mark === "```") {
-        // The first line of a code block names its language.
         const line = text.indexOf("\n", j);
         const end = text.indexOf(mark, j);
         if (line !== -1 && (end === -1 || line < end)) j = line + 1;
@@ -1074,7 +933,6 @@ function shownLength(text: string): number {
   return length;
 }
 
-/** A name put into Markdown, so that it stays plain text. */
 function escapeMarkdown(text: string): string {
   return text.replace(/[\\`*_{}[\]()#+\-.!|~<>]/g, "\\$&");
 }
@@ -1088,10 +946,6 @@ function toEmoji(emoji: string): string {
   return value.replace(/️/g, "");
 }
 
-/**
- * The parameters of a call, as multipart form data when a file parameter is a local path: a top-level one under its
- * own name, one inside an InputMedia as attach://<name>. Other values that are not text are sent as JSON.
- */
 async function withUploads(params: Record<string, unknown>): Promise<Record<string, unknown> | FormData> {
   const uploads: { field: string; path: string }[] = [];
   const isPath = (value: unknown): value is string => typeof value === "string" && (isAbsolute(value) || value.startsWith("~/"));
@@ -1122,7 +976,6 @@ async function withUploads(params: Record<string, unknown>): Promise<Record<stri
   return form;
 }
 
-/** Keep a value in a map of at most REMEMBER entries; the oldest goes first. */
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key);
   map.set(key, value);

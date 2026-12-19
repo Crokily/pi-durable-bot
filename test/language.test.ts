@@ -4,9 +4,6 @@ import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
-// The language pots init, pots login and pots chat speak, and that a new bot greets in: the computer's, when it is
-// English, Chinese or Portuguese, else English.
-
 describe("the language of the computer", () => {
   it("is English, Chinese or Brazilian Portuguese, and English for any other", () => {
     expect(["zh-Hans-CN", "zh_CN.UTF-8", "zh-TW", "ZH"].map(languageOf)).toEqual(["zh", "zh", "zh", "zh"]);
@@ -19,7 +16,6 @@ describe("the language of the computer", () => {
     expect(systemLanguage({ LC_MESSAGES: "zh_CN.UTF-8", LANG: "en_US.UTF-8" }, "linux")).toBe("zh_CN.UTF-8");
     expect(systemLanguage({ LC_ALL: " ", LANG: "zh_CN.UTF-8" }, "linux")).toBe("zh_CN.UTF-8");
     expect(systemLanguage({}, "linux")).toBeUndefined();
-    // A computer set to the C locale speaks English, also on macOS and Windows, where LC_ALL comes before their settings.
     expect(languageOf(systemLanguage({ LC_MESSAGES: "C" }, "darwin"))).toBe("en");
     expect(languageOf(systemLanguage({ LC_ALL: "zh_CN.UTF-8" }, "win32"))).toBe("zh");
   });
@@ -87,7 +83,6 @@ describe("a new bot's first start", () => {
     const phone = firstWake({ id: "pots" }, { ...person, page: "public" }, [], { language: "en" });
     expect(phone).toMatch(/is waiting on the setup page, which pots init gave them as a link for another device, such as their phone: your terminal channel terminal:@\S+ /);
     expect(phone).toContain("which step waits on them, and that pots chat --link (or pots chat) brings them back.");
-    // Not known to be at the computer.
     expect(phone).toContain("help them do it now, step by step. If there is no desktop");
     const lan = firstWake({ id: "pots" }, { ...person, page: "lan" }, [], { language: "en" });
     expect(lan).toContain("which pots init gave them as a link for another device, such as their phone, on this local network: your terminal channel");
@@ -100,7 +95,6 @@ describe("a new bot's first start", () => {
     expect(wake).toContain("that mia chose an app is their consent, so you allow and approve what it asks of them.");
     expect(wake).toContain("remind them once in your terminal channel: which step waits on them, and that pots chat brings them back. When they come back, go on from that step.");
     expect(wake).toContain("did not say yet what you are for: you learn it after the setup.");
-    // The screen first, then the chat app, with the judge as part of it.
     const order = ["1. Screen access.", "2. The chat app.", "set up your judge", "When the setup is done"].map((text) => wake.indexOf(text));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

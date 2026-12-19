@@ -7,13 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CODEX_IMAGE_MODEL, generateCodexImages, withCodexImages } from "../src/agent/codex-images.ts";
 import { openModels, piCodexProvider } from "../src/agent/models.ts";
 
-// Images with the ChatGPT login signed in to pi (src/agent/codex-images.ts): a login in pi's auth.json, the bot's
-// models from openModels(), and the Codex images endpoint answered here in its place.
-
 const ACCOUNT = "acct-123";
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-/** A token shaped like a ChatGPT login's: the account ID in its claims. */
 const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const TOKEN = `${part({ alg: "none" })}.${part({ "https://api.openai.com/auth": { chatgpt_account_id: ACCOUNT } })}.signature`;
 

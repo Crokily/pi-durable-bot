@@ -2,10 +2,6 @@ import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { control, printResult, resolveBot, userError } from "./control.ts";
 
-// Pages: web pages the bot writes in its pages/ folder, served by the gateway, with links it gives out; the password
-// page, Pots' own, that writes what a person types to a file in the secrets folder; the desktop page, Pots' own, with
-// which a person sees and controls the bot's screen; and the login page, Pots' own, where a person signs in to a model.
-
 const bot = Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot."));
 const person = Flag.String("for").pipe(
   Flag.optional,

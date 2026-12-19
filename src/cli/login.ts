@@ -4,12 +4,6 @@ import { Command, Flag } from "effect/cli";
 import { signIn, usable } from "./ai.ts";
 import { userError } from "./control.ts";
 
-// pots login: sign in with subscriptions, or add API keys (also TypeSafe's, for the Jev judge) or local servers, one
-// after another, for pi and every bot on this computer. It is the one step of a setup that only the person can do: an
-// AI agent that sets Pots up asks them to run it once for all they need, then does the rest with pots init --yes and
-// the model it names. With --link, the person does it on Pots' login page instead, from any device.
-
-/** The models and judges pi can use on this computer, as --list prints them; none, and it says so. */
 const listUsable = (models: Models, none: string) =>
   Effect.gen(function* () {
     const found = yield* usable(models);
@@ -37,7 +31,6 @@ export const loginCommand = Command.make(
       if (input.list) return yield* listUsable(models, "pi can use no model on this computer yet. Run pots login in a terminal to sign in or add a key.");
       if (input.link) {
         const { loginLink } = yield* Effect.promise(() => import("./login-link.ts"));
-        // Ctrl+C ends the link, and the command ends only when its page server, tunnel and folder are gone.
         yield* Effect.suspend(() => {
           const stop = new AbortController();
           const running = loginLink(models, {

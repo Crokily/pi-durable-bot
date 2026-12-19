@@ -96,7 +96,9 @@ const ICONS: Record<string, string> = {
   local: "vllm-color",
 };
 
-const iconOf = (id: string): string | undefined => ICONS[id.replace(/-\d+$/, "")] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
+const unnumberedProviderId = (id: string) => id.replace(/-\d+$/, "");
+
+const iconOf = (id: string): string | undefined => ICONS[unnumberedProviderId(id)] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
 const withIcon = <T extends { id: string }>(item: T): T & { icon?: string } => {
   const icon = iconOf(item.id);
   return icon ? { ...item, icon } : item;
@@ -107,7 +109,7 @@ function nameOf(provider: Provider): string {
   return label || provider.auth.oauth?.name || provider.name;
 }
 
-const localServerOf = (id: string) => LOCAL_SERVERS.find((server) => server.provider === id.replace(/-\d+$/, ""));
+const localServerOf = (id: string) => LOCAL_SERVERS.find((server) => server.provider === unnumberedProviderId(id));
 
 async function localReady(models: Models, id: string): Promise<{ name: string; detail?: string } | undefined> {
   const server = localServerOf(id);

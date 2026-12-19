@@ -90,6 +90,10 @@ const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
 const ANSWER_TOKENS = 4_096;
 const CLASSIFIER_ANSWER_TOKENS = 256;
+const ASCII_CHARS_PER_TOKEN = 3.5;
+const PIXELS_PER_IMAGE_TOKEN = 750;
+const USABLE_CONTEXT_SHARE = 0.9;
+const RETRYABLE_CLIENT_STATUSES = [408, 409, 429];
 
 const preparedImages = new WeakMap<JudgeImageFile, Promise<PreparedImage | undefined>>();
 
@@ -121,14 +125,14 @@ const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, eac
 export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number, answerTokens = ANSWER_TOKENS): boolean {
   if (!(contextWindow > 0)) return true;
   const ascii = text.replace(/[^\x00-\x7f]/g, "").length;
-  const tokens = ascii / 3.5 + (text.length - ascii) + images.reduce((sum, each) => sum + Math.ceil((each.width * each.height) / 750), 0);
-  return tokens <= (contextWindow - Math.min(answerTokens, contextWindow / 4)) * 0.9;
+  const tokens = ascii / ASCII_CHARS_PER_TOKEN + (text.length - ascii) + images.reduce((sum, each) => sum + Math.ceil((each.width * each.height) / PIXELS_PER_IMAGE_TOKEN), 0);
+  return tokens <= (contextWindow - Math.min(answerTokens, contextWindow / 4)) * USABLE_CONTEXT_SHARE;
 }
 
 function failure(message: string, overflow: boolean, last: ProviderResponse | undefined): Error {
   // TypeSafe's error for images and text longer than the context, which pi-ai's overflow patterns lack: https://docs.typesafe.ai/images.md#errors
   const tooLong = overflow || /\bmax_tokens_exceeded\b/.test(message);
-  const refused = last !== undefined && last.status >= 400 && last.status < 500 && ![408, 409, 429].includes(last.status);
+  const refused = last !== undefined && last.status >= 400 && last.status < 500 && !RETRYABLE_CLIENT_STATUSES.includes(last.status);
   return tooLong || refused ? new JudgeRefused(message, tooLong) : new Error(message);
 }
 

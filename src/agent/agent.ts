@@ -214,6 +214,8 @@ const CALL_OUTPUT_CHARS = 30_000;
 const INTERRUPT_WAIT_MS = 10_000;
 const DEFAULT_WINDOW = 200_000;
 const RESERVE_TOKENS = 32_768;
+const PI_ESTIMATE_UNDERCOUNT = 2;
+const MAX_WINDOW_SHARE = 0.15;
 
 let images: ReturnType<typeof createNodePhotonImages> | undefined;
 
@@ -518,7 +520,7 @@ export class Agent {
     };
     const requestHooks = hook(GenerationTask, {
       beforeRequest: async (request, api, hookContext) => {
-        const signal = (api as { signal?: AbortSignal }).signal;
+        const signal = requestSignal(api);
         const conversation = String(api.conversationId);
         const after = api.conversationId === ROOT_CONVERSATION_ID ? (await api.entries({}, 1, undefined, hookContext)).items[0]?.id : undefined;
         retentions.request(conversation, signal, after);
@@ -550,7 +552,7 @@ export class Agent {
       },
       afterResponse: async (message, api) => {
         warming?.response(String(api.conversationId), message);
-        const signal = (api as { signal?: AbortSignal }).signal;
+        const signal = requestSignal(api);
         retentions.answered(signal, message);
         const note = signal ? notes.get(signal) : undefined;
         if (!note || message.stopReason === "deferred") return;
@@ -1297,10 +1299,10 @@ export class Agent {
       }
     }
     let used = index >= 0 ? calculateContextTokens((messages[index] as Extract<Message, { role: "assistant" }>).usage) : 0;
-    for (const message of messages.slice(index + 1)) used += 2 * estimateMessageTokens(message);
+    for (const message of messages.slice(index + 1)) used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens(message);
     if (index < 0) {
       const parts = await Promise.all(this.#options.sections.map(async (part) => (await part.render()) ?? ""));
-      used += 2 * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
+      used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
     }
     const policy = compactionFor(this.#models, this.#model, this.#options.compaction());
     const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
@@ -1317,13 +1319,15 @@ function stopOf(state: Readonly<ChildrenState>, record: Readonly<ChildRecord>): 
   };
 }
 
+const requestSignal = (api: object) => (api as { signal?: AbortSignal }).signal;
+
 function pricedIn(models: Models): (message: AssistantMessage) => boolean {
   return (message) => priced(models.getModel(message.provider, message.model));
 }
 
 function compactionFor(models: Models, ref: ModelRef, set: Compaction): Required<Compaction> {
   const window = models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
-  const fit = (tokens: number) => Math.min(tokens, Math.floor(window * 0.15));
+  const fit = (tokens: number) => Math.min(tokens, Math.floor(window * MAX_WINDOW_SHARE));
   return {
     reserveTokens: set.reserveTokens ?? fit(RESERVE_TOKENS),
     keepRecentTokens: set.keepRecentTokens ?? fit(DEFAULT_COMPACTION_POLICY.keepRecentTokens),

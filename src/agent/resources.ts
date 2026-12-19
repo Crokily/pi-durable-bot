@@ -3,6 +3,7 @@ import type { Skill } from "@earendil-works/pi-coding-agent";
 import { piModule } from "./models.ts";
 
 const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills", import.meta.url));
+const UNUSED_CUSTOM_PROMPT = "-";
 
 interface PromptModel {
   id: string;
@@ -46,7 +47,7 @@ export async function openResources(cwd: string, log: (message: string, data?: R
   const load = async () => {
     await loader.reload();
     const { skills, diagnostics } = loader.getSkills();
-    sections = buildSystemPromptSections({ customPrompt: "-", cwd, contextFiles: loader.getAgentsFiles().agentsFiles, skills });
+    sections = buildSystemPromptSections({ customPrompt: UNUSED_CUSTOM_PROMPT, cwd, contextFiles: loader.getAgentsFiles().agentsFiles, skills });
     const now = diagnostics.map((diagnostic) => `${diagnostic.path ?? ""}: ${diagnostic.message}`).join("\n");
     if (now && now !== warnings) log("skill warnings", { warnings: now });
     warnings = now;
@@ -56,7 +57,7 @@ export async function openResources(cwd: string, log: (message: string, data?: R
     reload: () => (loading ??= load().finally(() => (loading = undefined))),
     projectContext: () => sections.project_context,
     skills: () => sections.skills,
-    model: (model) => buildSystemPromptSections({ customPrompt: "-", cwd, model }).model,
+    model: (model) => buildSystemPromptSections({ customPrompt: UNUSED_CUSTOM_PROMPT, cwd, model }).model,
     projectTrusted: () => settingsManager.isProjectTrusted(),
   };
   await resources.reload();

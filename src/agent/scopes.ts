@@ -9,6 +9,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 const execFileAsync = promisify(execFile);
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
 const COMMAND_CHARS = 120;
+const SCOPE_OPTIONS = ["--user", "--scope", "--quiet", "--collect"];
 
 export interface ScopeSupport {
   readonly systemdRun: string;
@@ -50,7 +51,7 @@ async function detect(home: string): Promise<ScopeSupport | undefined> {
   const key = createHash("sha256").update(resolve(home)).digest("hex").slice(0, 8);
   const slice = `app-pots-${key}.slice`;
   try {
-    await execFileAsync(systemdRun, ["--user", "--scope", "--quiet", "--collect", `--slice=${slice}`, "--description=Pots: checks that commands can run in scopes", "--", bash, "-c", "true"], {
+    await execFileAsync(systemdRun, [...SCOPE_OPTIONS, `--slice=${slice}`, "--description=Pots: checks that commands can run in scopes", "--", bash, "-c", "true"], {
       timeout: 10_000,
     });
   } catch {
@@ -112,7 +113,7 @@ export class CommandScopes {
       "exec 3>&2 2>/dev/null",
       "trap 's=1' USR1",
       "trap : TERM",
-      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} --user --scope --quiet --collect --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(`Command of Pots bot ${bot}`)} -- ${quote(bash)} -c ${quote(inner)} pots)`,
+      `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(`Command of Pots bot ${bot}`)} -- ${quote(bash)} -c ${quote(inner)} pots)`,
       "c=$?",
       `[ "$s" = 1 ] && exit "$c"`,
       `exec ${quote(bash)} -c "$1" 2>&3 3>&-`,

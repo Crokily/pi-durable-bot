@@ -4,6 +4,7 @@ import { getIdentityHeaders } from "@earendil-works/pi-ai/utils/identity";
 
 // The Codex images endpoint as the Codex CLI calls it: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/codex-api/src/endpoint/images.rs#L63-L83
 const CODEX_IMAGES_API = "openai-codex-images";
+const PAID_BY_SUBSCRIPTION = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   type: "image",
@@ -14,7 +15,7 @@ export const CODEX_IMAGE_MODEL: ImageModel<ImageApi> = {
   baseUrl: "https://chatgpt.com/backend-api",
   input: ["text", "image"],
   output: ["image"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  cost: PAID_BY_SUBSCRIPTION,
 };
 
 // The Codex CLI accepts at most this many images to edit in one request: https://github.com/openai/codex/blob/a4b1d1879f9bb9f082e6930a55fdacea9a747cca/codex-rs/ext/image-generation/src/tool.rs#L75

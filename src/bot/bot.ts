@@ -146,7 +146,7 @@ export interface BotEnvironment {
 const MACHINE = describeMachine();
 const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none found.";
 const NO_SKILLS = "Skills: none found.";
-const WORKING_RESPOND = 0.8;
+const WORKING_MIN_RESPOND = 0.8;
 
 function liveModel(definition: BotDefinition): string {
   return JSON.stringify([definition.model, definition.thinking]);
@@ -170,7 +170,7 @@ function waitedOn(wake: PlaceWake): WakeEvent | undefined {
     case "interaction":
       return wake.events.findLast(answers);
     case "relevant":
-      return wake.judged && "respond" in wake.judged && wake.judged.respond >= WORKING_RESPOND ? wake.events.at(-1) : undefined;
+      return wake.judged && "respond" in wake.judged && wake.judged.respond >= WORKING_MIN_RESPOND ? wake.events.at(-1) : undefined;
     case "steer":
       return wake.place.kind === "dm" ? wake.events.at(-1) : wake.events.findLast((event) => event.mentionsMe || answers(event));
     default:

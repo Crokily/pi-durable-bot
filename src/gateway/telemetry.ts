@@ -24,7 +24,7 @@ const behind = new WeakMap<object, Tracer.AnySpan>();
 
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
 
-const now = () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1_000_000));
+const nowNanos = () => BigInt(Math.round((performance.timeOrigin + performance.now()) * 1_000_000));
 
 function copy(attributes: SpanAttributes | undefined): Record<string, unknown> {
   return Object.fromEntries(
@@ -79,7 +79,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
       parent: Option.fromNullishOr(parent),
       annotations: Context.empty(),
       links: links(options.links),
-      startTime: now(),
+      startTime: nowNanos(),
       kind: "internal",
       root: parent === undefined,
       sampled: parent?.sampled ?? true,
@@ -95,7 +95,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
         if (!settled) span.addLinks(links([link]));
       },
       addEvent(name, attributes) {
-        if (!settled) span.event(name, now(), copy(attributes));
+        if (!settled) span.event(name, nowNanos(), copy(attributes));
       },
       setAttributes(attributes) {
         if (!settled) for (const [key, value] of Object.entries(copy(attributes))) span.attribute(key, value);
@@ -114,7 +114,7 @@ export function piTelemetry(tracer: Tracer.Tracer): PiTelemetry {
       throw error;
     } finally {
       settled = true;
-      span.end(now(), status.status === "ok" ? Exit.void : Exit.fail(new PiSpanError(status)));
+      span.end(nowNanos(), status.status === "ok" ? Exit.void : Exit.fail(new PiSpanError(status)));
     }
   }
 

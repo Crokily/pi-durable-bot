@@ -214,7 +214,7 @@ export class Timers extends Context.Service<
             now - RUN_DAYS * DAY_MS,
           );
 
-        const finish = (name: string, version: number, runId: number, end: { result: RunResult; exitCode?: number; output: string }) =>
+        const finish = (name: string, createdAt: number, runId: number, end: { result: RunResult; exitCode?: number; output: string }) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
             const ended = { result: end.result, exit_code: end.exitCode ?? null };
@@ -224,7 +224,7 @@ export class Timers extends Context.Service<
                 await pruneRuns(tx, now);
                 if (end.result === "stopped") return false;
                 const routine = await tx.get<{ failing: number; created_at: number }>("SELECT failing, created_at FROM bot_routines WHERE name = ?", name);
-                if (!routine || routine.created_at !== version) return false;
+                if (!routine || routine.created_at !== createdAt) return false;
                 if (!failed(ended)) {
                   await tx.run("UPDATE bot_routines SET failing = 0 WHERE name = ?", name);
                   return false;

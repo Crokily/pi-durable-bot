@@ -100,10 +100,10 @@ export class MacLock {
     if (session.locked) this.#disconnect();
     if (!vnc?.unlock || !vnc.passwordFile) return session.locked ? SETUP : undefined;
     const file = vncPasswordPath(vnc.passwordFile, this.#secrets);
-    const tried = join(this.#home, "vnc", `mac-tried-${createHash("sha256").update(file).digest("hex").slice(0, 16)}`);
-    const last = existsSync(tried) ? readFileSync(tried, "utf8") : undefined;
+    const attemptMarker = join(this.#home, "vnc", `mac-tried-${createHash("sha256").update(file).digest("hex").slice(0, 16)}`);
+    const last = existsSync(attemptMarker) ? readFileSync(attemptMarker, "utf8") : undefined;
     if (!session.locked) {
-      if (last?.startsWith("screen:")) rmSync(tried, { force: true });
+      if (last?.startsWith("screen:")) rmSync(attemptMarker, { force: true });
       return;
     }
     const { ino, mtimeMs, size } = statSync(file);
@@ -151,18 +151,18 @@ export class MacLock {
       keys.type(password.toString());
       if (!(await locked())) return keep();
       if (!held()) return;
-      writePrivateFile(tried, `screen:${stamp}`);
+      writePrivateFile(attemptMarker, `screen:${stamp}`);
       await keys.press(KEYSYM.enter);
       for (let i = 0; i < 20; i++) {
         await this.#system.sleep(250);
         if (await locked()) continue;
-        rmSync(tried, { force: true });
+        rmSync(attemptMarker, { force: true });
         return keep();
       }
       return failed;
     } catch (error) {
       if (error instanceof AppleLoginRefused) {
-        writePrivateFile(tried, `refused:${stamp}`);
+        writePrivateFile(attemptMarker, `refused:${stamp}`);
         return refused;
       }
       return `Pots could not unlock this Mac. ${problem}`;

@@ -2,7 +2,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
-const pipe = process.platform === "win32";
+const usesNamedPipe = process.platform === "win32";
 
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
 
@@ -17,7 +17,7 @@ export class ControlServer {
   }
 
   async start(): Promise<void> {
-    if (!pipe && existsSync(this.#path)) unlinkSync(this.#path);
+    if (!usesNamedPipe && existsSync(this.#path)) unlinkSync(this.#path);
     const server = createServer((request, response) => {
       void (async () => {
         let status = 200;
@@ -42,17 +42,17 @@ export class ControlServer {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         // A new socket file has all permissions but those the umask turns off: https://man7.org/linux/man-pages/man7/unix.7.html
-        const umask = pipe ? undefined : process.umask(0o177);
+        const umask = usesNamedPipe ? undefined : process.umask(0o177);
         try {
           server.listen(this.#path, () => resolve());
         } finally {
           if (umask !== undefined) process.umask(umask);
         }
       });
-      if (!pipe) await chmod(this.#path, 0o600);
+      if (!usesNamedPipe) await chmod(this.#path, 0o600);
     } catch (error) {
       server.close();
-      if (!pipe && existsSync(this.#path)) unlinkSync(this.#path);
+      if (!usesNamedPipe && existsSync(this.#path)) unlinkSync(this.#path);
       throw error;
     }
     this.#server = server;
@@ -63,7 +63,7 @@ export class ControlServer {
     if (!server) return;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (!pipe && existsSync(this.#path)) unlinkSync(this.#path);
+    if (!usesNamedPipe && existsSync(this.#path)) unlinkSync(this.#path);
   }
 }
 

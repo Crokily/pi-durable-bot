@@ -116,8 +116,8 @@ const pageGateway = (system: boolean, interactive: boolean) =>
         Effect.catch((error) => Effect.succeed(error.message)),
         Effect.catchDefect((defect) => Effect.succeed(defect instanceof Error ? defect.message : String(defect))),
       );
-    let launched = runningGateway() === undefined;
-    if (launched) {
+    let startedService = runningGateway() === undefined;
+    if (startedService) {
       yield* Console.log(w.serviceFirst(service.kind));
       const failed = yield* startService(service.installed() ? service.restart() : service.install({ system, admin: false }));
       if (failed) return { reason: failed, service: true } as NoPage;
@@ -128,7 +128,7 @@ const pageGateway = (system: boolean, interactive: boolean) =>
       told = true;
       return Console.log(w.serviceStarting);
     });
-    if (launched) yield* tell;
+    if (startedService) yield* tell;
     let since = Date.now();
     let restarted = false;
     for (;;) {
@@ -144,14 +144,14 @@ const pageGateway = (system: boolean, interactive: boolean) =>
         const failed = yield* startService(service.restart());
         if (failed) return { reason: failed, service: true } as NoPage;
         restarted = true;
-        launched = true;
+        startedService = true;
         since = Date.now();
         yield* tell;
         continue;
       }
       if (answer.why === "old") return { reason: w.restartOld };
       const waited = Date.now() - since;
-      if (answer.why === "not-running" && !launched && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
+      if (answer.why === "not-running" && !startedService && waited > GONE_WAIT_MS) return { reason: w.gatewayGone, service: true } as NoPage;
       if (waited >= GATEWAY_START_WAIT_MS) {
         const seconds = GATEWAY_START_WAIT_MS / 1000;
         return { reason: answer.why === "not-running" ? w.serviceDidNotStart(seconds) : w.serviceDoesNotAnswer(seconds), service: true } as NoPage;

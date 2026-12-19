@@ -41,7 +41,7 @@ export async function runMcp(args: string[]): Promise<never> {
     };
   }
   const hidden = (provider: string) => `the pi login "${provider}", which Pots does not offer`;
-  const named = (line: string) =>
+  const inPotsWords = (line: string) =>
     line
       .replaceAll(/\bpi mcp\b/g, "pots mcp")
       .replace(/ Run "pi auth login ([^"]+)"\.$/, (_, provider: string) => ` Sign in to it with ${notOffered(provider) ? hidden(provider) : `"pots login" (provider ${provider})`}.`)
@@ -50,8 +50,8 @@ export async function runMcp(args: string[]): Promise<never> {
   const code = await runMcpCommand(args, {
     cwd,
     agentDir: getAgentDir(),
-    log: (line) => console.log(named(line)),
-    error: (line) => console.error(named(line)),
+    log: (line) => console.log(inPotsWords(line)),
+    error: (line) => console.error(inPotsWords(line)),
   });
   await Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
   process.exit(code);

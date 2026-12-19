@@ -35,7 +35,7 @@ export const control = (bot: string, method: "GET" | "POST", path: string, body?
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
 
-const GATEWAY_START_MS = 15_000;
+const OLD_GATEWAY_GRACE_MS = 15_000;
 
 export type GatewayAnswer = { ok: true; result: unknown } | { ok: false; why: "not-running" | "starting" | "old" } | { ok: false; why: "refused"; error: string; code?: string };
 
@@ -45,7 +45,7 @@ export const gatewayCall = (method: "GET" | "POST", path: string, body?: unknown
     if (pid === undefined) return { ok: false, why: "not-running" };
     const address = gatewayControl(pid);
     const answer = await rawCall(address, method, path, body, signal).catch(() => undefined);
-    if (!answer) return { ok: false, why: process.platform !== "win32" && !existsSync(address) && gatewayAge() > GATEWAY_START_MS ? "old" : "starting" };
+    if (!answer) return { ok: false, why: process.platform !== "win32" && !existsSync(address) && gatewayAge() > OLD_GATEWAY_GRACE_MS ? "old" : "starting" };
     if (answer.status === 404) return { ok: false, why: "old" };
     if (!answer.body.ok) return { ok: false, why: "refused", error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
     return { ok: true, result: answer.body.result };

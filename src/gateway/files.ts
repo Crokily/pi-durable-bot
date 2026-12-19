@@ -60,7 +60,7 @@ export class Attachments extends Context.Service<
           const fibers = yield* Effect.forEach(filesOf(event), (file, index) =>
             FiberSet.run(
               running,
-              saveOne(adapter, file, join(folder, fileFolder(file, index), fileName(file, index))).pipe(
+              saveOne(adapter, file, join(folder, fileFolder(file, index), portableFileName(file, index))).pipe(
                 Effect.tap((saved) => Effect.annotateCurrentSpan(saved.error ? { error: saved.error } : { saved: true })),
                 Effect.withSpan("files.save", { attributes: { channel: event.channel, event: event.id, file: index + 1 } }),
               ),
@@ -239,7 +239,7 @@ function fileFolder(file: FileInfo, index: number): string {
   return `${index + 1}-${digest(file.url ?? `${file.name ?? ""} ${file.size ?? ""}`)}`;
 }
 
-function fileName(file: FileInfo, index: number): string {
+function portableFileName(file: FileInfo, index: number): string {
   let name = basename((file.name ?? "").replace(/\\/g, "/"))
     .replace(/[\u0000-\u001f<>:"|?*]+/g, "_")
     .trim();

@@ -1,14 +1,14 @@
 import type { CacheEntry } from "../agent/agent.ts";
 import { idleCacheRequestId, renderIdleCacheNote } from "./prompt.ts";
 
-const IDLE_CACHE_TOKENS = 200_000;
-const IDLE_SHARE = 5 / 6;
-const LATE_SHARE = 59 / 60;
+const MIN_CACHED_TOKENS = 200_000;
+const WAKE_AT_SHARE_OF_LIFETIME = 5 / 6;
+const TOO_LATE_SHARE_OF_LIFETIME = 59 / 60;
 
 const CHECK_MS = 30_000;
 
 function idleCacheDue(entry: Pick<CacheEntry, "at" | "lifetimeMs">): number {
-  return entry.at + entry.lifetimeMs * IDLE_SHARE;
+  return entry.at + entry.lifetimeMs * WAKE_AT_SHARE_OF_LIFETIME;
 }
 
 export interface IdleCacheHost {
@@ -48,7 +48,7 @@ export class IdleCacheWatch {
     this.#timer = undefined;
     if (this.#closed) return;
     const entry = await this.#host.entry();
-    if (this.#closed || !entry || entry.tokens < IDLE_CACHE_TOKENS) return;
+    if (this.#closed || !entry || entry.tokens < MIN_CACHED_TOKENS) return;
     const now = Date.now();
     const due = idleCacheDue(entry);
     if (now < due) return this.#lookAt(due);
@@ -73,7 +73,7 @@ export class IdleCacheWatch {
   }
 
   #ready(entry: CacheEntry, now: number): boolean {
-    if (now >= entry.at + entry.lifetimeMs * LATE_SHARE) return false;
+    if (now >= entry.at + entry.lifetimeMs * TOO_LATE_SHARE_OF_LIFETIME) return false;
     const busy = this.#host.busy();
     if (busy === "held") this.#lookAt(now + CHECK_MS);
     return busy === undefined;

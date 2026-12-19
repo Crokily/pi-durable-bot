@@ -479,17 +479,23 @@ export class BackgroundCommands {
     const outcome = this.#outcome(call, settled);
     const log = call.tee.path;
     const kept = (async () => {
-      try {
-        await this.#host.commit(async (tx) => {
-          const record = (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[call.task];
-          if (!record) return;
-          record.outcome = outcome;
-          if (log === undefined) delete record.log;
-          else record.log = log;
-        });
-      } catch (error) {
-        this.#host.log("could not keep a background command's end", { task: call.task, error: String(error) });
-        return;
+      // Tried again a while later when it fails, until it works or the bot stops; then the next start says what it knows.
+      for (let gap = 1_000 * TIME_SCALE; ; gap = Math.min(gap * 2, 30_000 * TIME_SCALE)) {
+        try {
+          await this.#host.commit(async (tx) => {
+            const record = (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[call.task];
+            if (!record) return;
+            record.outcome = outcome;
+            if (log === undefined) delete record.log;
+            else record.log = log;
+          });
+          break;
+        } catch (error) {
+          this.#host.log("could not keep a background command's end", { task: call.task, error: String(error) });
+          if (this.#closing) return;
+          await new Promise((resolve) => setTimeout(resolve, gap));
+          if (this.#closing) return;
+        }
       }
       this.#host.afterOutcome?.(call.task);
       if (!this.#closing) this.#host.ended(call.task);

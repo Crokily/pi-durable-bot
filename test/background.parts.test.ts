@@ -187,6 +187,21 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
   });
 
+  it("keeps a moved command's end when keeping it failed once, and tells it", async () => {
+    let fail = false;
+    const { background, state, ended, run } = setUp(undefined, undefined, async () => {
+      if (!fail) return;
+      fail = false;
+      throw new Error("the database is busy");
+    });
+    background.setWaiting(true);
+    await run("echo before; sleep 0.5; echo after");
+    fail = true;
+    await pause(1_500);
+    expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "before\nafter\n" });
+    expect(ended).toEqual(["41"]);
+  });
+
   it("shows the end of one long line in the move, and the move itself", async () => {
     const { background, run } = setUp();
     background.setWaiting(true);

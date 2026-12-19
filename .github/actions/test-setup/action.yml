@@ -1,0 +1,25 @@
+# What `npm test` needs on a runner, the same for every workflow that runs it: Node.js, the dependencies, and on Linux
+# and macOS the browsers of the browser tests. Pair it with POTS_TEST_BROWSERS, as ci.yml does.
+name: Test setup
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+        cache: npm
+
+    - run: npm ci
+      shell: bash
+
+    - uses: actions/cache@v6
+      if: runner.os != 'Windows'
+      with:
+        path: |
+          ~/.cache/ms-playwright
+          ~/Library/Caches/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
+
+    - if: runner.os != 'Windows'
+      run: npx playwright-core install --with-deps firefox webkit
+      shell: bash

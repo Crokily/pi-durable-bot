@@ -1,0 +1,64 @@
+# Run one test file many times on one system, to tell a flaky test from a broken one before anyone reruns CI:
+#   gh workflow run repeat.yml -f file=test/gateway.behavior.test.ts -f os=windows-latest -f times=20 [-f ref=<branch>] [-f name=<test name>]
+# The summary counts the runs that failed, lists the errors in them, and says when no test ran.
+name: Repeat a test
+
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: The test file, for example test/nesting.test.ts
+        required: true
+        type: string
+      os:
+        description: The system to run it on
+        required: true
+        type: choice
+        options: [ubuntu-latest, macos-latest, windows-latest]
+      times:
+        description: How many times to run it
+        required: true
+        type: number
+        default: 20
+      name:
+        description: Only the tests whose name matches this (vitest -t); empty for all of the file
+        required: false
+        type: string
+      ref:
+        description: The branch, tag or full commit SHA; empty for the one this runs from
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      # The setup comes from this workflow's own commit, so a ref from before the setup action was made runs too.
+      - uses: actions/checkout@v7
+        with:
+          path: .repeat
+          sparse-checkout: |
+            /.github/actions/
+            /scripts/repeat.ts
+            /scripts/test-cases.ts
+          sparse-checkout-cone-mode: false
+
+      - uses: ./.repeat/.github/actions/test-setup
+
+      - name: Run it ${{ inputs.times }} times
+        shell: bash
+        env:
+          POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
+          FILE: ${{ inputs.file }}
+          NAME: ${{ inputs.name }}
+          TIMES: ${{ inputs.times }}
+        run: |
+          node .repeat/scripts/repeat.ts

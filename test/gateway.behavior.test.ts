@@ -660,12 +660,9 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
       .map((request, index, list) => (index === 0 ? 0 : request.at - list[index - 1]!.at))
       .slice(1);
     expect(gaps.length).toBeGreaterThanOrEqual(3);
-    // Each about twice the one before. The first ones are short, so a busy computer's timer delays count most there:
-    // none is shorter than the one before by more than those, the last is many times the first, and the one across the
-    // restart is longer than the one before it.
-    for (let each = 1; each < gaps.length; each++) expect(gaps[each]!).toBeGreaterThanOrEqual(gaps[each - 1]! - 150);
-    expect(gaps.at(-1)!).toBeGreaterThanOrEqual(16 * gaps[0]!);
-    expect(gaps.at(-1)!).toBeGreaterThanOrEqual(1.5 * gaps.at(-2)!);
+    // Each at least the gap its try set, 100 ms doubled at each try, the one across the restart too. A busy computer
+    // makes a gap longer, never shorter, so only a lower bound holds there: two measured gaps are not compared.
+    gaps.forEach((gap, each) => expect(gap).toBeGreaterThanOrEqual(100 * 2 ** each - 20));
 
     down = false;
     await waitFor(() => gateway.sent().length === 3, { what: "the answers", timeout: 30_000 });

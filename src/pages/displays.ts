@@ -19,7 +19,7 @@ export async function desktopGeometry(layout: DesktopLayout): Promise<DesktopGeo
   return { desktop: { width, height }, displays: await desktopDisplays(layout) };
 }
 
-/** noVNC can request a new size for one screen. Even an unrecognised multi-screen layout must not become one. */
+/** noVNC asks for a new size of one screen only: https://github.com/novnc/noVNC/blob/v1.7.0/core/rfb.js#L3262-L3270 */
 export function canResize(layout: DesktopLayout | null): boolean {
   return !!layout?.screens && Buffer.byteLength(layout.screens, "base64") === 16;
 }
@@ -35,8 +35,7 @@ function checked(layout: DesktopLayout, displays: Display[]): Display[] | undefi
   return displays.sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
-// Screen Sharing can give just the size. Core Graphics has the arrangement (top left, in points) and AppKit the
-// number of backing pixels per point on each display. Neither needs to read the screen or control an app.
+// Core Graphics gives each display's bounds in points, and AppKit its backing pixels per point: https://developer.apple.com/documentation/coregraphics/cgdisplaybounds(_:) https://developer.apple.com/documentation/appkit/nsscreen/backingscalefactor
 const MAC_SCREENS = `
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
@@ -56,8 +55,6 @@ export function macDisplays(layout: DesktopLayout, screens: (Display & { scale: 
   if (screens.every((s) => s.scale === scale)) {
     return checked(layout, points.map((d) => ({ x: d.x * scale, y: d.y * scale, width: d.width * scale, height: d.height * scale })));
   }
-  // A Retina screen next to a 1x screen: the shared edge moves by the full pixel width (or height) of the first
-  // display. Screen Sharing keeps the offset along that edge in desktop coordinates. Don't extrapolate to chains.
   if (points.length !== 2) return;
   const pixels = points.map((p, i) => ({ x: p.x, y: p.y, width: p.width * screens[i]!.scale, height: p.height * screens[i]!.scale }));
   for (const i of [0, 1]) {

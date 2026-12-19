@@ -32,7 +32,7 @@ const LOGIN_PATH = new RegExp(`^/g/(${TOKEN})(/.*)?$`);
 const SETUP_PATH = new RegExp(`^/i/(${TOKEN})(/.*)?$`);
 const CHAT_PATH = new RegExp(`^/c/(${TOKEN})(/.*)?$`);
 const CHANNEL_PATH = /^\/channel\/[^/]+\/[^/]+$/;
-/** The largest request a chat platform sends a channel: Meta's WhatsApp webhooks are up to 3 MB. */
+/** WhatsApp webhook payloads can be up to 3 MB: https://developers.facebook.com/docs/whatsapp/cloud-api/guides/set-up-webhooks */
 const MAX_CHANNEL_BODY = 4 * 1024 * 1024;
 const MAX_SOCKET_MESSAGE = 4 * 1024 * 1024;
 const CACHE_LIMIT = 10_000;
@@ -253,7 +253,7 @@ export class PageRequests {
       const result = await bot.desktop.start(token, secret);
       if (!result.ok) return json(response, result.status, { ok: false, code: result.code, error: result.error });
       const seconds = Math.max(60, Math.ceil((result.view.expiresAt - Date.now()) / 1000) + 60);
-      // No Path: the browser takes the folder of this request's path, /d/<token>, with any path a proxy put in front.
+      // With no Path, the cookie's path is the folder of this request's path: https://www.rfc-editor.org/rfc/rfc6265#section-5.1.4
       response.setHeader("set-cookie", `${DESKTOP_COOKIE}=${result.secret}; Max-Age=${seconds}; HttpOnly; SameSite=Strict${secureRequest(request) ? "; Secure" : ""}`);
       return json(response, 200, { ok: true, now: Date.now(), expires: result.view.expiresAt, started: result.view.startedAt, resizable: result.view.resizable, size: result.view.size, displays: result.view.displays });
     }
@@ -647,10 +647,7 @@ function answerProblem(value: unknown): string | undefined {
 
 const MAX_DRAIN = 64 * 1024 * 1024;
 
-/**
- * Answer after the rest of the request's body is read and dropped: a client that still sends gets the answer, where
- * an answer before the end of its body makes some systems (Windows) cut the connection. A body past MAX_DRAIN is cut.
- */
+/** A TCP that closes with received data unread may send a reset: https://datatracker.ietf.org/doc/html/rfc1122#section-4.2.2.13 */
 async function drained(request: IncomingMessage, answer: () => void): Promise<void> {
   if (!request.readableEnded) {
     let size = 0;

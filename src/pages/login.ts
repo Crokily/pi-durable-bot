@@ -11,11 +11,10 @@ import type { Print } from "../gateway/config.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 import { ENDED, STOPPING, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
 
-// pi reads a stored key as a config value: "!command" runs a command, and "$NAME" takes an environment variable. A key
-// typed on the page is stored so that pi reads it back as it was typed (literalKey): a page never runs a command here.
+// pi reads a stored key as a config value, where "!" runs a command and "$NAME" reads the environment: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/resolve-config-value.ts#L138-L144
 
 export const LOGIN_UNOPENED_MS = 3_600_000;
-/** How long a login link works after Start: as long as OpenAI's device codes. */
+/** As long as pi waits on an OpenAI device code: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/openai-codex.ts#L31 */
 export const LOGIN_MINUTES = 15;
 export const LOGIN_COOKIE = "pots_login";
 export const loginTimes = { waitMs: 20_000 };
@@ -205,7 +204,7 @@ function webUrl(value: unknown): string | undefined {
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
 }
 
-/** pi has a queue of its own too, but it says nothing when a login's turn comes. */
+/** pi queues logins per provider too, but does not say when one starts: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L584-L602 */
 const turns = new WeakMap<object, Map<string, Promise<void>>>();
 
 async function turn(models: object, provider: string, signal: AbortSignal, waiting: () => void): Promise<() => void> {
@@ -262,7 +261,7 @@ function waitsForPerson(models: object, login: Running): void {
   if (at >= 0 && at < list.length - 1) supersede(login);
 }
 
-/** A way's ID, to compare loosely: pi writes device_code, device-code, copy_code. */
+/** pi writes way IDs as device_code (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/openai-codex.ts#L33), device-code (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/radius.ts#L25) and copy_code (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/anthropic.ts#L25). */
 const loose = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, "");
 const COMPUTER_ONLY = new Set(["credentialchain", "awsprofile", "adc", "applicationdefaultcredentials", "serviceaccount"]);
 const OTHER_DEVICE = new Set(["devicecode", "copycode", "device", "headless"]);

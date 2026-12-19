@@ -323,7 +323,7 @@ export class SetupLinks {
     const own = await this.#own(token, secret);
     if ("ok" in own) return own;
     if (provider === ADD_AGY) provider = "agy";
-    // Not getAvailable(), which without a provider can answer from an older list (aiChoices says why).
+    // pi's getAvailable() without a provider answers from its snapshot: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L494-L510
     const available: readonly Model<Api>[] = await this.#models().getAvailableOfType("chat", provider);
     const preferred = provider ? await this.#options.defaultModel?.(provider).catch(() => undefined) : undefined;
     const list = available.map((model) => ({ ref: `${model.provider}/${model.id}`, name: model.name, ...(model.id === preferred ? { recommended: true as const } : {}) }));

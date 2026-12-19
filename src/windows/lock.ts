@@ -39,7 +39,6 @@ async function tasklist(filters: readonly string[]): Promise<string> {
   return (await execFileAsync(system32("tasklist.exe"), ["/FO", "CSV", "/NH", ...filters], { windowsHide: true })).stdout;
 }
 
-/** The rows of tasklist /FO CSV /NH: name, process ID and session number. A line that is not a row, such as its "no tasks" note in any language, is left out. */
 export function parseTasklist(text: string): { name: string; pid: number; session: string }[] {
   const rows: { name: string; pid: number; session: string }[] = [];
   for (const line of text.split(/\r?\n/)) {
@@ -58,12 +57,7 @@ export function listenerOf(netstat: string, port: number): number | undefined {
   return undefined;
 }
 
-/**
- * Windows itself: the session is locked while its sign-in program, LogonUI.exe, runs in it (which desktop takes input
- * says nothing then); rundll32's LockWorkStation locks it from a program of the person's session, with no rights. The
- * VNC service starts its server in the session at the computer's screen, which is this one unless someone else signed
- * in there.
- */
+/** LockWorkStation works only from a process on the interactive desktop: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation#remarks */
 const windowsLockSystem: LockSystem = {
   session: () => sessionOfThisProcess(),
   async locked() {
@@ -299,10 +293,6 @@ export class WindowsLock {
     }
   }
 
-  /**
-   * A key first lifts the lock screen's picture and shows the PIN field. A short PIN signs in by itself; Enter goes only
-   * when the screen is still locked a moment later, so that it never reaches a window of the desktop.
-   */
   async #type(target: VncTarget, pin: string, stamp: string): Promise<"unlocked" | "failed" | "not locked" | string> {
     const wrong = await this.#system.wrongServer(target.port);
     if (wrong) return wrong;
@@ -393,7 +383,7 @@ export class WindowsLock {
         let locked = await this.#system.locked();
         if (!locked) {
           await this.#system.lock();
-          // Windows locks a moment after it is asked.
+          // LockWorkStation returns before the workstation is locked: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation#return-value
           for (let wait = 0; !locked && wait < 6; wait++) {
             await this.#system.sleep(500);
             locked = await this.#system.locked();

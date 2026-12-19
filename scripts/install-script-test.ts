@@ -24,7 +24,7 @@ if (!process.env.CI) fail("this installs Pots for the user who runs it, so it ru
 function run(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: { input?: string; quiet?: boolean; cwd?: string } = {}): Promise<{ code: number | null; out: string }> {
   if (!options.quiet) console.log(`\n$ ${command} ${args.join(" ")}`);
   return new Promise((resolve, reject) => {
-    // npm.cmd is a batch file, which only a shell runs; none of its arguments here needs quoting.
+    // npm.cmd is a batch file, which only a shell runs: https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows
     const shell = windows && command.endsWith(".cmd");
     const child = spawn(command, args, { env, cwd: options.cwd ?? work, shell, stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     let out = "";
@@ -92,7 +92,7 @@ function withoutNode(path: string): string {
     .join(delimiter);
 }
 
-/** An environment with this PATH, under one name: Windows has Path, and a copy of the environment keeps its case. */
+/** Windows names it Path, and process.env ignores case there, but a copy of it does not: https://nodejs.org/api/process.html#processenv */
 function withPath(env: NodeJS.ProcessEnv, path: string): NodeJS.ProcessEnv {
   const result = { ...env };
   for (const key of Object.keys(result)) if (key.toUpperCase() === "PATH") delete result[key];
@@ -239,8 +239,8 @@ if (!windows) {
   check(own.includes("To make your bot, run pots init."), "the script did not say how to go on with --no-init");
   await must(npm, ["uninstall", "--global", "pi-durable-bot"], process.env);
 } else {
-  // A new Windows PowerShell, as a person opens it: CI's steps run in PowerShell 7, whose PSModulePath would make Windows
-  // PowerShell load PowerShell 7's modules, which fail there, and no policy of this process's goes to it.
+  // PowerShell 7 drops its module paths only when it starts Windows PowerShell itself: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_psmodulepath#starting-windows-powershell-from-powershell-7
+  // A process-scope execution policy lives in PSExecutionPolicyPreference: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies#execution-policy-scope-and-precedence
   const powershell = (command: string, env: NodeJS.ProcessEnv, options: readonly string[] = []) => {
     const own = { ...env };
     for (const key of Object.keys(own)) if (["PSMODULEPATH", "PSEXECUTIONPOLICYPREFERENCE"].includes(key.toUpperCase())) delete own[key];

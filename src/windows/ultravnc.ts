@@ -18,7 +18,7 @@ export interface UltraVncRelease {
   readonly files: Readonly<Record<string, string>>;
 }
 
-/** The release as uvnc.com publishes it. Windows on ARM runs the x64 build. */
+/** Windows on ARM runs x64 programs: https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation */
 export const ULTRAVNC: UltraVncRelease = {
   url: "https://uvnc.eu/download/1800/UltraVNC_1832.zip",
   sha256: "8984e920169238de2a878ca3af71b7b8ac4feb3bbe295916dcd3ff1219456aad",
@@ -120,7 +120,6 @@ export function ensureUltraVnc(binDir = BIN_DIR, options: { release?: UltraVncRe
   return download;
 }
 
-/** A password in UltraVNC's settings file: as vncpasswd writes it, in hex, with Windows' checksum byte after it. */
 export function ultraVncPassword(password: string): string {
   const bytes = encodeVncPasswordFile(Buffer.from(password, "latin1"));
   const sum = [...bytes].reduce((total, byte) => (total + byte) & 0xff, 0);
@@ -263,7 +262,6 @@ async function waitListening(port: number, ms: number, gone?: () => string | und
   }
 }
 
-/** sc.exe's answer; a failure's text, with its exit code, which is Windows' error number. */
 async function sc(args: readonly string[]): Promise<{ code: number; text: string }> {
   try {
     const { stdout } = await execFileAsync(system32("sc.exe"), args, { windowsHide: true });
@@ -375,7 +373,7 @@ export class PotsVnc implements OwnVnc {
     return port;
   }
 
-  /** The password: made once, 8 letters and digits, since VNC uses 8. */
+  /** VNC uses 8 bytes of a password: https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst?plain=1#L483-L486 */
   #password(): string {
     const file = join(this.#secrets, VNC_PASSWORD_FILE);
     try {
@@ -396,7 +394,7 @@ export class PotsVnc implements OwnVnc {
     if (await this.#serviceReady(settings, files)) {
       if ((await serviceState()) === STOP_PENDING) await waitState(STOPPED);
       const started = await sc(["start", VNC_SERVICE]);
-      // 1056: it runs already.
+      // 1056 is ERROR_SERVICE_ALREADY_RUNNING: https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-
       if (started.code !== 0 && started.code !== 1056) throw new VncError(`Windows did not start Pots' VNC service (${VNC_SERVICE}): ${started.text.trim()}`);
       try {
         await waitListening(port, LISTEN_MS);
@@ -509,7 +507,7 @@ async function waitState(wanted: number, ms = LISTEN_MS): Promise<boolean> {
 
 async function stopService(print: (message: string, data?: Record<string, unknown>) => void): Promise<void> {
   const stopped = await sc(["stop", VNC_SERVICE]);
-  // 1062: it was not running.
+  // 1062 is ERROR_SERVICE_NOT_ACTIVE: https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-
   if (stopped.code !== 0 && stopped.code !== 1062) print("could not stop Pots' VNC service", { error: stopped.text.trim() });
   else if (await waitState(STOPPED)) print("VNC server stopped", { mode: "service" });
   else print("Pots' VNC service did not stop in time", { service: VNC_SERVICE });

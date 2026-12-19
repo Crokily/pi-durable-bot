@@ -3,10 +3,6 @@ import { readFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { readSecrets } from "../core/env-file.ts";
 
-// It signs in as the server's own clients do. With a user name and a password, a server that offers Apple Remote
-// Desktop's sign-in (type 30) gets that user: macOS Screen Sharing then shows that user's desktop, where with the VNC
-// password alone it shows a login window of its own.
-
 export const VNC_HOST = "127.0.0.1";
 
 export interface VncTarget {
@@ -25,7 +21,6 @@ export interface DesktopLayout {
 
 export class VncError extends Error {}
 class VncProblem extends VncError {}
-/** The server rejected the Mac login: trying the same credentials again can lock the account. */
 export class AppleLoginRefused extends VncProblem {}
 
 const SECURITY_NONE = 1;
@@ -49,7 +44,7 @@ const SECURITY_NAMES: Record<number, string> = {
 const EXTENDED_DESKTOP_SIZE = -308;
 const MAX_READ = 64 * 1024 * 1024;
 
-/** Single DES in ECB: DES-EDE with both keys the same is DES, and OpenSSL 3 still has DES-EDE by default. */
+/** OpenSSL 3 has DES-EDE in the default provider and DES-ECB only in the legacy one: https://docs.openssl.org/3.0/man7/EVP_CIPHER-DES/ */
 function des(key8: Buffer, data: Buffer, decrypt: boolean): Buffer {
   const key = Buffer.concat([key8, key8]);
   const cipher = decrypt ? createDecipheriv("des-ede-ecb", key, null) : createCipheriv("des-ede-ecb", key, null);
@@ -63,14 +58,14 @@ const reverseBits = (byte: number) => {
   return out;
 };
 
-/** The answer to a VncAuth challenge: the challenge encrypted with the password, whose bytes VNC reverses bit by bit. */
+/** VNC takes each key byte's lowest bit first, the reverse of most DES code: https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst?plain=1#L483-L491 */
 export function vncAuthResponse(password: Buffer, challenge: Buffer): Buffer {
   const key = Buffer.alloc(8);
   password.copy(key, 0, 0, 8);
   return des(Buffer.from([...key].map(reverseBits)), challenge, false);
 }
 
-/** The fixed key that vncpasswd files are encrypted with, {23,82,107,6,35,78,88,7}, in DES's own bit order. */
+/** vncpasswd's fixed key {23,82,107,6,35,78,88,7}, its bits reversed: https://github.com/TigerVNC/tigervnc/blob/v1.16.2/common/rfb/obfuscate.cxx#L39 */
 const PASSWD_FILE_KEY = Buffer.from("e84ad660c4721ae0", "hex");
 
 export interface VncSecret {
@@ -106,9 +101,7 @@ function padded(bytes: Buffer, length: number): Buffer {
   return Buffer.concat([Buffer.alloc(length - bytes.length), bytes]);
 }
 
-// Diffie-Hellman with the server's group, as a public key in DER (SubjectPublicKeyInfo with PKCS #3's dhKeyAgreement),
-// so OpenSSL takes the group as it is: createDiffieHellman would first test that the prime is prime, which takes seconds
-// with the 4096-bit group a Mac offers and stops the whole gateway while it does.
+// createDiffieHellman checks the group as it makes the object: https://nodejs.org/api/crypto.html#diffiehellmanverifyerror
 
 const DH_KEY_AGREEMENT = Buffer.from("06092a864886f70d010301", "hex");
 
@@ -191,7 +184,7 @@ export function encodeVncPasswordFile(password: Buffer): Buffer {
   return des(PASSWD_FILE_KEY, plain, false);
 }
 
-/** The password in a file as vncpasswd writes it (8 bytes, or 16 with a view-only one); undefined for other data. */
+/** vncpasswd writes 8 bytes, then 8 more for a view-only password: https://github.com/TigerVNC/tigervnc/blob/v1.16.2/unix/vncpasswd/vncpasswd.cxx#L255-L263 */
 export function decodeVncPasswordFile(data: Buffer): Buffer | undefined {
   if (data.length !== 8 && data.length !== 16) return undefined;
   const plain = des(PASSWD_FILE_KEY, data.subarray(0, 8), true);
@@ -335,7 +328,7 @@ async function signIn(channel: VncConnection, target: VncTarget): Promise<void> 
     const serverKey = await channel.read(keyLength);
     channel.write(await ardAuthResponse(target.user!, target.password!, head.subarray(0, 2), prime, serverKey));
   }
-  // 3.3 and 3.7 send no result for None.
+  // 3.3 and 3.7 send no SecurityResult for None: https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst?plain=1#L458-L469
   if (ours === 8 || type !== SECURITY_NONE) {
     const result = (await channel.read(4)).readUInt32BE(0);
     if (result !== 0) {
@@ -454,11 +447,6 @@ function setEncodings(encodings: readonly number[]): Buffer {
   return message;
 }
 
-/**
- * The pixel format of Pots' own connections: 16-bit true colour (RGB565), whose pixels it then reads as 2 bytes each.
- * It does not look at them, and the server's own format can be too large for it: a raw row of a 7680-wide desktop at
- * 32 bits is 30,720 bytes, more than LibVNCServer's (x11vnc's) 30,000-byte buffer, and it closes the connection.
- */
 const PROBE_BYTES_PER_PIXEL = 2;
 function setPixelFormat(): Buffer {
   const message = Buffer.alloc(20);
@@ -474,11 +462,6 @@ function setPixelFormat(): Buffer {
   return message;
 }
 
-/**
- * A FramebufferUpdateRequest for the whole framebuffer, as a VNC viewer asks. Only that area is sure to hold a
- * screen: where several displays make one framebuffer, a point such as (0,0) can be on none of them, and Apple's
- * Screen Sharing does not answer a request for such an area.
- */
 function updateRequest(incremental: boolean, init: ServerInit): Buffer {
   const message = Buffer.alloc(10);
   message[0] = 3;
@@ -509,7 +492,6 @@ export async function openKeyPresser(target: VncTarget, timeoutMs = 10_000): Pro
   try {
     connection.write(Buffer.from([1]));
     const init = await readServerInit(connection);
-    // UltraVNC takes a client's keys only once it asked for the screen and had its answer.
     connection.write(setPixelFormat());
     connection.write(setEncodings([0]));
     connection.write(updateRequest(false, init));

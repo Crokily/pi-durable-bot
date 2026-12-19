@@ -19,11 +19,7 @@ document.querySelector("form").addEventListener("submit", () => {
 });`;
 const SCRIPT_HASH = createHash("sha256").update(SCRIPT).digest("base64");
 
-/**
- * The headers that keep the password page apart from the bot's pages, which share its address: the browser gives it an
- * origin of its own (sandbox without allow-same-origin), so a bot page's script cannot read what is typed; nothing loads
- * from anywhere, no script runs but the page's own, and no page can frame it.
- */
+/** sandbox without allow-same-origin gives the page an opaque origin, so the bot's pages at the same address cannot reach it: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox */
 export const SECRET_PAGE_HEADERS = {
   "content-security-policy": `sandbox allow-forms allow-scripts; default-src 'none'; script-src 'sha256-${SCRIPT_HASH}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`,
   "x-frame-options": "DENY",

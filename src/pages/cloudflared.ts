@@ -10,12 +10,12 @@ export const CLOUDFLARED_VERSION = "2026.10.7";
 
 interface Asset {
   readonly name: string;
-  /** SHA-256 of the program, as the release notes publish it. For a .tgz, that is the program inside it. */
+  /** SHA-256 as the release notes publish it: https://github.com/cloudflare/cloudflared/releases/tag/2026.10.7 */
   readonly sha256: string;
   readonly archiveSha256?: string;
 }
 
-/** By `${process.platform}-${process.arch}`. Windows on ARM runs the x64 build. */
+/** cloudflared has no Windows ARM build (https://github.com/cloudflare/cloudflared/releases/tag/2026.10.7), and Windows on ARM runs x64 programs: https://learn.microsoft.com/en-us/windows/arm/apps-on-arm-x86-emulation */
 const ASSETS: Record<string, Asset> = {
   "darwin-arm64": {
     name: "cloudflared-darwin-arm64.tgz",

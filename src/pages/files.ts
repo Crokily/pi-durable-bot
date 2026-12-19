@@ -12,13 +12,12 @@ export function pageNameProblem(name: string): string | undefined {
 
 const pagesDir = (botDir: string) => join(botDir, "pages");
 
-/** Never compared by case: a case-sensitive file system, which macOS and Windows can have too, holds pages/Report and pages/report side by side. */
+/** macOS and Windows can have case-sensitive folders too: https://support.apple.com/guide/disk-utility/file-system-formats-dsku19ed921c/mac https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity */
 export function inside(root: string, path: string, allowRoot = false): boolean {
   if (path === root) return allowRoot;
   return path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 }
 
-/** Birth time too, since a file system can give a freed inode to the next folder it makes. */
 export async function identity(path: string): Promise<string | undefined> {
   try {
     const info = await stat(path, { bigint: true });
@@ -47,10 +46,10 @@ export async function pageFolder(botDir: string, name: string): Promise<string |
   }
 }
 
-/** Windows names that open a device, not a file, also with an extension: CON, NUL, COM1.txt. */
+/** Windows reserves these names, also with an extension: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions */
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i;
 
-/** On Windows a ":" is a drive letter or an alternate stream, and a name that ends with a dot or a space stands for another one (Windows drops those). */
+/** Windows reserves ":" and does not take a name that ends with a dot or a space: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions */
 export function pathSegments(raw: string): string[] | undefined {
   if (raw === "") return [];
   if (/%(?:2f|5c|00)/i.test(raw) || raw.includes("\\")) return undefined;
@@ -76,17 +75,12 @@ export function pathSegments(raw: string): string[] | undefined {
 
 export type Resolved =
   | { kind: "file"; path: string; handle: FileHandle; size: number; mtimeMs: number }
-  /** A folder asked for without the closing "/": the browser must come back with it, or relative links break. */
+  /** Without the closing "/", relative links resolve against the parent folder: https://www.rfc-editor.org/rfc/rfc3986#section-5.2.3 */
   | { kind: "folder" };
 
 export const fileTestHooks: { beforeOpen?: (path: string) => Promise<void> | void } = {};
 
-/**
- * Not refused: a folder above the file swapped for a link just before the open, back just after it, and once more
- * before the last stat. Only a process of this same user can do that, and it can read the secrets folder without the
- * page server. To refuse it, the walk would have to start from an open folder (openat2 with RESOLVE_BENEATH), which
- * only Linux has and Node does not expose.
- */
+/** Not refused: a folder above the file swapped for a link during the walk. That needs openat2's RESOLVE_BENEATH, which only Linux has: https://man7.org/linux/man-pages/man2/openat2.2.html */
 export async function openFile(root: string, segments: readonly string[], trailingSlash: boolean, refuseHardLinks: boolean): Promise<Resolved | undefined> {
   let path: string;
   try {

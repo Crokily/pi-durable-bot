@@ -1,5 +1,4 @@
-// The user token needs user scopes the bot's manifest does not ask for: add chat:write and im:write under OAuth &
-// Permissions → User Token Scopes, reinstall the app, and put the User OAuth Token (xoxp-…) in slack.env as SLACK_USER_TOKEN.
+// The user token needs the chat:write and im:write user scopes: https://docs.slack.dev/reference/scopes/chat.write https://docs.slack.dev/reference/scopes/im.write
 import { join } from "node:path";
 import { SECRETS_DIR } from "../src/core/home.ts";
 import { readSecrets } from "../src/core/env-file.ts";

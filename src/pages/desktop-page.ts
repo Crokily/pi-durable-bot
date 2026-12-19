@@ -202,7 +202,7 @@ const fill = (text: string, values: Record<string, string>) => text.replace(/\{(
 
 export const possessive = (name: string) => (/s$/i.test(name) ? `${name}'` : `${name}'s`);
 
-// connect-src names ws:// and wss:// hosts too: some browsers do not count a WebSocket to this address as 'self'.
+// 'self' matches ws: and wss: only from CSP Level 3 on: https://www.w3.org/TR/CSP3/#changes-from-level-2
 export function desktopHeaders(hosts: readonly (string | undefined)[]): Record<string, string> {
   const socket = [...new Set(hosts.filter((host): host is string => !!host && /^[A-Za-z0-9.:[\]-]+$/.test(host)))].map((host) => ` wss://${host} ws://${host}`).join("");
   return {
@@ -282,7 +282,7 @@ export function renderDesktopPage(view: DesktopView, botName: string, options: {
     remote: options.remote,
     words: scriptWords,
   };
-  // JSON in a script element that does not run: "<" is escaped so the text cannot end the element.
+  // "</script" in the text would end the element: https://html.spec.whatwg.org/multipage/scripting.html#restrictions-for-contents-of-script-elements
   const json = JSON.stringify(facts).replace(/</g, "\\u003c");
   const initial = escape(botName.trim().charAt(0).toUpperCase() || "P");
   return page(

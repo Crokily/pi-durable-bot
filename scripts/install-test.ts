@@ -36,9 +36,7 @@ let gatewayOutput = "";
 function run(command: string, args: readonly string[], options: { cwd?: string; quiet?: boolean } = {}): Promise<{ code: number | null; out: string }> {
   if (!options.quiet) console.log(`\n$ ${command} ${args.join(" ")}`);
   return new Promise((resolve, reject) => {
-    // npm and the pots command are .cmd files on Windows, which only a shell runs. No argument to them needs quoting.
-    // Only a path is quoted: cmd starts a quoted batch name without its extension ("npm") with %~dp0 set to the
-    // current folder, so npm.cmd looks for npm-cli.js in the wrong place.
+    // npm and the pots command are .cmd files on Windows, which only a shell runs: https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows
     const shell = windows && !command.endsWith(".exe");
     const quoted = shell && /[\\/]/.test(command) ? `"${command}"` : command;
     const child = spawn(quoted, args, { env, cwd: options.cwd ?? work, shell });
@@ -95,7 +93,7 @@ async function gatewayLog(): Promise<string> {
     const file = join(potsHome, "logs", "gateway.log");
     return existsSync(file) ? readFileSync(file, "utf8") : "";
   }
-  // As root, --user-unit would look for root's own user units; match the runner's user unit by its fields instead.
+  // --user-unit adds a _UID match of its own: https://www.freedesktop.org/software/systemd/man/latest/journalctl.html#--user-unit=
   const unit = mode === "system" ? ["--unit", "pots.service"] : [`_SYSTEMD_USER_UNIT=pots.service`, `_UID=${process.getuid!()}`];
   return (await run("sudo", ["journalctl", "--no-pager", "-o", "cat", ...unit], { quiet: true })).out;
 }
@@ -130,7 +128,7 @@ const answer = await must(pots, ["chat", "--bot", bot, "-m", "hello", "--timeout
 if (!answer.includes("CI: ack: [wake] DM")) await failWithLogs("the bot's answer did not come back in pots chat");
 
 if (gateway) {
-  // On Windows the child is the shell that runs pots.cmd; the gateway's own process ID is in its pid file.
+  // With shell, the child on Windows is cmd.exe, not the gateway: https://nodejs.org/api/child_process.html#default-windows-shell
   if (windows) {
     const pid = Number(readFileSync(join(potsHome, "gateway.pid"), "utf8"));
     if (!(await askGatewayToStop(pid))) await failWithLogs("the gateway did not take the stop request");

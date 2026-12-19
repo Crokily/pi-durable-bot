@@ -16,7 +16,6 @@ const PROMPT_MS = 5 * 60_000;
 const execFileAsync = promisify(execFile);
 
 export const adminDir = (home = POTS_HOME) => join(home, "admin");
-/** The script that Task Scheduler runs: it starts pots admin --serve without a window. */
 export const adminLauncher = (bin = BIN_DIR) => join(bin, "admin.vbs");
 
 export interface AdminRequest {
@@ -28,16 +27,15 @@ export interface AdminRequest {
 
 export function isElevated(): boolean {
   if (process.platform !== "win32") return process.getuid?.() === 0;
-  // High (S-1-16-12288) or System (S-1-16-16384) integrity, as whoami shows the token's mandatory label.
+  // S-1-16-12288 is ML_HIGH and S-1-16-16384 ML_SYSTEM: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dtyp/81d92bba-d22b-4a8c-908a-554ab29148ab
   return /S-1-16-(12288|16384)\b/.test(whoamiGroups());
 }
 
-/** Whether this Windows user is an administrator, also with UAC's filtered token: then Windows' prompt only asks Yes. */
+/** With UAC, an administrator gets the consent prompt: https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works#the-consent-prompt */
 export function isAdministrator(): boolean {
   return /S-1-5-32-544\b/.test(whoamiGroups());
 }
 
-/** Windows' own programs by their full path: on a Git Bash PATH, GNU programs of the same name come first. */
 export const system32 = (program: string) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", program);
 
 function whoamiGroups(): string {
@@ -251,9 +249,7 @@ export function runCommand(request: Pick<AdminRequest, "argv" | "cwd" | "env" | 
       complain(`pots admin: ${error instanceof Error ? error.message : String(error)}\n`);
       return resolve(1);
     }
-    // The words go to the shell in variables, not on its command line: Git Bash reads a Windows command line by rules of
-    // its own, in which a single quote also quotes. They came as the caller's shell made them, so Git Bash does not
-    // change words that look like paths again.
+    // Git Bash, which is MSYS2, converts arguments that look like paths: https://www.msys2.org/docs/filesystem-paths/
     const argv = request.argv ?? [];
     const words = Object.fromEntries(argv.map((word, index) => [`POTS_ADMIN_${index}`, word]));
     const env = { ...request.env, ...words, POTS_ADMIN_WORDS: String(argv.length), MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" };
@@ -308,10 +304,6 @@ function stopTree(pid: number | undefined): void {
   }
 }
 
-/**
- * Write a VBScript file as UTF-16 with a byte order mark: Windows Script Host reads a file without one in the system's
- * code page, so a path with other characters, such as a Chinese user name, would break.
- */
 export function writeVbs(file: string, text: string): void {
   writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
 }

@@ -24,7 +24,7 @@ export type Via = "public-url" | "quick-tunnel" | "local" | "lan";
 
 export const lanTimes = { checkMs: 60_000 };
 
-/** Whether ip is an address of a private network only: RFC 1918, IPv4 link-local, or an IPv6 unique local address. */
+/** https://www.rfc-editor.org/rfc/rfc1918 https://www.rfc-editor.org/rfc/rfc3927 https://www.rfc-editor.org/rfc/rfc4193 */
 export function privateAddress(ip: string): boolean {
   return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
 }

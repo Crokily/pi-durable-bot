@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Print } from "../gateway/config.ts";
 
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
-/** cloudflared says this once a connection to Cloudflare works; the address is reachable from then on. */
+/** cloudflared logs this once a connection is registered: https://github.com/cloudflare/cloudflared/blob/2026.10.7/connection/observer.go#L64 */
 const CONNECTED = /Registered tunnel connection/;
 const TAIL_LINES = 8;
 const QUICK_EXIT_MS = 5_000;
@@ -35,11 +35,7 @@ export type TunnelState = "off" | "starting" | "ready" | "waiting";
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
 const DNS_WAIT_MS = 20_000;
 
-/**
- * A new Quick Tunnel's name comes into DNS about a second after cloudflared's first connection. A phone that looks it up
- * before then gets "not found" and keeps that answer for a minute, so the address is given out once Cloudflare's and
- * Google's resolvers have it: asked directly, not through this computer's cache, which would keep the "not found" too.
- */
+/** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
 async function inPublicDns(address: string): Promise<void> {
   const host = new URL(address).hostname;
   const resolver = new Resolver({ timeout: 2_000, tries: 1 });
@@ -55,11 +51,7 @@ async function inPublicDns(address: string): Promise<void> {
   }
 }
 
-/**
- * cloudflared reads ~/.cloudflared/config.yml (and /etc/cloudflared/…) when it is given no config file, and that
- * file's ingress rules take the place of --url: a Quick Tunnel would then show another service. So it gets a config
- * file of its own, which says nothing but what the flags say.
- */
+/** With no config file given, cloudflared looks for one in ~/.cloudflared, /etc/cloudflared and more: https://github.com/cloudflare/cloudflared/blob/2026.10.7/config/configuration.go#L24-L36 */
 const CONFIG = "# Written by Pots for its Cloudflare Quick Tunnel, so cloudflared reads no other config file.\nno-autoupdate: true\n";
 
 export class QuickTunnel {
@@ -181,12 +173,10 @@ export class QuickTunnel {
     this.#tail = [];
     stopLeftoverTunnel(this.#options.home, this.#options.print, this.#child?.pid);
     writeFileSync(this.#configFile, CONFIG);
-    // On Windows, cloudflared's default QUIC opens a UDP socket on every address, and Windows Defender Firewall asks on
-    // the person's screen whether to let it in, again for each new copy of the program. HTTP/2 only connects out, as
-    // the metrics server listens on this computer only, so nothing asks.
+    // cloudflared's default transport is QUIC, over UDP: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/configure-tunnels/cloudflared-parameters/run-parameters/#protocol
     const protocol = (this.#options.platform ?? process.platform) === "win32" ? ["--protocol", "http2"] : [];
     const args = [...command.slice(1), "tunnel", "--no-autoupdate", "--config", this.#configFile, "--url", this.#options.target, "--metrics", "127.0.0.1:0", ...protocol];
-    // The person's own tunnel settings in the environment (TUNNEL_TOKEN, TUNNEL_URL, …) are not for this one.
+    // cloudflared takes its flags from TUNNEL_* environment variables too: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/configure-tunnels/cloudflared-parameters/run-parameters/
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("TUNNEL_")));
     let child: ChildProcess;
     try {

@@ -7,7 +7,9 @@ import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
 import type { PersonInfo } from "../core/channel.ts";
+import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
+import { changelogAt } from "../core/version.ts";
 import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
@@ -140,6 +142,21 @@ export function renderLeftScopes(scopes: readonly LeftScope[], now: number): str
     ...lines,
     "They run until they end or you stop them (systemctl --user stop <scope>).",
   ].join("\n");
+}
+
+export function renderReleaseNotice(latest: string, running: string, self: string, bots: readonly string[]): string {
+  const notes = changelogAt(latest);
+  const others = bots.filter((id) => id !== self);
+  const restart =
+    others.length === 0
+      ? "An update restarts Pots, and you with it; if the new version does not start, you cannot answer anyone until someone fixes it on this computer."
+      : `Every bot on this computer gets this notice: ${[self, ...others].join(", ")}. An update restarts Pots, and with it all of them; if the new version does not start, none of them can answer until someone fixes it on this computer.`;
+  return [`Pots ${latest} is out; this computer runs ${running}.${notes ? ` What changed: ${notes}` : ""}`, `${restart} Update only once the person who runs you agrees. Pots tells you this once for each version.`].join("\n");
+}
+
+export function renderVersionChange(before: string, now: string): string {
+  const notes = isNewer(now, before) ? changelogAt(now) : undefined;
+  return `Pots now runs ${now}; it ran ${before} before.${notes ? ` What changed: ${notes}` : ""}`;
 }
 
 export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {

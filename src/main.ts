@@ -10,6 +10,7 @@ import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
+import { ReleaseWatch } from "./core/release.ts";
 import { TIME_SCALE } from "./core/time.ts";
 import { VERSION } from "./core/version.ts";
 import { PageHost } from "./pages/host.ts";
@@ -69,6 +70,7 @@ export async function runGateway(): Promise<void> {
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
   const running = new Map<string, { bot: Bot; text: string | undefined }>();
+  const releases = new ReleaseWatch(log);
   const invalid = new Map<string, string>();
   const failed = new Map<string, { text: string; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
@@ -148,7 +150,18 @@ export async function runGateway(): Promise<void> {
             id,
             paths.dir,
             read.definition,
-            { botsDir: BOTS_DIR, potsCommand, models, cacheWarming: () => settings().getCacheWarmingMode(), pages, availability, windows, mac },
+            {
+              botsDir: BOTS_DIR,
+              potsCommand,
+              models,
+              cacheWarming: () => settings().getCacheWarmingMode(),
+              pages,
+              availability,
+              windows,
+              mac,
+              newestRelease: () => releases.latest,
+              botIds: () => [...running.keys()],
+            },
             print(id),
           );
           running.set(id, { bot, text: read.text });
@@ -185,6 +198,7 @@ export async function runGateway(): Promise<void> {
     stopping = true;
     log("shutdown", { signal });
     clearInterval(timer);
+    releases.stop();
     const deadline = setTimeout(() => process.exit(1), 25_000);
     const support = await foundScopeSupport();
     const onPurpose = signal === "SIGTERM" ? stoppingOnPurpose(support) : Promise.resolve(false);
@@ -212,6 +226,7 @@ export async function runGateway(): Promise<void> {
   if (stopping) return;
   void windows?.lock.start().catch((error: unknown) => log("could not take up the last gateway's relock", { error: String(error) }));
   timer = setInterval(() => void rescan(), SCAN_MS);
+  releases.start();
   setupStore = await openSetupStore({ home: POTS_HOME, botsDir: BOTS_DIR, secretsDir: SECRETS_DIR, models, print: log, startBot: startNow, chatLink: async (id, address, replaces) => running.get(id)?.bot.setupChat(address, replaces) }).catch((error: unknown) => {
     log("setup pages failed", { error: String(error) });
     return undefined;
@@ -241,7 +256,7 @@ export async function runGateway(): Promise<void> {
     control = undefined;
   });
   if (stopping) return;
-  log("started", { home: POTS_HOME, bots: [...running.keys()] });
+  log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()] });
 }
 
 async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {

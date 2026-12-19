@@ -31,26 +31,37 @@ for (const { path, names, code, configs } of models()) {
 }
 
 // The lines of the description that a person reads as text, as GitHub shows it: not code, not an HTML comment, not
-// struck through.
+// struck through. Inline code stays as its text between two CODE marks, so a line of text can name its path in code.
+const CODE = "\u0000";
+// Inline HTML that GitHub shows as code or struck through: +1 for each tag that opens, -1 for each that closes.
+const hiding = (html: string) =>
+  [...html.matchAll(/<(\/?)(?:code|kbd|samp|tt|pre|del|s|strike)\b[^>]*>/gi)].reduce((n, [tag, close]) => (close ? n - 1 : tag.endsWith("/>") ? n : n + 1), 0);
 type Node = { type: string; value?: string; children?: Node[] };
 function prose(markdown: string): string[] {
+  let hidden = 0;
   const inline = (node: Node): string => {
-    if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
     if (node.type === "break") return "\n";
-    if (node.type === "html" || node.type === "delete") return "";
+    if (node.type === "html") hidden = Math.max(0, hidden + hiding(node.value ?? ""));
+    if (hidden || node.type === "html" || node.type === "delete") return "";
+    if (node.type === "text") return node.value ?? "";
+    if (node.type === "inlineCode") return `${CODE}${node.value ?? ""}${CODE}`;
     return (node.children ?? []).map(inline).join("");
   };
   const block = (node: Node): string[] => {
     if (node.type === "code" || node.type === "html") return [];
-    if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") return inline(node).split(/\r?\n/);
+    if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
+      hidden = 0;
+      return inline(node).split(/\r?\n/);
+    }
     return (node.children ?? []).flatMap(block);
   };
   return block(unified().use(remarkParse).use(remarkGfm).parse(markdown) as Node);
 }
+// "Spec-unchanged:" and some of the reason are text; the path is text or one piece of code.
 const reasons = new Map<string, string>();
 for (const line of prose(process.env.PR_BODY ?? "")) {
-  const [, path, why] = /^[ \t]*Spec-unchanged:[ \t]*(\S+?):[ \t]+(\S.*?)[ \t]*$/.exec(line) ?? [];
-  if (path && why !== "<why>") reasons.set(path, why);
+  const [, , path, why] = /^[ \t]*Spec-unchanged:[ \t]*(\0?)([^\s\0]+?)\1:[ \t]+(\S.*?)[ \t]*$/.exec(line) ?? [];
+  if (path && why !== "<why>" && /\S/.test(why.replace(/\0[^\0]*\0/g, ""))) reasons.set(path, why.replaceAll(CODE, "`"));
 }
 for (const [source, paths] of unchanged) {
   const what = `${source} changed, but ${paths.length > 1 ? `${paths.slice(0, -1).join(", ")} and ${paths.at(-1)}` : paths[0]} did not.`;

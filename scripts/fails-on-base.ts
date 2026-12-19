@@ -133,8 +133,9 @@ try {
   for (const { cases, listed, maybe, ranThere } of groups) {
     const [test] = cases;
     const got = results.get(id(test));
-    // A case that skipped itself on the old code is new only when this change's tests run it there.
-    const added = Math.max(listed, Math.min(maybe, (got?.filter(runs).length ?? 0) - ranThere));
+    // A case that skipped itself on the old code is new only when this change's tests run it there. Without a result
+    // there, as when the file did not load, it is not shown to skip itself: it counts as new.
+    const added = got ? Math.max(listed, Math.min(maybe, got.filter(ran).length - ranThere)) : maybe;
     if (maybe > added) {
       const [them, it] = maybe - added === 1 ? ["a case of this name skips itself", "it"] : [`${maybe - added} cases of this name skip themselves`, "them"];
       notes.push(`- ${title(test)}: ${them} while running on the old code, with the old tests and with this change's: whether this change makes ${it} run is not shown here.`);

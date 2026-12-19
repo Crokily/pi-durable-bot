@@ -9,7 +9,7 @@ export type Case = { file: string; names: string[]; state: TestResult["state"]; 
 type Selection = "collect" | { only: Pick<Case, "file" | "names">[] } | { file: string; pattern: string };
 export type Report = { cases: Case[]; files: Record<string, string[]>; errors: string[] };
 
-export function vitest(cwd: string, select: Selection, script = import.meta.filename): Report {
+export function vitestInOwnProcess(cwd: string, select: Selection, script = import.meta.filename): Report {
   const dir = mkdtempSync(join(tmpdir(), "pots-cases-"));
   const report = join(dir, "report.json");
   try {

@@ -3,7 +3,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { git, root } from "./checks.ts";
-import { type Case, type Report, vitest } from "./test-cases.ts";
+import { type Case, type Report, vitestInOwnProcess } from "./test-cases.ts";
 
 const [base, out] = process.argv.slice(2);
 if (!base) throw new Error("usage: node scripts/fails-on-base.ts <base> [report.md]");
@@ -19,7 +19,7 @@ function byId(cases: Case[]) {
   return tests;
 }
 
-function told(cases: Case[]): string {
+function describeResults(cases: Case[]): string {
   const states = new Map<string, number>();
   for (const { state, errors, around } of cases) {
     const [first] = [...errors, ...around];
@@ -49,7 +49,7 @@ function dependencies(dir: string) {
   return JSON.stringify(lock);
 }
 
-const collected = vitest(root, "collect");
+const collected = vitestInOwnProcess(root, "collect");
 const broken = [...collected.errors, ...Object.entries(collected.files).flatMap(([f, errors]) => errors.map((e) => `${f}: ${e}`))];
 if (broken.length) throw new Error(`Cannot list the tests here:\n${broken.join("\n")}`);
 const head = byId(collected.cases);
@@ -70,7 +70,7 @@ try {
   }
   const script = join(old, ".fails-on-base-cases.ts");
   copyFileSync(join(root, "scripts", "test-cases.ts"), script);
-  const before = vitest(old, "collect", script);
+  const before = vitestInOwnProcess(old, "collect", script);
   if (before.errors.length) throw new Error(`Cannot list the old tests on the old code:\n${before.errors.join("\n")}`);
   const was = byId(before.cases);
 
@@ -88,7 +88,7 @@ try {
   const ranBefore = new Map<string, Case[]>();
   if (both.length) {
     console.log(`Running ${plural(both.flatMap(([t]) => was.get(id(t)) ?? []).length)} with the old tests on ${mergeBase}.`);
-    const run = vitest(old, { only: both.map(([t]) => t) }, script);
+    const run = vitestInOwnProcess(old, { only: both.map(([t]) => t) }, script);
     for (const [key, cases] of byId(run.cases)) ranBefore.set(key, cases);
     notes.push(...run.errors.map((e) => `- With the old tests on the old code, ${e}. A case that skipped itself there may be missing here.`));
   }
@@ -109,7 +109,7 @@ try {
       if (existsSync(join(root, path))) cpSync(join(root, path), join(old, path), { recursive: true });
     }
     console.log(`Running ${plural(groups.flatMap((g) => g.cases).length)} on ${mergeBase}.`);
-    run = vitest(old, { only: groups.map(({ cases: [t] }) => t) }, script);
+    run = vitestInOwnProcess(old, { only: groups.map(({ cases: [t] }) => t) }, script);
   }
   const results = byId(run?.cases ?? []);
   const failed: string[] = [];
@@ -131,7 +131,7 @@ try {
       unloaded.set(test.file, (unloaded.get(test.file) ?? 0) + added);
       continue;
     }
-    const what = got ? told(got) : `no result${run?.errors.length ? `: ${run.errors[0]}` : ""}`;
+    const what = got ? describeResults(got) : `no result${run?.errors.length ? `: ${run.errors[0]}` : ""}`;
     const name =
       cases.length === 1 ? title(test)
       : added === cases.length ? `${title(test)}, ${cases.length} cases with this name, which ran together`

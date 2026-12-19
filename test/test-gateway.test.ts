@@ -7,17 +7,17 @@ import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
 let model: FakeModel;
 let gateway: TestGateway;
-let outside: string | undefined;
+let beatOutsideHome: string | undefined;
 
 afterEach(async () => {
   await gateway?.dispose();
   await model?.close();
-  if (outside) rmSync(outside, { recursive: true, force: true });
+  if (beatOutsideHome) rmSync(beatOutsideHome, { recursive: true, force: true });
 });
 
 it.runIf(process.platform === "win32")("dispose ends the command the bot still runs, and removes the home", async () => {
-  outside = mkdtempSync(join(tmpdir(), "pots-test-beat-"));
-  const beat = join(outside, "beat");
+  beatOutsideHome = mkdtempSync(join(tmpdir(), "pots-test-beat-"));
+  const beat = join(beatOutsideHome, "beat");
   model = await startFakeModel((request: FakeRequest) => {
     const last = request.messages.at(-1);
     if (last?.role === "user" && last.content.includes("please count")) {

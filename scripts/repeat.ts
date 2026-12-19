@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import { type Report, vitest } from "./test-cases.ts";
+import { type Report, vitestInOwnProcess } from "./test-cases.ts";
 
 const { FILE: file, NAME: pattern = "", TIMES, GITHUB_STEP_SUMMARY } = process.env;
 const times = Number(TIMES);
@@ -15,7 +15,7 @@ let empty = 0;
 for (let i = 1; i <= times; i++) {
   let report: Report;
   try {
-    report = vitest(process.cwd(), { file, pattern });
+    report = vitestInOwnProcess(process.cwd(), { file, pattern });
   } catch (error) {
     report = { cases: [], files: {}, errors: [(error as Error).message] };
   }

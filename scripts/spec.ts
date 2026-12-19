@@ -27,14 +27,14 @@ for (const { path, names, code, configs } of models()) {
 }
 
 const CODE = "\u0000";
-const hiding = (html: string) =>
+const hiddenDepthChange = (html: string) =>
   [...html.matchAll(/<(\/?)(?:code|kbd|samp|tt|pre|del|s|strike)\b[^>]*>/gi)].reduce((n, [tag, close]) => (close ? n - 1 : tag.endsWith("/>") ? n : n + 1), 0);
 type Node = { type: string; value?: string; children?: Node[] };
 function prose(markdown: string): string[] {
   let hidden = 0;
   const inline = (node: Node): string => {
     if (node.type === "break") return "\n";
-    if (node.type === "html") hidden = Math.max(0, hidden + hiding(node.value ?? ""));
+    if (node.type === "html") hidden = Math.max(0, hidden + hiddenDepthChange(node.value ?? ""));
     if (hidden || node.type === "html" || node.type === "delete") return "";
     if (node.type === "text") return node.value ?? "";
     if (node.type === "inlineCode") return `${CODE}${node.value ?? ""}${CODE}`;

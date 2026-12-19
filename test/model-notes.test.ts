@@ -138,6 +138,10 @@ describe("Pots' notes on models", () => {
     expect(note("google/gemini-4-neon-fast")).toEqual(["Google's model for complex coding and analysis"]);
     expect(note("gemini-4-neon-lite")).toEqual([]);
     expect(note("gemini-pro-orchestrator-neon")).toEqual([]);
+    expect(note("agy/gemini-helium")).toEqual(["Google's fast model for high-volume work, parallel children, computer use and everyday coding; it replaces Gemini 4 Hydrogen, at the same price per token"]);
+    expect(note("google/gemini-helium")).toHaveLength(1);
+    expect(note("gemini-helium-lite")).toEqual([]);
+    expect(note("agy/gemini-4-hydrogen")).toEqual([]);
   });
 
   it("is in the main agent's and the children's prompt only when a noted model is signed in", () => {

@@ -108,9 +108,10 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     dkimTempError = true;
   }
   const date = parsed.date?.getTime();
-  const references = list(parsed.references);
+  const references = messageIds(parsed.references);
+  const inReplyTo = messageIds(parsed.inReplyTo)[0];
   const mail: Mail = {
-    id: parsed.messageId?.trim() || idOf(source),
+    id: messageIds(parsed.messageId)[0] ?? idOf(source),
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
@@ -119,7 +120,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
     references,
     text,
     ...(whole.length > TEXT_LIMIT ? { cut: whole.length } : {}),
@@ -166,8 +167,9 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
 
 async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
+  const inReplyTo = messageIds(parsed.inReplyTo)[0];
   return {
-    id: parsed.messageId?.trim() ?? "",
+    id: messageIds(parsed.messageId)[0] ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
     ...returnPath(parsed),
@@ -175,8 +177,8 @@ async function readHead(headers: Buffer, at: number): Promise<Mail> {
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
-    references: list(parsed.references),
+    ...(inReplyTo ? { inReplyTo } : {}),
+    references: messageIds(parsed.references),
     text: "",
     files: [],
     ...automatic(parsed.headers, parsed.headerLines, parsed.from),
@@ -200,9 +202,16 @@ function fields(lines: ParsedMail["headerLines"], name: string): string[] {
   return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
-function list(value: string | string[] | undefined): string[] {
+/** The msg-ids of a Message-ID, In-Reply-To or References field, without the comments and phrases around them: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
+function messageIds(value: string | string[] | undefined): string[] {
   const all = (Array.isArray(value) ? value : value ? [value] : []).flatMap((entry) => entry.match(/<[^<>\s]+>/g) ?? []);
   return [...new Set(all)];
+}
+
+/** One msg-id as the agent gives it, with or without its angle brackets: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
+export function writtenMessageId(text: string): string | undefined {
+  const id = /^<?([^<>\s@]+@[^<>\s@]+)>?$/.exec(text.trim())?.[1];
+  return id === undefined ? undefined : `<${id}>`;
 }
 
 function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[] {

@@ -435,10 +435,10 @@ describe("Discord channel", () => {
         ["MESSAGE_REACTION_REMOVE", { user_id: BOB.id, channel_id: "20", message_id: "501", guild_id: "10", emoji: { id: "900", name: "blob", animated: false }, burst: false, type: 0 }],
         ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
       ],
-      6,
     );
-    const [, edit, update, added, removed, deleted] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    const [, edit, preview, update, added, removed, deleted] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
     expect(edit).toMatchObject({ kind: "edit", at: Date.parse(edited), message: "discord:#20/501", text: "see https://example.com/new", person: { name: "Alice" } });
+    expect(preview).toMatchObject({ kind: "update", message: "discord:#20/501", previews: [{ url: "https://example.com/new" }] });
     expect(update).toMatchObject({ kind: "update", message: "discord:#20/502", fromMe: false });
     expect(update!.person).toBeUndefined();
     expect(added).toMatchObject({ kind: "reaction_added", message: "discord:#20/501", person: { address: "discord:@200" }, text: "👍", fromMe: false });
@@ -446,19 +446,19 @@ describe("Discord channel", () => {
     expect(deleted).toMatchObject({ kind: "delete", message: "discord:#20/501", place: { address: "discord:#20" }, fromMe: false });
   });
 
-  it("stores an edit once when Discord sends its link preview with the edit time to the millisecond only", async () => {
+  it("stores one edit, and its link preview that Discord sends with the edit time to the millisecond only as an update", async () => {
     const { gateway, translate } = await connect();
     const edited = "2026-12-19T10:17:31.906232+00:00";
-    const events = await gateway(
-      [
-        ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: edited })],
-        ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: "2026-12-19T10:17:31.906000+00:00", embeds: [{ type: "link", url: "https://example.com/new" }] })],
-        ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
-      ],
-      2,
-    );
-    expect(events.map((event) => event.raw.t)).toEqual(["MESSAGE_UPDATE", "MESSAGE_DELETE"]);
-    expect(await translate(events[0]!.raw)).toMatchObject([{ kind: "edit", at: Date.parse(edited), message: "discord:#20/501" }]);
+    const preview = { type: "link", url: "https://example.com/new", title: "New" };
+    const events = await gateway([
+      ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: edited, embeds: [] })],
+      ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: "2026-12-19T10:17:31.906000+00:00", embeds: [preview] })],
+      ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
+    ]);
+    const [edit, update] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    expect(events.map((event) => event.raw.t)).toEqual(["MESSAGE_UPDATE", "MESSAGE_UPDATE", "MESSAGE_DELETE"]);
+    expect(edit).toMatchObject({ kind: "edit", at: Date.parse(edited), message: "discord:#20/501", previews: [] });
+    expect(update).toMatchObject({ kind: "update", message: "discord:#20/501", previews: [{ url: "https://example.com/new", title: "New" }] });
   });
 
   it("stores the bot being added to and removed from a server, not a server coming back after an outage", async () => {

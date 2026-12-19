@@ -318,8 +318,8 @@ export class DiscordChannel implements ChannelAdapter {
           return;
       }
       if (!STORED.has(t)) return;
-      // A link preview's update of an edited message does not change its edited_timestamp: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
-      const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${d.edited_timestamp}` : `${t}:${this.#session}:${packet.s}`;
+      // A link preview's update of an edited message keeps its edited_timestamp, read back to the millisecond: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
+      const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${Date.parse(d.edited_timestamp)}` : `${t}:${this.#session}:${packet.s}`;
       const parent = this.#parentOf(d.channel_id);
       const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);

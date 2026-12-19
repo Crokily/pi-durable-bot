@@ -248,6 +248,23 @@ describe("email channel: receiving", () => {
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
 
+  it("reads Message-ID and In-Reply-To as msg-ids: an empty one names no email, and a comment is not part of one", { timeout: 20_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
+    server.deliver(raw("Alice <alice@example.com>", "A", "Message-ID: <>"));
+    server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: <>"));
+    server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: <c@example.com>", "In-Reply-To: <>"));
+    server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", "In-Reply-To: <>"));
+    server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>"));
+    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", "In-Reply-To: <e@example.com> (Erin's note)"));
+    await vi.waitFor(() => expect(stored).toHaveLength(6), { timeout: 10_000 });
+    const [a, b, c, d, e, f] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(new Set([a, b, c, d, e].map((each) => each!.place!.address)).size).toBe(5);
+    expect(f!.place!.address).toBe(e!.place!.address);
+    expect(f!.replyTo).toBe(e!.message);
+  });
+
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
@@ -592,6 +609,16 @@ describe("email channel: sending", () => {
     expect(mail.html).toContain("<li>fly Tuesday</li>");
     expect(mail.html).toContain("-- <br><p>Juno, Colin&#39;s AI assistant</p>");
     expect((result as { message: string }).message.startsWith(`${trip.place!.address}/`)).toBe(true);
+  });
+
+  it('refuses an inReplyTo that is neither a message address nor one Message-ID, and sends nothing for it', async () => {
+    await started();
+    for (const inReplyTo of ["", "   ", "<>", "payment reminder", "<a b@x>"]) {
+      await expect(channel!.call("send", { inReplyTo, to: COLIN, subject: "Hello", text: "hi" })).rejects.toThrow('"inReplyTo" takes a message address or a Message-ID');
+    }
+    expect(server.received).toHaveLength(0);
+    await channel!.call("send", { inReplyTo: "ext-1@mail.example.com", to: COLIN, subject: "Re: Hello", text: "hi" });
+    expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<ext-1@mail.example.com>");
   });
 
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {

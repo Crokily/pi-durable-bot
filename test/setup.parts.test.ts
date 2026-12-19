@@ -8,16 +8,13 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { lanAddress, lanTimes, PageHost } from "../src/pages/host.ts";
 import { qrCode } from "../src/cli/page-link.ts";
+import { idFor, listBots } from "../src/bot/new-bot.ts";
 import { SETUP_IDLE_MS, SETUP_OWNER, SETUP_UNOPENED_MS, SetupLinks, setupTimes } from "../src/pages/setup.ts";
 import { renderChatPage } from "../src/pages/chat-page.ts";
 import { renderLoginPage } from "../src/pages/login-page.ts";
 import { renderSetupPage } from "../src/pages/setup-page.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
-
-// The setup page's link (/i/<token>/) from outside, in this process: a real page server with the gateway's setup store
-// in a SQLite file, pi's own ModelRuntime with fake providers, and a fake start of the bot. The test is the person's
-// browser: HTTP to the page server, with the Origin of the public address and the cookie Start set.
 
 const PUBLIC = "https://pages.example.test";
 const dirs: string[] = [];
@@ -30,9 +27,8 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 process.env.FAKE_SETUP_KEY = "key-for-test";
-// The page server looks this often whether a LAN link lives, to listen there or stop.
 lanTimes.checkMs = 50;
-/** The LAN address the tests' page servers have: another loopback address, on Linux, where every 127.x.y.z is one. */
+/** Every 127.x.y.z address is a loopback address (https://www.rfc-editor.org/rfc/rfc1122#page-31). */
 const LAN_IP = "127.0.0.2";
 
 function chat(id: string): Provider {
@@ -51,7 +47,6 @@ interface Fixture {
   state: State;
 }
 
-/** The test's clock, starts that fail or wait, and the chat links the fake gateway makes. */
 interface State {
   now: number;
   failStarts: number;
@@ -60,11 +55,9 @@ interface State {
   chatFails?: number;
   chats?: { bot: string; token: string; replaces?: string }[];
   tryGate?: Promise<void>;
-  /** The fake try's error echoes this, as a provider's 401 may echo a key. */
   echo?: string;
 }
 
-/** Wait until check holds, a few seconds at most. */
 async function waitUntil(check: () => boolean | Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (!(await check())) {
@@ -157,9 +150,7 @@ function http(f: Fixture, method: string, path: string, options: { body?: unknow
         let json: Record<string, unknown> = {};
         try {
           json = JSON.parse(body) as Record<string, unknown>;
-        } catch {
-          // HTML
-        }
+        } catch {}
         resolve({ status: res.statusCode!, headers: res.headers, body, json });
       });
     });
@@ -173,7 +164,6 @@ const cookieOf = (answer: Answer) => {
   return (Array.isArray(header) ? header[0]! : header!).split(";")[0]!;
 };
 
-/** A setup link, and a browser that pressed Start on it. */
 async function started(f: Fixture, local = false): Promise<{ path: string; cookie: string; login: string; link: string }> {
   const made = await f.host.setupLink({ local, language: "zh", person: "mia" });
   const path = new URL(made.url).pathname;
@@ -193,30 +183,24 @@ describe("the setup link", () => {
     const made = await f.host.setupLink({ local: false, language: "zh", person: "mia" });
     expect(made).toMatchObject({ link: "I1", via: "public-url", url: expect.stringMatching(new RegExp(`^${PUBLIC}/i/[A-Za-z0-9_-]{24}/$`)) });
     const path = new URL(made.url).pathname;
-    // The page: the shell with its facts, in the browser's language, else the computer's; the CSP lets in its fonts.
     const page = await http(f, "GET", path, { lang: "pt-BR,pt;q=0.9" });
     expect(page.status).toBe(200);
     expect(page.headers["content-security-policy"]).toContain("font-src 'self'");
     expect(page.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
     const facts = JSON.parse(/<script type="application\/json" id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!);
     expect(facts).toMatchObject({ lang: "pt", local: false, user: "mia", others: [] });
-    // The tab has Pots' icon from the kit.
     expect(page.body).toContain('<link rel="icon" href="../../__pots/kit/init/favicon.svg" type="image/svg+xml">');
     expect((await http(f, "GET", "/__pots/kit/init/favicon.svg")).status).toBe(200);
-    // The consent names the other bots by their names, also one whose name could not become its ID.
     mkdirSync(join(f.botsDir, "bot"));
     writeFileSync(join(f.botsDir, "bot", "bot.json"), JSON.stringify({ name: "小星" }));
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).others).toEqual(["小星"]);
     expect(facts.words.go).toBe("Aceitar e continuar");
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path)).body)![1]!).lang).toBe("zh");
-    // The language picked in this browser's menu comes before the browser's own; a value Pots does not speak is no pick.
     const lang = async (cookie: string) => JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec((await http(f, "GET", path, { lang: "pt-BR", cookie })).body)![1]!).lang;
     expect(await lang("pots_lang=en")).toBe("en");
     expect(await lang("other=1; pots_lang=zh")).toBe("zh");
     expect(await lang("pots_lang=fr")).toBe("pt");
-    // Before Start the state says nothing of the setup.
     expect((await http(f, "GET", `${path}state`)).json).toEqual({ state: "open", mine: false, v: expect.any(Number), now: expect.any(Number), expires: expect.any(Number), local: false });
-    // A request from another site is refused.
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: "https://evil.example" })).status).toBe(403);
     expect(await http(f, "POST", `${path}start`, { body: {}, origin: "null" })).toMatchObject({ status: 403, json: { ok: false, code: "origin" } });
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: null })).status).toBe(403);
@@ -227,10 +211,8 @@ describe("the setup link", () => {
     expect(header).not.toContain("Path");
     const cookie = cookieOf(start);
     expect(start.json.login).toMatch(/^[A-Za-z0-9_-]{24}$/);
-    // The login link is the setup store's, at /g/, and not local: it shapes pi's choices as the login page does.
     expect((await f.pages.login.view(start.json.login))?.state).toBe("open");
     expect(await f.sql.all("SELECT local FROM bot_login_links")).toEqual([{ local: 0 }]);
-    // The same browser again keeps its cookie; another one is refused.
     const again = await http(f, "POST", `${path}start`, { body: {}, cookie });
     expect(again.status).toBe(200);
     expect(again.json.login).toBe(start.json.login);
@@ -261,11 +243,9 @@ describe("the setup link", () => {
     const good = await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
     expect(good.json).toMatchObject({ ok: true, model: "fake-key/fake-key-small" });
     const bad = await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie });
-    // A short reason for the person, never the provider's raw JSON.
     expect(bad.status).toBe(502);
     expect(bad.json).toEqual({ ok: false, code: "failed", error: "400 model is overloaded" });
     expect((await http(f, "GET", `${path}state`, { cookie })).json.choice).toEqual({ model: "fake-key/fake-key-large", name: expect.any(String), ok: false, reason: "400 model is overloaded" });
-    // The one that answered before is not the choice any more.
     expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
     expect((await http(f, "POST", `${path}try`, { body: { model: "nope" }, cookie })).json).toMatchObject({ ok: false, code: "invalid" });
     expect((await http(f, "POST", `${path}try`, { body: { model: "fake-key/none" }, cookie })).json).toMatchObject({ ok: false, code: "failed", error: "pi cannot use fake-key/none on this computer: sign in or add a key first." });
@@ -284,32 +264,25 @@ describe("the setup link", () => {
     expect(failed.json).toEqual({ ok: false, code: "failed", error: "Slack said invalid_auth" });
     const dir = join(f.botsDir, "ada");
     expect(JSON.parse(readFileSync(join(dir, "bot.json"), "utf8"))).toMatchObject({ name: "Ada", model: "fake-key/fake-key-small", channels: [{ id: "terminal", type: "terminal" }] });
-    // The bot greets in the language the person set it up in.
     expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("Brazilian Portuguese");
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("started");
-    // Another name on the second press changes nothing: the link keeps the bot it began.
     const made = await http(f, "POST", `${path}create`, { body: { name: "Bob", model: "fake-key/fake-key-small" }, cookie });
     expect(made.json).toEqual({ ok: true, bot: { id: "ada", name: "Ada" }, chat: null, handoff: null });
     expect(f.state.started).toEqual(["ada", "ada"]);
     expect(existsSync(join(f.botsDir, "ada-2"))).toBe(false);
     expect(existsSync(join(f.botsDir, "bob"))).toBe(false);
-    // The link ended when the bot was made, with its login link.
     const state = (await http(f, "GET", `${path}state`, { cookie })).json;
     expect(state).toMatchObject({ state: "made", bot: { id: "ada", name: "Ada" } });
     expect((await f.pages.login.view(login))?.state).toBe("revoked");
     expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie })).json).toMatchObject({ ok: false, code: "made" });
     expect((await http(f, "GET", path, { cookie })).status).toBe(410);
-    // The bot knows the person waits on another device: the link was for one.
     expect(readFileSync(join(dir, "first-wake.md"), "utf8")).toContain("is waiting on the setup page, which pots init gave them as a link for another device, such as their phone:");
-    // A second setup link takes the next free ID. Its bot greets in the language of the page the person saw, which the
-    // page sends: here not the computer's (zh), the browser's (en) nor the menu's cookie, which another tab changed.
     const second = await started(f, true);
     const local = { cookie: `${second.cookie}; pots_lang=en`, lang: "en-US", origin: `http://127.0.0.1:${f.host.port}` };
     expect((await http(f, "POST", `${second.path}try`, { body: { model: "fake-key/fake-key-small" }, ...local })).json).toMatchObject({ ok: true });
     expect((await http(f, "POST", `${second.path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small", language: "pt" }, ...local })).json.bot).toEqual({ id: "ada-2", name: "Ada" });
     const wake = readFileSync(join(f.botsDir, "ada-2", "first-wake.md"), "utf8");
     expect(wake).toContain("They set you up in Brazilian Portuguese");
-    // And knows that the person waits on this computer's screen: the link was for this computer's browser.
     expect(wake).toContain("is waiting on the setup page in this computer's browser, on its screen:");
   });
 
@@ -321,10 +294,8 @@ describe("the setup link", () => {
     f.state.now += 2_000;
     const ended = await http(f, "GET", new URL(unopened.url).pathname);
     expect(ended.status).toBe(410);
-    // The ended page shows the Pots creature, as every other screen does.
     expect(ended.body).toContain('<div class="welcome" aria-hidden="true"></div>');
     expect(ended.body).toContain("init/ended.js");
-    // The action a moment ago moved the end.
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("started");
     f.state.now += SETUP_IDLE_MS;
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("expired");
@@ -345,7 +316,6 @@ describe("the setup link", () => {
     const first = (await http(f, "GET", `${path}state`, { cookie })).json;
     const waiting = http(f, "GET", `${path}state?after=${first.v}`, { cookie });
     await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
-    // The try begins: the model is the choice, not good yet; then it answered.
     const news = (await waiting).json;
     expect(news.v).toBeGreaterThan(first.v);
     expect(news.choice).toMatchObject({ model: "fake-key/fake-key-small" });
@@ -356,7 +326,6 @@ describe("the setup link", () => {
     const made = await f.host.setupLink({ local: true, language: "en", person: "mia" });
     expect(made).toMatchObject({ via: "local", url: `http://127.0.0.1:${f.host.port}/i/${made.url.split("/")[4]}/` });
     const path = new URL(made.url).pathname;
-    // Through the public address, by Host or by X-Forwarded-Host, a local link does not work.
     const refused = await http(f, "GET", path, { host: "pages.example.test" });
     expect(refused.status).toBe(403);
     expect(refused.body).toContain("This link works only in this computer’s browser");
@@ -367,10 +336,18 @@ describe("the setup link", () => {
   });
 
   it("says how a link for another device would go, before it starts anything", async () => {
-    // The facts only: pots init says what each means, in this computer's language.
     expect(f.host.addresses()).toEqual({ via: "public-url", address: PUBLIC, lan: LAN_IP });
     writeFileSync(join(f.dir, "settings.json"), JSON.stringify({ pagePort: f.host.port }));
     expect(f.host.addresses()).toEqual({ via: "quick-tunnel", lan: LAN_IP });
+  });
+
+  it("keeps the setup pages' owner apart from every bot ID, which never starts with ~", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pots-ids-"));
+    for (const name of [SETUP_OWNER, "~", "~bot", "~~", "-~setup"]) expect(idFor(name, dir)).not.toMatch(/^~/);
+    mkdirSync(join(dir, SETUP_OWNER, "workspace"), { recursive: true });
+    writeFileSync(join(dir, SETUP_OWNER, "bot.json"), "{}");
+    expect(listBots(dir)).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("has a LAN address only on a private network: never a public one, where plain HTTP would cross the internet", () => {
@@ -386,15 +363,12 @@ describe("the setup link", () => {
     const local = `http://127.0.0.1:${f.host.port}`;
     const made = await f.host.setupLink({ local: true, language: "en", person: "mia" });
     const path = new URL(made.url).pathname;
-    // A proxy of the public address that sends Host 127.0.0.1 and no X-Forwarded-Host: the page's Origin is public.
     expect((await http(f, "POST", `${path}start`, { body: {} })).json).toMatchObject({ ok: false, code: "origin" });
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: `http://localhost.evil.example:${f.host.port}` })).json).toMatchObject({ ok: false, code: "origin" });
-    // A proxy that keeps Host 127.0.0.1 and names the public host in X-Forwarded-Host: refused as through that host.
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: local, headers: { "x-forwarded-host": "pages.example.test" } })).json).toMatchObject({ ok: false, code: "local" });
     const start = await http(f, "POST", `${path}start`, { body: {}, origin: local });
     expect(start.json).toMatchObject({ ok: true });
     const login = `/g/${start.json.login}/`;
-    // The login link has the setup link's scope: not through the public address, not with a public Origin.
     expect((await http(f, "GET", login, { host: "pages.example.test", origin: null })).status).toBe(403);
     expect((await http(f, "POST", `${login}start`, { body: {}, host: "pages.example.test" })).json).toMatchObject({ ok: false, code: "local" });
     expect((await http(f, "POST", `${login}start`, { body: {} })).status).toBe(403);
@@ -415,7 +389,6 @@ describe("the setup link", () => {
     const made = await f.host.setupLink({ local: false, language: "en", person: "mia" });
     const path = new URL(made.url).pathname;
     expect((await http(f, "POST", `${path}start`, { body: {}, origin: `http://127.0.0.1:${f.host.port}` })).json).toMatchObject({ ok: false, code: "origin" });
-    // Through a proxy that names the public host in X-Forwarded-Host, as through one that keeps Host.
     expect((await http(f, "POST", `${path}start`, { body: {}, headers: { "x-forwarded-host": "pages.example.test" } })).json).toMatchObject({ ok: true });
   });
 
@@ -426,25 +399,19 @@ describe("the setup link", () => {
     const origin = `http://${LAN_IP}:${f.host.port}`;
     const page = await http(f, "GET", path, { at: LAN_IP, origin: null });
     expect(page.status).toBe(200);
-    // The note is for the script to show where a key or a code is typed, not a banner over the page.
     expect(page.body).not.toContain('<p class="notice">');
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!).note).toBe("This connection is not encrypted. Only use it on a network you trust.");
-    // Not at this computer's own address, nor with another page's Origin.
     expect((await http(f, "GET", path, { origin: null })).status).toBe(404);
     expect((await http(f, "POST", `${path}start`, { body: {}, at: LAN_IP })).json).toMatchObject({ ok: false, code: "origin" });
     const start = await http(f, "POST", `${path}start`, { body: {}, at: LAN_IP, origin });
     expect(start.json).toMatchObject({ ok: true, login: expect.any(String) });
-    // The page signs in on the setup store's login link, at the same address only.
     expect((await http(f, "GET", `/g/${start.json.login}/state`, { at: LAN_IP, origin: null })).status).toBe(200);
     expect((await http(f, "GET", `/g/${start.json.login}/`, { at: LAN_IP, origin: null })).body).toContain('"note":"This connection is not encrypted.');
     expect((await http(f, "GET", `/g/${start.json.login}/state`, { origin: null })).status).toBe(404);
-    // Another link of the public address, and its login link, are not served there.
     const other = await started(f);
     expect((await http(f, "GET", other.path, { at: LAN_IP, origin: null })).status).toBe(404);
     expect((await http(f, "GET", `/g/${other.login}/state`, { at: LAN_IP, origin: null })).status).toBe(404);
-    // The kit the page loads is.
     expect((await http(f, "GET", "/__pots/kit/init/init.js", { at: LAN_IP, origin: null })).status).toBe(200);
-    // The link ends: the page server stops listening there.
     await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: LAN_IP, origin });
     await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0), { timeout: 5_000, interval: 50 });
   });
@@ -465,12 +432,10 @@ describe("the setup link", () => {
       response.end(JSON.stringify({ data: [{ id: "m1" }] }));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    // pi's models.json is the one the fixture's model runtime reads.
     const before = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = f.dir;
     try {
       const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
-      // The fake try echoes the key, as a provider's 401 may.
       f.state.echo = key;
       const answer = await http(f, "POST", `${path}local`, { body: { server: "local", baseUrl, apiKey: key, model: "m1" }, cookie });
       expect(answer.json.ok).toBe(false);
@@ -495,7 +460,6 @@ describe("the setup link", () => {
     const cancel = http(f, "POST", `${path}cancel`, { body: {}, cookie });
     release();
     expect((await making).json).toMatchObject({ ok: true, bot: { id: "ada" } });
-    // The Cancel came after the create: the bot is made, and the page is not told that nothing was.
     expect((await cancel).json).toMatchObject({ ok: false, code: "made" });
     expect((await http(f, "GET", `${path}state`, { cookie })).json.state).toBe("made");
   });
@@ -512,7 +476,6 @@ describe("the setup link", () => {
   it("makes the bot only with the model the page shows, which a new try clears until it answers", async () => {
     const { path, cookie } = await started(f);
     await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
-    // A second tab tries another model: while it runs, the first one is no longer the choice.
     let release!: () => void;
     f.state.tryGate = new Promise((resolve) => (release = resolve));
     const trying = http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie });
@@ -524,7 +487,6 @@ describe("the setup link", () => {
     expect((await making).json).toMatchObject({ ok: false, code: "no-model" });
     f.state.tryGate = undefined;
     await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
-    // The page shows another model than the current one: refused.
     expect((await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-large" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
     expect((await http(f, "POST", `${path}create`, { body: { name: "Ada" }, cookie })).json).toMatchObject({ ok: false, code: "no-model" });
     expect(f.state.started).toEqual([]);
@@ -537,9 +499,7 @@ describe("the setup link", () => {
     await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
     const state = (await http(f, "GET", `${path}state`, { cookie })).json;
     expect(state.reserved).toEqual({ id: "ada", name: "Ada", model: "fake-key/fake-key-small", modelName: expect.any(String) });
-    // Its model stays: no other try.
     expect((await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-large" }, cookie })).json).toMatchObject({ ok: false, code: "creating" });
-    // After a failed start, the person may still say no.
     expect((await http(f, "POST", `${path}cancel`, { body: {}, cookie })).json).toEqual({ ok: true });
   });
 
@@ -550,17 +510,14 @@ describe("the setup link", () => {
     await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
     const made = await http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie });
     expect(made.json).toMatchObject({ ok: true, chat: null, handoff: null });
-    // The made page still resumes, and asks for the hand-off.
     expect((await http(f, "GET", path, { cookie })).body).toContain('id="resume"');
     expect((await http(f, "POST", `${path}handoff`, { body: {}, cookie: "pots_setup=other" })).json).toMatchObject({ ok: false, code: "elsewhere" });
     const first = await http(f, "POST", `${path}handoff`, { body: {}, cookie });
     expect(first.json).toEqual({ ok: true, chat: `../../c/${f.state.chats[0]!.token}/`, handoff: "code-1" });
-    // Its Start's answer was lost: another one, and the one before ends.
     const second = await http(f, "POST", `${path}handoff`, { body: {}, cookie });
     expect(second.json).toMatchObject({ ok: true, handoff: "code-2" });
     expect(f.state.chats[1]).toMatchObject({ bot: "ada", replaces: f.state.chats[0]!.token });
     expect((await http(f, "GET", `${path}state`, { cookie })).json.bot).toMatchObject({ chat: second.json.chat, handoff: "code-2" });
-    // Not after an hour.
     f.state.now += SETUP_IDLE_MS + 1;
     expect((await http(f, "POST", `${path}handoff`, { body: {}, cookie })).json).toMatchObject({ ok: false, code: "made" });
   });
@@ -572,7 +529,6 @@ describe("the setup link", () => {
     f.state.startGate = new Promise((resolve) => (release = resolve));
     const making = http(f, "POST", `${path}create`, { body: { name: "Ada", model: "fake-key/fake-key-small" }, cookie }).catch(() => undefined);
     await waitUntil(() => f.state.started.length === 1);
-    // The gateway stops in the middle; at its next start the bot's folder is whole, so it runs.
     f.setup.stop();
     await f.host.stop();
     await f.sql.close();
@@ -605,9 +561,7 @@ describe("the note on a page reached through a Cloudflare Quick Tunnel", () => {
     expect(facts(setup).note).toContain("run pots init again on the computer");
     expect(facts(login).note).toContain("run pots login on the computer");
     expect(facts(chat).note).toContain("run pots chat on the computer");
-    // Chinese sentences follow each other without a space.
     expect(facts(renderChatPage({ name: "Ada", lang: "zh", quickTunnel: true })).note).toBe("这个链接经过 Cloudflare 的免费通道，很多网站都这样用。Cloudflare 转发你输入的内容，技术上能看到。如果你在意，可以在 Pots 所在的电脑上运行 pots chat，在那里填写。");
-    // No note on this computer's own address.
     expect(facts(renderChatPage({ name: "Ada", lang: "en", local: true })).note).toBeUndefined();
   });
 });
@@ -618,7 +572,6 @@ describe("the QR code of a link in the terminal", () => {
     const { encode } = await import("uqr");
     const { data, size } = encode(url, { border: 4 });
     const drawn = await qrCode(url, true);
-    // Back from the colours of each half block: the upper module is the foreground, the lower one the background.
     const modules: boolean[][] = [];
     for (const line of drawn.split("\n")) {
       const cells = [...line.matchAll(/\x1b\[38;5;(\d+);48;5;(\d+)m\u2580/g)];
@@ -626,10 +579,8 @@ describe("the QR code of a link in the terminal", () => {
       modules.push(cells.map((cell) => cell[1] === "16"), cells.map((cell) => cell[2] === "16"));
     }
     expect(modules.slice(0, size)).toEqual(data);
-    // The quiet zone: four light modules on every side.
     for (const row of [...modules.slice(0, 4), ...modules.slice(size - 4, size)]) expect(row.every((dark) => !dark)).toBe(true);
     for (const row of modules.slice(0, size)) expect([...row.slice(0, 4), ...row.slice(size - 4)].every((dark) => !dark)).toBe(true);
-    // Without colours, the light characters keep the same quiet zone.
     expect((await qrCode(url, false)).split("\n")[0]).toBe("\u2588".repeat(size));
   });
 });

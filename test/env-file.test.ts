@@ -35,7 +35,6 @@ describe.skipIf(process.platform === "win32")("a private file", () => {
   });
 
   it("follows a relative link with .. from the folder it is in as the file system finds it, also a folder reached through a link", () => {
-    // agent -> real/agent, and real/agent/models.json -> ../models.json, which is real/models.json.
     const top = mkdtempSync(join(dir, "linked-folder-"));
     mkdirSync(join(top, "real", "agent"), { recursive: true });
     writeFileSync(join(top, "real", "models.json"), "old\n");

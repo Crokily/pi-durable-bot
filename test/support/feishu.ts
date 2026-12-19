@@ -2,24 +2,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
 
-// A small Feishu on this computer: the OpenAPI under /open-apis, the long connection's endpoint discovery
-// (POST /callback/ws/endpoint) and its WebSocket, which speaks the SDK's pbbp2 frames (protobuf). The frames are
-// encoded and decoded here by hand, from the schema in @larksuiteoapi/node-sdk's lib/index.js, so the real WSClient
-// connects, takes events and acks them as it does with Feishu.
+// Feishu's long connection sends pbbp2 frames, which are protobuf (https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/proto-buf/pbbp2.js#L375-L394).
 
-/** A request the fake got. */
 export interface FakeRequest {
   method: string;
-  /** The path, without the query. */
   path: string;
   query: URLSearchParams;
-  /** Parsed JSON, or the raw text of another body (a multipart upload). */
   body: any;
   auth: string | undefined;
   type: string | undefined;
 }
 
-/** An answer with a status other than 200, for example new Reply(400, { code: 230002, msg: "bot not in chat" }). */
 export class Reply {
   readonly status: number;
   readonly body: unknown;
@@ -32,7 +25,6 @@ export class Reply {
   }
 }
 
-/** Bytes to send as they are, with a content type: a file's content. */
 export class Bytes {
   readonly data: Uint8Array;
   readonly type: string;
@@ -43,7 +35,6 @@ export class Bytes {
   }
 }
 
-/** An answer that starts, HTTP 200 with the first part of a JSON body, and then never goes on. */
 export class Stall {
   readonly head: string;
 
@@ -70,8 +61,6 @@ interface Frame {
   payload?: Uint8Array;
   LogIDNew?: string;
 }
-
-// ---- pbbp2, by hand ----
 
 function varint(value: number): number[] {
   const out: number[] = [];
@@ -106,7 +95,6 @@ function encodeFrame(frame: Frame): Uint8Array {
   return Uint8Array.from(out);
 }
 
-/** The fields of a protobuf message: field number, wire type, and a number or bytes. */
 function fields(data: Uint8Array): { field: number; value: number | Uint8Array }[] {
   const out: { field: number; value: number | Uint8Array }[] = [];
   let at = 0;
@@ -126,7 +114,7 @@ function fields(data: Uint8Array): { field: number; value: number | Uint8Array }
     const wire = tag & 7;
     if (wire === 0) {
       let value = readVarint();
-      // A negative int32, as a 64-bit varint.
+      // A negative int32 is a 64-bit two's complement varint (https://protobuf.dev/programming-guides/encoding/#signed-ints).
       if (value >= 1n << 63n) value -= 1n << 64n;
       out.push({ field: tag >> 3, value: Number(value) });
     } else if (wire === 2) {
@@ -161,26 +149,18 @@ function decodeFrame(data: Uint8Array): Frame {
   return frame;
 }
 
-/** What the client answered to an event frame: the code (200 or 500) and the data it gave back, parsed. */
 export interface Ack {
   code: number;
   data?: unknown;
 }
 
-/**
- * A small Feishu. The tenant token, the bot's info and the endpoint discovery answer by themselves; tests give the
- * other answers per route. A route with no answer gets 404 with Feishu's error shape.
- */
 export class FakeFeishu {
   readonly requests: FakeRequest[] = [];
   appId = "cli_a1b2c3d4e5f60718";
   appSecret = "fake-app-secret-value";
-  /** The tenant token the fake gives out; tests change it to see a refresh. */
   token = "t-fake-tenant-token-1";
-  /** How long a token lives, in seconds. */
   expire = 7200;
   bot = { open_id: "ou_bot", app_name: "Pots", activate_status: 2 };
-  /** How many times a client opened the long connection. */
   connections = 0;
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
   readonly #server: Server;
@@ -188,7 +168,6 @@ export class FakeFeishu {
   #socket?: WebSocket;
   #sequence = 0;
   readonly #acks = new Map<string, (ack: Ack) => void>();
-  /** Every ack, by frame message ID, in order. */
   readonly acks: { id: string; ack: Ack }[] = [];
 
   private constructor(server: Server) {
@@ -209,12 +188,10 @@ export class FakeFeishu {
     return `127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
   }
 
-  /** The base URL, as bot.json's "domain" takes it. */
   get url(): string {
     return `http://${this.#origin}`;
   }
 
-  /** Answer requests whose method and path (anchored, after /open-apis) match. A later route wins over an earlier one. */
   route(method: string, path: string, answer: Answer): void {
     this.#routes.unshift({ method, path: new RegExp(`^${path}$`), answer });
   }
@@ -224,7 +201,6 @@ export class FakeFeishu {
     return this.requests.filter((request) => request.method === method && pattern.test(request.path));
   }
 
-  /** Requests that count against Feishu's monthly quota: all but the token, the bot's info and contacts. */
   get counted(): FakeRequest[] {
     return this.requests.filter((request) => !/^\/(auth|contact)\//.test(request.path) && request.path !== "/bot/v3/info" && request.path !== "/callback/ws/endpoint");
   }
@@ -233,10 +209,6 @@ export class FakeFeishu {
     return this.#socket !== undefined && this.#socket.readyState === 1;
   }
 
-  /**
-   * Push an event over the long connection, as Feishu does: a data frame of type "event" with the JSON as its
-   * payload. Resolves with the client's answer to that frame. parts: split the payload into this many frames.
-   */
   push(event: unknown, parts = 1): Promise<Ack> {
     const socket = this.#socket;
     if (!socket) throw new Error("no long connection");
@@ -257,7 +229,6 @@ export class FakeFeishu {
     return acked;
   }
 
-  /** Close the long connection from Feishu's side; the client connects again. */
   drop(): void {
     this.#socket?.terminate();
     this.#socket = undefined;
@@ -277,7 +248,6 @@ export class FakeFeishu {
       const frame = decodeFrame(new Uint8Array(data));
       const header = (key: string) => frame.headers.find((each) => each.key === key)?.value;
       if (frame.method === 0) {
-        // A ping: answer with a pong that keeps the client's settings.
         if (header("type") === "ping") {
           const pong = { PingInterval: 120, ReconnectCount: -1, ReconnectInterval: 1, ReconnectNonce: 0 };
           socket.send(encodeFrame({ ...frame, headers: [{ key: "type", value: "pong" }], payload: new TextEncoder().encode(JSON.stringify(pong)) }));
@@ -315,7 +285,6 @@ export class FakeFeishu {
     for (const route of this.#routes) {
       const match = route.method === recorded.method ? route.path.exec(path) : null;
       if (match) {
-        // An answer can be a promise: a slow Feishu.
         answer = await route.answer(recorded, match);
         routed = true;
         break;
@@ -335,7 +304,6 @@ export class FakeFeishu {
     response.writeHead(reply.status, { ...reply.headers, "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(reply.body ?? {}));
   }
 
-  /** The answers that need no route: the token, the bot's info, and the long connection's endpoint. */
   #builtIn(request: FakeRequest): unknown {
     if (request.method === "POST" && request.path === "/auth/v3/tenant_access_token/internal") {
       if (request.body?.app_id !== this.appId || request.body?.app_secret !== this.appSecret) {

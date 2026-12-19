@@ -8,11 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
-// The page server from outside: a real gateway with one bot, its pots page commands, and HTTP requests to the page server
-// on 127.0.0.1 as the public address would forward them. settings.json gives a publicUrl, so no Quick Tunnel starts.
-
 const PUBLIC = "https://pages.example.test";
-/** What the secrets folder holds; no page link may ever serve it. */
 const OUTSIDE = "SLACK_BOT_TOKEN=xoxb-outside-secret";
 
 let model: FakeModel;
@@ -49,7 +45,7 @@ interface Answer {
   body: string;
 }
 
-/** An HTTP request with the path exactly as given: no client fixes "..", "%2e" or backslashes first. */
+/** The URL parser removes ".." and "%2e%2e" path segments and reads a backslash as a slash (https://url.spec.whatwg.org/#path-state). */
 function http(method: string, path: string, options: { body?: string; type?: string; to?: number } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = request(
@@ -74,7 +70,6 @@ async function potsJson<T>(...args: string[]): Promise<T> {
   return JSON.parse(result.stdout) as T;
 }
 
-/** Every value of every table of the bot's database, as one text. */
 function everything(): string {
   const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { readOnly: true, timeout: 5_000 });
   try {
@@ -106,15 +101,17 @@ describe("pages", { timeout: 120_000 }, () => {
     expect(page.headers["content-type"]).toBe("text/html; charset=utf-8");
     expect(page.headers["referrer-policy"]).toBe("no-referrer");
     expect(page.headers["x-content-type-options"]).toBe("nosniff");
-    // The bot's pages get no CSP: they may load what they like.
     expect(page.headers["content-security-policy"]).toBeUndefined();
     expect((await http("GET", `${pathOf(demo.url)}style.css`)).headers["content-type"]).toBe("text/css; charset=utf-8");
     expect((await http("GET", `${pathOf(demo.url)}sub/`)).body).toBe("<p>sub</p>");
-    // Relative links need the closing "/": a folder without it is sent back with it.
     const bare = await http("GET", pathOf(demo.url).slice(0, -1));
     expect([bare.status, bare.headers.location]).toEqual([301, `${pathOf(demo.url).split("/")[2]}/`]);
     expect((await http("GET", `${pathOf(demo.url)}sub`)).headers.location).toBe("sub/");
-    // No listing, and an unknown token or file is not found, with the same headers.
+    for (const kind of ["d", "g", "i", "c"]) {
+      const folder = await http("GET", `/${kind}/AAAAAAAAAAAAAAAA?x=1`);
+      expect([folder.status, folder.headers.location]).toEqual([301, "AAAAAAAAAAAAAAAA/?x=1"]);
+      expect((await http("POST", `/${kind}/AAAAAAAAAAAAAAAA`)).status).toBe(404);
+    }
     const missing = await http("GET", "/p/AAAAAAAAAAAAAAAAAAAAAAAA/");
     expect([missing.status, missing.headers["referrer-policy"], missing.headers["x-content-type-options"]]).toEqual([404, "no-referrer", "nosniff"]);
     expect((await http("GET", "/")).status).toBe(404);
@@ -132,7 +129,7 @@ describe("pages", { timeout: 120_000 }, () => {
         make();
         made.push(path);
       } catch (error) {
-        // Windows without the right to make symbolic links.
+        // Windows lets only users with the Create symbolic links user right make one (https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/create-symbolic-links).
         if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
       }
     };
@@ -161,10 +158,8 @@ describe("pages", { timeout: 120_000 }, () => {
       expect({ escape, status: answer.status }).toEqual({ escape, status: 404 });
       expect(answer.body).not.toContain("outside-secret");
     }
-    // The links of at least the symbolic link and the hard link were made, also on Windows CI.
     expect(made.length).toBeGreaterThanOrEqual(process.platform === "win32" ? 1 : 3);
 
-    // A page folder that is itself a link is no page; one replaced by a link after its link was made serves nothing.
     tryLink(() => symlinkSync(secrets, join(gateway.botDir, "pages", "evil"), process.platform === "win32" ? "junction" : "dir"), "evil");
     if (existsSync(join(gateway.botDir, "pages", "evil"))) {
       const refused = await gateway.run(["page", "link", "evil"]);
@@ -218,7 +213,6 @@ describe("pages", { timeout: 120_000 }, () => {
     const first = await submit(answer);
     expect([first.status, JSON.parse(first.body)]).toEqual([200, { ok: true }]);
     expect(first.headers["referrer-policy"]).toBe("no-referrer");
-    // The response was lost and the page sends it again.
     expect((await submit(answer)).status).toBe(200);
     const together = await Promise.all(Array.from({ length: 5 }, () => submit({ ...answer, submission: "sub-2" })));
     expect(together.map((item) => item.status)).toEqual([200, 200, 200, 200, 200]);
@@ -229,7 +223,6 @@ describe("pages", { timeout: 120_000 }, () => {
     const note = `page answer: someone used link L1 (made for test:@alice) on page demo (version ${version}): {"step3":"change","comment":"try it on staging first"}`;
     await waitFor(() => wakes(model).filter((wake) => wake.includes(note)).length === 2, { what: "the two page answers' wakes" });
     expect(wakes(model).find((wake) => wake.includes(note))).toContain(`\nNote: ${note}\n`);
-    // A part of the answers, with more to come, says so.
     expect((await submit({ submission: "sub-3", version, partial: true, answers: { step3: "change" } })).status).toBe(200);
     const partial = `page answer (partial: some answers now, more may follow): someone used link L1 (made for test:@alice) on page demo (version ${version}): {"step3":"change"}`;
     await waitFor(() => wakes(model).some((wake) => wake.includes(`\nNote: ${partial}\n`)), { what: "the partial answer's wake" });
@@ -291,7 +284,6 @@ describe("pages", { timeout: 120_000 }, () => {
       const page = await http("GET", pathOf(secret.url));
       expect(page.status).toBe(200);
       const csp = String(page.headers["content-security-policy"]);
-      // Its one script, which shows or hides a value, runs because its hash is in the CSP; nothing else can run or load.
       const scripts = [...page.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
       expect(scripts).toHaveLength(1);
       const hash = createHash("sha256").update(scripts[0]!).digest("base64");
@@ -304,7 +296,6 @@ describe("pages", { timeout: 120_000 }, () => {
       expect(page.body).toContain('name="API_KEY"');
       expect(page.body).toContain("Paste the two keys\nfrom the dashboard");
       expect(page.body.match(/<button type="button" class="reveal" aria-controls="k\d" aria-pressed="false"[^>]* hidden>/g)).toHaveLength(2);
-      // Not a Quick Tunnel here: no word about Cloudflare.
       expect(page.body).not.toContain("Cloudflare");
     }
     const form = (fields: Record<string, string>) => http("POST", pathOf(secret.url), { body: new URLSearchParams(fields).toString(), type: "application/x-www-form-urlencoded" });
@@ -326,7 +317,6 @@ describe("pages", { timeout: 120_000 }, () => {
 
   it("writes the values only to the file, owner-only, and tells the bot which keys came", async () => {
     const file = join(gateway.home, "secrets", "pagetest.env");
-    // The comment line of the submission that wrote them went once the link was marked used.
     expect(readFileSync(file, "utf8")).toBe(`API_KEY=${values.API_KEY}\nAPI_SECRET=${values.API_SECRET}\n`);
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     const note = "secret page: someone used link S1 (made for test:@bob) and wrote API_KEY, API_SECRET to pagetest.env in the secrets folder";
@@ -364,8 +354,6 @@ describe("pages", { timeout: 120_000 }, () => {
     expect(wakes(model).filter((wake) => wake.includes("secret page: someone used link S2 "))).toHaveLength(1);
     expect(wakes(model).filter((wake) => wake.includes("secret page: someone used link S3 "))).toHaveLength(1);
 
-    // Dying after the claim, before the write, over a file that already has the key, written a moment ago: the old file
-    // is not taken for the claim's write, so the link is open again after the restart, and no wake says it was used.
     writeFileSync(join(gateway.home, "secrets", "crash4.env"), "TOKEN=written-a-moment-ago\n");
     const link = await potsJson<{ link: string; url: string }>("page", "secret", "--file", "crash4.env", "--keys", "TOKEN");
     writeFileSync(join(gateway.botDir, "crash-before-secret-write"), "");
@@ -402,14 +390,12 @@ describe("pages", { timeout: 120_000 }, () => {
         expect([answer.status, answer.body], path).toEqual([200, body]);
         expect(answer.headers["content-type"]).toBe(file.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8");
         expect(answer.headers["x-content-type-options"]).toBe("nosniff");
-        // Same origin as the pages, so a page's own CSP of default-src 'self' lets it load; the kit adds no CSP of its own.
         expect(answer.headers["content-security-policy"]).toBeUndefined();
       }
     }
 
     const skill = readFileSync(join(import.meta.dirname, "..", "skills", "pages", "SKILL.md"), "utf8");
     const answer = /```html\r?\n([\s\S]*?)```/.exec(skill.slice(skill.indexOf("## Answer pages")))![1]!;
-    // The page's own stylesheet, which the skill does not show.
     writePage("keep/deploy", { "index.html": answer, "page.css": "body { margin: 2rem; }" });
     const link = await potsJson<Link>("page", "link", "keep/deploy");
     const page = await http("GET", pathOf(link.url));

@@ -1,31 +1,22 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-// A small Bot API server for the Telegram channel's tests, and updates in the shape Telegram sends them.
-
 export const TOKEN = "123456:TEST-token-that-must-not-leak";
 export const BOT = { id: 999, is_bot: true, first_name: "Pots", username: "pots_test_bot" };
 
 interface Call {
   method: string;
-  /** The JSON body, or the text fields of a multipart body. */
   params: Record<string, unknown>;
-  /** The files of a multipart body, by field name. */
   files: Record<string, { name: string; text: string }>;
 }
 
 type Answer = { ok: true; result: unknown } | { ok: false; error_code: number; description: string; parameters?: { retry_after?: number; migrate_to_chat_id?: number } };
 
-/**
- * Answers as Telegram does for the methods the tests use. Updates stay until getUpdates asks from an offset past
- * them; getUpdates waits for one, as a long poll does, until the client gives up. Every call is recorded.
- */
 export async function fakeTelegram() {
   const calls: Call[] = [];
   let updates: { update_id: number }[] = [];
   let wake: (() => void) | undefined;
   const scripted = new Map<string, Answer[]>();
-  /** Files on the file host, by file_path. */
   const files = new Map<string, Uint8Array>();
   let nextMessage = 500;
 
@@ -106,12 +97,10 @@ export async function fakeTelegram() {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     calls,
     files,
-    /** Updates that come with the next getUpdates. */
     push(...more: { update_id: number }[]) {
       updates.push(...more);
       wake?.();
     },
-    /** The next answers to a method, instead of the usual one. */
     script(method: string, ...answers: Answer[]) {
       scripted.set(method, [...(scripted.get(method) ?? []), ...answers]);
     },
@@ -121,8 +110,6 @@ export async function fakeTelegram() {
     },
   };
 }
-
-// Updates as Telegram sends them, written from the Bot API's Update and Message objects.
 
 const alice = { id: 111, is_bot: false, first_name: "Alice", last_name: "Smith", username: "alice", language_code: "en" };
 const bob = { id: 222, is_bot: false, first_name: "Bob" };
@@ -164,7 +151,6 @@ export const updates = {
     update_id: 1009,
     message_reaction: { chat: team, message_id: 20, user: alice, date: date + 70, old_reaction: [], new_reaction: [{ type: "emoji", emoji: "👍" }] },
   },
-  // A group that became a supergroup: a service message in each chat. The new one comes on behalf of the supergroup.
   upgradedGroup: {
     update_id: 1020,
     message: { message_id: 30, from: alice, chat: { id: -5500, title: "Old team", type: "group" }, date: date + 90, migrate_to_chat_id: -100500 },

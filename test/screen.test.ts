@@ -10,9 +10,6 @@ import { ScreenLeases } from "../src/agent/screen.ts";
 import { type FakeModel, type FakeRequest, startFakeModel } from "./support/fake-model.ts";
 import { waitFor } from "./support/gateway.ts";
 
-// The screen lease: one agent at a time on a screen, across conversations, bots and processes, and a lease never stays
-// with a holder that is gone. A lease that does not free, or two agents on one screen, would show nowhere.
-
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -37,7 +34,6 @@ describe("screen leases", () => {
     expect(busy).toMatchObject({ ok: false, lease: { bot: "/bots/a", agent: "the main agent", running: 1 } });
     expect(leases.take("x11:local:99", other).ok).toBe(false);
     if (first.ok) first.done();
-    // Its lease lasts across its calls, and other screens are free.
     expect(leases.take("x11:local:99", main).ok).toBe(true);
     expect(leases.take("x11:local:98", other).ok).toBe(true);
     leases.release("/bots/a", "root");
@@ -57,7 +53,6 @@ describe("screen leases", () => {
   it("frees a lease when the process that holds it is gone, also in the middle of a command", () => {
     const file = leaseFile();
     const module = new URL("../src/agent/screen.ts", import.meta.url).href;
-    // Another Pots process takes the screen and dies without giving it up.
     execFileSync(process.execPath, [
       "--input-type=module",
       "-e",
@@ -70,11 +65,7 @@ describe("screen leases", () => {
 });
 
 describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
-  // An agent of its own, with a lease file of its own: a real gateway would share the machine's lease file, and on macOS
-  // and Windows its one screen, with any Pots that runs on this computer.
   const SCREEN = "test-screen";
-  /** The script calls the screen tool. Its command says it started (the file appears only with its text in it), then runs
-   * until the test removes the hold file. */
   const SCRIPT = `try {
   const result = await tools.screen({ command: 'echo "$POTS_TEST_SCREEN" > starting && mv starting started; while [ -e hold ]; do sleep 0.1; done; echo on the screen' });
   return "ran: " + result.output;
@@ -99,7 +90,6 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     dirs.push(dir);
     const workspace = join(dir, "workspace");
     mkdirSync(workspace);
-    // A wake runs the script; its result ends the run.
     model = await startFakeModel((request: FakeRequest) => (request.messages.at(-1)?.role === "user" ? { call: { name: "codemode", arguments: { code: SCRIPT } } } : { text: "done" }));
     const pi = join(dir, "pi");
     mkdirSync(pi);
@@ -145,7 +135,6 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     writeFileSync(join(workspace, "hold"), "");
     await agent!.submit({ id: "w1", text: "use the screen", steer: false });
     await waitFor(() => existsSync(join(workspace, "started")), { what: "the screen command" });
-    // The command has the screen's environment, and the main agent holds the screen while it runs.
     expect(readFileSync(join(workspace, "started"), "utf8").trim()).toBe("yes");
     expect(leases!.holder(SCREEN)).toMatchObject({ bot, agent: "the main agent", running: 1 });
     rmSync(join(workspace, "hold"));
@@ -163,9 +152,19 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     await agent!.submit({ id: "w1", text: "use the screen", steer: false });
     await waitFor(() => results().length === 1, { what: "the script's result" });
     expect(results()[0]).toContain("ran: Windows' screen was locked; Pots unlocked it.\n\non the screen");
-    // The agent held the screen when Pots unlocked it, so nobody locks it again under the command.
     expect(held).toMatchObject({ agent: "the main agent", running: 1 });
     expect(existsSync(join(workspace, "started"))).toBe(true);
+  });
+
+  it("does not run the command if a desktop page takes over during screen preparation", async () => {
+    const { workspace, results } = await setUp(async () => {
+      leases!.seize(SCREEN, { ...main, conversation: "desktop:D1" });
+      return undefined;
+    });
+    await agent!.submit({ id: "w1", text: "use the screen", steer: false });
+    await waitFor(() => results().length === 1, { what: "the script's result" });
+    expect(results()[0]).toMatch(/refused: .*in use by a person.*desktop page link D1/);
+    expect(existsSync(join(workspace, "started"))).toBe(false);
   });
 
   it("does not run the command while another agent holds the screen", async () => {

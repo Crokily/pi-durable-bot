@@ -74,7 +74,7 @@ Se o processo cair, ele retoma de onde parou. Se um serviço fica fora do ar ou 
 
 <p align="center"><img src="docs/media/keeps-going.webp" width="900" alt="À esquerda, o bot avisa que atingiu o limite de uso do modelo e que deve retomar sozinho por volta das 15h (GMT+11). Depois das 15h, ele envia o relatório semanal. À direita, antes de recarregar US$ 5 de crédito de API com um Visa terminado em 4242, o bot pede autorização. A pessoa diz que pode pagar e só então o pagamento é feito."></p>
 
-Ele também funciona em um PC Windows bloqueado.
+Ele também funciona em um PC Windows bloqueado ou, [se você permitir o uso da sua senha de início de sessão](docs/computer.md), em um Mac bloqueado.
 
 <p align="center"><img src="docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na configuração, e você também pode ver a tela dele no seu celular."></p>
 
@@ -140,7 +140,7 @@ Ele tem uma máquina de verdade, com terminal, arquivos, internet e uma tela que
 
 Esse é o **modo de código**: o agente recebe algumas ferramentas de uso geral (`read`, `write`, `edit`, `bash`, `grep`, `find` e `screen`) e três ações de canal (`send`, `react` e `call`), e monta o resto. Outra ferramenta, `task`, repassa o trabalho para os agentes auxiliares (veja abaixo). Com `codemode`, o modo de código do pi, ele escreve um script JavaScript que chama essas ferramentas e as de [servidores MCP](docs/computer.md#mcp-servers) em um ambiente isolado. Só o que o script retorna chega ao agente.
 
-Mais em [docs/computer.md](docs/computer.md): `grep` e `find`, a tela e quem a controla, segredos mascarados, comandos de administrador e tela de bloqueio do Windows, e um escopo do systemd por comando no Linux.
+Mais em [docs/computer.md](docs/computer.md): `grep` e `find`, a tela e quem a controla, segredos mascarados, comandos de administrador do Windows, tela de bloqueio no Windows e no macOS, e um escopo do systemd por comando no Linux.
 
 ### 👥 Agentes auxiliares
 

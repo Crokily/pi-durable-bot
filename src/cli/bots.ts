@@ -8,16 +8,9 @@ import { language } from "../core/language.ts";
 import { botDir, botError, control, listBots, userError } from "./control.ts";
 import { GATEWAY_START_WAIT_MS } from "./service.ts";
 
-// Bot folders: create one, list them. The running gateway starts a new folder within a few seconds.
-
-/** A new bot's folder, as pots init and pots bot new write it; a wrong or taken ID is the person's error. */
 export const createBot = (bot: NewBot) =>
   Effect.try({ try: () => writeBot(bot), catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
 
-/**
- * Wait until the new bot answers on its control endpoint, as long as a gateway the service starts may take: a request
- * that is under way then ends too.
- */
 export const waitForBot = (id: string) =>
   control(id, "GET", "/status").pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second") }),
@@ -47,7 +40,6 @@ const create = Command.make(
         ...(about ? { about } : {}),
         firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots bot new"), others, { language: language() }),
       });
-      // So that pots chat --bot <id> right after finds it running.
       if (runningGateway() !== undefined) yield* waitForBot(id);
       yield* Console.log(dir);
     }),
@@ -62,8 +54,6 @@ const list = Command.make("list", {}, () =>
     for (const id of listBots()) {
       const file = join(botDir(id), "bot.json");
       let definition: { name?: string; model?: string } = {};
-      // A bot.json that is not valid, read and checked as the gateway does: the bot is listed with why, as the gateway,
-      // which keeps it out, says in bot.json.error.
       let invalid = "";
       try {
         definition = readDefinition(file).definition;

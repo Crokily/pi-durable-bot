@@ -8,19 +8,20 @@
 (* Models:                                                                 *)
 (* - A stopped period while the gateway is down: the clock still advances  *)
 (*   and a child in pi-durable may end or work again (the agent starts     *)
-(*   before the timers, bot.ts:714), and on start settleRoutines +         *)
-(*   routinesDue run BEFORE pending wakes are delivered                    *)
-(*   (timers.ts:428-449, bug #183).                                        *)
-(* - Claim vs. start as separate steps (timers.ts:272-330,                 *)
-(*   children.ts:701-737): committing the "running" row in SQLite happens  *)
-(*   before launching a command or committing a child in pi-durable, and   *)
-(*   committing a child in pi-durable happens before Pots marks the run    *)
-(*   row "child", with crash points between every step.                    *)
+(*   before the timers, src/bot/bot.ts Bot.#open), and on start            *)
+(*   settleRoutines + routinesDue run BEFORE pending wakes are delivered   *)
+(*   (timers.ts start, bug #183).                                          *)
+(* - Claim vs. start as separate steps (timers.ts routinesDue,             *)
+(*   execute, startChild; children.ts start): committing the "running"     *)
+(*   row in SQLite happens before launching a command or committing a      *)
+(*   child in pi-durable, and committing a child in pi-durable happens     *)
+(*   before Pots marks the run row "child", with crash points between      *)
+(*   every step.                                                           *)
 (* - Serial delivery under one lock in due_at order with retries on        *)
-(*   failure before or after pi-durable accepts the wake (timers.ts:157,   *)
-(*   184-221, 408).                                                        *)
+(*   failure before or after pi-durable accepts the wake (timers.ts fire,  *)
+(*   fireDue).                                                             *)
 (* - Standalone timed wakes (pots wake): future due_at, --id (request_id)  *)
-(*   dedupe, and cancellation (timers.ts:461-487); and the wakes of        *)
+(*   dedupe, and cancellation (timers.ts add, cancel); and the wakes of    *)
 (*   one-time links, written in the page's own transaction without the     *)
 (*   timers' lock (PageAddWake).                                           *)
 (***************************************************************************)
@@ -111,7 +112,7 @@ Tick ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
-\* Core routinesDue transaction (timers.ts:337-408).
+\* Core routinesDue transaction (timers.ts routinesDue).
 ClaimRoutineAction ==
     LET times == (now - nextAt) \div Every + 1
         next  == nextAt + times * Every
@@ -143,7 +144,7 @@ Due ==
     /\ UNCHANGED <<now, gateway, failing, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Separate step after claim: launch command (timers.ts:272-298).
+\* Separate step after claim: launch command (timers.ts execute).
 LaunchRun ==
     /\ gateway = "up"
     /\ Work = "run"
@@ -154,7 +155,7 @@ LaunchRun ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
-\* Command finishes and commits result + optional failure wake under lock (timers.ts:243-269).
+\* Command finishes and commits result + optional failure wake under lock (timers.ts finish).
 FinishRun(outcome) ==
     /\ gateway = "up"
     /\ LockFree
@@ -178,7 +179,7 @@ FinishRun(outcome) ==
     /\ UNCHANGED <<now, gateway, nextAt, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Separate step after claim: children.start commits in pi-durable (children.ts:701-737)
+\* Separate step after claim: children.start commits in pi-durable (children.ts start)
 \* BEFORE Pots SQLite updates bot_routine_runs! Crash between this and FinishChild leaves
 \* a live child in pi-durable and a "running" row in Pots (settled to "stopped" on restart).
 LaunchChildOk ==
@@ -192,7 +193,7 @@ LaunchChildOk ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* children.start sees an earlier child already live in pi-durable -> returns { working } (children.ts:703-704),
+\* children.start sees an earlier child already live in pi-durable -> returns { working } (children.ts start),
 \* also when the model the routine chose was refused since: that refusal is said after this look.
 LaunchChildBusy ==
     /\ gateway = "up"
@@ -204,9 +205,10 @@ LaunchChildBusy ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* children.start fails (model refused / held / cap / error) without creating a child (children.ts:707-713,
-\* timers.ts:342). The check of the routine's model, before the commit, has a deadline (agent.ts routineChildModel):
-\* a provider that does not answer refuses the model, so this step or LaunchChildBusy always comes (Fairness).
+\* children.start fails (model refused / held / cap / error) without creating a child (children.ts start,
+\* timers.ts startChild). The check of the routine's model, before the commit, has a deadline
+\* (src/agent/agent.ts routineChildModel): a provider that does not answer refuses the model, so this step or
+\* LaunchChildBusy always comes (Fairness).
 LaunchChildError ==
     /\ gateway = "up"
     /\ Work = "child"
@@ -217,7 +219,7 @@ LaunchChildError ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, children, delivering, deliverPhase,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Pots finishes a child start commit under lock (timers.ts:320-325).
+\* Pots finishes a child start commit under lock (timers.ts startChild, finish).
 FinishChild ==
     /\ gateway = "up"
     /\ LockFree
@@ -231,7 +233,7 @@ FinishChild ==
                        /\ failing' = 0
                        /\ UNCHANGED timers
                 [] fiber.phase = "child_busy" ->
-                       \* skipChild (timers.ts:304-311)
+                       \* skipChild (timers.ts skipChild)
                        /\ runs' = [runs EXCEPT ![i].result = "skipped", ![i].ended = now]
                        /\ UNCHANGED <<failing, timers>>
                 [] fiber.phase = "child_error" ->
@@ -247,7 +249,7 @@ FinishChild ==
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
 \* A child in pi-durable ends its work. Children run in the bot's process, but the agent
-\* starts before the timers (bot.ts:714), so a child can end while the timers are down.
+\* starts before the timers (bot.ts Bot.#open), so a child can end while the timers are down.
 EndChild ==
     /\ Work = "child"
     /\ LiveChild
@@ -258,8 +260,8 @@ EndChild ==
                    missedNoteDues, crashes, deliverFails>>
 
 \* A message comes to a routine's child that had ended its work, and it works again
-\* (children.ts:294 isWorking). The routine's next child may already work by then:
-\* children.start checks only for a child that works when it starts one (children.ts:703).
+\* (children.ts isWorking). The routine's next child may already work by then:
+\* children.start checks only for a child that works when it starts one (children.ts start).
 ChildWorksAgain ==
     /\ Work = "child"
     /\ \E c \in 1..Len(children) :
@@ -269,7 +271,7 @@ ChildWorksAgain ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
-\* Standalone timed wake: pots wake --id <req> at dueAt (timers.ts:461-478).
+\* Standalone timed wake: pots wake --id <req> at dueAt (timers.ts add).
 \* Repeating the same request_id returns the existing row without inserting a second one.
 \* Pots' own idle cache wake (src/bot/idle-cache.ts) is one too: Timers.add, due now, with the
 \* request ID prompt-cache:<when the main conversation's cache entry ends>, so a look that comes
@@ -312,7 +314,7 @@ PageAddWake(req, dueAt) ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    missedNoteDues, crashes, deliverFails>>
 
-\* Cancel a pending standalone wake under lock (timers.ts:479-487).
+\* Cancel a pending standalone wake under lock (timers.ts cancel).
 CancelWake(k) ==
     /\ gateway = "up"
     /\ LockFree
@@ -333,7 +335,7 @@ EarliestDuePending ==
         \A j \in DuePending :
             timers[k].dueAt < timers[j].dueAt \/ (timers[k].dueAt = timers[j].dueAt /\ k <= j)
 
-\* fireDue acquires lock and starts delivering the earliest due pending timer (timers.ts:157, 200-211).
+\* fireDue acquires lock and starts delivering the earliest due pending timer (timers.ts fireDue).
 StartDeliver ==
     /\ gateway = "up"
     /\ LockFree
@@ -354,7 +356,7 @@ SubmitToPiDurable(k) ==
                   ELSE /\ runWoken' = [runWoken EXCEPT ![timers[k].run] = @ + 1]
                        /\ UNCHANGED reqWoken
 
-\* config.fireTimer delivers timer k to pi-durable and returns ok (timers.ts:188-191).
+\* config.fireTimer delivers timer k to pi-durable and returns ok (timers.ts fire).
 DeliverSubmit ==
     /\ gateway = "up"
     /\ delivering # 0
@@ -364,7 +366,7 @@ DeliverSubmit ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, timers, fiber, children,
                    delivering, missedNoteDues, crashes, deliverFails>>
 
-\* Pots marks bot_timers fired and releases lock (timers.ts:193).
+\* Pots marks bot_timers fired and releases lock (timers.ts fire, fireDue).
 RecordFired ==
     /\ gateway = "up"
     /\ delivering # 0
@@ -375,7 +377,7 @@ RecordFired ==
     /\ UNCHANGED <<now, gateway, nextAt, failing, runs, fiber, children,
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
-\* Delivery fails BEFORE pi-durable accepts the wake: lock released, row stays pending for retry (timers.ts:208, 220).
+\* Delivery fails BEFORE pi-durable accepts the wake: lock released, row stays pending for retry (timers.ts fire, fireDue).
 DeliverFailBefore ==
     /\ gateway = "up"
     /\ delivering # 0
@@ -414,7 +416,7 @@ Crash ==
     /\ UNCHANGED <<now, nextAt, failing, runs, timers, children,
                    wakes, runWoken, reqWoken, missedNoteDues, deliverFails>>
 
-\* Gateway starts (timers.ts:442-445): settleRoutines marks interrupted "running" rows "stopped",
+\* Gateway starts (timers.ts start): settleRoutines marks interrupted "running" rows "stopped",
 \* then moves to "starting" so routinesDue runs BEFORE pending wakes can fire.
 Start ==
     /\ gateway = "down"
@@ -430,7 +432,7 @@ Start ==
                    delivering, deliverPhase, wakes, runWoken, reqWoken,
                    crashes, deliverFails>>
 
-\* Startup step (timers.ts:447-448): routinesDue claims/skips missed times BEFORE schedule/fireDue!
+\* Startup step (timers.ts start): routinesDue claims/skips missed times BEFORE schedule/fireDue!
 StartupRoutinesDue ==
     /\ gateway = "starting"
     /\ gateway' = "up"

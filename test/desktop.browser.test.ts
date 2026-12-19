@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { renderDesktopPage } from "../src/pages/desktop-page.ts";
 import { chromePath, startChrome } from "./support/chrome.ts";
-import { FakeVnc } from "./support/vnc.ts";
+import { FakeVnc, SECURITY_NONE } from "./support/vnc.ts";
 
 const path = chromePath();
 
@@ -13,8 +13,7 @@ async function serveDesktop(resizable = false, area: [number, number, number, nu
   onTestFinished(() => chrome.stop());
   const size = resizable ? { width: 1280, height: 800 } : { width: 5120, height: 2003 };
   const displays = resizable ? undefined : [{ x: 0, y: 339, width: 2560, height: 1664 }, { x: 2560, y: 0, width: 2560, height: 1440 }];
-  // The real page and noVNC; just forward the bytes to a desktop that needs no password and records its input.
-  const vnc = await FakeVnc.start({ ...size, resizable, security: [1] });
+  const vnc = await FakeVnc.start({ ...size, resizable, security: [SECURITY_NONE] });
   onTestFinished(() => vnc.close());
   const ws = new WebSocketServer({ server: chrome.server });
   onTestFinished(() => ws.close());
@@ -46,7 +45,6 @@ async function openPhone(area?: [number, number, number, number], viewport = { w
     await touch("touchStart", await center(selector));
     await touch("touchEnd");
   };
-  // Project a desktop point through the actual canvas, not the page's idea of its zoom and pan. It must be hittable.
   const project = (px: number, py: number) => page.eval<{ x: number; y: number; visible: boolean; scale: number }>(`(() => {
     const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
     const x = r.left + ${px} * r.width / c.width, y = r.top + ${py} * r.height / c.height;
@@ -87,7 +85,6 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect(rotated.visible).toBe(true);
   expect(rotated.scale * 26).toBeGreaterThanOrEqual(43);
 
-  // Even a short swipe (under noVNC's drag threshold) pans. Two fingers still scroll the remote window when zoomed.
   await touch("touchStart", [320, 180]);
   await touch("touchMove", [356, 180]);
   await touch("touchEnd");
@@ -118,9 +115,8 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
     return canvas.top >= map.top - 1 && canvas.bottom <= map.bottom + 1;
   })()`)).toBe(true);
   await tap("#map canvas");
-  expect((await project(1280, 1171)).visible).toBe(true); // middle of the first display
+  expect((await project(1280, 1171)).visible).toBe(true);
   expect((await field()).visible).toBe(false);
-  // Move the picture away from both the mark and the centre of the first display. 1:1 must not jump to either.
   await touch("touchStart", [300, 160]);
   await touch("touchMove", [360, 200]);
   await touch("touchEnd");
@@ -143,13 +139,12 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   await touch("touchEnd");
   await tap("#keyboard-button");
   expect(await page.eval(`document.activeElement.id`)).toBe("typed");
-  // The on-screen keyboard shortens the visual viewport, not the layout viewport.
+  // The on-screen keyboard can shrink the visual viewport without affecting the layout viewport (https://developer.mozilla.org/en-US/docs/Web/API/Visual_Viewport_API).
   await page.eval(`Object.defineProperty(visualViewport, 'height', { value: 175 }); visualViewport.dispatchEvent(new Event('resize'))`);
   await frames();
   expect((await field()).visible).toBe(true);
   await page.send("Input.insertText", { text: "7" });
   await vi.waitFor(() => expect(keys).toContainEqual({ keysym: 55, down: true }));
-  // The key reached the server, so all earlier input is accounted for. One right-click, one tap on the field.
   const clicks = pointers.filter((p) => p.mask & 7);
   expect(clicks.map((p) => p.mask)).toEqual([4, 1]);
   expect(Math.abs(clicks[1]!.x - 3840)).toBeLessThan(2);
@@ -161,12 +156,10 @@ it.skipIf(!path)("the instructions open only when there is room next to the cont
   const instructions = () => page.eval(`document.querySelector('#hint').hidden === false`);
   expect(await page.eval(`document.querySelector('#dock').classList.contains('side')`)).toBe(true);
   expect(await instructions()).toBe(true);
-  // A narrower window would place the panel over the mark. Fold it, but let the person open it themselves.
   await page.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 700, mobile: true, deviceScaleFactor: 1 });
   await vi.waitFor(async () => expect(await instructions()).toBe(false));
   await tap("#chip");
   expect(await instructions()).toBe(true);
-  // The panel grows out of the time button. Check the field once it reaches its position above the mark.
   await page.eval(`Promise.all(document.querySelector('#hint').getAnimations().map(a => a.finished)).then(() => true)`);
   for (const x of [3751, 3929]) for (const y of [1306, 1330]) expect((await project(x, y)).visible).toBe(true);
 });
@@ -180,7 +173,6 @@ it.skipIf(!path)("the floating controls leave even the last row in reach on a sh
   const field = await project(540, 1990);
   await touch("touchStart", [field.x, field.y]);
   await touch("touchEnd");
-  // A tap in the marked field should not lose its size, even when the dock moves to a narrower edge.
   await touch("touchStart", await center("#dock"));
   await touch("touchMove", [350, 400]);
   await touch("touchEnd");

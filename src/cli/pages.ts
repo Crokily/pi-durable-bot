@@ -2,10 +2,6 @@ import { Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { control, printResult, resolveBot, userError } from "./control.ts";
 
-// Pages: web pages the bot writes in its pages/ folder, served by the gateway, with links it gives out; the password
-// page, Pots' own, that writes what a person types to a file in the secrets folder; the desktop page, Pots' own, with
-// which a person sees and controls the bot's screen; and the login page, Pots' own, where a person signs in to a model.
-
 const bot = Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot."));
 const person = Flag.String("for").pipe(
   Flag.optional,
@@ -45,7 +41,7 @@ const list = Command.make("list", { bot }, (input) =>
     const id = yield* resolveBot(input.bot);
     yield* printResult(yield* control(id, "GET", "/page/list"));
   }),
-).pipe(Command.withDescription("The bot's pages with their links, last opened and last changed, its password links, desktop links and login links."));
+).pipe(Command.withDescription("The bot's pages with their links, last opened and last changed, its password links, desktop links, login links and chat links."));
 
 const secret = Command.make(
   "secret",
@@ -123,7 +119,7 @@ const login = Command.make(
   {
     provider: Flag.String("provider").pipe(
       Flag.optional,
-      Flag.withDescription("The provider to sign in to, as pi names it, such as anthropic, openai-codex or typesafe (pots login --list shows what is signed in). Default: the person chooses."),
+      Flag.withDescription("The provider to sign in to, as pi names it, such as anthropic, openai-codex or typesafe (in pots login --list, the part before the first \"/\" of a model or judge; a wrong one gives the choices). Default: the person chooses."),
     ),
     text: Flag.String("text").pipe(Flag.optional, Flag.withDescription("What the page says to the person: what to sign in to, and why.")),
     person,

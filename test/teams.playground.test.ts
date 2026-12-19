@@ -9,22 +9,10 @@ import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { BOT, TestGateway, waitFor } from "./support/gateway.ts";
 import { FakeTeams } from "./support/teams.ts";
 
-// The Teams channel in a real gateway, in HTTP mode with "playground": true: Teams' requests come to the channel's own
-// server on 127.0.0.1 at /api/messages, never to the page server, and the bot's answers go to the service URL the
-// requests name. First against a fake of Teams'
-// Bot Connector, always; then against Microsoft 365 Agents Playground, which plays Teams on this computer and needs no
-// Microsoft account, only with POTS_TEST_PLAYGROUND=1, as it downloads the Playground from npm (npx):
-//
-//   POTS_TEST_PLAYGROUND=1 npx vitest run test/teams.playground.test.ts
-//
-// The Playground runs headless here: the test speaks to the API its web page uses and reads its log stream.
-
-/** The Agents Playground version the test runs. */
 const PLAYGROUND = "@microsoft/m365agentsplayground@0.2.30";
 
 let model: FakeModel;
 let gateway: TestGateway;
-/** The playground's port: Agents Playground's own default, 3978, may be taken on this computer. */
 let playgroundPort = 0;
 
 beforeAll(async () => {
@@ -64,10 +52,8 @@ describe("Teams in HTTP mode, through the gateway", () => {
       };
       const answer = await fetch(endpoint(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(activity) });
       expect(answer.status).toBe(200);
-      // The answer is logged once Teams took it: wait for the log, not for the request.
       const logged = () => gateway.query<{ kind: string; place: string; person: string; text: string }>("SELECT kind, place, person, text FROM gw_events WHERE channel = 'teams' ORDER BY id");
       await waitFor(() => logged().some((row) => row.kind === "message" && row.text.startsWith("ack:")), { timeout: 20_000, what: "the bot's answer in the log" });
-      // While the bot worked on the DM, Alice saw it typing, in the same conversation, before its answer.
       const activities = fake.requested("POST", "/teams/v3/conversations/.*/activities");
       const typing = activities.filter((request) => request.body.type === "typing");
       expect(typing.length).toBeGreaterThanOrEqual(1);
@@ -89,14 +75,12 @@ describe("Teams in HTTP mode, through the gateway", () => {
   }, 40_000);
 
   it("is not on the page server, and refuses a request through a proxy", async () => {
-    // The page server is what the public address reaches: playground mode serves nothing there.
     expect((await fetch(`http://127.0.0.1:${pagePort()}/channel/${BOT}/teams`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(404);
     const proxied = await fetch(endpoint(), { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.5" }, body: "{}" });
     expect(proxied.status).toBe(403);
   });
 });
 
-/** A port no program listens on now. */
 async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -111,14 +95,12 @@ describe.runIf(process.env.POTS_TEST_PLAYGROUND === "1")("Teams with Microsoft 3
   let config: any;
   const logs: any[] = [];
   let socket: WebSocket | undefined;
-  /** The Playground's working folder: it writes its log (devTools/) there. Made only when this part runs. */
   let folder = "";
 
   beforeAll(async () => {
     folder = mkdtempSync(join(tmpdir(), "pots-playground-"));
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
-    // No browser opens: BROWSER is a command that does nothing, and the test has no DISPLAY.
     playground = spawn("npx", ["-y", PLAYGROUND, "-e", endpoint(), "-c", "msteams", "-p", String(port), "--dt"], {
       env: { ...process.env, BROWSER: "true", DISPLAY: "", WAYLAND_DISPLAY: "" },
       stdio: ["ignore", "pipe", "pipe"],
@@ -140,15 +122,12 @@ describe.runIf(process.env.POTS_TEST_PLAYGROUND === "1")("Teams with Microsoft 3
     if (playground?.pid && process.platform !== "win32") {
       try {
         process.kill(-playground.pid, "SIGTERM");
-      } catch {
-        // gone already
-      }
+      } catch {}
     } else playground?.kill();
     if (playground && playground.exitCode === null) await Promise.race([new Promise((resolve) => playground!.once("exit", resolve)), new Promise((resolve) => setTimeout(resolve, 5_000))]);
     if (folder) rmSync(folder, { recursive: true, force: true });
   });
 
-  /** The messages the bot sent, as the Playground got them. */
   const fromBot = () => logs.filter((log) => log?.from === "User Application" && log.activityName === "message");
 
   it("a person's message in a DM reaches the bot, and its answer reaches Teams", async () => {
@@ -184,7 +163,6 @@ describe.runIf(process.env.POTS_TEST_PLAYGROUND === "1")("Teams with Microsoft 3
       }),
     });
     expect(clicked.status).toBe(200);
-    // The Playground passes on the answer's type and value; Teams shows the value to the person.
     expect(await clicked.json()).toMatchObject({ type: "application/vnd.microsoft.activity.message", value: "OK" });
     await waitFor(() => fromBot().length > before, { timeout: 30_000, what: "the bot's answer to the click" });
     const rows = gateway.query<{ kind: string; text: string }>("SELECT kind, text FROM gw_events WHERE channel = 'teams' AND kind = 'interaction'");

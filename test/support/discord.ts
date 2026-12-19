@@ -2,18 +2,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
 
-/** A request the fake Discord got. path is as sent, after /api/v10, with its escapes. */
 export interface FakeRequest {
   method: string;
   path: string;
   query: URLSearchParams;
-  /** Parsed JSON, or the raw text of another body (a multipart upload). */
   body: any;
   auth: string | undefined;
   type: string | undefined;
 }
 
-/** An answer with a status other than 200, for example new Reply(404, { message: "Unknown Channel", code: 10003 }). */
 export class Reply {
   readonly status: number;
   readonly body: unknown;
@@ -28,18 +25,10 @@ export class Reply {
 
 type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 
-/**
- * A small Discord on this computer: the REST API under /api/v10, and a gateway WebSocket that says hello, takes an
- * identify, answers heartbeats and sends READY. Tests give REST answers per route and send gateway dispatches.
- * A route with no answer gets 404. An answer of undefined is 204.
- */
 export class FakeDiscord {
   readonly requests: FakeRequest[] = [];
-  /** How many times a client identified, that is, started a session. */
   identifies = 0;
-  /** The servers READY lists. */
   guilds: string[] = [];
-  /** Runs after each READY, for example to send GUILD_CREATE. */
   onReady?: () => void;
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
   readonly #server: Server;
@@ -65,12 +54,10 @@ export class FakeDiscord {
     return `127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
   }
 
-  /** The REST base URL, as discord.js's "api" option takes it. */
   get api(): string {
     return `http://${this.#origin}/api`;
   }
 
-  /** Answer requests whose method and path (anchored, after /api/v10) match. A later route wins over an earlier one. */
   route(method: string, path: string, answer: Answer): void {
     this.#routes.unshift({ method, path: new RegExp(`^${path}$`), answer });
   }
@@ -80,12 +67,10 @@ export class FakeDiscord {
     return this.requests.filter((request) => request.method === method && pattern.test(request.path));
   }
 
-  /** Send a gateway dispatch to the connected client. */
   dispatch(t: string, d: unknown): void {
     this.#send({ op: 0, t, s: ++this.#sequence, d });
   }
 
-  /** Tell the client its session is gone, so it starts a new one. */
   invalidSession(): void {
     this.#send({ op: 9, d: false });
   }
@@ -147,7 +132,6 @@ export class FakeDiscord {
       for (const route of this.#routes) {
         const match = route.method === recorded.method ? route.path.exec(raw) : null;
         if (match) {
-          // An answer can be a promise: a slow Discord.
           answer = await route.answer(recorded, match);
           break;
         }

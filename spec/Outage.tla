@@ -42,15 +42,15 @@
 (* - A check, a request that goes out while the model is held, can come at *)
 (*   any try: Pots lets one out at most once a minute.                     *)
 (* - The outbox sends a send ID once (Outbox.tla), and a place's posts go  *)
-(*   out in the order of the sends: a line on its way comes before the     *)
-(*   agent's answer that is sent after it.                                 *)
+(*   out in the order of the sends. Only after finding the places to tell *)
+(*   does a line enter that order. The bot can answer in the meantime.    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     MaxTries,     \* how many requests the checker follows
-    StopTries,    \* failed tries in a row at which the run stops (9)
-    CostlyTries,  \* failures that may have cost money at which the run stops (3)
+    StopTries,    \* failed tries in a row at which the run stops (9, MAX_TRIES of src/core/outage.ts)
+    CostlyTries,  \* failures that may have cost money at which the run stops (3, COSTLY_TRIES of src/core/outage.ts)
     Notice,       \* failures after which the failing is told (a minute)
     MaxCrashes
 
@@ -68,11 +68,13 @@ VARIABLES
     outbox,    \* durable: each line's send ID, "none", "sending" or "sent"
     pc,        \* "request": a try is due; "sleep": waits to try again; "ended": stopped; "noted": the note is kept, the answer not yet; "done"
     note,      \* in memory: the request that is out carries a note
-    posting,   \* in memory: the lines whose post is on its way
+    preparing, \* in memory: Pots is finding the places to tell
+    queue,     \* in memory: the place's outbox line, both notices and the agent's send
     hold,      \* in memory: "none"; "checking": Pots holds the model's requests and pings it; "unchecked": holds them, no pings
     tries,
     crashes
 
+posting == <<preparing, queue>>
 vars == <<journal, platform, outbox, pc, note, posting, hold, tries, crashes>>
 
 Init ==
@@ -81,7 +83,8 @@ Init ==
     /\ outbox = [l \in Lines |-> "none"]
     /\ pc = "request"
     /\ note = FALSE
-    /\ posting = {}
+    /\ preparing = {}
+    /\ queue = <<>>
     /\ hold = "none"
     /\ tries = 1
     /\ crashes = 0
@@ -210,34 +213,52 @@ KeepAnswer ==
     /\ pc' = "done"
     /\ UNCHANGED <<platform, outbox, note, posting, hold, tries, crashes>>
 
-\* The agent's answer goes out in the place, after the lines on their way there.
-Speak ==
-    /\ pc = "done"
-    /\ "answer" \notin Range(platform)
-    /\ posting = {}
-    /\ platform' = Append(platform, "answer")
-    /\ UNCHANGED <<journal, outbox, pc, note, posting, hold, tries, crashes>>
-
-\* A line starts: the stuck one while the run sleeps and the failing is long enough, the ended one once it stopped, and
-\* once Pots no longer checks the model, while the run that stopped has not gone on, the unchecked one where a line
-\* said the bot would go on by itself. One that a crash left unclear starts again only while the run still waits.
-StartLine(l) ==
+\* A line is due. Finding why a run stopped and whom to tell may take until after the answer.
+Prepare(l) ==
     /\ l = "stuck" => pc = "sleep" /\ FailCount(journal) >= Notice
     /\ l = "ended" => pc = "ended" /\ outbox[l] = "none"
     /\ l = "unchecked" => hold = "unchecked" /\ pc = "ended" /\ outbox[l] = "none" /\ \E told \in {"stuck", "ended"} : outbox[told] # "none"
     /\ outbox[l] # "sent"
-    /\ l \notin posting
-    /\ outbox' = [outbox EXCEPT ![l] = "sending"]
-    /\ posting' = posting \cup {l}
-    /\ UNCHANGED <<journal, platform, pc, note, hold, tries, crashes>>
+    /\ l \notin preparing \cup Range(queue)
+    /\ preparing' = preparing \cup {l}
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, queue, hold, tries, crashes>>
 
-\* The chat app takes it; the outbox finds a post that is there already by its send ID, and does not post it again.
-Post(l) ==
-    /\ l \in posting
-    /\ platform' = IF l \in Range(platform) THEN platform ELSE Append(platform, l)
-    /\ outbox' = [outbox EXCEPT ![l] = "sent"]
-    /\ posting' = posting \ {l}
-    /\ UNCHANGED <<journal, pc, note, hold, tries, crashes>>
+\* Once ready, a notice takes its place in the same line as the agent's answer.
+QueueLine(l) ==
+    /\ l \in preparing
+    /\ preparing' = preparing \ {l}
+    /\ queue' = Append(queue, l)
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, hold, tries, crashes>>
+
+Speak ==
+    /\ pc = "done"
+    /\ "answer" \notin Range(platform) \cup Range(queue)
+    /\ queue' = Append(queue, "answer")
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, preparing, hold, tries, crashes>>
+
+\* At the head, a notice checks for the agent's message in the place (src/gateway/outbox.ts postLine, with
+\* src/gateway/log.ts lineId). If it came already, skip the notice without recording a send. Otherwise keep the send
+\* ID before posting. A send that a crash left unclear uses the same ID.
+Turn ==
+    /\ queue # <<>>
+    /\ LET first == Head(queue)
+       IN \/ /\ first = "answer"
+             /\ platform' = Append(platform, first)
+             /\ queue' = Tail(queue)
+             /\ UNCHANGED outbox
+          \/ /\ first \in Lines
+             /\ "answer" \in Range(platform)
+             /\ queue' = Tail(queue)
+             /\ UNCHANGED <<outbox, platform>>
+          \/ /\ first \in Lines
+             /\ "answer" \notin Range(platform)
+             /\ IF outbox[first] = "none"
+                THEN /\ outbox' = [outbox EXCEPT ![first] = "sending"]
+                     /\ UNCHANGED <<platform, queue>>
+                ELSE /\ platform' = IF first \in Range(platform) THEN platform ELSE Append(platform, first)
+                     /\ outbox' = [outbox EXCEPT ![first] = "sent"]
+                     /\ queue' = Tail(queue)
+    /\ UNCHANGED <<journal, pc, note, preparing, hold, tries, crashes>>
 
 \* The process dies: what is in memory is gone, also the hold. A try that was out is made again; an answer that had
 \* begun stays in the journal as cut off (cut). A run that kept the note but not the answer asks the model again.
@@ -245,7 +266,8 @@ Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ note' = FALSE
-    /\ posting' = {}
+    /\ preparing' = {}
+    /\ queue' = <<>>
     /\ hold' = "none"
     /\ pc' = IF pc = "noted" THEN "request" ELSE pc
     /\ \/ journal' = journal
@@ -256,7 +278,8 @@ Next ==
     \/ \E kind \in Kinds : Fail(kind)
     \/ CostlyStop \/ Refuse \/ Back \/ GiveUp
     \/ Try \/ CarryOn \/ Wake \/ Carry \/ Answer \/ KeepAnswer \/ Speak
-    \/ \E l \in Lines : StartLine(l) \/ Post(l)
+    \/ \E l \in Lines : Prepare(l) \/ QueueLine(l)
+    \/ Turn
     \/ Crash
 
 \* The model answers in the end: after MaxTries, a try no longer fails, and a ping gets its answer. Once Pots no longer
@@ -265,7 +288,8 @@ Spec ==
     Init /\ [][Next]_vars
     /\ WF_vars(Try) /\ WF_vars(Back) /\ WF_vars(CarryOn) /\ WF_vars(Carry) /\ WF_vars(Answer) /\ WF_vars(KeepAnswer) /\ WF_vars(Speak)
     /\ WF_vars(CostlyStop) /\ WF_vars(Wake /\ hold = "unchecked")
-    /\ \A l \in Lines : WF_vars(Post(l))
+    /\ WF_vars(Turn)
+    /\ \A l \in Lines : WF_vars(QueueLine(l))
 
 TypeOK ==
     /\ journal \in Seq(Failed \cup {"cut", "note", "answer"})
@@ -273,7 +297,8 @@ TypeOK ==
     /\ outbox \in [Lines -> {"none", "sending", "sent"}]
     /\ pc \in {"request", "sleep", "ended", "noted", "done"}
     /\ note \in BOOLEAN
-    /\ posting \subseteq Lines
+    /\ preparing \subseteq Lines
+    /\ queue \in Seq(Lines \cup {"answer"})
     /\ hold \in {"none", "checking", "unchecked"}
     /\ tries \in 1..MaxTries
     /\ crashes \in 0..MaxCrashes

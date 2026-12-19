@@ -15,14 +15,8 @@ import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
 
-// pots: one command for people and for the bots. People set up and run bots (init, chat, service, status); bots and
-// their scripts act in their channels (send, react, call, wake, routine, form, context, turn-page, children). Each
-// command loads only what it uses: the agent's scripts run pots often, and only pots start needs the gateway and the
-// agent.
-
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
-/** Set once the gateway runs in this process: from then on it owns SIGINT and SIGTERM and exits by itself. */
 let gatewayRunning = false;
 
 const start = Command.make("start", {}, () =>
@@ -48,7 +42,6 @@ const status = Command.make("status", {}, () =>
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
     yield* Console.log(yield* pageServerLine(pid !== undefined));
     type Held = { model: string; all: boolean; since: number; why: string; until?: number; next?: number; checksEnd?: number; unchecked: boolean; passive: boolean; error: string; children: string[] };
-    // The models the gateway holds or checks, once each, with every bot's children that stopped for them.
     const held = new Map<string, Held>();
     for (const id of listBots()) {
       const line = yield* control(id, "GET", "/status").pipe(
@@ -81,7 +74,6 @@ const status = Command.make("status", {}, () =>
       );
       yield* Console.log(line);
     }
-    // The models Pots stopped asking: since when and why, when it checks them next, and the children that stopped for them.
     const time = (ms: number) => new Date(ms).toLocaleString();
     for (const hold of held.values()) {
       const checks =
@@ -97,7 +89,6 @@ const status = Command.make("status", {}, () =>
   }),
 ).pipe(Command.withDescription("Show the gateway, the service and each bot."));
 
-/** The page server's line: asked of the first bot that answers, since the gateway has no endpoint of its own. */
 const pageServerLine = (gatewayRuns: boolean) =>
   Effect.gen(function* () {
     const { describePageServer } = yield* Effect.promise(() => import("../pages/host.ts"));
@@ -167,7 +158,6 @@ const service = Command.make("service").pipe(
   Command.withSubcommands([serviceInstall, serviceUninstall, serviceRestart, serviceLogs]),
 );
 
-/** For the help: pots admin is run before this parser, as pots mcp is. */
 const admin = Command.make("admin").pipe(
   Command.withDescription("Windows: run a command as administrator, without Windows' prompt each time. pots admin --help shows how."),
 );
@@ -177,14 +167,9 @@ const pots = Command.make("pots").pipe(
   Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
-/**
- * A mistyped command, such as pots bots new: the error and the whole command it most likely means (pots bot new), not
- * the whole help. Other mistakes, and a mistyped command with no close match, get the help and the errors, as before.
- */
 const presenter = CliOutput.layerPresenter({
   present: (event) =>
     Effect.gen(function* () {
-      // The words after a mistyped command do not fit it, so their errors say nothing more.
       const error = event._tag === "InvalidInvocation" ? event.errors.find((item) => item._tag === "UnknownSubcommand") : undefined;
       if (error?._tag !== "UnknownSubcommand" || error.suggestions.length === 0) return yield* CliOutput.defaultPresenter.present(event);
       const args = process.argv.slice(2);
@@ -195,16 +180,10 @@ const presenter = CliOutput.layerPresenter({
     }),
 });
 
-/** A word as a shell takes it back: as it is when it is plain, else in single quotes. */
 function shellWord(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * What a command that failed has not shown: an error its code did not expect, such as an exception, or one with no words
- * for people. The CLI shows its own errors (help, a wrong flag) and the ones it has words for (userError); with nothing
- * else, a command that failed would end without a word.
- */
 function unshownError(exit: Exit.Exit<unknown, unknown>): string | undefined {
   if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return undefined;
   const error = Cause.squash(exit.cause);
@@ -212,15 +191,16 @@ function unshownError(exit: Exit.Exit<unknown, unknown>): string | undefined {
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }
 
-/** Resolves once stdout and stderr have written all they were given. On macOS a pipe takes writes asynchronously. */
+/**
+ * Node writes to a pipe asynchronously on POSIX, and process.exit() can drop a write that is not done:
+ * https://nodejs.org/docs/latest-v24.x/api/process.html#a-note-on-process-io
+ */
 const written = () => Promise.all([process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.write("", () => resolve()))));
 
 Command.run(pots, { version }).pipe(
   Effect.provide(Layer.mergeAll(NodeServices.layer, ServiceLayer.layer, presenter)),
   NodeRuntime.runMain({
     disableErrorReporting: true,
-    // A command that has finished ends the process, also when something it used left a handle open. A browser sign-in
-    // in pi leaves the browser's spare connection to pi's callback server open, and pots init --no-chat did not end.
     teardown: (exit) => {
       if (gatewayRunning) return;
       const unshown = unshownError(exit);

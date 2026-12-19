@@ -5,23 +5,13 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import type { Print } from "../gateway/config.ts";
 
-// A Cloudflare Quick Tunnel to the page server: cloudflared runs while the gateway runs, starts again with a growing pause
-// when it ends, and its https://<random>.trycloudflare.com address is read from its output, also when it changes.
-
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
-/** cloudflared says this once a connection to Cloudflare works; the address is reachable from then on. */
+/** cloudflared logs this once a connection is registered: https://github.com/cloudflare/cloudflared/blob/2026.10.7/connection/observer.go#L64 */
 const CONNECTED = /Registered tunnel connection/;
-/** Lines of cloudflared's output kept, for the log when it fails. */
 const TAIL_LINES = 8;
-/** A run of cloudflared shorter than this, without an address, ended "at once". */
 const QUICK_EXIT_MS = 5_000;
-/** After so many such runs in a row, the links that wait for an address hear that it does not start. */
 const QUICK_EXITS = 3;
 
-/**
- * Why a Quick Tunnel did not start, in a person's words, from what cloudflared said: never its raw output, which goes
- * to the log.
- */
 function tunnelProblem(tail: readonly string[], ended?: string): string {
   const text = tail.join("\n");
   if (/\b429\b|Too Many Requests/i.test(text)) return "Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes";
@@ -30,34 +20,22 @@ function tunnelProblem(tail: readonly string[], ended?: string): string {
 }
 
 export interface TunnelOptions {
-  /** The page server, such as http://127.0.0.1:41234. */
   readonly target: string;
-  /** POTS_HOME: the tunnel's own config file and process ID file go there. */
   readonly home: string;
-  /** The command that runs cloudflared, with any leading arguments; it may download cloudflared first. */
   readonly program: () => Promise<readonly string[]>;
   readonly print: Print;
-  /** The first pause before a start again, the longest, and how long a run must last to start again from the first. */
   readonly backoff?: { readonly firstMs: number; readonly maxMs: number; readonly resetAfterMs: number };
-  /** How long ensure() waits for the address. */
   readonly startTimeoutMs?: number;
-  /** Resolves when a new address can be given out; by default once public DNS has its name. Tests give their own. */
   readonly ready?: (address: string) => Promise<void>;
-  /** The system it runs on; tests give another. */
   readonly platform?: NodeJS.Platform;
 }
 
 export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
-/** How long a new address may wait for public DNS before it is given out anyway. */
 const DNS_WAIT_MS = 20_000;
 
-/**
- * A new Quick Tunnel's name comes into DNS about a second after cloudflared's first connection. A phone that looks it up
- * before then gets "not found" and keeps that answer for a minute, so the address is given out once Cloudflare's and
- * Google's resolvers have it: asked directly, not through this computer's cache, which would keep the "not found" too.
- */
+/** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
 async function inPublicDns(address: string): Promise<void> {
   const host = new URL(address).hostname;
   const resolver = new Resolver({ timeout: 2_000, tries: 1 });
@@ -73,11 +51,7 @@ async function inPublicDns(address: string): Promise<void> {
   }
 }
 
-/**
- * cloudflared reads ~/.cloudflared/config.yml (and /etc/cloudflared/…) when it is given no config file, and that
- * file's ingress rules take the place of --url: a Quick Tunnel would then show another service. So it gets a config
- * file of its own, which says nothing but what the flags say.
- */
+/** With no config file given, cloudflared looks for one in ~/.cloudflared, /etc/cloudflared and more: https://github.com/cloudflare/cloudflared/blob/2026.10.7/config/configuration.go#L24-L36 */
 const CONFIG = "# Written by Pots for its Cloudflare Quick Tunnel, so cloudflared reads no other config file.\nno-autoupdate: true\n";
 
 export class QuickTunnel {
@@ -87,9 +61,7 @@ export class QuickTunnel {
   readonly #pidFile: string;
   #state: TunnelState = "off";
   #address: string | undefined;
-  /** An address cloudflared gave before its first connection. */
   #pending: string | undefined;
-  /** The pending address whose name is being looked for in DNS. */
   #confirming: string | undefined;
   #child: ChildProcess | undefined;
   #exited: Promise<void> = Promise.resolve();
@@ -99,7 +71,6 @@ export class QuickTunnel {
   #tail: string[] = [];
   #waiters = new Set<{ resolve: (address: string) => void; reject: (error: Error) => void }>();
   #endPause: (() => void) | undefined;
-  /** Told when the run of cloudflared now gives an address. */
   #connected: (() => void) | undefined;
 
   constructor(options: TunnelOptions) {
@@ -109,7 +80,6 @@ export class QuickTunnel {
     this.#pidFile = join(options.home, "cloudflared.pid");
   }
 
-  /** The address while a connection works. */
   get address(): string | undefined {
     return this.#address;
   }
@@ -118,7 +88,6 @@ export class QuickTunnel {
     return { state: this.#state, ...(this.#address ? { address: this.#address } : {}), ...(this.#error ? { error: this.#error } : {}) };
   }
 
-  /** Start the tunnel if it does not run, and wait until it has an address that works. */
   ensure(): Promise<string> {
     if (this.#stopped) return Promise.reject(new Error("the gateway is stopping"));
     if (this.#address) return Promise.resolve(this.#address);
@@ -145,7 +114,6 @@ export class QuickTunnel {
     return waiting;
   }
 
-  /** Stop cloudflared, and do not start it again. */
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#endPause?.();
@@ -170,7 +138,6 @@ export class QuickTunnel {
       try {
         command = await this.#options.program();
       } catch (error) {
-        // No cloudflared, and no download: the next ensure() tries again.
         this.#fail(error instanceof Error ? error.message : String(error));
         this.#state = "off";
         return;
@@ -186,8 +153,6 @@ export class QuickTunnel {
       quickExits = !hadAddress && Date.now() - started < QUICK_EXIT_MS ? quickExits + 1 : 0;
       this.#error = `cloudflared ended (${code}); starting it again`;
       this.#options.print("quick tunnel ended", { exit: code, again: pause, ...(hadAddress ? {} : { cloudflared: this.#tail.join("\n") }) });
-      // cloudflared ends at once each time: the links that wait hear why now, not after the whole wait. It goes on
-      // starting it again, with longer pauses, for the next link.
       if (quickExits >= QUICK_EXITS && this.#waiters.size > 0) this.#fail(tunnelProblem(this.#tail, code));
       this.#state = "waiting";
       await new Promise<void>((resolve) => {
@@ -202,19 +167,16 @@ export class QuickTunnel {
     }
   }
 
-  /** Run cloudflared once, until it ends. Resolves with how it ended. */
   #run(command: readonly string[], connected: () => void): Promise<string> {
     this.#connected = connected;
     this.#state = "starting";
     this.#tail = [];
     stopLeftoverTunnel(this.#options.home, this.#options.print, this.#child?.pid);
     writeFileSync(this.#configFile, CONFIG);
-    // On Windows, cloudflared's default QUIC opens a UDP socket on every address, and Windows Defender Firewall asks on
-    // the person's screen whether to let it in, again for each new copy of the program. HTTP/2 only connects out, as
-    // the metrics server listens on this computer only, so nothing asks.
+    // cloudflared's default transport is QUIC, over UDP: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/configure-tunnels/cloudflared-parameters/run-parameters/#protocol
     const protocol = (this.#options.platform ?? process.platform) === "win32" ? ["--protocol", "http2"] : [];
     const args = [...command.slice(1), "tunnel", "--no-autoupdate", "--config", this.#configFile, "--url", this.#options.target, "--metrics", "127.0.0.1:0", ...protocol];
-    // The person's own tunnel settings in the environment (TUNNEL_TOKEN, TUNNEL_URL, …) are not for this one.
+    // cloudflared takes its flags from TUNNEL_* environment variables too: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/configure-tunnels/cloudflared-parameters/run-parameters/
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("TUNNEL_")));
     let child: ChildProcess;
     try {
@@ -235,7 +197,6 @@ export class QuickTunnel {
       try {
         if (readFileSync(this.#pidFile, "utf8").startsWith(`${child.pid}\n`)) unlinkSync(this.#pidFile);
       } catch {
-        // gone already
       }
       return how;
     });
@@ -258,7 +219,6 @@ export class QuickTunnel {
         .catch(() => {})
         .then(() => {
           if (this.#confirming === pending) this.#confirming = undefined;
-          // cloudflared ended, or another address came, while the name was looked for.
           if (this.#stopped || this.#pending !== pending || this.#address) return;
           this.#address = pending;
           this.#pending = undefined;
@@ -280,12 +240,6 @@ export class QuickTunnel {
   }
 }
 
-/**
- * A cloudflared that an earlier gateway of this home started and could not stop, as when it crashed, keeps a public
- * entry to the page server open: the port stays the same, so its old address works again. Stop it, when the process of
- * the ID file is still a cloudflared with this home's config file; the gateway does this at every start, also with a
- * publicUrl, which needs no tunnel.
- */
 export function stopLeftoverTunnel(home: string, print: Print, except?: number): void {
   const pidFile = join(home, "cloudflared.pid");
   if (!existsSync(pidFile)) return;
@@ -304,11 +258,9 @@ export function stopLeftoverTunnel(home: string, print: Print, except?: number):
       }
     }
   } catch {
-    // not running, or not ours
   }
   try {
     unlinkSync(pidFile);
   } catch {
-    // gone already
   }
 }

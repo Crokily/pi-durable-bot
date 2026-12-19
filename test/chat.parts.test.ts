@@ -12,10 +12,6 @@ import { PageHost } from "../src/pages/host.ts";
 import { BotPages } from "../src/pages/store.ts";
 import { recordWakes } from "./support/wakes.ts";
 
-// The chat page's link (/c/<token>/) from outside, in this process: a real page server and a bot's links in a SQLite
-// file, its terminal DM in the bot folder, written by the test as the terminal channel writes the bot's lines. The test
-// is the person's browser, and pots chat beside it (TerminalDm, as pots chat uses it).
-
 const PUBLIC = "https://pages.example.test";
 const dirs: string[] = [];
 const temp = () => {
@@ -92,7 +88,6 @@ function http(f: Fixture, method: string, path: string, options: { body?: unknow
         try {
           json = JSON.parse(body) as Record<string, unknown>;
         } catch {
-          // HTML
         }
         resolve({ status: res.statusCode!, headers: res.headers, body, json });
       });
@@ -107,7 +102,6 @@ const cookieOf = (answer: Answer) => {
   return (Array.isArray(header) ? header[0]! : header!).split(";")[0]!;
 };
 
-/** A line as the terminal channel writes the bot's. */
 function botLine(f: Fixture, line: Record<string, unknown>): string {
   mkdirSync(f.dm.dir, { recursive: true });
   const id = `m-${Math.random().toString(36).slice(2)}`;
@@ -115,7 +109,6 @@ function botLine(f: Fixture, line: Record<string, unknown>): string {
   return id;
 }
 
-/** A chat link of pots chat --link, and a browser that pressed Start. */
 async function started(f: Fixture): Promise<{ path: string; cookie: string; link: string }> {
   const made = await f.host.chat(f.pages, { local: false });
   const path = new URL(made.url).pathname;
@@ -154,7 +147,6 @@ describe("the chat link", () => {
     expect((await http(f, "GET", path)).status).toBe(403);
     expect((await http(f, "POST", `${path}start`, { body: {} })).json).toMatchObject({ ok: false, code: "elsewhere" });
     expect((await http(f, "GET", `${path}state`)).json).toMatchObject({ ok: false, code: "elsewhere" });
-    // pots page list and unlink know it, as the bot's other links.
     const listed = (await f.host.list(f.pages)) as { chatLinks: unknown[] };
     expect(listed.chatLinks).toEqual([expect.objectContaining({ link: "C1", url: made.url, state: "started" })]);
     expect(await f.host.unlink(f.pages, made.url)).toBe("Unlinked C1.");
@@ -172,7 +164,6 @@ describe("the chat link", () => {
     expect((await http(f, "POST", `${path}start`, { body: { handoff: "wrong" } })).json).toMatchObject({ ok: false, code: "elsewhere" });
     const start = await http(f, "POST", `${path}start`, { body: { handoff: made.handoff } });
     expect(start.json).toMatchObject({ ok: true });
-    // The code worked once: another browser with it is refused.
     expect((await http(f, "POST", `${path}start`, { body: { handoff: made.handoff } })).json).toMatchObject({ ok: false, code: "elsewhere" });
   });
 
@@ -233,9 +224,7 @@ describe("the chat link", () => {
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(f.dm.file, "utf8")).not.toContain("xapp-secret-1");
     expect((await http(f, "POST", `${path}secret`, { body: { message: ask, values: { SLACK_APP_TOKEN: "again" } }, cookie })).json).toMatchObject({ ok: false, code: "ended" });
-    // What the answer did, as facts: the page shows it as a receipt, also after a reload and for pots chat's answers.
     expect((await http(f, "GET", `${path}state`, { cookie })).json.lines.at(-1)).toMatchObject({ from: "you", answers: ask, saved: ["SLACK_APP_TOKEN"], skipped: ["SLACK_BOT_TOKEN"] });
-    // pots chat finds it answered.
     expect(f.dm.answerSecret(ask, { SLACK_APP_TOKEN: "again" }, "pots chat", join(f.dir, "secrets"))).toBe("answered");
     expect((await http(f, "GET", `${path}state`, { cookie })).json.open).toEqual([]);
   });
@@ -268,7 +257,6 @@ describe("the chat link", () => {
     const other = await started(f);
     expect((await http(f, "POST", `${other.path}done`, { body: {}, cookie: other.cookie })).json).toEqual({ ok: true });
     expect((await http(f, "GET", other.path)).status).toBe(410);
-    // A new link shows the same conversation.
     const again = await started(f);
     expect((await http(f, "GET", `${again.path}state`, { cookie: again.cookie })).json.lines.map((line: { text: string }) => line.text)).toEqual(["still here"]);
     expect(existsSync(f.dm.file)).toBe(true);
@@ -280,13 +268,11 @@ describe("the chat link", () => {
     const path = new URL(made.url).pathname;
     const refused = await http(f, "GET", path, { host: "pages.example.test" });
     expect(refused.status).toBe(403);
-    // It says that the link works only in this computer's browser, and how to get one for another device.
     expect(refused.body).toContain("This link works only in this computer’s browser");
     expect(refused.body).toContain("pots chat --link");
     expect((await http(f, "GET", path)).status).toBe(200);
   });
 
-  // On Linux, where the page server's LAN address in these tests, 127.0.0.2, is one of this computer's.
   it.runIf(process.platform === "linux")("keeps the LAN note for the secret form, not as a banner over the page", async () => {
     const made = await f.host.chat(f.pages, { local: false, lan: true });
     const path = new URL(made.url).pathname;
@@ -294,7 +280,6 @@ describe("the chat link", () => {
     const before = await http(f, "GET", path, lan);
     expect(before.body).not.toContain('<p class="notice">');
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(before.body)![1]!).note).toBe("This connection is not encrypted. Only use it on a network you trust.");
-    // Only at the LAN address.
     expect((await http(f, "GET", path)).status).toBe(404);
     const cookie = cookieOf(await http(f, "POST", `${path}start`, { body: {}, ...lan }));
     const page = await http(f, "GET", path, { cookie, ...lan });
@@ -349,7 +334,6 @@ describe("the chat link", () => {
     const { path, cookie } = await started(f);
     const page = await http(f, "GET", path, { cookie });
     expect(JSON.parse(/id="pots-facts">(.*?)<\/script>/.exec(page.body)![1]!).limits).toEqual(CHAT_LIMITS);
-    // Refused before its bytes are read, and the browser still gets the answer.
     const other = await http(f, "POST", `${path}upload`, { raw: Buffer.alloc(2 * 1024 * 1024), headers: { "x-file-name": "a.bin" } });
     expect(other.json).toMatchObject({ ok: false, code: "elsewhere" });
     const upload = async (name: string) => (await http(f, "POST", `${path}upload`, { raw: Buffer.from(name), headers: { "x-file-name": name }, cookie })).json.file.id as string;
@@ -394,7 +378,6 @@ describe("the chat link", () => {
 });
 
 describe("a chat link whose bot or gateway stops", () => {
-  /** A bot in a bots folder, as the gateway runs it, with a started link and a poll that waits for news. */
   async function waiting(): Promise<{ g: Fixture; dir: string; path: string; cookie: string; poll: Promise<Answer> }> {
     const bots = temp();
     const dir = join(bots, "ada");
@@ -405,7 +388,6 @@ describe("a chat link whose bot or gateway stops", () => {
     botLine(g, { text: "hello" });
     const first = (await http(g, "GET", `${path}state`, { cookie })).json;
     const poll = http(g, "GET", `${path}state?after=${first.cursor}`, { cookie });
-    // The poll is in the bot's wait before anything stops.
     await new Promise((resolve) => setTimeout(resolve, 150));
     return { g, dir, path, cookie, poll };
   }
@@ -413,12 +395,10 @@ describe("a chat link whose bot or gateway stops", () => {
   it("answers a waiting poll with 'not running' when the bot stops, never with an end, and goes on from the stopped bot", async () => {
     const { g, path, cookie, poll } = await waiting();
     try {
-      // As Bot.stop: the bot leaves the page host, then its chat links stop.
       g.host.unregister("ada");
       g.pages.chat.stop();
       const answer = await poll;
       expect([answer.status, answer.json.code]).toEqual([503, "not-running"]);
-      // The next poll reads the stopped bot's own links: the same conversation, and that the bot does not run.
       const next = (await http(g, "GET", `${path}state`, { cookie })).json;
       expect(next).toMatchObject({ ok: true, status: { running: false } });
       expect(next.lines.map((line: { text: string }) => line.text)).toEqual(["hello"]);
@@ -429,7 +409,6 @@ describe("a chat link whose bot or gateway stops", () => {
 
   it("answers a waiting poll with 'not running' or a closed connection when the gateway stops, never with an end", async () => {
     const { g, poll } = await waiting();
-    // As the gateway's shutdown: the bots stop, then the page server.
     g.host.unregister("ada");
     g.pages.chat.stop();
     const stopping = g.host.stop();
@@ -453,7 +432,6 @@ describe("a chat link whose bot or gateway stops", () => {
   it("lets the page end only at a real end, and go on after any other answer", async () => {
     const { ended } = (await import("../kit/init/api.js" as string)) as { ended: (result: Record<string, unknown>) => boolean };
     for (const code of ["done", "expired", "revoked", "ended", "missing"]) expect(ended({ ok: false, http: 410, code })).toBe(true);
-    // A link that lives: a 410 that names it started, a bot that does not run, a gateway out of reach.
     expect(ended({ ok: false, http: 410, code: "started" })).toBe(false);
     expect(ended({ ok: false, http: 503, code: "not-running" })).toBe(false);
     expect(ended({ ok: false, code: "offline" })).toBe(false);
@@ -464,9 +442,7 @@ describe("the chat's status facts", () => {
   it("say since when the bot works, and list the chat apps it has besides this chat", () => {
     const raw = { busy: true, busySince: 1_000, channels: [{ id: "terminal" }, { id: "slack" }] };
     expect(statusFacts(raw, "terminal")).toEqual({ running: true, busy: { since: 1_000 }, channels: ["slack"] });
-    // A run whose start the gateway did not see: working, with no time.
     expect(statusFacts({ busy: true, channels: [{ id: "terminal" }] }, "terminal")).toEqual({ running: true, busy: {}, channels: [] });
-    // A run that waits for its model is a wait.
     expect(statusFacts({ busy: true, busySince: 1_000, waiting: { cause: "the model does not answer" } })).toEqual({ running: true, waiting: { cause: "The model does not answer." }, channels: [] });
   });
 
@@ -479,7 +455,6 @@ describe("the chat's status facts", () => {
   it("shows a failed run only while no later run ended well, and its error as a short safe line", () => {
     const error = '400 {"error":{"message":"This model does not support tools"}}';
     expect(statusFacts({ lastError: { at: 5, error } }).lastError).toEqual({ at: 5, error: "400 This model does not support tools" });
-    // A run that ended well since: the failure is history (pots status), not the bot's state.
     expect(statusFacts({ lastError: { at: 5, error, over: 9 } }).lastError).toBeUndefined();
     expect(statusFacts({ lastError: { at: 5, error: "401 bad key sk-abcdefghijklmnop" } }).lastError?.error).toBe("401 bad key …");
   });

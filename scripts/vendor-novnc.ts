@@ -1,13 +1,3 @@
-// Builds kit/desktop/novnc.js, the noVNC client that the desktop page loads, from noVNC's release on npm, and copies its
-// license files next to it. Run it again only to move to another noVNC version:
-//
-//   node scripts/vendor-novnc.ts
-//
-// The release is checked against its pinned SHA-512 before it is opened. Each source file's license notice is kept: its
-// first comment, and every comment that names a copyright or a license, are marked as legal comments (/*!), which
-// esbuild keeps where they are. The bundle is not minified, so it stays readable as the source it is made of.
-// esbuild is run with npx at a pinned version; it is not a dependency of Pots.
-
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -17,7 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const VERSION = "1.7.0";
 const TARBALL = `https://registry.npmjs.org/@novnc/novnc/-/novnc-${VERSION}.tgz`;
-/** dist.integrity of @novnc/novnc@1.7.0 on the npm registry. */
 const INTEGRITY = "sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==";
 const ESBUILD = "esbuild@0.28.2";
 
@@ -35,7 +24,6 @@ try {
   run("tar", ["-xzf", "novnc.tgz"], work);
   const source = join(work, "package");
 
-  // Keep every license notice: the first comment of a file, and each block comment about a copyright or a license.
   for (const file of walk(source).filter((path) => path.endsWith(".js"))) {
     const text = readFileSync(file, "utf8");
     let first = true;

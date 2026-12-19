@@ -8,9 +8,6 @@ import { openModels } from "../src/agent/models.ts";
 import { type FakeModel, type FakeReply, type FakeRequest, startFakeModel } from "./support/fake-model.ts";
 import { waitFor } from "./support/gateway.ts";
 
-// A host's tool policy (AgentOptions.toolPolicy) runs before every tool call: it can refuse a call before it runs, and
-// the agent gets the reason as the result. It covers a codemode script's calls too.
-
 describe("the host's tool policy", { timeout: 60_000 }, () => {
   const dirs: string[] = [];
   let model: FakeModel | undefined;
@@ -30,7 +27,6 @@ describe("the host's tool policy", { timeout: 60_000 }, () => {
     dirs.push(dir);
     const workspace = join(dir, "workspace");
     mkdirSync(workspace);
-    // A wake makes the one tool call; its result ends the run.
     model = await startFakeModel((request: FakeRequest) => (request.messages.at(-1)?.role === "user" ? first : { text: "done" }));
     const pi = join(dir, "pi");
     mkdirSync(pi);

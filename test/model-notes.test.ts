@@ -7,13 +7,8 @@ import { MODEL_NOTES, notedModels, paidBy } from "../src/bot/model-notes.ts";
 import { childSection, modelNotes, type PromptFacts, workSection } from "../src/bot/prompt.ts";
 import { firstWake } from "../src/bot/new-bot.ts";
 
-/** A check that throws, or never answers. */
 type Fails = "throws" | "hangs";
 
-/**
- * pi's models: the catalog, and how each provider is signed in (none: not signed in). checks: a provider whose
- * getAvailable or checkAuth throws or never answers.
- */
 function fakeModels(
   catalog: { provider: string; id: string; cost?: number }[],
   auth: Record<string, { type: "oauth" | "api_key"; subscription?: string; source?: string }>,
@@ -46,7 +41,6 @@ describe("Pots' notes on models", () => {
         { provider: "openrouter", id: "anthropic/claude-opus-5-5", cost: 4 },
         { provider: "ollama", id: "qwen3:8b" },
         { provider: "my-endpoint", id: "gemini-4-neon" },
-        // pi's Google AI Ultra login, which Pots does not offer: signed in with the pi command line, it gets no note.
         { provider: "google-ai-ultra", id: "gemini-4-neon" },
       ],
       {
@@ -71,7 +65,6 @@ describe("Pots' notes on models", () => {
     ]);
     const text = modelNotes(noted);
     expect(text).toContain("What people say about models, in AGENTS.md, comes first.");
-    // The same model through two subscriptions: each is named, so the agent knows whose limits a choice uses.
     expect(text).toContain(
       "Subscriptions, by provider: anthropic = Anthropic (Claude Pro/Max), agy = Google AI subscription (Antigravity), openai-codex = OpenAI (ChatGPT Plus/Pro); each has usage limits of its own, which every bot here shares.",
     );
@@ -110,7 +103,6 @@ describe("Pots' notes on models", () => {
       50,
     );
     expect(noted.flatMap(({ models }) => models)).toEqual([
-      // Its sign-in could not be checked: not taken for a model paid by the token.
       { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: undefined },
       { ref: "openrouter/openai/gpt-6.3-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
     ]);
@@ -146,6 +138,10 @@ describe("Pots' notes on models", () => {
     expect(note("google/gemini-4-neon-fast")).toEqual(["Google's model for complex coding and analysis"]);
     expect(note("gemini-4-neon-lite")).toEqual([]);
     expect(note("gemini-pro-orchestrator-neon")).toEqual([]);
+    expect(note("agy/gemini-helium")).toEqual(["Google's fast model for high-volume work, parallel children, computer use and everyday coding; it replaces Gemini 4 Hydrogen, at the same price per token"]);
+    expect(note("google/gemini-helium")).toHaveLength(1);
+    expect(note("gemini-helium-lite")).toEqual([]);
+    expect(note("agy/gemini-4-hydrogen")).toEqual([]);
   });
 
   it("is in the main agent's and the children's prompt only when a noted model is signed in", () => {
@@ -180,7 +176,7 @@ describe("how a provider is paid", () => {
       {
         anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
         openai: { type: "api_key", source: "OPENAI_API_KEY" },
-        // pi calls a subscription's token from the environment an API key too.
+        // pi's Anthropic API key auth also takes the token in ANTHROPIC_OAUTH_TOKEN (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/providers/anthropic.ts#L44-L47).
         claude: { type: "api_key", source: "ANTHROPIC_OAUTH_TOKEN" },
       },
       { slow: { auth: "hangs" }, broken: { auth: "throws" } },

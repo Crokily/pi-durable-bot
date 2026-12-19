@@ -1,15 +1,4 @@
-// Slack test helper. Acts as the user with SLACK_USER_TOKEN (tests only; the bot never gets this token), and reads
-// or cleans test places with the bot token. Never prints a token.
-// The user token needs user scopes the bot's manifest does not ask for: add chat:write and im:write under OAuth &
-// Permissions → User Token Scopes, reinstall the app, and put the User OAuth Token (xoxp-…) in slack.env as SLACK_USER_TOKEN.
-//
-//   node scripts/slack-test.ts post <channel ID> <text> [thread ts]     prints the message ts
-//   node scripts/slack-test.ts dm <text>                                 to the bot, prints "<channel> <ts>"
-//   node scripts/slack-test.ts edit <channel ID> <ts> <text>
-//   node scripts/slack-test.ts delete <channel ID> <ts>
-//   node scripts/slack-test.ts history <channel ID> [count]              newest last, with thread replies
-//   node scripts/slack-test.ts cleanup <channel ID> [--dry-run] [--before <ts>] [--keep <ts>]...
-//       delete the user's and the bot's messages (older than ts, except kept ones); join and leave notices stay
+// The user token needs the chat:write and im:write user scopes: https://docs.slack.dev/reference/scopes/chat.write https://docs.slack.dev/reference/scopes/im.write
 import { join } from "node:path";
 import { SECRETS_DIR } from "../src/core/home.ts";
 import { readSecrets } from "../src/core/env-file.ts";
@@ -38,8 +27,7 @@ async function ids(): Promise<{ user: string; bot: string }> {
   return { user: user.user_id, bot: bot.user_id };
 }
 
-/** Every message of a channel with its thread replies, oldest first. */
-async function everything(channel: string): Promise<Record<string, any>[]> {
+async function messagesWithReplies(channel: string): Promise<Record<string, any>[]> {
   const all: Record<string, any>[] = [];
   let cursor: string | undefined;
   do {
@@ -79,7 +67,7 @@ switch (command) {
   case "history": {
     const { user, bot } = await ids();
     const who = (id: string | undefined) => (id === user ? "user" : id === bot ? "bot" : (id ?? "?"));
-    for (const message of (await everything(a!)).slice(-Number(b ?? 20))) {
+    for (const message of (await messagesWithReplies(a!)).slice(-Number(b ?? 20))) {
       const reactions = (message.reactions ?? []).map((reaction: any) => `:${reaction.name}:`).join("");
       console.log(`${message.ts}${message.thread_ts && message.thread_ts !== message.ts ? ` (in ${message.thread_ts})` : ""} ${who(message.user)}${message.subtype ? ` [${message.subtype}]` : ""}: ${String(message.text ?? "").replace(/\n/g, " ").slice(0, 160)} ${reactions}`);
     }
@@ -93,7 +81,7 @@ switch (command) {
     const { user, bot } = await ids();
     let deleted = 0;
     const skipped: string[] = [];
-    for (const message of (await everything(a!)).reverse()) {
+    for (const message of (await messagesWithReplies(a!)).reverse()) {
       const owner: Who | undefined = message.user === user ? "user" : message.user === bot ? "bot" : undefined;
       const notice = message.subtype === "channel_join" || message.subtype === "channel_leave";
       if (!owner || notice || keep.has(message.ts) || (before && Number(message.ts) >= Number(before))) {

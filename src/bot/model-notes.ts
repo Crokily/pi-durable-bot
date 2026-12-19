@@ -1,21 +1,9 @@
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
 import { notOffered, within } from "../agent/models.ts";
 
-// Pots' notes on models: what each does well and where it stands next to the other makers' models, from its maker,
-// from independent tests and from its work in Pots, so the agent can choose a child's model itself by the work and by
-// the makers signed in. Facts, not rules: what a person says about models comes first. Only the models signed in on
-// the computer are shown, so the prompt does not grow with every model there is. Check and update the notes with each
-// release, and when a maker ships a model.
-
-/** When the notes were last checked against the makers' pages, independent tests and Pots' own use. */
 export const MODEL_NOTES_DATE = "December 2026";
 
 export interface ModelNote {
-  /**
-   * Matches the model's ID at any provider, such as anthropic/claude-opus-5-5, openrouter/anthropic/claude-opus-5-5 or
-   * github-copilot/claude-opus-5.5, and the same model's fast and batch modes, but not another model of the same name,
-   * such as gpt-6.2-sol-pro.
-   */
   match: RegExp;
   note: string;
 }
@@ -58,27 +46,19 @@ export const MODEL_NOTES: readonly ModelNote[] = [
     note: "Google's deepest model, for long coding work and open research; slower than Neon. No clear edge over the other makers' strongest models: for when Google is the only maker signed in.",
   },
   {
-    match: /gemini-4-hydrogen(?:-fast)?(?![\w.-])/,
-    note: "Google's fast model for everyday coding and agent work. In independent tests about as strong as GPT-6.2 Sol, with fewer made-up answers; at its highest thinking level it is slow and uses many tokens.",
+    match: /gemini-helium(?:-fast)?(?![\w.-])/,
+    note: "Google's fast model for high-volume work, parallel children, computer use and everyday coding; it replaces Gemini 4 Hydrogen, at the same price per token. In independent tests about level with GPT-6.2 Sol and faster, at about three times Sol's cost per task.",
   },
 ];
 
-/** A signed-in model with a note: its "provider/modelId", and how it is paid when Pots can tell. */
 export interface NotedModel {
   ref: string;
   provider: string;
-  /** The subscription it comes with, by name, or its price per million tokens in and out; undefined when Pots cannot tell. */
   paid?: { subscription: string } | { input: number; output: number };
 }
 
-/** How long Pots waits for a provider's sign-in check before it leaves that provider's models out of the notes. */
 const SIGN_IN_WAIT_MS = 5_000;
 
-/**
- * The notes whose models are signed in on this computer, in the order of MODEL_NOTES, each with those models. Only the
- * providers that have a noted model are checked, each on its own: one whose check fails or hangs leaves out only its
- * own models.
- */
 export async function notedModels(
   models: Models,
   notes: readonly ModelNote[] = MODEL_NOTES,
@@ -88,11 +68,9 @@ export async function notedModels(
   const providers = [...new Set(models.getModels().filter(noted).map((model) => model.provider))].filter((provider) => !notOffered(provider));
   const checked = await Promise.all(
     providers.map(async (provider) => {
-      // The time limit also ends pi's own work on a check that does not answer.
       const signal = AbortSignal.timeout(wait);
       const [available, auth] = await Promise.all([
         within(models.getAvailable(provider, { signal }), wait).catch(() => undefined),
-        // In an object, so that a provider without a sign-in (undefined) differs from one whose check failed.
         within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined),
       ]);
       const paid = (model: Model<Api>): NotedModel["paid"] => {
@@ -111,21 +89,11 @@ export async function notedModels(
     return matching.length > 0 ? [{ note, models: matching }] : [];
   });
 }
-/**
- * The subscription a provider's models come with on this computer, by name, as pi gives it, such as "Anthropic (Claude
- * Pro/Max)": the same model can come through several subscriptions, each with limits of its own. auth: pi's check of
- * the provider's sign-in.
- */
 function subscriptionName(models: Models, provider: string, auth: Awaited<ReturnType<Models["checkAuth"]>>): string | undefined {
   const oauth = models.getProvider(provider)?.auth.oauth;
   return auth?.type === "oauth" && oauth?.isSubscription === true ? oauth.name || provider : undefined;
 }
 
-/**
- * How a provider's models are paid on this computer: with the subscription it names, or with an API key ("key");
- * undefined when it has no sign-in, pi's check of it fails or does not answer in time, or pi cannot tell: pi calls a
- * token from the environment, such as ANTHROPIC_OAUTH_TOKEN, an API key too, and it may come with a subscription.
- */
 export async function paidBy(models: Models, provider: string, wait = SIGN_IN_WAIT_MS): Promise<{ subscription: string } | "key" | undefined> {
   const signal = AbortSignal.timeout(wait);
   const checked = await within(models.checkAuth(provider, { signal }).then((auth) => ({ auth })), wait).catch(() => undefined);

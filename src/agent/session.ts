@@ -1,10 +1,7 @@
 import { type ClientIdentityTarget, getOpenCodeSessionHeaders } from "@earendil-works/pi-ai/utils/identity";
 import { uuidv7 } from "@earendil-works/pi-ai/utils/uuid";
 
-/**
- * A session ID for a request outside a conversation, only where pi sends OpenCode's required routing header with it.
- * Other providers keep the request they had: pi-ai keys prompt caches and per-session state by the session ID.
- */
+// pi-ai sends the session ID in OpenCode's routing header, only to OpenCode: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/identity.ts#L130-L135
 export function oneOffSessionId(model: ClientIdentityTarget): { sessionId?: string } {
   const sessionId = uuidv7();
   return getOpenCodeSessionHeaders(model, sessionId) ? { sessionId } : {};

@@ -12,18 +12,12 @@ import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } fr
 import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
-// pots chat: talk to a bot in this terminal. What you type goes into its terminal channel; what it sends there shows up
-// here. The channel is a file, so messages wait while the bot is not running. When the bot asks for secrets, such as a
-// chat app's tokens, they are typed here without being shown and go straight to the secrets folder.
-
 const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
 const bold = (text: string) => (process.stdout.isTTY ? `\x1b[1m${text}\x1b[0m` : text);
 
-/** The terminal channel of a bot, or a failure that says how to add one. */
 const terminalOf = (id: string) =>
   Effect.suspend(() => {
     const definition = JSON.parse(readFileSync(join(botDir(id), "bot.json"), "utf8")) as { name: string; channels: { id: string; type: string; dir?: unknown }[] };
-    // The folder the bot's terminal channel reads, as the chat page finds it.
     const channel = terminalChannel(botDir(id), definition.channels);
     if (!channel) return Effect.fail(userError(`${id} has no terminal channel; add {"id": "terminal", "type": "terminal"} to "channels" in its bot.json`));
     const dm = new TerminalDm(channel.dir);
@@ -36,7 +30,6 @@ function render(terminal: Terminal, line: Line): string | undefined {
   const w = words();
   const fromBot = line.from === "bot";
   const who = fromBot ? bold(terminal.name) : dim(w.you);
-  // An answer to a request for secrets, from here or from the chat page: what it did, as a fact.
   if (line.answers) return dim(w.secretsAnswered(line.saved?.join(", ") ?? "", line.skipped?.join(", ") ?? "") || w.answeredElsewhere);
   if (line.type === "message") return `${who}: ${fromBot ? line.text : dim(line.text ?? "")}`;
   if (!fromBot) return undefined;
@@ -46,28 +39,22 @@ function render(terminal: Terminal, line: Line): string | undefined {
   return undefined;
 }
 
-/** Write what the person typed for a request to its file in the secrets folder, and tell the bot which keys came. */
 function answerSecret(terminal: Terminal, request: Line, values: Record<string, string>): string {
   const answer = terminal.dm.answerSecret(request.id, values, "pots chat", SECRETS_DIR);
   if (answer === "answered" || answer === "missing") return words().answeredElsewhere;
   return [answer.saved.length > 0 ? `wrote ${answer.saved.join(", ")} to ${answer.path}` : "", answer.skipped.length > 0 ? `skipped ${answer.skipped.join(", ")}` : ""].filter(Boolean).join("; ");
 }
 
-/** The ID of the line that answers a request for secrets, which this pots chat prints itself. */
 const answerId = (request: string) => `${request}-answer`;
 
-/** The bot's status, or undefined when it is not running. */
 const statusOf = (id: string) => Effect.runPromise(control(id, "GET", "/status").pipe(Effect.map((status) => status as RawStatus | undefined), Effect.orElseSucceed(() => undefined)));
 
-/** What the bot does now, as the chat page says it: work, a wait for its model, or nothing. */
 const doing = (facts: StatusFacts) => (facts.waiting ? "waiting" : facts.busy ? "working" : "idle");
 
-/** Talk until Ctrl+C or Ctrl+D. */
 export const chatInteractive = (id: string) =>
   Effect.gen(function* () {
     const w = words();
     const terminal = yield* terminalOf(id);
-    // An answer to a request for secrets that a crash cut off.
     terminal.dm.recover();
     const start = terminal.dm.history(12);
     for (const line of start.lines) {
@@ -79,16 +66,12 @@ export const chatInteractive = (id: string) =>
     if ((yield* Effect.promise(() => statusOf(id))) === undefined) console.log(dim(w.notRunning(terminal.name)));
     console.log(dim(w.talking(terminal.name)));
     yield* Effect.callback<void>((resume) => {
-      // One readline at a time: the chat's, or a fresh one for each request for secrets, with its echo muted and no
-      // history. A secret never shares the chat's half-typed text, its history or its deleted text (Ctrl+U, then Ctrl+Y).
       const muted = new Writable({ write: (_chunk, _encoding, done) => done() });
       Object.defineProperty(muted, "columns", { get: () => process.stdout.columns });
       let replacing = false;
       const onClose = () => {
         if (!replacing) resume(Effect.void);
       };
-      // While the bot works, the prompt says so, under the newest message, until it is done. Output that is not a
-      // terminal cannot redraw a prompt: there it is said once, when the bot begins.
       let now: "idle" | "working" | "waiting" = "idle";
       const redraw = process.stdout.isTTY === true;
       const chatPrompt = () => (now === "working" && redraw ? `${dim(w.working(terminal.name))} > ` : "> ");
@@ -111,12 +94,9 @@ export const chatInteractive = (id: string) =>
       };
       let cursor = start.cursor;
       let errorShown = since;
-      // The lines this pots chat wrote itself, which it does not print again.
       const ownLines = new Set<string>();
-      // Requests whose answer failed here: asked again only at the next pots chat.
       const failed = new Set<string>();
       let asking: { request: Line; keys: string[]; values: Record<string, string>; typed: string } | undefined;
-      // The requests for secrets open now, as the DM says: not answered here or on the chat page, not deleted.
       const pending = () => terminal.dm.openRequests().filter((request) => request.id !== asking?.request.id && !failed.has(request.id));
       const showPrompt = () => {
         if (asking) process.stdout.write(`${asking.keys[0]}: `);
@@ -134,7 +114,6 @@ export const chatInteractive = (id: string) =>
         replace(secretLine);
         print(dim(w.asksForSecrets(terminal.name, request.secret.keys.join(", "), join(SECRETS_DIR, request.secret.file))));
       };
-      /** The request asked here was answered on the chat page, or deleted: what was typed for it goes, and the chat comes back. */
       const retire = () => {
         const done = asking!;
         asking = undefined;
@@ -176,7 +155,6 @@ export const chatInteractive = (id: string) =>
         const next = terminal.dm.read(cursor);
         if (next.cursor !== cursor) terminal.dm.markShown(next.cursor);
         cursor = next.cursor;
-        // The bot's lines, and what the person sent from the chat page; not what was typed here.
         for (const line of next.lines) {
           const text = ownLines.has(line.id) ? undefined : render(terminal, line);
           if (text) print(text);
@@ -185,7 +163,6 @@ export const chatInteractive = (id: string) =>
         else if (asking && asking.keys.length > 0 && terminal.dm.answered(asking.request.id)) retire();
         else if (!asking) askNext();
       }, 300);
-      // The same facts as the chat page's status line: a model that does not answer is a wait, said once with why.
       let waitShown = "";
       let heldShown = "";
       let helpersShown = 0;
@@ -226,10 +203,6 @@ export const chatInteractive = (id: string) =>
     });
   });
 
-/**
- * Print what the bot sent since pots chat last showed it, send one message, and print the bot's answers until it is done
- * working, or until the timeout. For scripts, tests, and a bot that passes messages for a new bot.
- */
 const chatOnce = (id: string, text: string, timeoutMs: number) =>
   Effect.gen(function* () {
     const terminal = yield* terminalOf(id);
@@ -283,10 +256,6 @@ export const chatCommand = Command.make(
     }),
 ).pipe(Command.withDescription("Talk to a bot in this terminal, or on a page."));
 
-/**
- * The chat page: a link made by the bot, opened in this computer's browser, or printed with a QR code for another
- * device; over the local network on the person's choice, when no link for another device can be made.
- */
 const chatPage = (id: string, here: boolean) =>
   Effect.gen(function* () {
     const w = words();
@@ -302,7 +271,6 @@ const chatPage = (id: string, here: boolean) =>
     let made: { url: string; via: string };
     if (answer.ok) made = answer.result as typeof made;
     else {
-      // Over the local network only when no public address could be had, not when the bot does not run or said no.
       if (answer.code !== "address") return yield* Effect.fail(userError(answer.error));
       yield* Console.log(w.linkFailed(answer.error));
       if (process.stdin.isTTY !== true || !(yield* Prompt.run(Prompt.Confirm({ message: w.useLan, initial: false })))) return yield* Effect.fail(userError(answer.error));

@@ -7,35 +7,28 @@ import { describeWork, type RoutineRun } from "../src/gateway/routines.ts";
 import { type DueTimer, type Timer, Timers } from "../src/gateway/timers.ts";
 import { advance, type Recorder, settle, withCore } from "./support/core.ts";
 
-// The timers and routines on Effect's TestClock: each wake fires at its exact time, without waiting.
-
 const SECOND = 1_000;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-/** The routines' wakes so far: [routine, failed run's result or "note", when]. */
 const routineWakes = (recorder: Recorder) =>
   recorder.timers
     .filter((entry) => entry.timer.set_by === "routine")
     .map((entry) => [entry.timer.source, entry.timer.run && entry.timer.run.result !== "woke" ? entry.timer.run.result : "note", entry.at]);
 
-/** A routine's runs, oldest first: [result, due_at, due_times, started_at]. */
 const runsOf = (sql: Sql, routine: string) =>
   Effect.promise(() =>
     sql.all<Pick<RoutineRun, "result" | "due_at" | "due_times" | "started_at">>("SELECT result, due_at, due_times, started_at FROM bot_routine_runs WHERE routine = ? ORDER BY id", routine),
   ).pipe(Effect.map((runs) => runs.map((run) => [run.result, run.due_at, run.due_times, run.started_at])));
 
-/** The env a --run routine's command gets. */
 const runEnv = (name: string, due: number, times: number) => ({ POTS_FROM: name, POTS_DUE: new Date(due).toISOString(), POTS_DUE_TIMES: String(times) });
 
-/** Keeps the timers busy with a wake the bot takes only when released, as a computer asleep or a process held up. */
 const holder = () => {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   return { holdTimer: (timer: Timer) => (timer.note === "slow" ? held : undefined), release: () => release() };
 };
 
-/** Move the clock in steps of 10 seconds, so the routines' loop wakes at each time it waits for. */
 const pass = (ms: number) => advance(ms, 10 * SECOND);
 
 describe("timers", () => {
@@ -92,7 +85,6 @@ describe("timers", () => {
         yield* advance(MINUTE);
         assert.strictEqual(recorder.timers.length, 0);
         assert.isTrue(recorder.prints.some((print) => print.message === "timer failed"));
-        // Still pending, so the next look fires it.
         yield* advance(30_000);
         assert.deepStrictEqual(recorder.timers.map((entry) => [entry.timer.note, entry.at]), [["retry me", MINUTE + 30_000]]);
       }),
@@ -110,7 +102,6 @@ describe("timers", () => {
         assert.deepStrictEqual([again.id, again.note, again.repeated, again.state], [first.id, "new mail", true, "pending"]);
         yield* advance(10 * MINUTE);
         assert.deepStrictEqual(recorder.timers.map((entry) => [entry.timer.note, entry.timer.source]), [["new mail", "inbox-watch"]]);
-        // Also once the first has fired.
         assert.deepStrictEqual([(yield* timers.add(30 * MINUTE, "", { requestId: "mail-1" })).state, (yield* timers.pending).length], ["fired", 0]);
         const bad = yield* Effect.flip(timers.add(30 * MINUTE, "", { source: "two words" }));
         assert.strictEqual(bad.message, 'bad --from "two words": use letters, digits, "-" and "_", at most 64 characters');
@@ -153,13 +144,10 @@ describe("routines", () => {
         yield* timers.start;
         yield* timers.addRoutine({ name: "quarter", cron: "*/15 * * * *", note: "" });
         yield* pass(45 * MINUTE);
-        // Time zones are whole quarters of an hour from UTC, so the quarters are the same here and there.
         assert.deepStrictEqual(routineWakes(recorder), [["quarter", "note", 15 * MINUTE], ["quarter", "note", 30 * MINUTE], ["quarter", "note", 45 * MINUTE]]);
       }),
     ));
 
-  // Sydney's clocks go forward at 2:00 on 4 October 2026 and back at 3:00 on 5 April 2026. From 20:00 the night
-  // before, the look's cron comes at 8:00 local time on the morning of the change, once.
   for (const [change, evening] of [
     ["forward", "2026-10-03T20:00:00+10:00"],
     ["back", "2026-04-04T20:00:00+11:00"],
@@ -199,7 +187,6 @@ describe("routines", () => {
           else process.env.TZ = zone;
         }),
       );
-      // Kathmandu was 5:30 ahead of UTC in 1970, where the TestClock starts.
       const midnight = Date.parse("2026-11-24T00:00:00Z");
       yield* TestClock.setTime(midnight);
       yield* withCore({}, (recorder) =>
@@ -209,7 +196,6 @@ describe("routines", () => {
           yield* timers.addRoutine({ name: "morning", cron: "0 8 * * *", note: "" });
           assert.strictEqual((yield* timers.routines).routines[0]?.next_at, midnight + 8 * 60 * MINUTE);
           yield* timers.stop;
-          // The computer moves to Kathmandu, 5:45 ahead of UTC, while the gateway is stopped.
           process.env.TZ = "Asia/Kathmandu";
           yield* timers.start;
           yield* settle;
@@ -232,7 +218,6 @@ describe("routines", () => {
         assert.deepStrictEqual(recorder.commands.map((command) => [command.command, command.env, command.at]), [["./watch.sh", runEnv("inbox-watch", 10 * MINUTE, 1), 10 * MINUTE]]);
         assert.strictEqual((yield* timers.routines).routines[0]?.last?.result, "running");
 
-        // Still running at 20 minutes: that time is skipped.
         yield* pass(15 * MINUTE);
         assert.strictEqual(recorder.commands.length, 1);
         assert.isTrue(recorder.prints.some((print) => print.message === "routine skipped: its last run still runs" && print.data?.due === 20 * MINUTE));
@@ -243,9 +228,7 @@ describe("routines", () => {
         assert.deepStrictEqual([last?.result, last?.exit_code, last?.output, last?.started_at, last?.ended_at], ["exit", 0, "checked 3 mailboxes", 10 * MINUTE, 25 * MINUTE]);
         yield* pass(5 * MINUTE);
         assert.deepStrictEqual(recorder.commands.map((command) => command.at), [10 * MINUTE, 30 * MINUTE]);
-        // A run that works wakes nobody.
         assert.deepStrictEqual(routineWakes(recorder), []);
-        // The skipped time is kept, and pots routine list shows the last run that ran.
         assert.deepStrictEqual(yield* runsOf(sql, "inbox-watch"), [["exit", 10 * MINUTE, 1, 10 * MINUTE], ["skipped", 20 * MINUTE, 1, 20 * MINUTE], ["running", 30 * MINUTE, 1, 30 * MINUTE]]);
       }),
     ));
@@ -264,7 +247,6 @@ describe("routines", () => {
         assert.deepStrictEqual([last?.result, last?.output], ["child", "c1"]);
         assert.deepStrictEqual(recorder.timers, []);
 
-        // c1 still works at 20 minutes: that time is skipped. Once it ended, the next time starts the next child.
         yield* pass(10 * MINUTE);
         assert.strictEqual(recorder.children.length, 1);
         assert.isTrue(recorder.prints.some((print) => print.message === "routine skipped: its last run still runs" && print.data?.due === 20 * MINUTE));
@@ -275,7 +257,6 @@ describe("routines", () => {
         assert.deepStrictEqual(recorder.children.map((child) => [child.id, child.at]), [["c1", 10 * MINUTE], ["c2", 30 * MINUTE]]);
         recorder.workingChildren.clear();
 
-        // At the cap no child starts: that wakes the bot once, until a child starts again.
         recorder.refuseChildren = "2 children work now, as many as the cap";
         yield* pass(20 * MINUTE);
         assert.deepStrictEqual(routineWakes(recorder), [["mail-watch", "error", 40 * MINUTE]]);
@@ -286,8 +267,6 @@ describe("routines", () => {
         assert.strictEqual((yield* timers.routines).routines[0]?.failing, 0);
         assert.strictEqual(recorder.timers.length, 1);
 
-        // A message made the earlier child work again after the routine looked: that time is skipped, as when the
-        // routine sees it, and leaves a skipped run and no wake.
         recorder.workingChildren.clear();
         recorder.workingAgain = "c3";
         yield* pass(10 * MINUTE);
@@ -361,7 +340,6 @@ describe("routines", () => {
         assert.isTrue(recorder.commands[0]!.aborted);
         assert.deepStrictEqual(routineWakes(recorder), [["slow", "timeout", 12 * MINUTE]]);
         assert.strictEqual(recorder.timers[0]!.timer.run?.output, "still working");
-        // The default timeout is 10 minutes.
         yield* timers.addRoutine({ name: "slow", every: 60 * MINUTE, run: "sleep 1000" });
         assert.strictEqual((yield* timers.routines).routines[0]?.timeout_ms, 10 * MINUTE);
       }),
@@ -388,7 +366,6 @@ describe("routines", () => {
         const timers = yield* Timers;
         yield* timers.start;
         yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "check the build" });
-        // A wake the bot takes only much later keeps the timers busy from 5 to 17 minutes, past the time at 10.
         yield* timers.add(5 * MINUTE, "slow");
         yield* pass(17 * MINUTE);
         assert.deepStrictEqual(routineWakes(recorder), []);
@@ -398,7 +375,6 @@ describe("routines", () => {
         const wake = recorder.timers.at(-1)!.timer;
         assert.deepStrictEqual([wake.due_at, wake.note, wake.run?.due_at, wake.run?.due_times, wake.run?.started_at], [10 * MINUTE, "check the build", 10 * MINUTE, 1, 17 * MINUTE]);
         assert.isTrue(recorder.prints.some((print) => print.message === "routine late: one run makes up its times" && print.data?.due === 10 * MINUTE && print.data?.next === 20 * MINUTE));
-        // The schedule goes on from now.
         yield* pass(3 * MINUTE);
         assert.deepStrictEqual(routineWakes(recorder), [["tick", "note", 17 * MINUTE], ["tick", "note", 20 * MINUTE]]);
         assert.deepStrictEqual(yield* runsOf(sql, "tick"), [["woke", 10 * MINUTE, 1, 17 * MINUTE], ["woke", 20 * MINUTE, 1, 20 * MINUTE]]);
@@ -415,7 +391,6 @@ describe("routines", () => {
         yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "" });
         yield* timers.addRoutine({ name: "watch", every: 10 * MINUTE, run: "./watch.sh" });
         yield* timers.addRoutine({ name: "look", every: 10 * MINUTE, child: "look around" });
-        // Busy from 5 minutes to 3 hours: 18 times of each passed.
         yield* timers.add(5 * MINUTE, "slow");
         yield* pass(180 * MINUTE);
         release();
@@ -445,11 +420,9 @@ describe("routines", () => {
         yield* timers.addRoutine({ name: "watch", every: 10 * MINUTE, run: "./watch.sh" });
         yield* timers.addRoutine({ name: "look", every: 10 * MINUTE, child: "look around" });
         yield* pass(10 * MINUTE);
-        // A run the stop cuts off is kept as stopped.
         yield* timers.stop;
         recorder.workingChildren.clear();
         yield* advance(45 * MINUTE);
-        // 20, 30, 40 and 50 passed while stopped.
         yield* timers.start;
         yield* settle;
         assert.deepStrictEqual(routineWakes(recorder), [["tick", "note", 10 * MINUTE], ["tick", "note", 55 * MINUTE]]);
@@ -478,14 +451,12 @@ describe("routines", () => {
         yield* settle;
         assert.strictEqual(recorder.commands.length, 1);
         assert.deepStrictEqual(yield* runsOf(sql, "watch"), [["running", 10 * MINUTE, 1, 10 * MINUTE], ["skipped", 20 * MINUTE, 3, 40 * MINUTE]]);
-        // pots routine list counts the times of the skipped run, not the run.
         assert.deepStrictEqual((yield* timers.routines).routines[0]!.skipped, { times: 3, last: 40 * MINUTE });
       }),
     );
   });
 
   it("say in the wake and in the child's brief when a late run was due", () => {
-    // The wake is late by what it waited until now, after its run too: due 4.6 hours ago.
     const due_at = Date.now() - (4 * 60 + 35) * MINUTE;
     const run: RoutineRun = { id: 1, routine: "tick", started_at: due_at + 2 * MINUTE, ended_at: null, result: "woke", exit_code: null, output: "", due_at, due_times: 2 };
     const timer: DueTimer = { id: 1, due_at, note: "the morning brief", set_by: "routine", source: "tick", request_id: null, run_id: 1, child: null, created_at: run.started_at, run };
@@ -493,9 +464,7 @@ describe("routines", () => {
     const wake = renderTimerWake(timer, status);
     assert.match(wake, /^\[wake\] routine tick \(removed since\): its time came\./);
     assert.include(wake, "\nLate: 4.6 h. Pots could not run it at its time (the computer slept, or the gateway was stopped or held up), so it runs now, once for the 2 times that passed.\nNote: the morning brief\n");
-    // Its run on time, its delivery late: still late.
     assert.include(renderTimerWake({ ...timer, run: { ...run, due_times: 1, started_at: due_at } }, status), "\nLate: 4.6 h. Pots could not run it at its time");
-    // On time: no Late line, and a brief as it was given.
     const onTime = Date.now() - 5 * SECOND;
     assert.notInclude(renderTimerWake({ ...timer, due_at: onTime, run: { ...run, due_at: onTime, due_times: 1, started_at: onTime } }, status), "Late:");
     const due = { at: due_at, times: 1, started: due_at + (4 * 60 + 35) * MINUTE };
@@ -510,7 +479,6 @@ describe("routines", () => {
         const timers = yield* Timers;
         yield* timers.start;
         yield* timers.addRoutine({ name: "tick", every: 10 * MINUTE, note: "check the build" });
-        // The wake at 10 minutes cannot be delivered; the gateway stops, and starts again at 45 minutes.
         yield* pass(10 * MINUTE);
         yield* timers.stop;
         yield* advance(35 * MINUTE);
@@ -543,7 +511,6 @@ describe("routines", () => {
         assert.strictEqual(recorder.timers.length, 1);
         const wake = recorder.timers[0]!.timer;
         assert.deepStrictEqual([wake.note, wake.run?.result, wake.run?.due_at], ["check the build", "woke", 10 * MINUTE]);
-        // Once fired, it goes with the next prune.
         yield* pass(10 * MINUTE);
         assert.notInclude((yield* runsOf(sql, "tick")).map((run) => run[3]), 10 * MINUTE);
       }),
@@ -558,7 +525,6 @@ describe("routines", () => {
         yield* timers.addRoutine({ name: "a", every: 10 * MINUTE, run: "./slow.sh" });
         yield* timers.addRoutine({ name: "b", every: 5 * MINUTE, note: "" });
         yield* pass(5 * MINUTE);
-        // Claiming "a" at 10 minutes takes 6 minutes, as a long count would: "b", due at 10, is claimed at 16, past 15.
         const clock = (yield* Clock.Clock) as unknown as { currentTimestamp: number };
         const push = recorder.prints.push.bind(recorder.prints);
         recorder.prints.push = (...prints) => {
@@ -581,8 +547,6 @@ describe("routines", () => {
         const old = recorder.commands.at(-1)!;
         assert.strictEqual(old.command, "./old.sh");
         yield* timers.addRoutine({ name: "backup", every: 10 * MINUTE, run: "./new.sh" });
-        // The old command fails after the replacement: its run is kept, but it wakes nobody and does not count for the
-        // new routine.
         old.end(1);
         yield* settle;
         assert.deepStrictEqual(routineWakes(recorder), []);

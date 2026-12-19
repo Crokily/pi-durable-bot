@@ -1,8 +1,5 @@
 import { ADMIN_TASK, adminTaskInstalled, isElevated, NOT_SET_UP, runAsAdmin, runThroughTask, serveRequests, setupAdmin } from "../windows/admin.ts";
 
-// pots admin: a command as administrator on Windows, without Windows' prompt each time, as sudo without a password
-// does on Linux. Its words go to the command as they are, so it does not go through the parser of the other commands.
-
 export const ADMIN_HELP = `pots admin <command> [args...]   run a command as administrator, without Windows' prompt (Windows only)
 pots admin --check                 whether pots admin works on this computer now; exit code 0 when it does
 pots admin --setup                 make Windows' task that runs them; Windows asks once, on this computer's screen, and a person answers Yes
@@ -16,7 +13,6 @@ export async function runAdmin(args: readonly string[]): Promise<void> {
     console.log(ADMIN_HELP);
     return;
   }
-  // The task's own process: run the requests waiting for it, only as administrator, as the task starts it.
   if (first === "--serve") {
     if (process.platform !== "win32" || !isElevated()) return fail("pots admin --serve runs only in Windows' task, as administrator.");
     await serveRequests();

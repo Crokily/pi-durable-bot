@@ -10,56 +10,27 @@ import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
 import { bodyHash, conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, type QuoteSource, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
 
-// Email: the bot's own mailbox, through IMAP and SMTP, at any provider that offers them: AgentMail (an address made for
-// an agent, set up through its API), or an ordinary mailbox such as Gmail, iCloud, Fastmail or 163 with an app
-// password. One email conversation (an email and the replies to it, by Message-ID, In-Reply-To and References) is one
-// place. Addresses (only this folder parses them):
-//   place    <id>:#<conversation>                 email:#3f9a2b7c1d4e5f60   (a hash of the conversation's first Message-ID)
-//   message  <id>:#<conversation>/<Message-ID>    email:#3f9a2b7c1d4e5f60/CAO83Ym…@mail.gmail.com
-//   person   <id>:@<address>                      email:@colin@example.com, someone whose email passed DKIM for their
-//                                                 own domain, with the bot in To or Cc under that signature
-//            <id>:unverified:<address>            the same From that did not pass: anyone can write any From
-// There are no threads, edits or reactions.
-
-/**
- * What the inbox stores for this channel: an email INBOX got, one AgentMail's WebSocket told of first, or one the bot
- * sent (by send, with its send ID, or by call). trim: the logged parent's text hash and sender, or true in older inbox entries.
- */
 type Raw =
   | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean | QuoteSource; mail: Mail }
   | { source: "agentmail"; conversation: string; trim?: boolean | QuoteSource; mail: Mail }
   | { source: "sent"; sendId?: string; conversation: string; mail: Mail };
 
-/** What the channel keeps in channels/<id>.json in the bot's folder. */
 interface State {
-  /** The mailbox these belong to (address and IMAP server); another mailbox starts afresh. */
   mailbox?: string;
-  /** INBOX's UIDVALIDITY, and the last UID stored, below any held back: where the next read starts. */
   uidValidity?: number;
   uid?: number;
-  /** When the newest stored email came, for a read after INBOX was renumbered. */
   at?: number;
-  /**
-   * INBOX was renumbered and the email of the last day is being read again: the new UIDVALIDITY, which the UIDs in
-   * `ids` belong to meanwhile, and the last UID INBOX had when the renumbering was seen, where the reading ends.
-   */
   renumbered?: { uidValidity: number; uid: number };
-  /** The conversation of each Message-ID the channel saw, and its UID in INBOX (none for the bot's own), oldest first. */
   ids: Record<string, [string, number?]>;
-  /** This bot's random key, which the Message-ID of each send is made with: no one can guess it, nor another bot make it. */
   key?: string;
-  /** When the key was made: a send begun before it went out as Pots sent email then (see findSent). */
   keyAt?: number;
 }
 
-/** How many Message-IDs the state keeps; older ones are dropped, a thousand at a time. */
 const MAX_IDS = 10_000;
-/** How long an email whose DKIM key could not be looked up waits for DNS before it is taken as unverified. */
 const HOLD_MS = 60 * 60_000;
-/** How many messages are read from the server at once. */
 const BATCH = 10;
+const STARTTLS_PORTS = [143, 587, 25, 2525];
 
-/** Where a server is; its password comes from the secrets file at each start. */
 type Place = Omit<Server, "pass">;
 
 interface Settings {
@@ -69,11 +40,9 @@ interface Settings {
   readonly imap: Place;
   readonly smtp: Place;
   readonly secrets: string;
-  /** AgentMail's API and WebSocket, for a mailbox there. */
   readonly agentmail?: AgentMailHosts;
 }
 
-/** The servers with their passwords, and AgentMail's key, from the secrets file as it is now. */
 interface Logins {
   readonly imap: Server;
   readonly smtp: Server;
@@ -88,7 +57,6 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, resolver?:
   return new EmailChannel(config.id, settings(config), env, resolver);
 }
 
-/** The channel's settings from bot.json, or an error that says what is wrong. */
 function settings(config: ChannelConfig): Settings {
   const fail = (what: string): never => {
     throw new Error(`channel ${config.id}: ${what}`);
@@ -111,8 +79,7 @@ function settings(config: ChannelConfig): Settings {
     return {
       host: String(host).trim(),
       port: portNumber,
-      // 993 and 465 use TLS from the start; 143, 587 and 25 STARTTLS.
-      secure: ![143, 587, 25, 2525].includes(portNumber),
+      secure: !STARTTLS_PORTS.includes(portNumber),
       user: typeof user === "string" && user.trim() ? user.trim() : address,
       ...(tls === false ? { plain: true } : {}),
     };
@@ -122,7 +89,6 @@ function settings(config: ChannelConfig): Settings {
   const name = config.name;
   if (name !== undefined && typeof name !== "string") fail('"name" must be the name people see on the bot\'s email');
   const imap = server("imap", 993);
-  // Tests give AgentMail's hosts of their own, on this computer; a mailbox on AgentMail's IMAP server gets AgentMail's.
   const given = config.agentmail as Partial<AgentMailHosts> | undefined;
   if (given !== undefined) {
     const local = (url: unknown, schemes: string[]) => {
@@ -147,7 +113,6 @@ function settings(config: ChannelConfig): Settings {
   };
 }
 
-/** The passwords and AgentMail's key from the secrets file, read at each start, so a corrected file counts at the next try. */
 function logins(settings: Settings): Logins {
   let values: Record<string, string>;
   try {
@@ -163,7 +128,6 @@ function logins(settings: Settings): Logins {
   return { imap: { ...settings.imap, pass: imap }, smtp: { ...settings.smtp, pass: smtp }, ...(settings.agentmail && key ? { key } : {}) };
 }
 
-/** The KEY=value lines of an env file. */
 function readEnv(file: string): Record<string, string> {
   const values: Record<string, string> = {};
   for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -173,12 +137,10 @@ function readEnv(file: string): Record<string, string> {
   return values;
 }
 
-/** A conversation's key, from its first Message-ID. */
 function conversationKey(messageId: string): string {
   return createHash("sha256").update(messageId.trim()).digest("hex").slice(0, 16);
 }
 
-/** A Message-ID without its angle brackets, as it goes in an address. */
 function bare(messageId: string): string {
   return messageId.trim().replace(/^<|>$/g, "");
 }
@@ -188,7 +150,6 @@ class EmailChannel implements ChannelAdapter {
   readonly #settings: Settings;
   readonly #env: ChannelEnv;
   readonly #resolver: Resolver | undefined;
-  /** The mailbox and AgentMail, with the logins read at the last start. */
   #imap?: Imap;
   #smtp?: Server;
   #agentmail?: AgentMail;
@@ -198,15 +159,10 @@ class EmailChannel implements ChannelAdapter {
   #stopping = new AbortController();
   #watching?: Promise<void>;
   #listening?: Promise<void>;
-  /** The emails AgentMail's WebSocket told of, read one after another. */
   #heard: Promise<void> = Promise.resolve();
-  /** The UIDs above the cursor that are stored, after a held email, so a read again skips them. */
-  readonly #done = new Set<number>();
-  /** When each held message was first tried, by UID. */
-  readonly #tries = new Map<number, number>();
-  /** Per conversation, the end of the last send asked for: the next one goes after it. */
+  readonly #storedAboveCursor = new Set<number>();
+  readonly #heldSince = new Map<number, number>();
   readonly #turns = new Map<string, Promise<void>>();
-  /** The email last read for a file, parsed, so the files of one email are read from the server and parsed once. */
   #lastSource?: { key: string; parsed: Promise<ParsedMail> };
 
   constructor(id: string, settings: Settings, env: ChannelEnv, resolver: Resolver | undefined) {
@@ -217,7 +173,6 @@ class EmailChannel implements ChannelAdapter {
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
   }
 
-  /** What the channel keeps, read at the start: a state file that is there but cannot be read fails the start. */
   get #kept(): State {
     if (!this.#state) throw new Error(`channel ${this.id} is not started`);
     return this.#state;
@@ -227,12 +182,6 @@ class EmailChannel implements ChannelAdapter {
     return { address: this.person(this.#settings.address), name: this.#env.botName, bot: true };
   }
 
-  // ---- Connect ----
-
-  /**
-   * Sign in to SMTP and IMAP, open INBOX, and watch it from where the last run stopped. A login the server refuses
-   * fails the start, with the server's words; later failures are logged and tried again.
-   */
   async start(sink: ChannelSink): Promise<void> {
     const stopping = new AbortController();
     this.#stopping = stopping;
@@ -241,8 +190,6 @@ class EmailChannel implements ChannelAdapter {
     const mailbox = `${this.#settings.address} ${this.#settings.imap.host}`;
     const state = readState(this.#stateFile);
     const kept = state?.mailbox === mailbox ? state : { mailbox, ids: {} };
-    // A new key, or a new mailbox's state, is written once the mailbox connected: a start that fails changes nothing,
-    // so the state of the mailbox before (its cursor and key) is there when it comes back.
     const fresh = !kept.key;
     this.#state = fresh ? { ...kept, key: randomBytes(32).toString("hex"), keyAt: Date.now() } : kept;
     const imap = new Imap(login.imap);
@@ -274,7 +221,6 @@ class EmailChannel implements ChannelAdapter {
         sink.log("email: reading INBOX failed; trying again", { error: errorText(error) });
       },
     );
-    // A stop while it connects ends the watch before INBOX opened.
     void this.#watching.then(() => first?.reject(new Error(`channel ${this.id} stopped while it started`)));
     try {
       await connected;
@@ -296,12 +242,10 @@ class EmailChannel implements ChannelAdapter {
     }
   }
 
-  /** Store an email AgentMail's WebSocket told of, read through its API, unless IMAP brought it already. */
   async #hear(agentmail: AgentMail, messageId: string, at: number): Promise<void> {
     if (this.#kept.ids[messageId] || this.#stopping.signal.aborted) return;
-    const { mail, temporary } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
-    // A key DNS did not give now: IMAP brings it, and holds it until DNS answers.
-    if (temporary || this.#kept.ids[mail.id]) return;
+    const { mail, dkimTempError } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
+    if (dkimTempError || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
     const trim = await this.#quoteOf(mail, conversation);
     await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
@@ -317,29 +261,19 @@ class EmailChannel implements ChannelAdapter {
     await Promise.all(watching);
   }
 
-  /** The watch reads INBOX from where the last run stopped as soon as it connects. */
   async backfill(): Promise<void> {}
 
-  /**
-   * Read INBOX from the cursor and store each new email, in UID order. The first start of a mailbox begins with the
-   * email that comes next, not the mailbox's history. An email whose DKIM key could not be looked up is held back,
-   * and the cursor waits before it, until DNS answers or an hour has passed; the ones after it are stored meanwhile.
-   */
   async #pull(inbox: Inbox): Promise<void> {
     if (this.#kept.uidValidity === undefined) {
       this.#write({ ...this.#kept, uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1), at: Date.now() });
       return;
     }
     if (this.#kept.uidValidity !== inbox.uidValidity) {
-      // The old UIDs mean nothing now. The email of the last day, up to where INBOX ended when the renumbering was
-      // seen, is read again, and what the log has is not stored twice; then the cursor goes to that end, so the
-      // mailbox's history is not read, and what came after is read as any new email. The cursor moves only when all
-      // of it was read: a reading that fails is done again, up to the same end, also after a restart.
       if (this.#kept.renumbered?.uidValidity !== inbox.uidValidity) {
         this.#sink?.log("email: INBOX was renumbered (its UIDVALIDITY changed); reading the email of the last day again");
         const ids = Object.fromEntries(Object.entries(this.#kept.ids).map(([id, [conversation]]) => [id, [conversation] as [string]]));
         this.#write({ ...this.#kept, ids, renumbered: { uidValidity: inbox.uidValidity, uid: Math.max(0, inbox.uidNext - 1) } });
-        this.#done.clear();
+        this.#storedAboveCursor.clear();
       }
       const end = this.#kept.renumbered!.uid;
       const again = (await inbox.uidsSince((this.#kept.at ?? Date.now()) - 24 * 60 * 60_000)).filter((uid) => uid <= end);
@@ -350,7 +284,7 @@ class EmailChannel implements ChannelAdapter {
       const { renumbered: _, ...rest } = this.#kept;
       this.#write({ ...rest, uidValidity: inbox.uidValidity, uid: end });
     }
-    const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#done.has(uid));
+    const uids = (await inbox.uidsFrom((this.#kept.uid ?? 0) + 1)).filter((uid) => !this.#storedAboveCursor.has(uid));
     let held = false;
     for (let i = 0; i < uids.length; i += BATCH) {
       let next = this.#kept;
@@ -360,26 +294,22 @@ class EmailChannel implements ChannelAdapter {
         else if (!held) next = { ...this.#kept, uid: message.uid, at: Math.max(next.at ?? 0, message.at) };
       }
       this.#write(held ? this.#kept : { ...this.#kept, uid: next.uid ?? this.#kept.uid, at: next.at ?? this.#kept.at });
-      // What is below the cursor is not read again; only what came after a held email is remembered as done.
-      for (const uid of this.#done) if (uid <= (this.#kept.uid ?? 0)) this.#done.delete(uid);
+      for (const uid of this.#storedAboveCursor) if (uid <= (this.#kept.uid ?? 0)) this.#storedAboveCursor.delete(uid);
     }
   }
 
-  /** Store one email from INBOX, unless it waits for DNS. again: read after INBOX was renumbered, below the cursor. */
   async #take(fetched: Fetched, uidValidity: number, again = false): Promise<"stored" | "held"> {
     const key = fetched.uid;
-    // Of an email too large to read, only its header came.
-    const { mail, temporary } = fetched.large ? { mail: await readLarge(fetched.source, fetched.at, fetched.large), temporary: false } : await readMail(fetched.source, fetched.at, this.#resolver);
-    if (temporary && !again) {
-      const first = this.#tries.get(key) ?? Date.now();
-      this.#tries.set(key, first);
+    const { mail, dkimTempError } = fetched.large ? { mail: await readLarge(fetched.source, fetched.at, fetched.large), dkimTempError: false } : await readMail(fetched.source, fetched.at, this.#resolver);
+    if (dkimTempError && !again) {
+      const first = this.#heldSince.get(key) ?? Date.now();
+      this.#heldSince.set(key, first);
       if (Date.now() - first < HOLD_MS) {
         this.#sink?.log("email: a DKIM key could not be looked up; the email waits and is read again", { uid: fetched.uid });
         return "held";
       }
     }
     const conversation = this.#conversationOf(mail);
-    // Stored already: AgentMail's WebSocket told of it, or it is the bot's own, copied to the bot. Only its UID is new.
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
       const trim = await this.#quoteOf(mail, conversation);
@@ -387,16 +317,11 @@ class EmailChannel implements ChannelAdapter {
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
     this.#remember(mail.id, conversation, fetched.uid);
-    if (!again) this.#done.add(key);
-    this.#tries.delete(key);
+    if (!again) this.#storedAboveCursor.add(key);
+    this.#heldSince.delete(key);
     return "stored";
   }
 
-  /**
-   * The conversation an email belongs to: its own, when the channel saw it before; else its parent's (In-Reply-To),
-   * else that of the newest earlier email it names (References); else a new one, named after the first email of the
-   * chain it names, so replies that come before their parent still meet.
-   */
   #conversationOf(mail: Mail): string {
     const known = (id: string | undefined) => (id === undefined ? undefined : this.#kept.ids[id]?.[0]);
     return (
@@ -407,7 +332,6 @@ class EmailChannel implements ChannelAdapter {
     );
   }
 
-  /** Note an email's conversation and its UID in INBOX (a UID known before stays). */
   #remember(id: string, conversation: string, uid?: number): void {
     const ids = { ...this.#kept.ids };
     const before = ids[id]?.[1];
@@ -422,8 +346,6 @@ class EmailChannel implements ChannelAdapter {
     writeState(this.#stateFile, state);
     this.#state = state;
   }
-
-  // ---- Addresses ----
 
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
@@ -456,7 +378,6 @@ class EmailChannel implements ChannelAdapter {
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
-  /** The bot's own address, also with a "+tag" after its local part. */
   #isMe(address: string | undefined): boolean {
     if (!address) return false;
     const [local, domain] = address.toLowerCase().split("@");
@@ -464,12 +385,9 @@ class EmailChannel implements ChannelAdapter {
     return domain === myDomain && (local === myLocal || local?.startsWith(`${myLocal}+`) === true);
   }
 
-  // ---- Translate ----
-
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
     const m = raw.mail;
-    // Only what the bot sent: anyone can write the bot's address in From.
     const fromMe = raw.source === "sent";
     const others = new Set([m.from, ...(m.replyTo ?? []), ...m.to, ...m.cc].flatMap((each) => (each && !this.#isMe(each.address) ? [each.address] : [])));
     const person: PersonInfo = fromMe
@@ -486,7 +404,6 @@ class EmailChannel implements ChannelAdapter {
     if (m.replyTo?.length && !(m.replyTo.length === 1 && m.replyTo[0]!.address === m.from?.address)) head.push(`Reply-To: ${people(m.replyTo)}`);
     if (m.automatic) head.push(m.automatic);
     const trimmed = raw.source !== "sent" && raw.trim ? withoutQuote(m.text, raw.trim === true ? undefined : raw.trim) : { text: m.text };
-    // An email with only an HTML part: the bot opens the part, a file of the message, when it wants to read it.
     let body = !trimmed.text.trim() && m.files.some((file) => file.index === "html") ? `(This email has no plain text part; its HTML part is the file ${HTML_FILE}.)` : trimmed.text;
     if (trimmed.quote) body += "\n\n(The quoted earlier email of this conversation is left out.)";
     if (m.cut) body += `\n\n(Cut here: the email's text has ${m.cut} characters.)`;
@@ -522,11 +439,6 @@ class EmailChannel implements ChannelAdapter {
     ];
   }
 
-  /**
-   * Whether the email is from who its From says: a DKIM signature that passed, of From's own domain (DMARC's
-   * alignment), that covers From and the header that names the bot (To or Cc). So no one can write as someone else,
-   * nor send the bot a signed email that person sent to others, or to the bot in Bcc.
-   */
   #verified(m: Mail): boolean {
     if (m.repeated) return false;
     const headers = [...(m.to.some((each) => this.#isMe(each.address)) ? ["to"] : []), ...(m.cc.some((each) => this.#isMe(each.address)) ? ["cc"] : [])];
@@ -535,13 +447,6 @@ class EmailChannel implements ChannelAdapter {
     );
   }
 
-  // ---- Send ----
-
-  /**
-   * An email names its own recipients, and the code does not guess them: an answer is call("send") with the bot's own
-   * to and cc. send starts a new email to a person; to a conversation or an email it is refused, before the outbox
-   * records it, except Pots' own automatic line, which answers the email people waited on (RFC 3834).
-   */
   async checkText(to: Address, text: string, line?: AutomaticLine): Promise<string | undefined> {
     if (!text.trim()) return "An email needs some text.";
     const target = this.#parse(to);
@@ -553,10 +458,6 @@ class EmailChannel implements ChannelAdapter {
     return "why" in answer ? `No automatic reply to ${line.answering}: ${answer.why}.` : undefined;
   }
 
-  /**
-   * A send to a person starts a new email to them, whose subject is the text's first line. Pots' own automatic line
-   * answers the email people waited on: to its Return-Path only, with Auto-Submitted: auto-replied (RFC 3834).
-   */
   async send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage> {
     const target = this.#parse(to);
     const ownId = this.#ownId(sendId);
@@ -572,7 +473,6 @@ class EmailChannel implements ChannelAdapter {
       );
     }
     if (!line) throw new Error((await this.checkText(to, text))!);
-    // In the conversation's turn from now: an answer the bot sends meanwhile with call goes after this line.
     return this.#inTurn(target.conversation, async () => {
       const answer = await this.#autoReplyTo(line.answering);
       if ("why" in answer) throw new Error(`No automatic reply to ${line.answering}: ${answer.why}.`);
@@ -580,7 +480,6 @@ class EmailChannel implements ChannelAdapter {
     });
   }
 
-  /** Pots' own line, as an automatic reply to the email people waited on. */
   #autoReply(answer: { mail: Mail; conversation: string; returnPath: string }, text: string, ownId: string, sendId: string): Promise<SentMessage> {
     const { mail: head, conversation, returnPath } = answer;
     return this.#deliver({
@@ -597,10 +496,6 @@ class EmailChannel implements ChannelAdapter {
     });
   }
 
-  /**
-   * Run the work in the conversation's turn: after the sends to it that came before, from send and call alike, so its
-   * emails go out in the order they were asked for.
-   */
   #inTurn<T>(conversation: string, work: () => Promise<T>): Promise<T> {
     const mine = (this.#turns.get(conversation) ?? Promise.resolve()).then(work);
     const ended = mine.then(
@@ -614,30 +509,18 @@ class EmailChannel implements ChannelAdapter {
     return mine;
   }
 
-  /**
-   * The Message-ID of the email of a send ID: the same for the send again after a crash, and made with this bot's own
-   * key, so no one can guess it and two bots never make the same one.
-   */
   #ownId(sendId: string): string {
     return `<${this.#mark(sendId)}.pots@${this.#settings.address.split("@")[1]}>`;
   }
 
-  /** The mark of a send ID, made with this bot's key: in its Message-ID, and in X-Pots-Send, which a server keeps. */
   #mark(sendId: string): string {
     return createHmac("sha256", this.#kept.key ?? "").update(sendId).digest("hex").slice(0, 24);
   }
 
-  /** The Message-ID Pots gave a send before each bot had a key: a hash of the send ID alone. */
   #legacyId(sendId: string): string {
     return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
   }
 
-  /**
-   * The sender and hash if the log keeps the whole text of the email this one answers (in the conversation the channel noted for it,
-   * else in this one's), so the bot has it and its quote can go. Not when the channel saw it but the log keeps only
-   * who, where and when, as for email from someone not on wakeFrom, nor when it is not in the log yet, nor when its text
-   * was cut or not read: then the quote is all the bot has of it.
-   */
   async #quoteOf(mail: Mail, conversation: string): Promise<false | QuoteSource> {
     if (mail.inReplyTo === undefined) return false;
     const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
@@ -645,15 +528,14 @@ class EmailChannel implements ChannelAdapter {
     return { ...(parent.bodyHash ? { hash: parent.bodyHash } : {}), ...(parent.from ? { sender: parent.from.address, ...(parent.from.name ? { name: parent.from.name } : {}) } : {}) };
   }
 
-  /** An email the log keeps, by its conversation and Message-ID. */
   async #logged(conversation: string, messageId: string): Promise<(Mail & { bodyHash?: string }) | undefined> {
     const raws = (await this.#sink?.logged(this.message(conversation, messageId)).catch(() => [])) ?? [];
     return raws.find((raw): raw is Mail => typeof raw === "object" && raw !== null && (raw as Mail).id === messageId);
   }
 
   /**
-   * The email an automatic reply answers, and where it goes: its Return-Path. Not to email no person wrote just now
-   * (Auto-Submitted other than "no", a list's, a bulk sender's, a bounce), nor to a null Return-Path (RFC 3834 §2).
+   * An automatic reply goes to the Return-Path (https://www.rfc-editor.org/rfc/rfc3834.html#section-4), not to email with
+   * Auto-Submitted other than "no" nor to a null Return-Path (https://www.rfc-editor.org/rfc/rfc3834.html#section-2).
    */
   async #autoReplyTo(answering: Address): Promise<{ mail: Mail; conversation: string; returnPath: string } | { why: string }> {
     const parsed = this.owns(answering) ? this.#parse(answering) : undefined;
@@ -669,11 +551,6 @@ class EmailChannel implements ChannelAdapter {
     return { mail, conversation: parsed.conversation, returnPath: mail.returnPath };
   }
 
-  /**
-   * Build the email with nodemailer's composer and send it through SMTP. The channel never writes to the mailbox:
-   * findSent finds the email in Sent only where the server keeps a copy there. The bot's signature goes under the text,
-   * after "-- ", unless the text ends with it already.
-   */
   async #deliver(out: {
     to: Mailbox[];
     cc: Mailbox[];
@@ -713,7 +590,6 @@ class EmailChannel implements ChannelAdapter {
     const source = await composer.compile().build();
     if (!this.#imap || !this.#smtp) throw new Error(`channel ${this.id} is not started`);
     await this.#sink?.sending(this.place(out.conversation));
-    // Each is one plain address (plainAddress), which nodemailer reads as it is.
     const recipients = [...out.to, ...out.cc, ...(out.bcc ?? [])].map((each) => each.address);
     const { serverId, refused } = await this.#imap.send(this.#smtp, source, { from: settings.address, to: recipients });
     if (refused.length) this.#sink?.log("email: the SMTP server refused some recipients", { refused: refused.length });
@@ -744,12 +620,6 @@ class EmailChannel implements ChannelAdapter {
     return { message: this.message(out.conversation, id), place: this.place(out.conversation), raw: { source: "sent", ...(out.sendId ? { sendId: out.sendId } : {}), conversation: out.conversation, mail } satisfies Raw };
   }
 
-  /**
-   * The email with this send ID in Sent, sent since `since`: what a send that a crash cut off did, as Sent keeps it. It
-   * is this bot's by its Message-ID or its X-Pots-Send mark, both made with the bot's key, so a bot that shares the
-   * mailbox never takes another's. A send begun before the key was made is looked for as Pots sent it then, by the
-   * hash of its send ID or its X-Pots-Send-Id, and stays in the conversation it went to.
-   */
   async findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined> {
     if (!this.#imap) throw new Error(`channel ${this.id} is not started`);
     const ownId = this.#ownId(sendId);
@@ -776,17 +646,8 @@ class EmailChannel implements ChannelAdapter {
     throw new Error("Email has no reactions.");
   }
 
-  /**
-   * call("send", params): an email with nodemailer's message fields: to, cc, bcc (addresses, or this channel's person
-   * addresses), subject, text (Markdown, also made the HTML part), html, attachments ({ path } of a local file, or
-   * { filename, content }), replyTo, headers; inReplyTo, a message address or Message-ID, makes it an answer to that
-   * email in its conversation: it only threads it (In-Reply-To, References and a "Re:" subject from the logged email),
-   * and never names recipients. It is logged as the bot's own.
-   */
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (method !== "send") throw new Error(`The email channel's call takes "send", with nodemailer's message fields (to, cc, bcc, subject, text, html, attachments, inReplyTo, replyTo, headers); not ${JSON.stringify(method)}.`);
-    // Each recipient is one plain address. A string is a list of them, read with nodemailer's addressparser (quoted
-    // names, comments, groups), or this channel's person addresses.
     const mailboxes = (value: unknown, field: string): Mailbox[] => {
       const entries = value === undefined ? [] : Array.isArray(value) ? value : [value];
       const one = (address: unknown, name: unknown, written: unknown): Mailbox => {
@@ -837,10 +698,10 @@ class EmailChannel implements ChannelAdapter {
         id = parsed.message ?? "";
       } else {
         id = id.startsWith("<") ? id : `<${id}>`;
+        if (!id.includes("@")) throw new Error(`"inReplyTo" takes a message address or a Message-ID such as <id@example.com>, not ${JSON.stringify(params.inReplyTo)}`);
         conversation = this.#kept.ids[id]?.[0] ?? conversationKey(id);
       }
       if (!id) throw new Error('"inReplyTo" takes a message address or a Message-ID, not a conversation');
-      // An email the log keeps no header of (unlisted): its ID alone, and the bot gives the subject.
       const head = await this.#logged(conversation, id);
       inReplyTo = id;
       references = head ? [...head.references.filter((each) => each !== id).slice(-30), id] : [id];
@@ -860,7 +721,6 @@ class EmailChannel implements ChannelAdapter {
     });
     const headers = typeof params.headers === "object" && params.headers !== null ? (params.headers as Record<string, string>) : undefined;
     const replyTo = params.replyTo !== undefined ? mailboxes(params.replyTo, "replyTo") : undefined;
-    // In the conversation's turn: after Pots' own line on its way there, as the outbox would send it.
     const sent = await this.#inTurn(conversation, () =>
       this.#deliver({
         to,
@@ -893,11 +753,6 @@ class EmailChannel implements ChannelAdapter {
     };
   }
 
-  /**
-   * A file of an email (an attachment, or its HTML part), by the URL translate gave it: the email is read again, from
-   * INBOX by its UID (imaps://…), or through AgentMail's API (…/raw), and the file taken from it. The files of one
-   * email, also asked for at once, read and parse it once.
-   */
   async fetchFile(file: FileInfo, signal?: AbortSignal): Promise<Uint8Array> {
     const url = file.url ?? "";
     const imap = /^imaps:\/\/[^/]+\/INBOX;UIDVALIDITY=(\d+);UID=(\d+)#(\d+|html)$/.exec(url);
@@ -910,7 +765,6 @@ class EmailChannel implements ChannelAdapter {
         ? this.#imap!.source(Number(imap[1]), Number(imap[2]))
         : this.#agentmail!.source(decodeURIComponent(agentmail![1]!.slice(this.#agentmail!.messageUrl("").length)), signal);
       const entry = { key, parsed: source.then(parse) };
-      // A read or parse that failed is not kept: the next try reads again.
       entry.parsed.catch(() => {
         if (this.#lastSource === entry) this.#lastSource = undefined;
       });
@@ -931,7 +785,6 @@ function errorText(error: unknown): string {
   return response && !error.message.includes(response) ? `${error.message} (${response})` : error.message;
 }
 
-/** The state file, or undefined when there is none; one that cannot be read fails, so no downtime email is skipped. */
 function readState(file: string): State | undefined {
   if (!existsSync(file)) return undefined;
   try {

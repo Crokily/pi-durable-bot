@@ -9,18 +9,11 @@ import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 
-/** Slack message metadata type on messages the bot sends. The payload holds the send ID. */
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
 
-/**
- * Markdown read and written as the Chat SDK does (remark with GFM), and with emphasis that touches Chinese, Japanese or
- * Korean punctuation, as Slack shows it: "*日立列出的问题：*车队" is bold in Slack, and CommonMark alone reads its
- * asterisks as text.
- */
 const markdownReader = unified().use(remarkParse).use(remarkGfm).use(remarkCjkFriendly);
 const markdownWriter = unified().use(remarkStringify).use(remarkGfm).use(remarkCjkFriendly);
 
-/** A message's formatted text as Markdown. */
 export function markdownOfAst(ast: Message<unknown>["formatted"]): string {
   return markdownWriter.stringify(ast);
 }
@@ -29,35 +22,23 @@ const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payloa
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;
 
-/**
- * The Chat SDK Slack adapter, used only to translate between Slack and plain text.
- * Changes to its behavior:
- * - Socket events, interactions and slash commands go to `onSocketEvent`, which stores them, before the ack. The SDK
- *   acks first and routes through Chat handlers; this bot does neither.
- * - Posts made inside `postWithSendId` carry the send ID as message metadata, so a send can be found again. Such a post
- *   is not tried again when Slack's answer did not come (no answer, a broken connection, an HTTP error): Slack may have
- *   taken it. The channel looks for it by its send ID before it posts again. "Too many requests" is still tried again.
- * - Link previews are not awaited: the SDK waits for unfurls that only its own handlers would store.
- * - Slack's mrkdwn is read with emphasis next to CJK punctuation, as Slack shows it (markdownReader).
- * - A bare @name stays as written. The SDK makes it a Slack mention: of a person whose name it has seen, or else
- *   "<@name>", which Slack shows as that text when no person has that ID. The bot mentions people by address, which the
- *   channel turns into Slack mentions itself.
- */
 export class GatewaySlackAdapter extends SlackAdapter {
-  /** Every event, interaction and slash command, before the ack. */
   onSocketEvent?: (body: Record<string, unknown>, type: string) => Promise<void>;
   onSocketError?: (error: unknown) => void;
 
   constructor(config: ConstructorParameters<typeof SlackAdapter>[0]) {
     const retryConfig: RetryOptions = { ...(config?.webClientOptions?.retryConfig ?? retryPolicies.tenRetriesInAboutThirtyMinutes) };
-    // p-retry stops trying when this throws. The Slack SDK passes its retryConfig to p-retry as it is.
+    /*
+     * p-retry stops trying when onFailedAttempt throws (https://github.com/sindresorhus/p-retry/blob/v4.6.2/index.js#L66-L71),
+     * and the Slack SDK passes its retryConfig to p-retry as it is (https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L773).
+     */
     (retryConfig as { onFailedAttempt?: (error: { code?: string }) => void }).onFailedAttempt = (error) => {
       if (pendingMetadata.getStore() && (error.code === ErrorCode.RequestError || error.code === ErrorCode.HTTPError)) throw error;
     };
     super({ ...config, webClientOptions: { ...config?.webClientOptions, retryConfig } });
-    // The SDK's last step before a post: bare @names to <@name>, then emoji placeholders. Only the emoji are kept.
+    // The SDK's finalize turns bare @names into <@name>, then emoji placeholders: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L346-L348
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
-    // The SDK's reading of a message: its mrkdwn as Markdown, then parsed; here with the CJK rules.
+    // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
     (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) =>
       markdownReader.parse(slackMrkdwnToMarkdown(mrkdwn)) as Message<unknown>["formatted"];
   }
@@ -75,7 +56,7 @@ export class GatewaySlackAdapter extends SlackAdapter {
     try {
       await this.onSocketEvent(body, eventType);
     } catch (error) {
-      // No ack: Slack delivers the event again.
+      // Without an ack, Slack sends the event again: https://docs.slack.dev/apis/events-api/using-socket-mode#events
       this.onSocketError?.(error);
       return;
     }
@@ -99,12 +80,10 @@ export class GatewaySlackAdapter extends SlackAdapter {
     return links;
   }
 
-  /** Post Markdown into a Chat SDK thread ID, with the send ID in the message metadata. */
   postWithSendId(threadId: string, markdown: string, sendId: string) {
     return pendingMetadata.run({ event_type: SEND_EVENT_TYPE, event_payload: { send_id: sendId } }, () => this.postMessage(threadId, { markdown }));
   }
 
-  /** A Slack message as plain text: names, mentions and formatting resolved. */
   translate(event: SlackEvent): Promise<Message<unknown>> {
     return this.parseSlackMessage(event, this.encodeThreadId({ channel: event.channel ?? "", threadTs: event.thread_ts ?? event.ts ?? "" }));
   }

@@ -2,10 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkingSign } from "../src/core/channel.ts";
 import { WORKING_CAP_MS, Working } from "../src/gateway/working.ts";
 
-// The typing people see where the bot works (src/gateway/working.ts), on its own, on a clock the test moves: when the
-// channel's sign shows again, when it stops, and what a refusal does.
-
-/** A sign that records its calls. refuse: the next shows fail, as a platform refuses. slow: shows wait for release. */
 function recordedSign(every: number, options: { stop?: boolean } = {}) {
   const calls: string[] = [];
   let refuse = false;
@@ -83,7 +79,6 @@ describe("typing where the bot works", () => {
     await vi.advanceTimersByTimeAsync(WORKING_CAP_MS);
     expect(sign.calls.filter((call) => call.startsWith("show"))).toHaveLength(shows);
 
-    // After a restart, the time that passed counts: 4 minutes in, 6 are left; 10 minutes in, nothing shows.
     shown.start("p:#b", "p:#b/1", Date.now() - 4 * 60_000);
     await vi.advanceTimersByTimeAsync(6 * 60_000 - 1);
     expect(shown.places).toEqual(["p:#b"]);
@@ -103,7 +98,6 @@ describe("typing where the bot works", () => {
     shown.start("p:#a", "p:#a/2");
     await vi.advanceTimersByTimeAsync(0);
     expect(sign.calls.slice(-2)).toEqual(["stop p:#a/1", "show p:#a/2"]);
-    // The same message or thread again: the sign stays, and the cap counts from now.
     shown.start("p:#a", "p:#a/2");
     await vi.advanceTimersByTimeAsync(WORKING_CAP_MS - 1);
     expect(shown.places).toEqual(["p:#a"]);
@@ -172,8 +166,6 @@ describe("typing where the bot works", () => {
 });
 
 describe("typing before a send", () => {
-  // The live test on Discord: the show again every 8 s went out while the reply's send was on its way, reached Discord
-  // after the message, and showed "is typing…" again under the reply.
   it("stops the sign and waits for a show on its way, so the show never reaches the platform after the message", async () => {
     const sign = recordedSign(8_000);
     const { shown } = working(sign.sign);
@@ -189,7 +181,6 @@ describe("typing before a send", () => {
     expect(shown.places).toEqual([]);
     sign.release();
     await before;
-    // The send goes now. No show comes after it, also when the sign would have shown again.
     sign.calls.push("send");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/1", "stop p:#a/1", "send"]);
@@ -204,7 +195,6 @@ describe("typing before a send", () => {
     void shown.beforeSend("p:#a").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toBe(true);
-    // A place without typing: at once too.
     ready = false;
     void shown.beforeSend("p:#b").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
@@ -222,7 +212,6 @@ describe("typing before a send", () => {
     sign.release();
   });
 
-  // Slack: a second send in a thread waited 2 s for the clear of the first, with no show on its way.
   it("never waits for a stop, and a show that waits behind one when the sign stops does not go", async () => {
     const calls: string[] = [];
     let clear = () => {};
@@ -241,12 +230,10 @@ describe("typing before a send", () => {
     void shown.beforeSend("p:#a").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toBe(true);
-    // The clear is still on its way: the second send does not wait for it.
     ready = false;
     void shown.beforeSend("p:#a").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toBe(true);
-    // A new message there: its show waits behind the clear. A send now stops it, and does not wait.
     shown.start("p:#a", "p:#a/2");
     ready = false;
     void shown.beforeSend("p:#a").then(() => void (ready = true));
@@ -254,7 +241,6 @@ describe("typing before a send", () => {
     expect(ready).toBe(true);
     clear();
     await vi.advanceTimersByTimeAsync(100_000);
-    // No show of p:#a/2; its clear changes nothing.
     expect(calls).toEqual(["show p:#a/1", "stop p:#a/1", "stop p:#a/2"]);
   });
 

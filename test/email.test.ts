@@ -7,7 +7,6 @@ import { Effect } from "effect";
 import { simpleParser } from "mailparser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Counts how often a message is parsed, to see that the files of one email parse it once.
 const parses = vi.hoisted(() => ({ count: 0 }));
 vi.mock("mailparser", async (original) => {
   const real = await original<typeof import("mailparser")>();
@@ -20,10 +19,6 @@ import { bodyHash, conversationName, replySubject, withoutQuote } from "../src/c
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
-
-// The email channel against a mail server on this computer (ImapKit for IMAP, smtp-server for SMTP) and a fake of
-// AgentMail's API and WebSocket: what it stores and when, what it makes of an email, who it takes the sender for,
-// what it sends, and that it changes nothing in the mailbox.
 
 const windows = process.platform === "win32";
 const colinKey = dkimKey();
@@ -58,7 +53,6 @@ interface Stored {
   raw: unknown;
 }
 
-/** keep: the log keeps what was stored, as the gateway's does for email it does not log as unlisted. */
 function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[] } = {}): ChannelSink {
   return {
     receive: options.receive ?? (async (id, raw) => void stored.push({ id, raw })),
@@ -85,7 +79,6 @@ function make(extra: Record<string, unknown> = {}, target = server): ChannelAdap
   return channel;
 }
 
-/** The BODY.PEEK items of the UID FETCH commands the IMAP server got: their UIDs, and their part of the source. */
 const peeks = () =>
   server.imap.control.journal({ type: "imap" }).flatMap((each) => {
     const entry = each as { command?: string; args?: unknown[] };
@@ -123,10 +116,8 @@ describe("email channel: receiving", () => {
     expect(h.place!.address).toMatch(/^email:#[0-9a-f]{16}$/);
     expect(channel!.placeOf(h.message!)).toBe(h.place!.address);
     expect(channel!.placeOf("email:@colin@example.com")).toBeUndefined();
-    // An answer, which looks in nothing; then a look in Sent for a send, as after a crash.
     await channel!.send("email:@colin@example.com", "Done\nDone.", "read-only-1");
     await channel!.findSent(h.place!.address, "read-only-2", Date.now() - 60_000);
-    // Read with EXAMINE and BODY.PEEK: no flag was set, and nothing was stored, moved or added.
     for (const message of server.control.listMessages("INBOX")) expect(message.flags).toEqual([]);
     const commands = server.imap.control.journal({ type: "imap" }).map((entry) => ("command" in entry ? entry.command : ""));
     expect(commands).toContain("EXAMINE");
@@ -202,9 +193,7 @@ describe("email channel: receiving", () => {
       "the bot's own address, unsigned": `email:unverified:${BOT}`,
       "a second To header": "email:unverified:colin@example.com",
     });
-    // Anyone can write the bot's address in From: such an email is not the bot's own.
     expect((await one(stored[cases.findIndex(([name]) => name === "the bot's own address, unsigned")]!.raw)).fromMe).toBe(false);
-    // Copied with two others: a group, and no mention.
     const cc = await one(stored[1]!.raw);
     expect(cc).toMatchObject({ place: { kind: "group" }, mentionsMe: false });
     expect(cc.text).toBe(`Subject: 2\nTo: Bob <bob@acme.com>\nCc: ${BOT}, Carol <carol@acme.com>\n\nx`);
@@ -245,9 +234,7 @@ describe("email channel: receiving", () => {
         signed,
       ),
     );
-    // In-Reply-To names an email the channel never saw, References the first one.
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Trip", text: "And breakfast", inReplyTo: "<unseen@x>", references: ["<root@x>", "<unseen@x>"], messageId: "<r2@x>" }, signed));
-    // A reply first, then what it answers: both in the conversation of the first email the reply names.
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Lunch", text: "Yes\n\n在 2026年12月9日 15:00，Bob 写道：\n> Lunch?", inReplyTo: "<lunch@x>", references: ["<lunch@x>"], messageId: "<early@x>" }, signed));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Lunch", text: "Lunch?", messageId: "<lunch@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(5), { timeout: 10_000 });
@@ -257,7 +244,6 @@ describe("email channel: receiving", () => {
     expect(early!.place!.address).not.toBe(root!.place!.address);
     expect(r1!.replyTo).toBe(`${root!.place!.address}/root@x`);
     expect(r1!.text).toBe("Subject: Re: Trip\nTo: juno@example.org\n\nNear the station, please.\n\n(The quoted earlier email of this conversation is left out.)");
-    // The quote of an email the channel did not have stays.
     expect(early!.text).toContain("> Lunch?");
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
@@ -273,9 +259,24 @@ describe("email channel: receiving", () => {
     expect(reply.text).not.toContain("left out");
   });
 
+  it("takes an empty Message-ID or In-Reply-To <> for none, and keeps every other ID as mailparser gives it", { timeout: 20_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
+    server.deliver(raw("Alice <alice@example.com>", "A", "Message-ID: <>"));
+    server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: <>"));
+    server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: <c@example.com>", "In-Reply-To: <>"));
+    server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", "In-Reply-To: <>"));
+    server.deliver(raw("Erin <erin@example.com>", "E", 'Message-ID: <"case review"@example.com>'));
+    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", 'In-Reply-To: <"case review"@example.com>'));
+    await vi.waitFor(() => expect(stored).toHaveLength(6), { timeout: 10_000 });
+    const [a, b, c, d, e, f] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(new Set([a, b, c, d, e].map((each) => each!.place!.address)).size).toBe(5);
+    expect([f!.place!.address, f!.replyTo]).toEqual([e!.place!.address, e!.message]);
+  });
+
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
     const stored: Stored[] = [];
-    // The log keeps nothing of what is stored: who, where and when only.
     await make().start(sink(stored));
     server.deliver(await email({ from: "Ann <ann@acme.com>", to: [BOT, "colin@example.com"], subject: "Invoice", text: "Please send the invoice to our new address.", messageId: "<ann@x>" }));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
@@ -350,16 +351,54 @@ describe("email channel: receiving", () => {
     const prices = await one(stored[1]!.raw);
     expect(prices.text).toBe(`Subject: Prices\nTo: ${BOT}\n\nSee the list at our page: https://example.com/list`);
     expect(prices.files).toEqual([
-      { name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#html$/) },
+      { name: "email.html", type: "text/html; charset=utf-8", size: Buffer.byteLength(`\ufeff${html}`), url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#html$/) },
       { name: "prices.csv", type: "text/csv", size: 22, url: expect.stringMatching(/^imaps:\/\/127\.0\.0\.1\/INBOX;UIDVALIDITY=\d+;UID=2#1$/) },
       { name: "icon.png", type: "image/png", size: 8, url: expect.stringMatching(/#2$/) },
     ]);
-    // The HTML part as it came, after a byte order mark that tells a browser it is UTF-8.
     const page = Buffer.from((await channel!.fetchFile!(prices.files![0]!, new AbortController().signal)) as Uint8Array);
     expect(page.length).toBe(prices.files![0]!.size);
     expect(page.toString("utf8")).toBe(`\ufeff${html}`);
     const bytes = await channel!.fetchFile!(prices.files![1]!, new AbortController().signal);
     expect(Buffer.from(bytes as Uint8Array).toString()).toBe("name,price\nbooth,1200\n");
+  });
+
+  it("marks a delivery report automatic whatever the case its Content-Type is written in", { timeout: 20_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const types = ["multipart/report", "Multipart/Report", "MULTIPART/REPORT"];
+    for (const [n, type] of types.entries()) {
+      server.deliver(
+        [
+          "From: Mail Delivery System <relay@mx.example.net>",
+          `To: ${BOT}`,
+          "Subject: Undelivered Mail Returned to Sender",
+          `Message-ID: <dsn-${n}@mx.example.net>`,
+          "MIME-Version: 1.0",
+          `Content-Type: ${type}; report-type=delivery-status; boundary="b"`,
+          "",
+          "--b",
+          "Content-Type: text/plain",
+          "",
+          "Your message could not be delivered.",
+          "--b",
+          "Content-Type: message/delivery-status",
+          "",
+          "Reporting-MTA: dns; mx.example.net",
+          "",
+          "Final-Recipient: rfc822; nobody@example.com",
+          "Action: failed",
+          "Status: 5.1.1",
+          "--b--",
+          "",
+        ].join("\r\n"),
+      );
+    }
+    await vi.waitFor(() => expect(stored).toHaveLength(types.length), { timeout: 10_000 });
+    for (const each of stored) {
+      const report = await one(each.raw);
+      expect(report.person).toMatchObject({ bot: true });
+      expect(report.text).toContain("Automatic: a delivery report (delivery-status)");
+    }
   });
 
   it("reads and parses an email once for all of its files, asked for at once as the gateway asks", async () => {
@@ -388,38 +427,35 @@ describe("email channel: receiving", () => {
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     const news = await one(stored[0]!.raw);
     expect(news.text).toBe(`Subject: News\nTo: ${BOT}\n\n(This email has no plain text part; its HTML part is the file email.html.)`);
-    expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: 3 + Buffer.byteLength(html), url: expect.stringMatching(/#html$/) }]);
+    expect(news.files).toEqual([{ name: "email.html", type: "text/html; charset=utf-8", size: Buffer.byteLength(`\ufeff${html}`), url: expect.stringMatching(/#html$/) }]);
     expect(Buffer.from((await channel!.fetchFile!(news.files![0]!, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${html}`);
-    // An HTML part whose bytes are GB2312, as its charset says: decoded, it is the same text in UTF-8.
+    const meeting = "<p>会议改到<b>周三</b>。</p>";
+    const meetingInGb2312 = Buffer.from("PHA+u+HS6bjEtb08Yj7W3Mj9PC9iPqGjPC9wPg==", "base64");
     const gb = Buffer.concat([
       Buffer.from(`From: ${COLIN}\r\nTo: ${BOT}\r\nSubject: GB\r\nMessage-ID: <gb@x>\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=gb2312\r\nContent-Transfer-Encoding: 8bit\r\n\r\n`),
-      // "<p>会议改到<b>周三</b>。</p>" in GB2312.
-      Buffer.from("PHA+u+HS6bjEtb08Yj7W3Mj9PC9iPqGjPC9wPg==", "base64"),
+      meetingInGb2312,
     ]);
     server.deliver(gb);
     await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
     const file = (await one(stored[1]!.raw)).files![0]!;
-    expect(Buffer.from((await channel!.fetchFile!(file, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe("\ufeff<p>会议改到<b>周三</b>。</p>");
+    expect(Buffer.from((await channel!.fetchFile!(file, new AbortController().signal)) as Uint8Array).toString("utf8")).toBe(`\ufeff${meeting}`);
   });
 
   it("does not lay out or parse the HTML of an email, and keeps an email it cannot read with why, then reads the next", { timeout: 60_000 }, async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
-    // A table with huge spans, which a text layout of the table grows to millions of cells, and HTML nested 200,000
-    // deep, which overflows the stack of a parser that recurses.
     const table = '<table><tr><td rowspan="1000000" colspan="1000000">x</td></tr></table>'.repeat(20);
     const deep = `${"<div>".repeat(200_000)}deep${"</div>".repeat(200_000)}`;
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "table", html: table, messageId: "<table@x>" }));
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "deep", html: deep, messageId: "<deep@x>" }));
-    // A header larger than mailparser takes (1 MB): no one can read it.
+    // mailparser's splitter takes at most 1 MB of header per MIME node (https://github.com/zone-eu/mailsplit/blob/v5.4.31/lib/message-splitter.js#L13).
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "huge", text: "x", headers: { "X-Long": "a".repeat(2 * 1024 * 1024) }, messageId: "<huge@x>" }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "after", text: "still read", messageId: "<after@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(4), { timeout: 30_000 });
     expect(stored.map((each) => each.id)).toEqual(["message:<table@x>", "message:<deep@x>", expect.stringMatching(/^message:<[0-9a-f]{32}@pots\.invalid>$/), "message:<after@x>"]);
     const [first, second, huge, after] = await Promise.all(stored.map((each) => one(each.raw)));
-    // The HTML parts, kept as files (with the line end that closes a single part's body).
-    expect(first!.files![0]!).toMatchObject({ name: "email.html", size: 3 + table.length + 1 });
-    expect(second!.files![0]!).toMatchObject({ name: "email.html", size: 3 + deep.length + 1 });
+    expect(first!.files![0]!).toMatchObject({ name: "email.html", size: Buffer.byteLength(`\ufeff${table}\n`) });
+    expect(second!.files![0]!).toMatchObject({ name: "email.html", size: Buffer.byteLength(`\ufeff${deep}\n`) });
     expect(huge!.text).toBe("Subject: \n\n(Pots could not read this email: Max header size for a MIME node exceeded.)");
     expect(after!.text).toBe(`Subject: after\nTo: ${BOT}\n\nstill read`);
     await vi.waitFor(() => expect(state().uid).toBe(4));
@@ -427,8 +463,6 @@ describe("email channel: receiving", () => {
 
   it("reads only the header of an email over 40 MB, with a note and no files, and groups such emails by what is read of them", { timeout: 60_000 }, async () => {
     const stored: Stored[] = [];
-    // Two emails over 40 MB, each with an HTML part, before a small one: read together, the large ones only as far as
-    // their header.
     const html = `<p>${"x".repeat(41 * 1024 * 1024)}</p>`;
     const mails = [
       await email({ from: COLIN, to: BOT, subject: "Big one", html, messageId: "<big1@x>" }, signed),
@@ -497,7 +531,6 @@ describe("email channel: receiving", () => {
         logs,
         receive: async (id, raw) => {
           if (id === "message:<two@x>" && !failed) {
-            // While the reading fails, an email with an old date is moved into INBOX, and one whose DKIM key DNS does not give now comes.
             failed = true;
             server.deliver(await email({ from: COLIN, to: BOT, subject: "late", text: "x", messageId: "<late@x>" }, signed), new Date(Date.now() - 5 * 24 * 60 * 60_000));
             failing.add("slow.example");
@@ -540,7 +573,6 @@ describe("email channel: receiving", () => {
     expect(kept.renumbered.uidValidity).not.toBe(before);
     expect(kept.renumbered.uid).toBe(12);
     expect(kept.ids["<m1@x>"]).toEqual([expect.any(String), 1]);
-    // The log keeps no header of it: the answer threads it by its ID alone, and the bot gives the subject.
     const m1 = (await one(stored[0]!.raw)).message!;
     await expect(channel!.call("send", { inReplyTo: m1, to: COLIN, text: "about m1" })).rejects.toThrow(`needs "subject": the log keeps no header of ${m1}`);
     await channel!.call("send", { inReplyTo: m1, to: COLIN, subject: "Re: m1", text: "about m1" });
@@ -562,7 +594,6 @@ describe("email channel: receiving", () => {
     await make().start({ ...sink(), log: (message) => void (message === "email: reading INBOX failed; trying again" && failures.push(Date.now())) });
     await vi.waitFor(() => expect(failures).toHaveLength(3), { timeout: 25_000 });
     expect(refusal.hits).toBe(3);
-    // 4 seconds after the first, 8 after the second.
     expect(failures[2]! - failures[1]!).toBeGreaterThan(7_000);
   });
 });
@@ -606,7 +637,6 @@ describe("email channel: sending", () => {
     server.deliver(await email({ from: COLIN, to: [BOT, "Bob <bob@acme.com>"], cc: "carol@acme.com", replyTo: "list@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>", references: ["<older@x>"] }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     const trip = await one(stored[0]!.raw);
-    // inReplyTo only threads it: no one is named, so it does not go.
     await expect(channel!.call("send", { inReplyTo: trip.message, text: "To all of you" })).rejects.toThrow('call("send") needs "to" (or "cc" or "bcc"): the people the email goes to. "inReplyTo" only threads it, and names no one');
     expect(server.received).toHaveLength(0);
     const result = await channel!.call("send", { inReplyTo: trip.message, to: COLIN, cc: "Bob <bob@acme.com>", text: "Here is the **plan**:\n- fly Tuesday" });
@@ -649,9 +679,17 @@ describe("email channel: sending", () => {
     }
   });
 
+  it("refuses an inReplyTo that is empty or no Message-ID, and sends nothing for it", async () => {
+    await started();
+    for (const inReplyTo of ["", "   ", "<>", "payment reminder"]) {
+      await expect(channel!.call("send", { inReplyTo, to: COLIN, subject: "Hello", text: "hi" })).rejects.toThrow('"inReplyTo" takes a message address or a Message-ID');
+    }
+    expect(server.received).toHaveLength(0);
+    await channel!.call("send", { inReplyTo: "ext-1@mail.example.com", to: COLIN, subject: "Re: Hello", text: "hi" });
+    expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<ext-1@mail.example.com>");
+  });
+
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {
-    // A state file from before each bot had a key, with the newest email of each conversation, still reads: its cursor
-    // and conversations stay, and a key is made once, at the next start.
     const { stored } = await started({ signature: undefined });
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Old", text: "old", messageId: "<old@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
@@ -668,7 +706,6 @@ describe("email channel: sending", () => {
     await channel!.send("email:@colin@example.com", "Hi\nthere", "send-1");
     const first = (await simpleParser(server.received[0]!.raw)).messageId!;
     expect(first).toMatch(/^<[0-9a-f]{24}\.pots@example\.org>$/);
-    // Not a hash of the send ID alone, which anyone could make.
     const { createHash } = await import("node:crypto");
     expect(first).not.toContain(createHash("sha256").update("send-1").digest("hex").slice(0, 24));
     await channel!.stop();
@@ -677,7 +714,6 @@ describe("email channel: sending", () => {
     await channel!.send("email:@colin@example.com", "Hi\nthere", "send-1");
     expect((await simpleParser(server.received[1]!.raw)).messageId).toBe(first);
     await channel!.stop();
-    // Another bot, on the same domain.
     const other = mkdtempSync(join(tmpdir(), "pots-email-other-"));
     try {
       channel = createChannel(server.config(secrets, {}) as ChannelConfig, { botDir: other, botName: "Rex", log: () => {} }, dns);
@@ -697,7 +733,6 @@ describe("email channel: sending", () => {
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     await channel!.stop();
     const before = readFileSync(join(dir, "channels", "email.json"), "utf8");
-    // Another mailbox, whose login the server refuses: the start fails, and changes nothing.
     await expect(make({ address: "other@example.org" }).start(sink())).rejects.toThrow(/SMTP/);
     await channel!.stop();
     expect(readFileSync(join(dir, "channels", "email.json"), "utf8")).toBe(before);
@@ -709,17 +744,15 @@ describe("email channel: sending", () => {
 
   it("answers Pots' own line automatically, to the Return-Path of the email people wait on only, as RFC 3834 says", { timeout: 30_000 }, async () => {
     const { stored } = await started();
-    // head: header lines a server or a sender put above the rest.
     const delivered = async (fields: Record<string, unknown>, head = "") => server.deliver(Buffer.concat([Buffer.from(head), await email({ from: COLIN, to: BOT, ...fields }, signed)]));
     await delivered({ cc: "bob@acme.com", replyTo: "list@acme.com", subject: "Trip", text: "Plan it", messageId: "<trip@x>", references: ["<older@x>"] }, "Return-Path: <bounces+colin@example.com>\r\n");
     await delivered({ subject: "Away", text: "I am away", messageId: "<away@x>", headers: { "Auto-Submitted": "auto-replied" } }, "Return-Path: <colin@example.com>\r\n");
     await delivered({ subject: "News", text: "news", messageId: "<news@x>", headers: { "List-Id": "<news.acme.com>" } }, "Return-Path: <news-bounces@acme.com>\r\n");
     await delivered({ subject: "Null", text: "x", messageId: "<null@x>" }, "Return-Path: <>\r\n");
     await delivered({ subject: "None", text: "x", messageId: "<none@x>" });
-    // A comment that looks like an address, and a quoted local part with one in it: the path is what RFC 5322 reads.
+    // Return-Path holds one address in angle brackets, with comments in parentheses around it (https://www.rfc-editor.org/rfc/rfc5322#section-3.6.7).
     await delivered({ subject: "Comment", text: "x", messageId: "<comment@x>" }, "Return-Path: (<colin@example.com>) <>\r\n");
     await delivered({ subject: "Quoted", text: "x", messageId: "<quoted@x>" }, 'Return-Path: <"x<colin@example.com>"@acme.com>\r\n');
-    // Auto-Submitted twice, the first saying "no"; a list's List-Post alone; and "no" with a parameter, which a person sent.
     await delivered({ subject: "Twice", text: "x", messageId: "<twice@x>" }, "Return-Path: <colin@example.com>\r\nAuto-Submitted: no\r\nAuto-Submitted: auto-generated\r\n");
     await delivered({ subject: "Post", text: "x", messageId: "<post@x>", headers: { "List-Post": "<mailto:team@acme.com>" } }, "Return-Path: <team-bounces@acme.com>\r\n");
     await delivered({ subject: "Person", text: "x", messageId: "<person@x>", headers: { "Auto-Submitted": "no; x-test=yes" } }, "Return-Path: <colin@example.com>\r\n");
@@ -737,7 +770,6 @@ describe("email channel: sending", () => {
     expect(mail.inReplyTo).toBe("<trip@x>");
     expect(mail.references).toEqual(["<older@x>", "<trip@x>"]);
     expect(sent.place).toBe(trip!.place!.address);
-    // No automatic reply to automatic email, a list's, a bounce, or an email with no Return-Path; refused before it is recorded.
     const refusals = await Promise.all([away, news, nulled, none, comment, quoted, twice, post].map((each) => channel!.checkText!(each!.place!.address, line, { answering: each!.message! })));
     expect(refusals).toEqual([
       `No automatic reply to ${away!.message}: it is automatic email (Auto-Submitted: auto-replied).`,
@@ -766,7 +798,6 @@ describe("email channel: sending", () => {
     server.deliver(Buffer.concat([Buffer.from("Return-Path: <colin@example.com>\r\n"), await email({ from: COLIN, to: BOT, subject: "Trip", text: "Plan it", messageId: "<trip@x>" }, signed)]));
     await vi.waitFor(() => expect(stored).toHaveLength(1), { timeout: 10_000 });
     const trip = await one(stored[0]!.raw);
-    // The line is with the SMTP server when the bot answers.
     const line = channel!.send(trip.place!.address, "I am stuck.", "stuck:1:email", { answering: trip.message! });
     await vi.waitFor(() => expect(held).toBe(1), { timeout: 10_000 });
     const answer = channel!.call("send", { inReplyTo: trip.message, to: COLIN, text: "Here is the plan" });
@@ -778,11 +809,9 @@ describe("email channel: sending", () => {
 
   it("sends to each mailbox it is given only: one plain address each, read as RFC 5322 writes them", { timeout: 20_000 }, async () => {
     await started();
-    // A quoted name with a comma and an address in it is one mailbox.
     const result = await channel!.call("send", { to: '"team@example.org, Bob" <bob@example.org>', cc: [{ address: "Dana@Acme.com", name: "Dana" }], subject: "Hi", text: "hi" });
     expect(result).toMatchObject({ to: [{ address: "bob@example.org", name: "team@example.org, Bob" }], cc: [{ address: "dana@acme.com", name: "Dana" }] });
     expect(server.received[0]!.to).toEqual(["bob@example.org", "dana@acme.com"]);
-    // What is not one plain address is refused, and nothing goes.
     for (const to of [{ address: "team@example.org, bob@example.org" }, { address: '"a,b"@example.org' }, "Bob", '"x<a@acme.com>"@example.org', "email:@a,evil@example.org"]) {
       await expect(channel!.call("send", { to, subject: "Hi", text: "hi" })).rejects.toThrow(/is not one email address|bad email address/);
     }
@@ -823,10 +852,8 @@ describe("email channel: sending", () => {
     expect(found).toMatchObject({ message: expect.stringMatching(/^email:#[0-9a-f]{16}\//), place });
     expect((await one(found!.raw)).text).toBe("Subject: Hi\nTo: colin@example.com\n\nhello\n\n-- \nJuno, Colin's AI assistant");
     expect(await channel!.findSent(colin, "never-sent", Date.now() - 60_000)).toBeUndefined();
-    // A server that refuses the search: not "not sent", which would send it again.
     server.imap.script.add({ on: "command", command: "UID SEARCH", mailbox: "Sent", send: "$TAG NO [UNAVAILABLE] Try again later\r\n", times: 1 });
     await expect(channel!.findSent(colin, "send-copy", Date.now() - 60_000)).rejects.toThrow("refused to search");
-    // An answer to the server's Message-ID is in the conversation.
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Hi", text: "ok", inReplyTo: "<0100019b-server-id@email.amazonses.com>", references: ["<0100019b-server-id@email.amazonses.com>"], messageId: "<ok@x>" }, signed));
     await vi.waitFor(() => expect(stored.map((each) => each.id)).toContain("message:<ok@x>"), { timeout: 10_000 });
     expect((await one(stored.at(-1)!.raw)).place!.address).toBe(place);
@@ -840,7 +867,6 @@ describe("email channel: sending", () => {
         server.control.addMessage("Sent", { raw, flags: ["\\Seen"] }),
       );
     const legacyId = (sendId: string) => `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@example.org>`;
-    // A state from before each bot had a key: it knows the conversation of an email sent then, by its Message-ID.
     await started();
     await channel!.stop();
     const { key: _key, keyAt: _keyAt, ...before } = state();
@@ -849,18 +875,15 @@ describe("email channel: sending", () => {
     await started();
     const { key } = state();
     const mark = (sendId: string) => createHmac("sha256", key).update(sendId).digest("hex").slice(0, 24);
-    // This bot's: by its Message-ID alone, or by its X-Pots-Send alone, as a server that gives its own Message-ID keeps it.
     await copy({ "Message-ID": `<${mark("new-1")}.pots@example.org>` });
     await copy({ "Message-ID": "<ses-1@amazonses.com>", "X-Pots-Send": mark("new-2") });
     expect(await channel!.findSent(colin, "new-1", since)).toMatchObject({ message: expect.stringMatching(new RegExp(`/${mark("new-1")}\\.pots@example\\.org$`)) });
     expect((await channel!.findSent(colin, "new-2", since))?.message).toMatch(/\/ses-1@amazonses\.com$/);
-    // Begun before the key: by the hash of its send ID alone, or its X-Pots-Send-Id alone, in the conversation it went to.
     await copy({ "Message-ID": legacyId("old-1") });
     await copy({ "Message-ID": "<ses-2@amazonses.com>", "X-Pots-Send-Id": "old-2" });
     expect(await channel!.findSent(colin, "old-1", since)).toMatchObject({ place: "email:#0123456789abcdef" });
     expect(await channel!.findSent(colin, "old-2", since)).toMatchObject({ place: "email:#fedcba9876543210" });
     expect(state().ids["<ses-2@amazonses.com>"]).toEqual(["fedcba9876543210"]);
-    // Only a send begun before the key is looked for so; another bot's X-Pots-Send-Id is not this bot's.
     await copy({ "Message-ID": "<ses-3@amazonses.com>", "X-Pots-Send-Id": "old-3" });
     expect(await channel!.findSent(colin, "old-3", Date.now())).toBeUndefined();
     await channel!.send(colin, "Hi\nhello", "shared");
@@ -986,7 +1009,6 @@ describe("email channel: bot.json", () => {
     expect(replySubject("Trip")).toBe("Re: Trip");
     expect(replySubject("RE: Trip")).toBe("RE: Trip");
     expect(replySubject("回复：行程")).toBe("回复：行程");
-    // A conversation is named as mail apps show it, without the replies' and forwards' prefixes.
     expect(conversationName("Re: Fwd: RE[2]: Trip")).toBe("Trip");
     expect(conversationName("回复：转发: 行程")).toBe("行程");
     expect(conversationName("Report: Q3")).toBe("Report: Q3");
@@ -998,7 +1020,6 @@ describe("email channel: bot.json", () => {
     const more = "Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today\n> Bring the plans.";
     expect(withoutQuote(more, parent)).toEqual({ text: more });
     expect(withoutQuote(more.replace("Bob", "Bob <bob@x.com>"), parent).text).toBe("Yes");
-    // Thunderbird and Fastmail give only the name.
     const bob = { ...parent, name: "Bob" };
     expect(withoutQuote(more, bob).text).toBe("Yes");
     expect(withoutQuote("好\n\n在 2026/12/15 15:00, Bob 写道:\n> *Lunch?*", bob).text).toBe("好");
@@ -1008,14 +1029,11 @@ describe("email channel: bot.json", () => {
     }
     const other = more.replace("Bob", "Ann <ann@x.com>");
     expect(withoutQuote(other, parent)).toEqual({ text: other });
-    // An answer between the quoted lines keeps all of it.
     expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
-    // A quote with no line saying who wrote it stays.
     for (const text of ["New requirement:\n> Cancel Friday.", "Thanks.\n\n新的要求：\n> 取消周五的部署。"]) {
       expect(withoutQuote(text)).toEqual({ text });
     }
     expect(withoutQuote("Look at this:\n\n> a quote").text).toBe("Look at this:\n\n> a quote");
-    // The line before a one-line attribution is the sender's, however long; an attribution that wrapped goes whole.
     const price = "Do not make a reservation until I confirm the price.";
     expect(withoutQuote(`${price}\nOn Tue, Dec 1, 2026 at 10:00 AM Bob <bob@x.com> wrote:\n> Book it?`).text).toBe(price);
     expect(withoutQuote(`Yes\n\nOn Tue, Dec 1, 2026 at 10:00 AM Colin Zheng <\ncolin@example.com> wrote:\n> Lunch?`).text).toBe("Yes");
@@ -1025,9 +1043,6 @@ describe("email channel: bot.json", () => {
 });
 
 describe("email channel: wakeFrom in the log", () => {
-  // Email whose sender, place and thread are not on wakeFrom, as the gateway logs it: who, where, when, nothing they
-  // wrote. The owner's address wakes the bot only when the email is verified; a conversation on the list wakes it for
-  // anyone's answer there.
   it("keeps no text of email from people and conversations not on the list", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
@@ -1051,14 +1066,12 @@ describe("email channel: wakeFrom in the log", () => {
     };
     const owner = await decide(new Set(["email:@colin@example.com"]));
     expect(owner.decided).toEqual(["to the waker", "unlisted", "unlisted", "unlisted"]);
-    // Nor the subject, which names the conversation only for listed mail.
     for (const table of ["gw_inbox", "gw_events", "gw_messages", "gw_places", "gw_threads"]) {
       for (const { name } of await owner.sql.all<{ name: string }>(`SELECT name FROM pragma_table_info('${table}')`)) {
         expect(await owner.sql.all(`SELECT 1 FROM ${table} WHERE CAST("${name}" AS TEXT) LIKE '%SECRET%'`)).toEqual([]);
       }
     }
     await owner.sql.close();
-    // Following the conversation: Bob's answer there wakes the bot too.
     const following = await decide(new Set(["email:@colin@example.com", plan.place!.address]));
     expect(following.decided).toEqual(["to the waker", "unlisted", "unlisted", "to the waker"]);
     await following.sql.close();
@@ -1089,7 +1102,6 @@ describe("email channel: AgentMail", () => {
     const sockets = new WebSocketServer({ server: http, path: "/v0" });
     const subscribed: unknown[] = [];
     sockets.on("connection", (socket, request) => {
-      // The key goes in the Authorization header, not in the URL, where errors and logs would show it.
       if (request.headers.authorization !== "Bearer am_us_test" || request.url?.includes("am_us_test")) socket.close(4001, "unauthorized");
       socket.on("message", (data) => {
         subscribed.push(JSON.parse(String(data)));
@@ -1121,12 +1133,9 @@ describe("email channel: AgentMail", () => {
       const [file] = fast.files!;
       expect(file!.url).toBe(`http://127.0.0.1:${port}/v0/inboxes/${encodeURIComponent(BOT)}/messages/${encodeURIComponent("<fast@x>")}/raw#0`);
       expect(Buffer.from((await channel!.fetchFile!(file!, new AbortController().signal)) as Uint8Array).toString()).toBe("attached");
-      // The bot answers before IMAP brings the email.
-      // To whom the bot names, not whom the email came from.
       await channel!.call("send", { inReplyTo: fast.message, to: "dana@acme.com", text: "first answer" });
       expect(server.received.at(-1)!.to).toEqual(["dana@acme.com"]);
       expect((await simpleParser(server.received.at(-1)!.raw)).inReplyTo).toBe("<fast@x>");
-      // IMAP brings the same email later: not stored again; the email after it is.
       server.deliver(raw);
       server.deliver(await email({ from: COLIN, to: BOT, subject: "Slow", text: "later", messageId: "<later@x>" }, signed));
       await vi.waitFor(() => expect(stored.map((each) => each.id).filter((id) => id.startsWith("message:"))).toEqual(["message:<fast@x>", "message:<later@x>"]), { timeout: 10_000 });

@@ -1,6 +1,6 @@
 import { Clock, Context, Effect, FiberHandle, FiberSet, Layer, ManagedRuntime, Option, Schedule } from "effect";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import type { Address, AutomaticLine, ChannelAdapter, ChannelSink } from "../core/channel.ts";
+import type { Address, ChannelAdapter, ChannelSink } from "../core/channel.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Delivered, WakeTarget } from "../core/wake.ts";
 import { Channels, platform } from "./channels.ts";
@@ -9,7 +9,7 @@ import type { LogError } from "./errors.ts";
 import { Attachments } from "./files.ts";
 import { Forms, type StoredForm } from "./forms.ts";
 import { Inbox } from "./inbox.ts";
-import { MessageLog } from "./log.ts";
+import { MessageLog, type OutageNotice } from "./log.ts";
 import { Outbox, type OutboxHooks, type SendResult } from "./outbox.ts";
 import type { Routine, RoutineInput, RoutineListing } from "./routines.ts";
 import { type AddedTimer, type Timer, Timers, type WakeOptions } from "./timers.ts";
@@ -19,7 +19,6 @@ import { Waker, type WakerHooks } from "./waker.ts";
 
 const HEARTBEAT_MS = 60_000;
 
-/** The gateway core of one bot as Effect services: log, channels, files, inbox, waker, outbox, timers. */
 export function gatewayLayer(sql: Sql, options: GatewayOptions) {
   const config = Layer.succeed(GatewayConfig, options);
   const tracing = tracingLayer(sql, options.bot).pipe(Layer.provide(config));
@@ -37,7 +36,6 @@ export function gatewayLayer(sql: Sql, options: GatewayOptions) {
 type Core = Attachments | Channels | Forms | GatewayConfig | Inbox | MessageLog | Outbox | Telemetry | Timers | WakeSpans | Waker;
 type Services = Core | Background;
 
-/** Tasks of the gateway that run in the background, and effects started by adapters' callbacks. Both stop with it. */
 class Background extends Context.Service<
   Background,
   {
@@ -53,11 +51,6 @@ class Background extends Context.Service<
   );
 }
 
-/**
- * The gateway core of one bot, the same for every platform: inbox, message log, waker, outbox and timers. Channel
- * adapters only translate; everything they receive goes through here. The core runs on Effect; this class is its
- * face for the bot, in promises.
- */
 export class Gateway {
   readonly #runtime: ManagedRuntime.ManagedRuntime<Services, LogError>;
   readonly #channels: Channels["Service"];
@@ -72,7 +65,6 @@ export class Gateway {
   #stopping: Promise<void> | undefined;
   readonly timers: TimersHandle;
   readonly forms: FormsHandle;
-  /** pi's telemetry on the gateway's tracer, for the agent: its spans join the gateway's traces. */
   readonly telemetry: PiTelemetry;
 
   private constructor(
@@ -99,7 +91,6 @@ export class Gateway {
     this.forms = new FormsHandle((effect) => this.#run(effect));
   }
 
-  /** Open the gateway's tables on the bot's connection. */
   static async open(sql: Sql, options: GatewayOptions): Promise<Gateway> {
     const runtime = ManagedRuntime.make(gatewayLayer(sql, options));
     try {
@@ -134,10 +125,6 @@ export class Gateway {
     return this.#channels.list();
   }
 
-  /**
-   * Start with the given adapters: finish what the last process left, connect, then backfill what was missed.
-   * Undecided events from before go to the waker first, so nothing decided in this run is offered twice.
-   */
   start(target: WakeTarget, adapters: readonly ChannelAdapter[]): Promise<void> {
     const self = this;
     return this.#runtime.runPromise(
@@ -165,10 +152,6 @@ export class Gateway {
     );
   }
 
-  /**
-   * Wake the bot no more: stop the timers and the waker. A decision in progress is finished and delivered first.
-   * Undecided events stay in the log for the next start. Everything else, the bot's actions too, keeps working.
-   */
   pauseWakes(): Promise<void> {
     return this.#run(
       Effect.gen(function* () {
@@ -178,7 +161,6 @@ export class Gateway {
     );
   }
 
-  /** Stop everything. Calls after this fail with "the gateway is stopped". */
   stop(): Promise<void> {
     this.#stopping ??= this.#stop();
     return this.#stopping;
@@ -202,7 +184,6 @@ export class Gateway {
     }
   }
 
-  /** Add a channel account while running. */
   addChannel(adapter: ChannelAdapter, requireConnected = false): Promise<void> {
     return this.#run(this.#channels.add(adapter, (each) => this.#sink(each), requireConnected));
   }
@@ -216,10 +197,6 @@ export class Gateway {
     return this.#runtime.runSync(this.#channels.adapterFor(address));
   }
 
-  /**
-   * Wake the bot for something of its own: deliver hands it to the bot inside a wake span,
-   * as a timer does, so pots trace lists it with the agent's run for it.
-   */
   wake(attributes: Record<string, string>, deliver: (caller: TelemetrySpan | undefined) => Promise<Delivered>): Promise<Delivered> {
     const telemetry = this.telemetry;
     const wakeSpans = this.#wakeSpans;
@@ -234,17 +211,13 @@ export class Gateway {
     );
   }
 
-  // ---- Actions ----
-
-  /**
-   * wakes: the agent's submission IDs this send answers. trace: the agent's tool call, when the send comes from one.
-   * The send's span is in the tool call's trace, or else in the first wake's, and links to the wakes. line: Pots' own
-   * automatic line, and the message it answers.
-   */
-  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan, line?: AutomaticLine): Promise<SendResult> {
+  send(sendId: string, to: Address, text: string, wakes: readonly string[] = [], trace?: TelemetrySpan): Promise<SendResult> {
     const parent = this.telemetry.spanOf(trace);
-    // The outbox's effect starts at once, so the send takes its place in its place's line in the order of these calls.
-    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent, line));
+    return this.#run(this.#outbox.send(sendId, to, text, this.#wakeSpans.find(wakes), parent));
+  }
+
+  postLine(notice: OutageNotice, wakes: readonly string[] = []): Promise<void> {
+    return this.#run(this.#outbox.postLine(notice, this.#wakeSpans.find(wakes)));
   }
 
   react(message: Address, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void> {
@@ -267,7 +240,6 @@ export class Gateway {
     );
   }
 
-  /** Run an effect for the bot. Failures reach it as Error objects, also when the gateway stops in the middle. */
   async #run<A, E>(effect: Effect.Effect<A, E, Services>): Promise<A> {
     if (this.#stopping) throw stopped();
     try {
@@ -276,8 +248,6 @@ export class Gateway {
       throw error instanceof Error ? error : this.#stopping ? stopped() : new Error(String(error));
     }
   }
-
-  // ---- Receive ----
 
   #sink(adapter: ChannelAdapter): ChannelSink {
     return {
@@ -312,7 +282,6 @@ export class Gateway {
 
 const stopped = () => new Error("the gateway is stopped");
 
-/** The bot's timers and routines, in promises. */
 export class TimersHandle {
   readonly #run: <A, E>(effect: Effect.Effect<A, E, Services>) => Promise<A>;
 
@@ -332,7 +301,6 @@ export class TimersHandle {
     return this.#run(Timers.use((timers) => timers.add(dueAt, note, options)));
   }
 
-  /** A wake was written with addWakeIn: the timers look at their table again. */
   changed(): Promise<void> {
     return this.#run(Timers.use((timers) => timers.changed));
   }
@@ -358,7 +326,6 @@ export class TimersHandle {
   }
 }
 
-/** The forms the bot stored with pots form add, in promises. */
 export class FormsHandle {
   readonly #run: <A, E>(effect: Effect.Effect<A, E, Services>) => Promise<A>;
 

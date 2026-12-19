@@ -4,11 +4,8 @@ import { Argument, Command, Flag } from "effect/cli";
 import { nameProblem } from "../gateway/routines.ts";
 import { commandChild, control, otherCaller, printResult, resolveBot, userError } from "./control.ts";
 
-// The channel actions and the bot's own controls, for the agent's shell, its scripts and scheduled jobs, and people.
-
 const bot = Flag.String("bot").pipe(Flag.optional, Flag.withDescription("Which bot. Default: $POTS_BOT, or the only bot."));
 
-/** "-" reads standard input. */
 const textOrStdin = (value: string) => (value === "-" ? readFileSync(0, "utf8") : value);
 
 const send = Command.make(
@@ -84,12 +81,9 @@ const wake = Command.make(
       if (input.list) return yield* printResult(yield* control(id, "GET", "/wakes"));
       if (Option.isSome(input.cancel)) return yield* printResult(yield* control(id, "POST", "/wakes/cancel", { id: input.cancel.value }));
       const at = Option.isSome(input.in) ? Date.now() + (yield* duration(input.in.value)) : Option.isSome(input.at) ? yield* time(input.at.value) : Date.now();
-      // To another bot, the wake comes from the calling bot, unless --from or $POTS_FROM names its source; its ID goes
-      // only when the gateway takes it as a source.
       const caller = otherCaller(id);
       const callerSource = caller && caller !== "pages" && !nameProblem(caller, "--from") ? caller : undefined;
       const from = Option.getOrUndefined(input.from) ?? (process.env.POTS_FROM || callerSource);
-      // In a child's commands, the wake comes from that child; to another bot, from no child of its own.
       const child = commandChild(id);
       const body = { at, note: input.note, ...(from ? { from } : {}), ...(child ? { child } : {}), ...(Option.isSome(input.id) ? { id: input.id.value } : {}) };
       yield* printResult(yield* control(id, "POST", "/wake", body));
@@ -120,7 +114,6 @@ const children = Command.make(
   (input) =>
     Effect.gen(function* () {
       const id = yield* resolveBot(input.bot);
-      // In a child's commands, it stops only the children it started, and so none in another bot.
       const stopping = input.all || Option.isSome(input.stop);
       if (stopping && process.env.POTS_CHILD && otherCaller(id))
         return yield* Effect.fail(userError(`a child stops only children it started, in its own bot (${process.env.POTS_BOT}); not in ${id}`));

@@ -1,6 +1,6 @@
 {
   "name": "pi-durable-bot",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "description": "The open-source Grok Bot, without the app. The full personal agent, right inside the chat apps you already use, on the AI subscription you already pay for.",
   "license": "MIT AND MPL-2.0",
   "type": "module",
@@ -47,7 +47,7 @@
   "scripts": {
     "start": "node src/cli/pots.ts start",
     "pots": "node src/cli/pots.ts",
-    "check": "tsc --noEmit && knip",
+    "check": "tsc --noEmit && knip && node scripts/comments.ts",
     "test": "vitest run",
     "tla": "node scripts/tlc.ts",
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
@@ -99,6 +99,7 @@
     "fast-check": "4.11.0",
     "imapkit": "6.4.1",
     "knip": "6.51.0",
+    "oxc-parser": "0.161.0",
     "playwright-core": "1.66.0",
     "smtp-server": "3.21.9",
     "typescript": "7.0.2",

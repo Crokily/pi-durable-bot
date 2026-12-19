@@ -2,8 +2,6 @@ import type { Api, Model, Models, SimpleStreamOptions } from "@earendil-works/pi
 import { describe, expect, it } from "vitest";
 import { type ToolEnvironment, ToolEnvironments } from "../src/agent/tool-environment.ts";
 
-// The tool environment each model request carries, for a provider that runs tools itself, on its own.
-
 function recording(): { models: Models; seen: (SimpleStreamOptions & { toolEnvironment?: ToolEnvironment })[] } {
   const seen: (SimpleStreamOptions & { toolEnvironment?: ToolEnvironment })[] = [];
   const streamSimple = ((_model: unknown, _context: unknown, options?: SimpleStreamOptions) => {

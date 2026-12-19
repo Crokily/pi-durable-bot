@@ -6,12 +6,6 @@ import { BadForm, BadName, type LogError } from "./errors.ts";
 import { db } from "./log.ts";
 import { nameProblem } from "./routines.ts";
 
-/**
- * Forms the bot stored with pots form add, in the platform's own format, and what each opened form is for. A form is
- * kept as it is, a JSON object: the channel adapter whose button opens it checks it. A button
- * whose ID is form:<name> or form:<name>:<extra> opens the form at once, within the 3 seconds the platform gives; the
- * opening is kept here before the form opens, so its submission gets its place and message back, also after a restart.
- */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS gw_forms (
   name TEXT PRIMARY KEY,
@@ -34,7 +28,6 @@ CREATE TABLE IF NOT EXISTS gw_form_opens (
 CREATE INDEX IF NOT EXISTS gw_form_opens_at ON gw_form_opens (opened_at);
 `;
 
-/** An opening is kept this long: far longer than anyone keeps a form open. */
 const FORM_OPEN_DAYS = 30;
 const DAY_MS = 86_400_000;
 
@@ -47,13 +40,10 @@ export interface StoredForm {
 export class Forms extends Context.Service<
   Forms,
   {
-    /** Store a form, or replace the one with the same name. */
     add(name: string, form: unknown): Effect.Effect<{ form: StoredForm; replaced: boolean }, LogError | BadName | BadForm>;
-    /** False when there is no form with this name. */
     remove(name: string): Effect.Effect<boolean, LogError>;
     readonly list: Effect.Effect<StoredForm[], LogError>;
     get(name: string): Effect.Effect<Record<string, unknown> | undefined, LogError>;
-    /** Keep an opening; openings older than FORM_OPEN_DAYS go. */
     opened(channel: string, id: string, opening: FormOpening): Effect.Effect<void, LogError>;
     opening(id: string): Effect.Effect<FormOpening | undefined, LogError>;
   }
@@ -148,7 +138,6 @@ export class Forms extends Context.Service<
   }
 }
 
-/** The forms as pots form list shows them. */
 export function renderForms(forms: readonly StoredForm[]): string {
   if (forms.length === 0) return "No forms stored.";
   return forms

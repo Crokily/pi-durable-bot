@@ -8,11 +8,6 @@ import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
-// The desktop page from outside: a real gateway with one bot whose bot.json names a VNC server of the test's own, its
-// pots page desktop command, and what a person's browser does: HTTP to the page server on 127.0.0.1, as the public
-// address would forward it, and the page's WebSocket, which speaks VNC to Pots. settings.json gives a publicUrl, so no
-// Quick Tunnel starts.
-
 const PUBLIC = "https://pages.example.test";
 const PASSWORD = "pots-vnc";
 
@@ -66,7 +61,6 @@ function http(method: string, path: string, options: { body?: string; headers?: 
   });
 }
 
-/** A request from the desktop page itself: its Origin is the public address, with the cookie its browser has. */
 const fromPage = (method: string, path: string, cookie?: string, body?: unknown) =>
   http(method, path, { headers: { origin: PUBLIC, ...(cookie ? { cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
@@ -77,7 +71,6 @@ async function potsJson<T>(...args: string[]): Promise<T> {
   return JSON.parse(result.stdout) as T;
 }
 
-/** The cookie a Start answer sets, as the browser sends it back. */
 function cookieOf(answer: Answer): string {
   const header = answer.headers["set-cookie"];
   const line = Array.isArray(header) ? header[0]! : header!;
@@ -91,7 +84,6 @@ interface Browser {
   closed: Promise<number>;
 }
 
-/** The desktop page's WebSocket. Resolves with the HTTP status when Pots refuses it. */
 function openSocket(path: string, cookie?: string, origin = PUBLIC): Promise<Browser | number> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port()}${path}ws`, { headers: { origin, ...(cookie ? { cookie } : {}) } });
@@ -104,7 +96,6 @@ function openSocket(path: string, cookie?: string, origin = PUBLIC): Promise<Bro
   });
 }
 
-/** noVNC's side of the handshake that Pots offers: RFB 3.8, no password. Then ClientInit and the ServerInit. */
 async function handshake(browser: Browser, shared: boolean): Promise<{ width: number; height: number; name: string }> {
   expect((await browser.read(12)).toString("latin1")).toBe("RFB 003.008\n");
   browser.send(Buffer.from("RFB 003.008\n", "latin1"));
@@ -156,7 +147,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     first = await potsJson<Link>("page", "desktop", "--text", "Solve the CAPTCHA, then press Done", "--for", "test:@alice", "--input", "code");
     expect(first).toEqual({ link: "D1", desktop: size, url: expect.stringMatching(/^https:\/\/pages\.example\.test\/d\/[A-Za-z0-9_-]{24}\/$/), expires: expect.any(String), via: "public-url" });
     expect(Math.abs(new Date(first.expires).getTime() - (Date.now() + 3_600_000))).toBeLessThan(60_000);
-    // Pots checked the desktop, as a viewer that shares it with the others.
     expect(desktop.connections.at(-1)).toMatchObject({ signedIn: true, shared: true });
 
     const page = await http("GET", pathOf(first.url), { headers: { "accept-language": "en-US" } });
@@ -169,7 +159,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(page.body).toContain('<div class="ask words" id="ask"><p>Solve the CAPTCHA, then press Done</p></div>');
     expect(page.body).toContain('<script type="module" src="../../__pots/kit/desktop/desktop.js"></script>');
     expect(page.body).not.toContain("Cloudflare");
-    // The page's files are in the kit.
     for (const file of ["desktop.js", "desktop.css", "touch.js", "novnc.js", "novnc/LICENSE.MPL-2.0"]) expect((await http("GET", `/__pots/kit/desktop/${file}`)).status).toBe(200);
     expect(JSON.parse((await http("GET", `${pathOf(first.url)}state`)).body)).toMatchObject({ state: "open", mine: false, resizable: true, size: null });
     expect(await openSocket(pathOf(first.url))).toBe(410);
@@ -202,7 +191,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect(await openSocket(path)).toBe(403);
     expect(await openSocket(path, cookie, "https://evil.example")).toBe(403);
     browser = (await openSocket(path, cookie)) as Browser;
-    // The browser asks for the desktop alone; Pots keeps it shared with its other viewers.
     expect(await handshake(browser, false)).toEqual({ width: 1280, height: 800, name: "the bot's desktop" });
     const connection = desktop.connections.at(-1)!;
     expect(connection).toMatchObject({ signedIn: true, shared: true });
@@ -213,11 +201,8 @@ describe("desktop pages", { timeout: 120_000 }, () => {
       { keysym: 0x61, down: true },
       { keysym: 0x61, down: false },
     ]);
-    // The page takes the phone's shape.
     browser.send(setDesktopSize(500, 1082));
     await waitFor(() => desktop.width === 500, { what: "the desktop to take the phone's shape" });
-    // Another tab of the same browser takes over from the first; closed during the handshake, it leaves no connection
-    // to the VNC server behind.
     const before = desktop.connections.length;
     const brief = (await openSocket(path, cookie)) as Browser;
     expect((await brief.read(12)).toString("latin1")).toBe("RFB 003.008\n");
@@ -225,7 +210,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     brief.ws.close();
     await brief.closed;
     await waitFor(() => desktop.connections.slice(before).every((each) => each.closed), { what: "the VNC connection of the closed tab to close" });
-    // The same browser opens it again, in another tab.
     browser = (await openSocket(path, cookie)) as Browser;
     expect(await handshake(browser, true)).toMatchObject({ width: 500, height: 1082 });
   });
@@ -247,7 +231,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect((await fromPage("POST", `${path}start`, cookie)).status).toBe(410);
     const page = await http("GET", path, { headers: { "accept-language": "zh-CN" } });
     expect([page.status, page.body.includes("已交还给 Coworker")]).toEqual([410, true]);
-    // The language picked in the setup and chat pages' menu comes first; Portuguese, which this page does not speak, is no pick.
     const english = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=en" } });
     expect([english.status, english.body.includes("Handed back to Coworker")]).toEqual([410, true]);
     const portuguese = await http("GET", path, { headers: { "accept-language": "zh-CN", cookie: "pots_lang=pt" } });
@@ -303,7 +286,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     ];
     const other = await FakeVnc.start({ password: PASSWORD, resizable: true, width: 160, height: 100, displays });
     setVnc({ port: other.port, passwordFile: "vnc.env" });
-    // bot.json's change applies within seconds.
     let made: { status: number | null; stdout: string } = { status: 1, stdout: "" };
     for (let tries = 0; tries < 40; tries++) {
       made = await gateway.run(["page", "desktop", "--text", "On the other desktop"]);
@@ -325,7 +307,6 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     expect((await state(own)).displays).toEqual(displays);
     expect(await state("pots_desktop=someone-else")).not.toHaveProperty("displays");
     expect(JSON.parse((await fromPage("POST", `${path}start`, own)).body).displays).toEqual(displays);
-    // A connection with a different framebuffer must not offer the stale rectangles.
     other.width = 180;
     const changed = (await openSocket(path, own)) as Browser;
     expect((await handshake(changed, true)).width).toBe(180);

@@ -9,10 +9,6 @@ import { botPaths } from "../src/bot/definition.ts";
 import { LOOK } from "../src/bot/prompt.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 
-// bot.json while the gateway runs, seen from outside: the gateway checks the bot folders every few seconds, applies a
-// changed bot.json, keeps the running definition when the file is wrong and says why in bot.json.error, and starts and
-// stops bots whose folders come and go.
-
 let model: FakeModel;
 let gateway: TestGateway;
 
@@ -24,7 +20,6 @@ afterEach(async () => {
 
 const status = async () => (await gateway.run(["status"])).stdout.trim().split("\n").slice(4);
 
-/** The bot's GET /status, which the chat page's status line and pots chat read. */
 const botStatus = () =>
   new Promise<{ definitionError?: string }>((resolve, reject) => {
     const req = request({ socketPath: botPaths(gateway.botDir).socket, method: "GET", path: "/status" }, (res) => {
@@ -36,7 +31,6 @@ const botStatus = () =>
     req.end();
   });
 
-/** The system prompt of the agent's last model request. */
 const lastPrompt = () => agentRequests(model).at(-1)!.system;
 
 describe("bot.json while running", { timeout: 90_000 }, () => {
@@ -66,7 +60,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, `${JSON.stringify({ ...definition, name: "Renamed", model: "nope" }, null, 2)}\n`);
     await waitFor(() => readFileSync(errorFile, "utf8").includes('"model" must be "provider/modelId"'), { what: "the new error" });
     expect(readFileSync(errorFile, "utf8")).toBe(`${file}: "model" must be "provider/modelId"\n`);
-    // The chat page and pots chat show it: the bot runs, on its last good definition.
     expect((await botStatus()).definitionError).toBe(`${file}: "model" must be "provider/modelId"`);
 
     writeFileSync(file, renamed);
@@ -107,7 +100,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
 
   it("restores all previously changed channels and the model when a replacement cannot connect, and does not try the file again until it changes", async () => {
     model = await startFakeModel();
-    // A minute is 0.6 seconds here, so a file tried again on a timer would be tried at each look at the bot folders.
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     const file = join(gateway.botDir, "bot.json");
     const errorFile = join(gateway.botDir, "bot.json.error");
@@ -116,7 +108,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, JSON.stringify(definition));
     await gateway.start();
 
-    // A valid replacement can still fail at startup. Teams Playground binds only to loopback; keep its port in use.
     const server = createServer();
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -141,14 +132,12 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
       gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) =>
         line.message !== "applying bot.json failed" && line.message !== "channel connect failed"));
 
-      // The first channel changed successfully before the second failed. Both must be restored, not only the second.
       expect(gateway.output.filter((line) => line.message === "channel connected").map((line) => line.channel).slice(2)).toEqual(["test", "test", "second"]);
       gateway.say("general", "alice", `@${ME} still there after the failed swap?`);
       await waitFor(() => gateway.sent().length === 1, { what: "a reply on the original channel" });
       expect(lastPrompt()).toContain("You are Coworker.");
       expect(agentRequests(model).at(-1)!.model).toBe("coworker");
 
-      // Left in place, the file is not tried again: each try would stop the working channels again.
       const connected = gateway.output.filter((line) => line.message === "channel connected").length;
       await pause(12_000);
       expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(connected);
@@ -184,7 +173,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(gateway.query("SELECT 1 AS x FROM gw_inbox WHERE raw LIKE '%SECRET-eve%' UNION ALL SELECT 1 FROM gw_messages WHERE text LIKE '%SECRET-eve%'")).toEqual([]);
     expect(agentRequests(model).map((request) => JSON.stringify(request.messages)).join("")).not.toContain("SECRET-eve");
 
-    // Eve is on the list now: her next DM wakes the bot, and the channel did not connect again.
     writeFileSync(file, withList([`${CHANNEL}:@alice`, `${CHANNEL}:#team`, `${CHANNEL}:@eve`]));
     await waitFor(() => applied() === 2, { what: "the longer list" });
     gateway.say("dm-eve", "eve", "it is me again");
@@ -207,7 +195,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     const file = join(gateway.botDir, "bot.json");
     const errorFile = join(gateway.botDir, "bot.json.error");
     const definition = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    // The fake model has no thinking levels: pi makes max the nearest one it has.
+    // pi clamps a thinking level to one the model has, and a model without reasoning has only "off" (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1318-L1348).
     writeFileSync(file, `${JSON.stringify({ ...definition, thinking: "max" }, null, 2)}\n`);
     await gateway.start();
     gateway.say("general", "alice", `@${ME} think hard`);
@@ -223,7 +211,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model });
     const file = join(gateway.botDir, "bot.json");
     const definition = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    // Values that were wrong then do not matter now.
     writeFileSync(file, `${JSON.stringify({ ...definition, childModel: "nobody/knows", childThinking: "huge" }, null, 2)}\n`);
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
@@ -246,7 +233,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(lastPrompt()).toContain("the first index");
 
-    // The start of each request stays as it was, so the provider's prompt cache keeps serving it.
     writeFileSync(index, "- [New fact](new.md) — the second index\n");
     gateway.say("general", "alice", `@${ME} still the same page?`);
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
@@ -262,13 +248,11 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
 
   it("adds the look routine at the first start, and not again once it was removed", async () => {
     model = await startFakeModel();
-    // A bot.json of an earlier version, with the fallback check-in's setting, still loads.
     gateway = new TestGateway({ model, look: true, settings: { fallbackWakeMinutes: 45 } });
     await gateway.start();
     const list = async () => (await gateway.run(["routine", "list"])).stdout;
     const look = await list();
     expect(look).toContain(`- look: cron "0 8-22/3 * * *", starts a child with the brief ${JSON.stringify(LOOK.child)}`);
-    // In this computer's time zone, every 3 hours from 8:00 to 22:00.
     expect(look).toMatch(/next: \d{4}-\d{2}-\d{2} (08|11|14|17|20):00:00 /);
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
@@ -276,7 +260,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(lastPrompt()).not.toContain("fallback check-in");
     expect(existsSync(join(gateway.botDir, "bot.json.error"))).toBe(false);
 
-    // A person or the bot removed it: a restart does not bring it back, and the prompt does not say that it runs.
     expect((await gateway.run(["routine", "remove", "look"])).stdout).toBe("Removed routine look.\n");
     await gateway.stop();
     await gateway.start();
@@ -291,7 +274,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, look: true });
     await gateway.start();
-    // A bot of an earlier version, which had a --note routine of its own named look.
     expect((await gateway.run(["routine", "remove", "look"])).status).toBe(0);
     expect((await gateway.run(["routine", "add", "look", "--every", "1d", "--note", "look at the build"])).status).toBe(0);
     await gateway.stop();
@@ -304,7 +286,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(listed).not.toContain("starts a child");
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    // The prompt points to the routine list, not to a look that this routine is not.
     expect(lastPrompt()).toContain("pots routine list says what runs now");
     expect(lastPrompt()).not.toMatch(/Your routine look starts/);
   });
@@ -323,13 +304,11 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot started"), { what: "the second bot" });
     expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test", "second: Second, fake/coworker, idle, channels test"]);
 
-    // Windows does not delete a file that is open, and the running bot keeps its bot.sqlite open: there the bot stops
-    // when its bot.json goes, and then the rest of its folder can go.
+    // Windows does not delete a file that another handle has open (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew).
     rmSync(process.platform === "win32" ? join(second, "bot.json") : second, { recursive: true, force: true });
     await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot stopped"), { what: "the second bot to stop" });
     rmSync(second, { recursive: true, force: true });
     expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test"]);
-    // The first bot goes on as before.
     gateway.say("general", "alice", `@${ME} are you still here?`);
     await waitFor(() => gateway.sent().length === 1, { what: "the first bot's reply" });
     await pause(500);

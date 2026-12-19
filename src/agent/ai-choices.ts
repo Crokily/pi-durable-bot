@@ -3,17 +3,9 @@ import { join } from "node:path";
 import type { Api, Model, Models, Provider } from "@earendil-works/pi-ai";
 import { writePrivateFile } from "../core/env-file.ts";
 
-// The AIs Pots offers, the same in pots init, pots login and on the setup page: pi's providers that are ready, the
-// subscriptions most people pay for, the others, the providers that take an API key, and the local servers; and how a
-// local server is added to pi. Each choice has structured fields, its ID and its name, so no one reads data from a
-// translated label.
-
-/** Pi's provider of a Google AI subscription, which pi-agy adds. */
 export const AGY = "agy";
-/** The choice that adds pi-agy first: a Google AI subscription's models come through it, and Pots does not bundle it. */
 export const ADD_AGY = "+pi-agy";
 
-/** The words the list needs in the person's language: the names of the main subscriptions. */
 export interface ChoiceWords {
   readonly chatgpt: string;
   readonly chatgptImages: string;
@@ -23,7 +15,6 @@ export interface ChoiceWords {
   readonly otherChatGPTNoImages: string;
 }
 
-/** One AI a person can choose. icon: a file name in kit/init/icons, without .svg, when Pots has one. */
 interface AIChoice {
   readonly id: string;
   readonly name: string;
@@ -32,13 +23,11 @@ interface AIChoice {
 }
 
 interface ReadyChoice extends AIChoice {
-  /** Signed in to the subscription; else set up with a key or a local server. */
   readonly signedIn: boolean;
 }
 
 interface LocalChoice extends AIChoice {
   readonly baseUrl: string;
-  /** The server may need no key. pi has no word on it for these servers, so it is optional for each. */
   readonly keyOptional: true;
 }
 
@@ -50,14 +39,12 @@ export interface AIChoices {
   readonly local: LocalChoice[];
 }
 
-/** The subscriptions most people pay for, first in the list. */
 const MAIN = (w: ChoiceWords) => [
   { id: "openai-codex", name: w.chatgpt, detail: w.chatgptImages },
   { id: "anthropic", name: w.claude },
   { id: AGY, name: w.googleAI },
 ];
 
-/** The order of the other subscriptions: those the first list names, then pi's order, and the other ChatGPT sign-in last. */
 const NAMED = ["github-copilot", "xai", "kimi-coding"];
 
 export const LOCAL_SERVERS = [
@@ -67,7 +54,6 @@ export const LOCAL_SERVERS = [
   { title: "Another OpenAI-compatible server", provider: "local", baseUrl: "http://localhost:8000/v1" },
 ] as const;
 
-/** Each provider's icon in kit/init/icons (Lobe Icons, MIT), by pi's provider ID. */
 const ICONS: Record<string, string> = {
   anthropic: "claude-color",
   "github-copilot": "githubcopilot",
@@ -110,26 +96,21 @@ const ICONS: Record<string, string> = {
   local: "vllm-color",
 };
 
-/** A provider's icon in kit/init/icons, by pi's provider ID (a numbered one, such as ollama-2, as its first). */
-const iconOf = (id: string): string | undefined => ICONS[id.replace(/-\d+$/, "")] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
+const unnumberedProviderId = (id: string) => id.replace(/-\d+$/, "");
+
+const iconOf = (id: string): string | undefined => ICONS[unnumberedProviderId(id)] ?? (/^qwen/.test(id) ? "qwen-color" : /^xiaomi/.test(id) ? "xiaomimimo" : undefined);
 const withIcon = <T extends { id: string }>(item: T): T & { icon?: string } => {
   const icon = iconOf(item.id);
   return icon ? { ...item, icon } : item;
 };
 
-/** A provider's name for people: its sign-in label without "Sign in with", or its name. */
 function nameOf(provider: Provider): string {
   const label = provider.auth.oauth?.loginLabel?.replace(/^Sign in with\s+/i, "");
   return label || provider.auth.oauth?.name || provider.name;
 }
 
-/** The local server a provider ID was added for (ollama, ollama-2, …), or undefined. */
-const localServerOf = (id: string) => LOCAL_SERVERS.find((server) => server.provider === id.replace(/-\d+$/, ""));
+const localServerOf = (id: string) => LOCAL_SERVERS.find((server) => server.provider === unnumberedProviderId(id));
 
-/**
- * A ready local server for people: the server's name (the address's host for another OpenAI-compatible server), and its
- * models as the detail, never the provider ID pi keeps it under.
- */
 async function localReady(models: Models, id: string): Promise<{ name: string; detail?: string } | undefined> {
   const server = localServerOf(id);
   if (!server) return undefined;
@@ -141,23 +122,16 @@ async function localReady(models: Models, id: string): Promise<{ name: string; d
   return { name, ...(detail ? { detail } : {}) };
 }
 
-/** pi's model layer, loaded when it is needed, so pots starts fast. */
 const piModels = () => import("./models.ts");
 
-/**
- * What pots init offers, in its order: the providers pi can use already (signed in or set up), the subscriptions most
- * people pay for, the other subscriptions, the providers that take an API key, and the local servers. The terminal and
- * the setup page show the same list. offerReady: false for pots login, which offers no ready ones.
- */
 export async function aiChoices(models: Models, w: ChoiceWords, offerReady = true): Promise<AIChoices> {
   const providers = models.getProviders();
   const main = MAIN(w);
   const { notOffered, offersLogin } = await piModels();
-  const readyIds = offerReady ? [...new Set((await models.getAvailable()).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
+  // Without a provider, pi's ModelRuntime.getAvailable() returns its last refresh's snapshot: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L508-L509
+  const readyIds = offerReady ? [...new Set((await models.getAvailableOfType("chat")).map((model) => model.provider))].filter((id) => !notOffered(id)) : [];
   const rank = (id: string) => (main.some((item) => item.id === id) ? main.findIndex((item) => item.id === id) : main.length);
   readyIds.sort((a, b) => rank(a) - rank(b));
-  // Signed in to the subscription, or set up with a key: a provider such as Anthropic can be either, and a person
-  // with a key in the environment can still choose to sign in with their subscription.
   const signedIn = new Set<string>();
   for (const id of readyIds) if ((await models.checkAuth(id).catch(() => undefined))?.type === "oauth") signedIn.add(id);
   const ready: ReadyChoice[] = [];
@@ -168,7 +142,6 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
     ready.push(withIcon({ id, name, ...(local?.detail ? { detail: local.detail } : {}), signedIn: signedIn.has(id) }));
   }
   const subscriptions: AIChoice[] = main
-    // Google AI's provider comes with pi-agy, which Pots adds when it is chosen.
     .filter((item) => !signedIn.has(item.id) && (item.id === AGY || providers.some((provider) => provider.id === item.id && provider.auth.oauth)))
     .map((item) => withIcon({ id: item.id === AGY && !models.getProvider(AGY) ? ADD_AGY : item.id, name: item.name, ...(item.detail ? { detail: item.detail } : {}) }));
   const named = (id: string) => (NAMED.includes(id) ? NAMED.indexOf(id) : id === "openai" ? NAMED.length + 1 : NAMED.length);
@@ -181,16 +154,11 @@ export async function aiChoices(models: Models, w: ChoiceWords, offerReady = tru
   return { ready, subscriptions, more, apiKey, local };
 }
 
-/**
- * A key as pi stores it so that pi reads it back as it is. pi reads "$$" as "$" and "$!" as "!", and runs a value that
- * starts with "!" as a command; with every "$" and "!" written so, a key never runs a command or takes a variable.
- */
+// pi runs a value that starts with "!" as a command, and reads "$$" as "$" and "$!" as "!": https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/resolve-config-value.ts#L139-L142
 export const literalKey = (key: string) => key.replace(/[$!]/g, (char) => `$${char}`);
 
-/** The longest values a local server's fields take: a longer one is refused with this reason, never cut. */
 const LIMITS = { baseUrl: 2_048, apiKey: 8_192, modelId: 256 } as const;
 
-/** Why a local server's fields cannot be used, or undefined. */
 export function localProblem(server: { baseUrl: string; apiKey?: string; modelId?: string; contextWindow?: number }): string | undefined {
   if (server.baseUrl.length > LIMITS.baseUrl) return `The address is longer than ${LIMITS.baseUrl} characters.`;
   if (!URL.canParse(server.baseUrl) || !/^https?:$/.test(new URL(server.baseUrl).protocol)) return "The address must start with http:// or https://.";
@@ -206,16 +174,10 @@ export function localProblem(server: { baseUrl: string; apiKey?: string; modelId
   return undefined;
 }
 
-/** The most of a server's model list that is read. */
 const MAX_LIST_BYTES = 1024 * 1024;
 
 export type ServerList = { ok: true; models: string[] } | { ok: false; code: "unreachable" | "unauthorized" | "no-list" };
 
-/**
- * The models an OpenAI-compatible server lists, within 5 seconds: no redirect is followed and at most 1 MB is read.
- * "unauthorized" when the server refuses the key (401 or 403), "unreachable" when it does not answer, "no-list" when it
- * answers without a list.
- */
 export async function serverModels(baseUrl: string, apiKey: string): Promise<ServerList> {
   let response: Response;
   try {
@@ -254,15 +216,6 @@ interface ProviderEntry {
   [field: string]: unknown;
 }
 
-/**
- * Add a model of an OpenAI-compatible server to pi's models.json, the file the pi command line reads, in the format pi
- * documents, and return it as pi now knows it, with the provider ID it got. A provider that other bots may use is never
- * changed under them: a new address, or a different key for the same address, gets a provider ID of its own (ollama,
- * then ollama-2); replace: the person chose to point that provider at the new address and key. At the same address,
- * no key typed keeps the provider's key, and a model it lists already keeps its settings (contextWindow only when one
- * is given). What else the file and the provider have stays. The key is stored as it was typed. The file is written
- * whole, readable only by this user.
- */
 export async function addLocalModel(
   models: Models,
   server: { provider: string; baseUrl: string; apiKey: string; modelId: string; contextWindow?: number; replace?: boolean },
@@ -275,7 +228,6 @@ export async function addLocalModel(
   const providers = file.providers ?? {};
   const key = server.apiKey ? literalKey(server.apiKey) : undefined;
   const sameAddress = (entry: ProviderEntry | undefined) => entry?.baseUrl?.replace(/\/$/, "") === server.baseUrl.replace(/\/$/, "");
-  // The same server as this provider: its address, and no other key than it has.
   const same = (entry: ProviderEntry | undefined) => sameAddress(entry) && (key === undefined || entry?.apiKey === key);
   let provider = server.provider;
   if (!server.replace) {
@@ -298,5 +250,4 @@ export async function addLocalModel(
   return { provider, model: models.getModel(provider, server.modelId) };
 }
 
-/** A local model's context window when the person gives none. */
 const DEFAULT_CONTEXT = 32_768;

@@ -1,12 +1,8 @@
 import type { Models } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 
-// A feature built on a module of pi that the package does not export, when a pi upgrade moved the module: the feature is
-// off, and the gateway's output says so once. Prompt cache warming stands for the others.
-
 type Line = { message: string; data?: Record<string, unknown> };
 
-/** CacheWarming.open from fresh modules, so that what an earlier case said once does not hide what this one says. */
 async function opener() {
   vi.resetModules();
   const { CacheWarming } = await import("../src/agent/warming.ts");
@@ -29,7 +25,6 @@ describe("pi's modules that pi does not export", () => {
     const { lines, open } = await opener();
     expect(await open(async () => ({}))).toBeUndefined();
     expect(lines).toEqual(off("pi's core/cache-warmer.js has no CacheWarmer"));
-    // Every bot opens it; the next ones say nothing more.
     expect(await open(async () => ({}))).toBeUndefined();
     expect(lines).toHaveLength(1);
   });

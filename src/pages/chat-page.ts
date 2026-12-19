@@ -20,10 +20,6 @@ export function renderChatPage(options: PageOptions & { name: string; mine?: boo
   return shell(options, title, mine ? "" : start, "init/chat", { name, mine, limits: CHAT_LIMITS });
 }
 
-/**
- * The page of a chat link that does not work here (now). local: the link was for this computer, where pots chat
- * --browser gives a new one; elsewhere pots chat --link does. name: the bot's, for a bot that does not run.
- */
 export function renderChatEnded(state: string, lang: Language, local = false, name = ""): string {
   const w = SETUP_WORDS[lang];
   const again = local ? w.newChatHere : w.newChat;

@@ -10,26 +10,11 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks } from "../markdown.ts";
 
-// Feishu and Lark: one platform, one API, two domains (open.feishu.cn, open.larksuite.com).
-// Addresses (only this file parses them):
-//   place    <id>:#<chat ID>                  feishu:#oc_a0553eda9014c201e6969b478895c230  (a group or a DM: both are chats)
-//   message  <id>:#<chat ID>/<message ID>     feishu:#oc_a0…/om_dc13264520392913993dd051dba21dcf
-//   person   <id>:@<open ID>                  feishu:@ou_7d8a6e6df7621556ce0d21922b676706  (an app that shows only by its
-//                                              app ID, as in history: feishu:@cli_…)
-// A thread (a topic, 话题) is the address of its first message, as on Slack. A message is in a thread only when Feishu
-// gives it a thread_id; a reply without one is a message of the chat that answers another (replyTo).
-
-/**
- * What the inbox stores for this channel. event: an event as Feishu pushed it over the long connection (its
- * verification token taken out), with the chat of a reaction's message, which the event does not name. history: a
- * message the backfill read. sent: a message this bot posted or edited, by send (with its send ID) or by call.
- */
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
   | { source: "history"; message: ApiMessage }
   | { source: "sent"; sendId?: string; message: ApiMessage };
 
-/** An event as Feishu pushes it (schema 2.0). */
 interface PushedEvent {
   schema?: string;
   header: { event_id: string; event_type: string; create_time?: string; app_id?: string; tenant_key?: string; token?: string };
@@ -42,7 +27,6 @@ interface UserId {
   user_id?: string;
 }
 
-/** A message as the REST API gives it: history, get, and the answer to a send. */
 interface ApiMessage {
   message_id: string;
   root_id?: string;
@@ -60,7 +44,6 @@ interface ApiMessage {
   upper_message_id?: string;
 }
 
-/** A message as the receive event gives it. */
 interface EventMessage {
   message_id: string;
   root_id?: string;
@@ -75,7 +58,6 @@ interface EventMessage {
   mentions?: { key?: string; id?: UserId; name?: string; mentioned_type?: string }[];
 }
 
-/** One message in the shape this file reads, from any of the sources. */
 interface Message {
   id: string;
   chat: string;
@@ -89,64 +71,41 @@ interface Message {
   updatedAt?: number;
   updated: boolean;
   deleted: boolean;
-  /** open_id or app_id. */
   sender?: string;
   senderType?: string;
   mentions: { key: string; id?: string; name?: string; bot: boolean }[];
 }
 
-/** What the channel learned, kept in channels/<id>.json in the bot's folder. */
 interface State {
-  /** topics: the chat shows as topics (a topic group, or a group in topic form), as a forum of posts does. */
   chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
-  /** The DM chat with a person, by open ID. */
   dms: Record<string, string>;
-  /** The chat of a message, by message ID, for reactions, whose event names no chat. The oldest go first. */
   messages: Record<string, string>;
-  /** The bot's own reactions: "<message ID> <emoji_type>" to the reaction ID, so a remove needs no list. */
   reactions: Record<string, string>;
-  /**
-   * Where the backfill of a chat began, in Unix ms, until it read that chat to the end: a backfill that failed or was
-   * stopped starts there again, also after a restart, though newer messages were logged meanwhile.
-   */
   recovering: Record<string, number>;
-  /**
-   * The start, in Unix ms, of every chat not found yet, kept until a backfill at start found them all; the chats whose
-   * backfill ended meanwhile do not need it.
-   */
   fallback?: number;
-  /** Chats whose backfill ended since the fallback was kept. */
   ended?: string[];
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
-/** Feishu's limit for the request body of a post or a card; a text's is 150 KB. */
+/** Feishu's limit for the request body of a post or a card; a text's is 150 KB: https://open.feishu.cn/document/server-docs/im-v1/message/create */
 const MAX_POST_BYTES = 30 * 1024;
-/** How many messages the message-to-chat map keeps. */
 const REMEMBER_MESSAGES = 20_000;
 const REMEMBER_REACTIONS = 5_000;
-/** How long a person whose name the contacts API did not give is not asked again. */
 const NAME_RETRY_MS = 24 * 60 * 60_000;
-/** At most this many known threads per place are read again by a backfill: one request each at least. */
 const BACKFILL_THREADS = 20;
-/** A known thread whose last message is this much older than where the backfill starts is not read again. */
 const QUIET_THREAD_MS = 7 * 24 * 60 * 60_000;
 const PAGE_SIZE = 50;
-/** Token errors: invalid or expired tenant_access_token. The token is got again once. */
 const TOKEN_CODES = new Set([99991661, 99991663, 99991668]);
 const QUOTA_CODE = 99991403;
 const RATE_CODE = 99991400;
-/** Sending's own rate limit (5 messages a second to one person or group). */
 const SEND_RATE_CODE = 230020;
 const UNKNOWN_EMOJI_CODE = 231001;
 const NO_REACTION_CODE = 231011;
 const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce";
 
 const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
-/** How long one request may take in all, its tries included; a download only until its answer begins. */
 const REQUEST_MS = 30_000;
-/** A request that sends a file gets a minute more for each 5 MB it sends, as on Slack: enough down to about 0.7 Mbit/s. */
 const UPLOAD_MS_PER_BYTE = 60_000 / 5_000_000;
 
 function secretsFile(config: ChannelConfig): string {
@@ -163,7 +122,6 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, requestMs 
   return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env, requestMs);
 }
 
-/** The OpenAPI's base: feishu (the default), lark, or the https URL of a private deployment. */
 function baseUrl(config: ChannelConfig): string {
   const domain = config.domain ?? "feishu";
   if (typeof domain !== "string") throw new Error(`channel ${config.id}: "domain" must be "feishu", "lark" or an https URL`);
@@ -174,18 +132,15 @@ function baseUrl(config: ChannelConfig): string {
   } catch {
     throw new Error(`channel ${config.id}: "domain" must be "feishu", "lark" or an https URL, not ${JSON.stringify(domain)}`);
   }
-  // http only on this computer, for tests.
   const local = url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
   if (url.protocol !== "https:" && !local) throw new Error(`channel ${config.id}: "domain" must be an https URL`);
   return url.origin;
 }
 
-/** An error answer of Feishu's API: the HTTP status, Feishu's code and msg, and its hints. Never the token. */
 class FeishuError extends Error {
   readonly status: number;
   readonly code: number | undefined;
   readonly feishuMessage: string;
-  /** Seconds to wait, when Feishu said. */
   readonly retryAfter: number | undefined;
 
   constructor(what: string, status: number, code: number | undefined, msg: string, extra: string, retryAfter?: number) {
@@ -205,7 +160,6 @@ function explain(code: number | undefined): string {
   return "";
 }
 
-/** The backfill stops at a quota error, so that it does not spend more calls that fail. */
 const isQuota = (error: unknown) => error instanceof FeishuError && error.code === QUOTA_CODE;
 
 export class FeishuChannel implements ChannelAdapter {
@@ -224,17 +178,12 @@ export class FeishuChannel implements ChannelAdapter {
   #bot?: { openId: string; name: string };
   #ws?: WSClient;
   #sink?: ChannelSink;
-  /** Events are stored one after another, in the order they came. */
   #storing: Promise<unknown> = Promise.resolve();
   #refilling: Promise<void> = Promise.resolve();
-  /** Aborted by stop: requests and the backfill end. */
   #stopping = new AbortController();
-  /** When the last event came, in Unix ms, and when the connection dropped: where the backfill after a reconnect starts. */
   #lastEventAt = 0;
   #droppedAt?: number;
-  /** Where the backfill that waits for its turn after a reconnect starts. */
   #pendingSince?: number;
-  /** Lookups of people's names under way, so one person is asked once at a time. */
   readonly #lookups = new Map<string, Promise<void>>();
 
   constructor(id: string, secrets: string, base: string, env: ChannelEnv, requestMs = REQUEST_MS) {
@@ -251,12 +200,11 @@ export class FeishuChannel implements ChannelAdapter {
     return this.#bot ? { address: this.person(this.#bot.openId), name: this.#bot.name, bot: true } : undefined;
   }
 
-  // ---- Connect ----
-
   /**
-   * Get a token and the bot's identity, then open the long connection with the SDK's WSClient. The SDK acks each event
-   * only after the dispatcher's invoke returns, and acks 500 when it throws, so Feishu pushes the event again; invoke
-   * returns once the event is stored.
+   * The SDK acks an event only after the dispatcher's invoke returns, and acks 500 when it throws:
+   * https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/index.ts#L729-L745
+   * Feishu pushes an event again when the handler throws or takes over 3 seconds:
+   * https://open.feishu.cn/document/server-docs/event-subscription-guide/overview
    */
   async start(sink: ChannelSink): Promise<void> {
     const secrets = readSecrets(this.#secrets, SECRET_KEYS);
@@ -277,13 +225,6 @@ export class FeishuChannel implements ChannelAdapter {
     const info = (await this.#api("GET", "/bot/v3/info", {}, { whole: true })) as { bot?: { open_id?: string; app_name?: string } };
     if (!info.bot?.open_id) throw new Error("Feishu did not say who the bot is: turn on the bot ability of the app (Features → Bot) and publish a version");
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
-    // Where the backfill starts in each known place, read and kept before the connection opens: live messages logged
-    // after this must not move it past messages that came while the bot was down. A place with nothing logged, or not
-    // known yet, starts at the last time the gateway ran. An earlier start kept by a backfill that did not end wins. A
-    // fallback kept by a backfill that did not find every place is the start of every place logged since: it may have
-    // been one of them. A place whose backfill ended since then, with no time logged (it was empty, or the log does not
-    // list it), starts at the last time the gateway ran, as the fallback no longer covers it. A start that cannot be
-    // kept fails the start. On the first start there is nothing to fill.
     const lastAlive = sink.lastAlive();
     if (lastAlive !== undefined) {
       const state = this.#state;
@@ -326,12 +267,9 @@ export class FeishuChannel implements ChannelAdapter {
         sink.log("long connection dropped; connecting again");
       },
       onReconnected: () => {
-        // Feishu does not say it keeps events for a long connection that is down: read what came meanwhile, from a
-        // minute before the last event before the drop.
         const since = (this.#droppedAt ?? Date.now()) - 60_000;
         this.#droppedAt = undefined;
         sink.log("long connection reconnected");
-        // One backfill waits at most: reconnects that come while it waits join it, from the earliest drop.
         if (this.#pendingSince !== undefined) {
           this.#pendingSince = Math.min(this.#pendingSince, since);
           return;
@@ -341,7 +279,6 @@ export class FeishuChannel implements ChannelAdapter {
           .then(async () => {
             const from = this.#pendingSince ?? since;
             this.#pendingSince = undefined;
-            // A chat the backfill at start has not read yet starts at the fallback, while there is one.
             const state = this.#state;
             await this.#backfill(sink, (chat) => (state.fallback !== undefined && !state.ended?.includes(chat) ? Math.min(from, state.fallback) : from));
           })
@@ -354,7 +291,6 @@ export class FeishuChannel implements ChannelAdapter {
     await opened.promise;
   }
 
-  /** Take no more events, then store the ones already taken before stop ends. */
   async stop(): Promise<void> {
     const ws = this.#ws;
     this.#ws = undefined;
@@ -365,10 +301,6 @@ export class FeishuChannel implements ChannelAdapter {
     this.#flushState();
   }
 
-  /**
-   * One pushed event: store it, after the ones before it, and only then return, so the SDK acks it. A failed store
-   * throws: the SDK acks 500, and Feishu pushes the event again. A card click can update the card in the ack.
-   */
   #take(sink: ChannelSink, pushed: PushedEvent): Promise<unknown> {
     this.#lastEventAt = Date.now();
     const work = this.#storing.then(async () => {
@@ -384,7 +316,7 @@ export class FeishuChannel implements ChannelAdapter {
       const press = await sink.receive(stored.id, stored.raw, once);
       if (press === "first" && once && id !== undefined) {
         try {
-          // The callback gives only the message ID. Use the card we sent, without a network call in the 3-second ack.
+          // The callback carries the card's message ID, not the card, and must be answered within 3 seconds: https://open.feishu.cn/document/feishu-cards/card-callback-communication
           const [message] = await sink.logged(once.message, "own") as ApiMessage[];
           const card = JSON.parse(message?.body?.content ?? "null");
           const by = click.operator.open_id;
@@ -400,11 +332,9 @@ export class FeishuChannel implements ChannelAdapter {
     return work;
   }
 
-  /** The event ID and raw event to store for a pushed event, or undefined for one that is not stored. */
   async #toStore(pushed: PushedEvent): Promise<{ id: string; raw: Raw } | undefined> {
     const type = pushed?.header?.event_type;
     if (!type || !pushed.event) return undefined;
-    // Tokens stay out of the log: the verification token, and a card click's token for updating the card (30 minutes).
     const { token: _token, ...header } = pushed.header;
     const { token: _cardToken, ...body } = (pushed.event ?? {}) as Record<string, unknown>;
     const event = { ...pushed, header, event: type === "card.action.trigger" ? body : pushed.event };
@@ -413,7 +343,7 @@ export class FeishuChannel implements ChannelAdapter {
       case "im.message.receive_v1": {
         const message = e.message as EventMessage;
         this.#learn(fromEvent(e));
-        // Feishu may push one message twice with two event IDs: the message ID is the event ID, also for the backfill.
+        // Feishu may push one message twice, and says to dedupe by message_id, not event_id: https://open.feishu.cn/document/server-docs/im-v1/message/events/receive
         return { id: `message:${message.message_id}`, raw: { source: "event", event } };
       }
       case "im.message.recalled_v1":
@@ -441,15 +371,10 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  /**
-   * The chat of a message, for a reaction: from what this channel learned, or else from Feishu (one request, which
-   * counts against the quota). Undefined when Feishu does not say.
-   */
   async #chatOfMessage(messageId: string): Promise<string | undefined> {
     const known = this.#state.messages[messageId];
     if (known) return known;
     try {
-      // In the line of events to store: it must end, also when Feishu does not answer or the channel stops.
       const signal = AbortSignal.any([this.#stopping.signal, AbortSignal.timeout(10_000)]);
       const data = (await this.#api("GET", `/im/v1/messages/${encodeURIComponent(messageId)}`, {}, { signal })) as { items?: ApiMessage[] };
       const chat = data.items?.[0]?.chat_id;
@@ -464,8 +389,6 @@ export class FeishuChannel implements ChannelAdapter {
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
   }
-
-  // ---- Addresses ----
 
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
@@ -503,7 +426,6 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  /** The time of a logged message's raw event, in Unix ms: its create_time. */
   #timeOfRaw(value: unknown, address: Address): number | undefined {
     const message = messageOfRaw(value);
     if (!message || !address.endsWith(`/${message.message_id}`)) return undefined;
@@ -511,15 +433,11 @@ export class FeishuChannel implements ChannelAdapter {
     return Number.isFinite(at) && at > 0 ? at : undefined;
   }
 
-  // ---- Translate ----
-
-  /** receivedAt: the time of an event that has none of its own, also when it is translated again after a restart. */
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
     if (raw.source === "history") {
       const message = fromApi(raw.message, receivedAt);
       if (message.deleted) {
-        // Recalled while the bot was down.
         return [
           {
             kind: "delete",
@@ -587,7 +505,6 @@ export class FeishuChannel implements ChannelAdapter {
             at,
             place: await this.#placeInfo(e.chat_id, e.name),
             ...(this.me ? { person: this.me } : {}),
-            // Someone else added or removed the bot.
             fromMe: !by,
             ...(by ? { text: `${added ? "added" : "removed"} by ${by.name ?? by.address} (${by.address})` } : {}),
             raw: e,
@@ -631,7 +548,7 @@ export class FeishuChannel implements ChannelAdapter {
         return [{ kind: "system", at, place: await this.#placeInfo(e.chat_id, e.name), ...(by ? { person: by } : {}), fromMe: false, text: "disbanded the group", raw: e }];
       }
       case "card.action.trigger":
-        // A callback's create_time is in microseconds.
+        // A callback's create_time is in microseconds: https://open.feishu.cn/document/feishu-cards/card-callback-communication
         return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || receivedAt)];
       default:
         return [];
@@ -642,7 +559,6 @@ export class FeishuChannel implements ChannelAdapter {
     this.#learn(m);
     const root = m.threadId ? (m.rootId ?? m.id) : undefined;
     const thread = root ? this.message(m.chat, root) : undefined;
-    // Inside a thread, a message answers its first message unless it answers another one.
     const answered = m.parentId && m.parentId !== root ? m.parentId : undefined;
     const mine = (id: string | undefined) => id !== undefined && (id === this.#bot?.openId || id === this.#appId);
     const person = m.sender ? await this.#personInfo(m.sender, m.senderType) : undefined;
@@ -666,7 +582,6 @@ export class FeishuChannel implements ChannelAdapter {
     };
   }
 
-  /** A message's text, by its type; mentions as @name. */
   async #text(m: Message): Promise<string> {
     let content: any;
     try {
@@ -679,10 +594,6 @@ export class FeishuChannel implements ChannelAdapter {
     return named(messageText(m.type, content, (id) => this.#state.people[id]?.name));
   }
 
-  /**
-   * A click on a card's button, or a form's submission. The text names the action, its value and the form's fields;
-   * the card's message is in open_message_id.
-   */
   async #interaction(e: any, at: number): Promise<Happening> {
     const chat = e.context?.open_chat_id as string | undefined;
     const messageId = e.context?.open_message_id as string | undefined;
@@ -712,17 +623,11 @@ export class FeishuChannel implements ChannelAdapter {
     };
   }
 
-  /** Who reacted: a person by open ID, or an app by app ID. */
   async #operator(e: any): Promise<PersonInfo | undefined> {
     if (e.operator_type === "app" || (!e.user_id?.open_id && e.app_id)) return this.#personInfo(e.app_id, "app");
     return e.user_id?.open_id ? this.#personInfo(e.user_id.open_id) : undefined;
   }
 
-  /**
-   * A person by open ID, or an app by app ID. A person's name comes from what the channel learned (mentions, member
-   * events) or from the contacts API, which does not count against the quota; a name it does not give is asked again
-   * a day later at the soonest. Never fails.
-   */
   async #personInfo(id: string, type?: string): Promise<PersonInfo> {
     if (id === this.#bot?.openId || id === this.#appId) return this.me!;
     const bot = type === "app" || type === "bot" || id.startsWith("cli_");
@@ -753,10 +658,6 @@ export class FeishuChannel implements ChannelAdapter {
     this.#save();
   }
 
-  /**
-   * A chat as a place: a group is a "channel" (a named group, as a Slack channel is), a DM is "dm". A group's name
-   * comes from the chat API once (it counts against the quota) and is kept; im.chat.updated_v1 keeps it current.
-   */
   async #placeInfo(chat: string, name?: string, chatType?: string): Promise<PlaceInfo> {
     const known = (this.#state.chats[chat] ??= {});
     if (name && known.name !== name) {
@@ -790,25 +691,18 @@ export class FeishuChannel implements ChannelAdapter {
     return { address: this.place(chat), kind: dm ? "dm" : known.topics ? "forum" : "channel", ...(shown ? { name: shown } : {}), ...(!dm && known.description !== undefined ? { description: known.description } : {}) };
   }
 
-  /** A DM's name: the person in it, when the channel knows who. */
   #dmName(chat: string): string | undefined {
     const person = Object.entries(this.#state.dms).find(([, each]) => each === chat)?.[0];
     return person ? this.#state.people[person]?.name : undefined;
   }
 
-  // ---- What the channel learns ----
-
-  /** From a message: its chat, the chat's kind, the DM with its sender, and the names of the people it mentions. */
   #learn(m: Message): void {
     this.#rememberMessage(m.id, m.chat);
     const chat = (this.#state.chats[m.chat] ??= {});
     if (m.chatType && chat.kind !== m.chatType) chat.kind = m.chatType;
     if (m.chatType === "p2p" && m.sender?.startsWith("ou_") && m.sender !== this.#bot?.openId) this.#state.dms[m.sender] = m.chat;
-    // A DM not found yet while the fallback is kept (the chat list has no DMs): it keeps the fallback as its own start,
-    // and the backfill under way reads it.
     const { fallback, ended, recovering } = this.#state;
     if (chat.kind === "p2p" && fallback !== undefined && !ended?.includes(m.chat) && recovering[m.chat] === undefined) recovering[m.chat] = fallback;
-    // Other bots too: their apps have no contact to look up, so a mention is where their name shows.
     for (const mention of m.mentions) if (mention.id && mention.name && mention.id !== this.#bot?.openId) this.#knowName(mention.id, mention.name);
     this.#save();
   }
@@ -843,9 +737,7 @@ export class FeishuChannel implements ChannelAdapter {
     this.#save();
   }
 
-  /** Write the state file a second after a change, so a busy chat writes it once a second at most. */
   #save(): void {
-    // A stopped channel writes no more: a channel started in its place keeps the same file. stop writes it once last.
     if (this.#saveTimer || this.#stopping.signal.aborted) return;
     this.#saveTimer = setTimeout(() => this.#flushState(), 1000);
     this.#saveTimer.unref();
@@ -861,19 +753,10 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  // ---- Backfill ----
-
-  /**
-   * Store the messages that came while the bot was down: in every chat the bot is in, and in every DM the log knows.
-   * Each place starts at its newest message that was logged when the channel started; a place with nothing logged
-   * starts at the last time the gateway ran. Nothing on the first start. Oldest first in each chat.
-   */
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
     const state = this.#state;
-    // One backfill at a time, with the one after a reconnect, and stop waits for it. Each known place starts where the
-    // start kept it; the fallback stays until a backfill found every place.
     const work = this.#refilling.then(() => this.#backfill(sink, (chat) => state.recovering[chat] ?? state.fallback ?? lastAlive));
     this.#refilling = work.then(() => {}, () => {});
     if (!(await work)) return;
@@ -882,13 +765,10 @@ export class FeishuChannel implements ChannelAdapter {
     this.#save();
   }
 
-  /** True when every place was found: then a place not read to the end has its own start kept. */
   async #backfill(sink: ChannelSink, startOf: (chat: string) => number): Promise<boolean> {
     const signal = this.#stopping.signal;
     let added = 0;
     const chats = new Set<string>();
-    // Each chat's start is kept before any of it is read, and dropped once it is read to the end. An earlier start kept
-    // by a backfill that did not end wins.
     const recovering = this.#state.recovering;
     const from = (chat: string) => Math.min(startOf(chat), recovering[chat] ?? Infinity);
     const keep = (chat: string) => {
@@ -897,9 +777,6 @@ export class FeishuChannel implements ChannelAdapter {
       recovering[chat] = from(chat);
     };
     try {
-      // Every place the log knows is kept first, so a failing chat list loses none of them. DMs are read from here (the
-      // chat list has groups only); groups only when the chat list has them: a group the bot left is not read, as each
-      // read costs a request.
       for (const place of await sink.places()) {
         const chat = this.#chatOf(place);
         if (!chat) continue;
@@ -907,7 +784,6 @@ export class FeishuChannel implements ChannelAdapter {
         const kind = this.#state.chats[chat]?.kind;
         if (kind === "p2p" || kind === undefined) keep(chat);
       }
-      // DMs with a start of their own that the log did not list: found live while a backfill was under way.
       const dms = () => {
         for (const chat of Object.keys(recovering)) if (!chats.has(chat) && this.#state.chats[chat]?.kind === "p2p") keep(chat);
       };
@@ -925,7 +801,7 @@ export class FeishuChannel implements ChannelAdapter {
           const known = (this.#state.chats[chat.chat_id] ??= {});
           if (chat.name !== undefined) known.name = chat.name;
           if (chat.description !== undefined) known.description = chat.description;
-          // The chat list has groups only.
+          // The chat list has no p2p chats: https://open.feishu.cn/document/server-docs/group/chat/list
           known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
           if (chat.chat_mode === "topic") known.topics = true;
         }
@@ -934,9 +810,7 @@ export class FeishuChannel implements ChannelAdapter {
         if (!page.has_more) break;
         pageToken = page.page_token;
       }
-      // A group left unfinished that is no longer in the chat list: the bot is not in it any more.
       for (const chat of known) if (!chats.has(chat)) delete recovering[chat];
-      // A Set's loop also reaches the chats added to it while it runs.
       for (const chat of chats) {
         if (signal.aborted) return false;
         try {
@@ -967,14 +841,7 @@ export class FeishuChannel implements ChannelAdapter {
     return true;
   }
 
-  /**
-   * One chat from `since` on, all pages, oldest first. Then its threads: those whose first message the listing gave,
-   * and at most BACKFILL_THREADS threads the log knows there that were active in the week before, the most recent
-   * first. A thread is read from its newest
-   * message back to `since`, since Feishu takes no time range for threads. Older threads that got replies are missed.
-   */
   async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<{ added: number; complete: boolean }> {
-    // Read first, then store in the order the messages were written, topics' replies among the chat's messages.
     const found: ApiMessage[] = [];
     let complete = true;
     const threads = new Set<string>();
@@ -987,8 +854,6 @@ export class FeishuChannel implements ChannelAdapter {
       if (!page.hasMore) break;
       pageToken = page.pageToken;
     }
-    // The log gives a place's threads by their last message, newest first: a thread quiet for a week before `since`
-    // is not read, nor any after it, as each one read costs a request.
     const place = this.place(chat);
     for (const thread of (await sink.threads(place)).slice(0, BACKFILL_THREADS)) {
       const logged = (await sink.logged(thread).catch(() => [])).map(messageOfRaw);
@@ -1012,7 +877,6 @@ export class FeishuChannel implements ChannelAdapter {
         }
       } catch (error) {
         if (isQuota(error) || signal.aborted) throw error;
-        // The chat stays to be read again from the same start.
         complete = false;
         sink.log("backfill skipped a thread", { chat, thread, error: String(error) });
       }
@@ -1027,17 +891,13 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   async #listMessages(query: Record<string, string | number | undefined>, signal: AbortSignal): Promise<{ items: ApiMessage[]; hasMore: boolean; pageToken?: string }> {
-    // card_msg_content_type: a card as it was sent (its JSON), with its buttons, not Feishu's short form of it.
+    // card_msg_content_type user_card_content gives a card's JSON as it was sent: https://open.feishu.cn/document/server-docs/im-v1/message/list
     const params = Object.fromEntries(Object.entries({ ...query, page_size: PAGE_SIZE, card_msg_content_type: "user_card_content" }).filter(([, value]) => value !== undefined)) as Record<string, string | number>;
     const page = (await this.#api("GET", "/im/v1/messages", params, { signal })) as { items?: ApiMessage[]; has_more?: boolean; page_token?: string };
     if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more messages but gave no page token");
     return { items: page.items ?? [], hasMore: page.has_more === true, ...(page.page_token ? { pageToken: page.page_token } : {}) };
   }
 
-  /**
-   * A message the history gave. A recalled one is stored as the recall (the live recall's event ID), an edited one as
-   * an edit with its time, so a message the log has already gets the change; a plain one by its message ID.
-   */
   async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<number> {
     const full = { ...message, chat_id: message.chat_id ?? chat };
     this.#rememberMessage(full.message_id, full.chat_id);
@@ -1046,17 +906,14 @@ export class FeishuChannel implements ChannelAdapter {
     return 1;
   }
 
-
-  // ---- Send ----
-
   checkText(_to: Address, text: string): string | undefined {
     return tooLarge(this.#postBody(text));
   }
 
   /**
-   * The bot's Markdown as a post with one md element, which Feishu renders as Markdown (tables too). It carries a
-   * uuid made from the send ID: Feishu sends at most one message per uuid within an hour, so a resend after a crash
-   * does not post twice. A text over Feishu's limit is refused, never cut.
+   * A post's md element takes CommonMark and GFM, tables too:
+   * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
+   * Requests with the same uuid send at most one message within an hour: https://open.feishu.cn/document/server-docs/im-v1/message/create
    */
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const body = this.#postBody(text);
@@ -1077,8 +934,6 @@ export class FeishuChannel implements ChannelAdapter {
       await this.#sink?.sending(this.place(parsed.chat));
       message = (await this.#api("POST", "/im/v1/messages", { receive_id_type: "chat_id" }, { body: { receive_id: parsed.chat, ...body, uuid } })) as ApiMessage;
     }
-    // Without the message's ID the send is not known to have gone: it fails, and a send again with the same uuid gives
-    // the first message, if there was one.
     if (typeof message.message_id !== "string" || !message.message_id) throw new Error("Feishu's answer to the send has no message ID");
     const chat = message.chat_id ?? ("chat" in parsed ? parsed.chat : undefined);
     if (!chat) throw new Error("Feishu did not say which chat the message went to");
@@ -1091,7 +946,6 @@ export class FeishuChannel implements ChannelAdapter {
     return { message: this.message(chat, sent.message_id), place: this.place(chat), raw: { source: "sent", sendId, message: sent } satisfies Raw };
   }
 
-  /** The body of a post with the text as Markdown: person addresses become mentions, line breaks stay. */
   #postBody(text: string): { msg_type: "post"; content: string } {
     const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const mentioned = text.replace(new RegExp(`<@?${prefix}:@((?:ou|on)_[\\w-]+)>`, "g"), (_whole, id: string) => `<at user_id="${id}">${escapeHtml(this.#state.people[id]?.name ?? "")}</at>`);
@@ -1099,15 +953,10 @@ export class FeishuChannel implements ChannelAdapter {
     return { msg_type: "post", content: JSON.stringify(content) };
   }
 
-  /** Feishu cannot find a message by its uuid; the uuid keeps a resend within an hour from posting twice. */
   async findSent(): Promise<SentMessage | undefined> {
     return undefined;
   }
 
-  /**
-   * Add or remove the bot's reaction. The emoji is Feishu's emoji_type (THUMBSUP, OK, DONE…); a name with colons, in
-   * any case, and some common emoji are taken too. Adding one that is there, or removing one that is not, is no error.
-   */
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
     if (!("chat" in parsed) || !parsed.message) throw new Error(`not a message address: ${message}`);
@@ -1123,8 +972,6 @@ export class FeishuChannel implements ChannelAdapter {
       }
       let id: string | undefined = this.#state.reactions[key];
       if (!id) {
-        // Not added by this channel since its state began: the list of this emoji's reactions, for the bot's own, a
-        // page of 50 per request, at most 5.
         const mine = new Set([this.#appId, this.#bot?.openId]);
         let token: string | undefined;
         for (let page = 0; !id && page < 5; page++) {
@@ -1144,7 +991,6 @@ export class FeishuChannel implements ChannelAdapter {
         if (!id) return;
       }
       await this.#api("DELETE", `${path}/${encodeURIComponent(id)}`).catch((error: unknown) => {
-        // Removed already, by hand or on another device.
         if (!(error instanceof FeishuError && error.code === NO_REACTION_CODE)) throw error;
       });
       delete this.#state.reactions[key];
@@ -1165,12 +1011,6 @@ export class FeishuChannel implements ChannelAdapter {
     this.#save();
   }
 
-  /**
-   * Any OpenAPI method with the tenant token: "<GET|POST|PUT|PATCH|DELETE> /open-apis/<path>[?query]". params are the
-   * query for GET and DELETE, and the JSON body for the others. A "file" or "image" param that is a local path makes
-   * it a multipart upload. A message the bot posts or edits this way is stored as its own; a store that fails is
-   * logged, and the call still succeeds.
-   */
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {
     const match = /^(GET|POST|PUT|PATCH|DELETE)\s+(\/\S+)$/.exec(method.trim());
     if (!match) throw new Error(`call takes "<GET|POST|PUT|PATCH|DELETE> /open-apis/<path>", for example "POST /open-apis/im/v1/messages?receive_id_type=chat_id"; not ${JSON.stringify(method)}`);
@@ -1185,7 +1025,6 @@ export class FeishuChannel implements ChannelAdapter {
     } else {
       const upload = await uploadForm(params);
       const messagePath = /^\/im\/v1\/messages(?:\/([\w-]+)(\/reply)?)?$/.exec(path);
-      // A message the bot posts: tell the gateway first.
       if (verb === "POST" && messagePath && !messagePath[1] && query.receive_id_type === "chat_id" && typeof params.receive_id === "string") {
         await this.#sink?.sending(this.place(params.receive_id));
       } else if (verb === "POST" && messagePath?.[2]) {
@@ -1194,18 +1033,16 @@ export class FeishuChannel implements ChannelAdapter {
       }
       result = await this.#api(verb, path, query, upload ? { form: upload, whole: true } : { body: params, whole: true });
       if (messagePath && (verb === "POST" ? !messagePath[1] || messagePath[2] : messagePath[1] && !messagePath[2])) {
-        // A reply is a new message; PUT and PATCH edit the message in the path.
         await this.#storeOwn(verb, verb === "POST" ? undefined : messagePath[1], params, (result as { data?: unknown }).data);
       }
     }
     return result;
   }
 
-  /** Store a message the bot posted (create, reply) or edited (PUT text or post, PATCH card) with call. */
   async #storeOwn(verb: string, edited: string | undefined, params: Record<string, unknown>, data: unknown): Promise<void> {
     let message = data as ApiMessage | undefined;
     if (!message?.message_id && edited) {
-      // PATCH answers with no message: what the bot sent is the card.
+      // PATCH on a card answers with empty data: https://open.feishu.cn/document/server-docs/im-v1/message-card/patch
       const chat = this.#state.messages[edited];
       if (!chat) return;
       const now = String(Date.now());
@@ -1213,12 +1050,10 @@ export class FeishuChannel implements ChannelAdapter {
     }
     if (!message?.message_id || !message.chat_id) return;
     if (edited) message = { ...message, updated: true };
-    // Feishu answers a card with a short form of it, without its buttons: the card the bot sent says more.
+    // By default Feishu gives a card in its received shape, not the card JSON that was sent: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
     if (message.msg_type === "interactive" && typeof params.content === "string") message = { ...message, body: { content: params.content } };
     const chat: string = message.chat_id!;
     this.#rememberMessage(message.message_id, chat);
-    // The event IDs the history gives the same message or edit, so a backfill does not log it again. A card changed with
-    // PATCH has no time from Feishu: by what it holds.
     const eventId =
       verb === "PATCH"
         ? `call:${message.message_id}:${message.update_time}:${createHash("sha256").update(JSON.stringify(params)).digest("hex").slice(0, 12)}`
@@ -1228,7 +1063,6 @@ export class FeishuChannel implements ChannelAdapter {
     await this.#sink?.receive(eventId, { source: "sent", message } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { event: eventId, error: String(error) }));
   }
 
-  /** The content of a file of a message: its resource, streamed. */
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const match = /^feishu-file:(om_[\w-]+)\/([^?]+)\?type=(image|file)$/.exec(file.url ?? "");
     if (!match) throw new Error(`not a Feishu file URL: ${file.url}`);
@@ -1237,9 +1071,6 @@ export class FeishuChannel implements ChannelAdapter {
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
 
-  // ---- REST ----
-
-  /** A tenant_access_token, kept until 5 minutes before it expires. Getting one does not count against the quota. */
   async #tenantToken(): Promise<string> {
     if (this.#token && Date.now() < this.#token.until) return this.#token.value;
     this.#tokenWork ??= (async () => {
@@ -1264,14 +1095,6 @@ export class FeishuChannel implements ChannelAdapter {
     return this.#tokenWork;
   }
 
-  /**
-   * One request with the tenant token. A token Feishu no longer takes is got again once, and the request tried once
-   * more. A rate limit with a short wait (5 seconds at most) is waited for once; a quota error is never tried again.
-   * The request, its tries included, has REQUEST_MS in all, more by the size of a file it sends, and stop ends it. read
-   * takes the answer within that time: a JSON answer is read whole; a download's content is read after, for as long as
-   * it takes. A POST that went out and got no whole answer fails with an error that says it may have gone through, and
-   * is not sent again.
-   */
   async #request<T>(
     method: string,
     path: string,
@@ -1288,7 +1111,6 @@ export class FeishuChannel implements ChannelAdapter {
     timer.unref();
     const stopping = this.#stopping.signal;
     const signal = AbortSignal.any([timeout.signal, stopping, ...(options.signal ? [options.signal] : [])]);
-    // A try is out, and no answer refused it.
     let sent = false;
     try {
       return await read(await this.#tries(method, url, what, options, signal, (out) => (sent = out)));
@@ -1326,9 +1148,8 @@ export class FeishuChannel implements ChannelAdapter {
         throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const type = response.headers.get("content-type") ?? "";
-      // A file is the answer as it is, also a JSON file: only a failed download has Feishu's error in it.
+      // A download that answers HTTP 200 is the file, with its type in Content-Type: https://open.feishu.cn/document/server-docs/im-v1/message/get-2
       if (response.ok && (options.download || !type.includes("application/json"))) return response;
-      // Read whole here, within the request's time: an answer that stops halfway is no answer.
       const text = await response.text().catch((error: unknown) => {
         if (signal.aborted || response.ok) throw error;
         return "";
@@ -1344,11 +1165,9 @@ export class FeishuChannel implements ChannelAdapter {
         if (response.ok) throw new Error(`Feishu ${what}: the answer is not whole JSON (${text.length} bytes)`);
       }
       if (response.ok && (data.code === 0 || data.code === undefined)) return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
-      // Feishu answered and refused it: this try did not go through.
       sending(false);
       const hints = [
         ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
-        // A missing scope comes with a link to the console's page that adds it.
         ...(data.error?.helps ?? []).flatMap((each) => (each.url ? [`help: ${each.url}`] : [])),
         ...(data.error?.troubleshooter ? [`troubleshooter: ${data.error.troubleshooter}`] : []),
       ];
@@ -1367,9 +1186,7 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  /** A JSON request: its data, or with whole, the whole answer (code, msg, data, and fields outside data). */
   async #api(method: string, path: string, query: Record<string, string | number> = {}, options: { body?: unknown; form?: FormData; signal?: AbortSignal; whole?: boolean } = {}): Promise<unknown> {
-    // An answer cut off on its way is no answer: it fails, and nothing reads it as an empty one.
     const data = await this.#request(method, path, query, options, async (response) => {
       const text = await response.text();
       try {
@@ -1382,7 +1199,6 @@ export class FeishuChannel implements ChannelAdapter {
   }
 }
 
-/** The SDK's dispatcher, with invoke replaced: the SDK gives it the event as Feishu pushed it, and acks after. */
 class Dispatcher extends EventDispatcher {
   readonly #take: (data: unknown) => Promise<unknown>;
 
@@ -1396,10 +1212,7 @@ class Dispatcher extends EventDispatcher {
   }
 }
 
-/**
- * The SDK's HTTP client for the long connection's endpoint, with fetch, as the rest of the channel uses: the same
- * proxy, and errors that never hold the URL (its answer has a ticket).
- */
+/** The long connection's URL from its endpoint can hold a short-lived ticket: https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/index.ts#L223-L224 */
 function fetchInstance(): HttpInstance {
   const request = async (options: HttpRequestOptions<unknown>) => {
     const response = await fetch(options.url!, {
@@ -1418,7 +1231,6 @@ function fetchInstance(): HttpInstance {
   return { request, get: unsupported, delete: unsupported, head: unsupported, options: unsupported, post: unsupported, put: unsupported, patch: unsupported } as HttpInstance;
 }
 
-/** The SDK's warnings and errors go to the gateway's log; anything that looks like a URL with a ticket is cut. */
 function quietLogger(log: ChannelSink["log"]) {
   const text = (parts: unknown) => (Array.isArray(parts) ? parts : [parts]).map((part) => (part instanceof Error ? part.message : String(part))).join(" ").replace(/wss?:\/\/\S+/g, "<url>");
   return {
@@ -1430,9 +1242,6 @@ function quietLogger(log: ChannelSink["log"]) {
   };
 }
 
-// ---- Messages ----
-
-/** received: the time of a message without one of its own. */
 function fromEvent(e: { message: EventMessage; sender?: { sender_id?: UserId; sender_type?: string } }, received = Date.now()): Message {
   const m = e.message;
   const sender = e.sender?.sender_id?.open_id;
@@ -1479,11 +1288,6 @@ function fromApi(m: ApiMessage, received = Date.now()): Message {
   };
 }
 
-/**
- * The message that a logged raw is, for the backfill's start and thread IDs: the log keeps a happening's raw, which
- * is the receive event's body ({sender, message}) for a live message, and the REST message for the others.
- */
-/** The line Feishu shows where a recalled message was, after its sender's name. */
 function recallLine(type: unknown): string {
   if (type === "group_owner") return "message recalled by the group owner";
   if (type === "group_manager") return "message recalled by a group admin";
@@ -1499,7 +1303,6 @@ function messageOfRaw(value: unknown): { message_id: string; thread_id?: string;
   return { message_id: m.message_id, ...(typeof m.thread_id === "string" ? { thread_id: m.thread_id } : {}), ...(typeof m.create_time === "string" ? { create_time: m.create_time } : {}) };
 }
 
-/** A message's text, by its type, from its parsed content. people: a known name by open ID. */
 function messageText(type: string, c: any, people: (id: string) => string | undefined): string {
   switch (type) {
     case "text":
@@ -1547,10 +1350,6 @@ function messageText(type: string, c: any, people: (id: string) => string | unde
   }
 }
 
-/**
- * A text message's text. A message someone edited comes back from Feishu as HTML paragraphs (<p>…</p>): those become
- * lines of plain text. Other text is as written.
- */
 function plainText(text: string): string {
   if (!/^\s*<p>[\s\S]*<\/p>\s*$/.test(text)) return text;
   return text
@@ -1561,12 +1360,11 @@ function plainText(text: string): string {
     .replace(/&(lt|gt|quot|#39|nbsp|amp);/g, (_whole, name: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " ", amp: "&" })[name]!);
 }
 
-/** A post (rich text) as Markdown-like text: its title, then its paragraphs. */
 function postText(c: any, people: (id: string) => string | undefined): string {
   const post = postOf(c);
   const lines: string[] = [];
   if (post.title) lines.push(`**${post.title}**`);
-  // content_v2 keeps the md elements as Markdown; content has them turned into other elements.
+  // content_v2 keeps the md elements as Markdown; content has them turned into other elements: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
   for (const paragraph of (post.content_v2 ?? post.content ?? []) as any[][]) {
     lines.push(
       (paragraph ?? [])
@@ -1577,7 +1375,12 @@ function postText(c: any, people: (id: string) => string | undefined): string {
             case "a":
               return `[${element.text ?? element.href}](${element.href ?? ""})`;
             case "at": {
-              // user_id is the mention's key (@_user_1), which the text's mentions name; a sent post has the open ID.
+              /*
+               * A received post's at has the mention's key (@_user_1) in user_id, named in mentions:
+               * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
+               * A sent post's at takes the user's open_id, union_id or user_id:
+               * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
+               */
               if (element.user_id === "all" || element.user_id === "@_all") return "@all";
               const name = element.user_name || people(element.user_id ?? "");
               return name ? `@${name}` : (element.user_id ?? "@?");
@@ -1593,7 +1396,6 @@ function postText(c: any, people: (id: string) => string | undefined): string {
             case "hr":
               return "\n---\n";
             case "md":
-              // The bot's own md keeps its line breaks as hard breaks (two spaces at the end of a line).
               return (element.text ?? "").replace(/ {2}(?=\r?\n)/g, "");
             default:
               return element?.text ?? "";
@@ -1605,19 +1407,20 @@ function postText(c: any, people: (id: string) => string | undefined): string {
   return lines.join("\n").trim();
 }
 
-/** A post's title and paragraphs: as received, or under a language key, as the bot sends it. */
 function postOf(c: any): { title?: string; content?: any[][]; content_v2?: any[][] } {
   if (!c || typeof c !== "object") return {};
   if (c.content !== undefined || c.content_v2 !== undefined || c.title !== undefined) return c;
   return c.zh_cn ?? c.en_us ?? c.ja_jp ?? (Object.values(c)[0] as any) ?? {};
 }
 
-/** Card JSON 2.0 takes an object in a callback behavior; older buttons can send a string. */
+/**
+ * A callback behavior's value is an object: https://open.feishu.cn/document/feishu-cards/configuring-card-interactions
+ * The callback's action value can be a string or an object: https://open.feishu.cn/document/feishu-cards/card-callback-communication
+ */
 function onceValue(value: any): string | undefined {
   return onceId(typeof value === "string" ? value : value?.id);
 }
 
-/** Keep the card's text and layout. Buttons can be nested in columns and forms. */
 function answeredCard(card: any, id: string, by: string): unknown {
   let found = false;
   const mark = (node: any): void => {
@@ -1643,7 +1446,6 @@ function answeredCard(card: any, id: string, by: string): unknown {
   return card;
 }
 
-/** A card's text, short: its title and the plain text and Markdown of its elements. The card itself is in raw. */
 function cardText(c: any): string {
   const parts: string[] = [];
   const title = c?.header?.title?.content ?? c?.title;
@@ -1656,7 +1458,7 @@ function cardText(c: any): string {
       parts.push(item.content);
       return;
     }
-    // The shape Feishu gives a received card: text, a, button, at… with their text.
+    // A received card has text, a, button and at elements with their text: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
     if (item.tag === "button" && typeof item.text === "string") {
       parts.push(`[button: ${item.text}]`);
       return;
@@ -1676,7 +1478,6 @@ function cardText(c: any): string {
   return parts.join("\n");
 }
 
-/** A system message's text, from its template with the names filled in. */
 function systemText(content: string): string {
   let c: any;
   try {
@@ -1695,7 +1496,6 @@ function systemText(content: string): string {
   });
 }
 
-/** What changed in a chat, in words, from the event's before and after. Only what the event says changed. */
 function chatChanges(before: Record<string, unknown>, after: Record<string, unknown>, person: (id: string) => string): string {
   const changes: string[] = [];
   for (const [key, value] of Object.entries(after)) {
@@ -1711,7 +1511,6 @@ function chatChanges(before: Record<string, unknown>, after: Record<string, unkn
   return changes.length ? changes.join("; ") : "changed the group's settings";
 }
 
-/** The files of a message, with URLs that fetchFile understands: the message's ID and the file's key. */
 function files(m: Message): { files?: FileInfo[] } {
   let c: any;
   try {
@@ -1720,7 +1519,7 @@ function files(m: Message): { files?: FileInfo[] } {
     return {};
   }
   const url = (key: string, type: "image" | "file") => `feishu-file:${m.id}/${key}?type=${type}`;
-  // Feishu does not say an image's format, only that it is an image.
+  // An image message's content holds only its image_key: https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content
   const image = (key: string): FileInfo => ({ name: "image.png", type: "image/*", url: url(key, "image") });
   const list: FileInfo[] = [];
   if (m.type === "image" && c.image_key) list.push(image(c.image_key));
@@ -1738,8 +1537,6 @@ function files(m: Message): { files?: FileInfo[] } {
   return list.length ? { files: list } : {};
 }
 
-/** The work's result, or the signal's reason as soon as it aborts. The work goes on for whoever else waits for it. */
-/** The bytes a multipart form sends, about. */
 function formSize(form: FormData): number {
   let size = 0;
   for (const [, value] of form) size += typeof value === "string" ? Buffer.byteLength(value) : value.size;
@@ -1756,7 +1553,6 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   });
 }
 
-/** The event ID of a message's edit: the message and the time of the edit. The same from history and from call. */
 function editId(message: ApiMessage): string {
   return `edit:${message.message_id}:${message.update_time ?? message.create_time ?? ""}`;
 }
@@ -1786,7 +1582,6 @@ const EMOJI_TYPES = (
 ).split(" ");
 const BY_UPPER = new Map(EMOJI_TYPES.map((type) => [type.toUpperCase(), type]));
 
-/** Names other chat apps use, and emoji, whose Feishu type is plain from its name in the list. */
 const ALIASES: Record<string, string> = {
   "+1": "THUMBSUP",
   "-1": "ThumbsDown",
@@ -1833,20 +1628,12 @@ const ALIASES: Record<string, string> = {
   THUMBS_DOWN: "ThumbsDown",
 };
 
-/**
- * Feishu's emoji_type for a reaction: a type from its list, in any case and with or without colons, a common name, or
- * an emoji whose type is plain from the list. Anything else goes as it is, and Feishu's error says it is unknown.
- */
 function emojiType(emoji: string): string {
   const given = emoji.trim().replace(/\uFE0F/g, "");
   const name = /^:?([\w+-]+):?$/.exec(given)?.[1] ?? given;
   return ALIASES[name] ?? ALIASES[name.toUpperCase()] ?? BY_UPPER.get(name.toUpperCase()) ?? name;
 }
 
-/**
- * The params of a call as multipart form data, when its "file" or "image" is a local path (absolute or ~/): for an
- * upload (im/v1/files, im/v1/images). Undefined for a JSON body.
- */
 async function uploadForm(params: Record<string, unknown>): Promise<FormData | undefined> {
   const isPath = (value: unknown): value is string => typeof value === "string" && (isAbsolute(value) || value.startsWith("~/"));
   const field = ["file", "image"].find((key) => isPath(params[key]));

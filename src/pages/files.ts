@@ -3,10 +3,6 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { extname, join, relative, sep } from "node:path";
 
-// Where pages live and which files a link may serve: only regular files inside the link's own page folder, after the
-// real path is resolved. No "..", no encoded separators, no symbolic link, junction or hard link that leads out.
-
-/** A page name: "deploy-plan", or "keep/annual-report" for a page that is never deleted by age. */
 const NAME = /^(?:keep\/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 export function pageNameProblem(name: string): string | undefined {
@@ -14,23 +10,14 @@ export function pageNameProblem(name: string): string | undefined {
   return undefined;
 }
 
-/** The bot's pages folder. */
 const pagesDir = (botDir: string) => join(botDir, "pages");
 
-/**
- * True when path is inside root, or is root itself when allowRoot. Both are canonical paths from the file system
- * (realpath, which is the native one), compared exactly: never by case, since a case-sensitive file system, which macOS
- * and Windows can have too, holds pages/Report and pages/report side by side.
- */
+/** macOS and Windows can have case-sensitive folders too: https://support.apple.com/guide/disk-utility/file-system-formats-dsku19ed921c/mac https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity */
 export function inside(root: string, path: string, allowRoot = false): boolean {
   if (path === root) return allowRoot;
   return path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 }
 
-/**
- * A folder's or file's identity on the file system, which a folder of the same name made later does not share: its
- * device and inode, and its birth time, since a file system can give a freed inode to the next folder it makes.
- */
 export async function identity(path: string): Promise<string | undefined> {
   try {
     const info = await stat(path, { bigint: true });
@@ -40,10 +27,6 @@ export async function identity(path: string): Promise<string | undefined> {
   }
 }
 
-/**
- * The real path of a page's folder, when it is a plain folder in the bot's pages/ folder: no symbolic link or junction
- * on the way from the bot folder (pages/, keep/ and the page's own folder). Undefined otherwise.
- */
 export async function pageFolder(botDir: string, name: string): Promise<string | undefined> {
   if (pageNameProblem(name)) return undefined;
   try {
@@ -51,7 +34,6 @@ export async function pageFolder(botDir: string, name: string): Promise<string |
     const expected = join(base, "pages", ...name.split("/"));
     const folder = await realpath(join(botDir, "pages", ...name.split("/")));
     if (folder !== expected) return undefined;
-    // realpath already followed any link; lstat says whether the parts themselves are links.
     let path = join(base, "pages");
     for (const part of ["", ...name.split("/")]) {
       if (part) path = join(path, part);
@@ -64,15 +46,10 @@ export async function pageFolder(botDir: string, name: string): Promise<string |
   }
 }
 
-/** Windows names that open a device, not a file, also with an extension: CON, NUL, COM1.txt. */
+/** Windows reserves these names, also with an extension: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions */
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i;
 
-/**
- * The path segments of a URL path below a page or the kit, decoded, or undefined when the path must be refused: an
- * encoded "/" or "\", a backslash, "." or "..", a NUL, an empty segment in the middle, bad percent-encoding, and on
- * Windows a ":" (drive letters and alternate streams), a device name or a name that ends with a dot or a space (Windows
- * drops those, so the name would stand for another one).
- */
+/** Windows reserves ":" and does not take a name that ends with a dot or a space: https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions */
 export function pathSegments(raw: string): string[] | undefined {
   if (raw === "") return [];
   if (/%(?:2f|5c|00)/i.test(raw) || raw.includes("\\")) return undefined;
@@ -80,7 +57,6 @@ export function pathSegments(raw: string): string[] | undefined {
   const segments: string[] = [];
   for (const [index, part] of parts.entries()) {
     if (part === "") {
-      // Only at the end: "dir/" is the folder's index.html.
       if (index === parts.length - 1) break;
       return undefined;
     }
@@ -98,27 +74,13 @@ export function pathSegments(raw: string): string[] | undefined {
 }
 
 export type Resolved =
-  /** An open file: stream it from handle, which the caller closes. */
   | { kind: "file"; path: string; handle: FileHandle; size: number; mtimeMs: number }
-  /** A folder asked for without the closing "/": the browser must come back with it, or relative links break. */
+  /** Without the closing "/", relative links resolve against the parent folder: https://www.rfc-editor.org/rfc/rfc3986#section-5.2.3 */
   | { kind: "folder" };
 
-/** For tests: runs after a file was found and checked, before it is opened, so a test can swap it for a link. */
 export const fileTestHooks: { beforeOpen?: (path: string) => Promise<void> | void } = {};
 
-/**
- * Open the file that segments name inside root (a canonical path), when it is a regular file that stays in root. A
- * folder gives its index.html when trailingSlash. The file is opened once, without following a link in its last part
- * where the system can (O_NOFOLLOW), and then the open descriptor is checked: a regular file, with one name only when
- * refuseHardLinks (a second name may be a file outside the folder), and the same file (device and inode) that its path
- * still leads to, inside root. So a file or a folder above it swapped for a link between the first look and the open is
- * refused, and what is sent is read from that descriptor, never from the path again.
- *
- * Not refused: a folder above the file swapped for a link just before the open, back just after it, and once more
- * before the last stat. Only a process of this same user can do that, and it can read the secrets folder without the
- * page server. To refuse it, the walk would have to start from an open folder (openat2 with RESOLVE_BENEATH), which
- * only Linux has and Node does not expose.
- */
+/** Not refused: a folder above the file swapped for a link during the walk. That needs openat2's RESOLVE_BENEATH, which only Linux has: https://man7.org/linux/man-pages/man2/openat2.2.html */
 export async function openFile(root: string, segments: readonly string[], trailingSlash: boolean, refuseHardLinks: boolean): Promise<Resolved | undefined> {
   let path: string;
   try {
@@ -190,13 +152,8 @@ const TYPES: Record<string, string> = {
 
 export const contentType = (path: string) => TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 
-/** At most this many entries count for a page's version; a larger page changes version only within them. */
 const VERSION_ENTRIES = 5_000;
 
-/**
- * A short string that changes whenever a file of the folder changes, comes or goes: from each entry's path, size,
- * modification and change time. Symbolic links count by where they point. Undefined when the folder is not there.
- */
 export async function folderVersion(folder: string): Promise<string | undefined> {
   const hash = createHash("sha256");
   let count = 0;
@@ -219,7 +176,6 @@ export async function folderVersion(folder: string): Promise<string | undefined>
   return hash.digest("hex").slice(0, 16);
 }
 
-/** The page folders of a bot: the folders in pages/ but keep/, and those in pages/keep/. Links are left out. */
 export async function listPageNames(botDir: string): Promise<string[]> {
   const names: string[] = [];
   const folders = async (dir: string) =>

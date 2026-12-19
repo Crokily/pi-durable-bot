@@ -74,7 +74,7 @@ It picks up where it stopped after a crash, waits out outages and spent usage li
 
 <p align="center"><img src="docs/media/keeps-going.webp" width="900" alt="Left: the bot says I am stuck: my model's usage limit is reached. I will carry on by myself at about 15:00 (GMT+11). After 15:00 it sends the weekly report. Right: at a $5.00 API top-up with Visa ending 4242, the bot asks OK to pay?, the person says ok, go, and it is paid after the OK."></p>
 
-It works on a locked Windows PC too.
+It works on a locked Windows PC too, or on a locked Mac if you [let it use your Mac login](docs/computer.md).
 
 <p align="center"><img src="docs/media/windows.webp" width="900" alt="Got a Windows PC? Leave it locked and go out. 1: it unlocks it with your PIN. 2: it does the job, here installing an app. 3: it locks it again. Windows asks for admin once, during setup, and its screen on your phone works there too."></p>
 
@@ -138,11 +138,11 @@ It has a real machine with a shell, files, the internet, and a screen it uses li
 
 This is **code mode**: the agent gets a few general tools (`read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`) plus three channel actions (`send`, `react`, `call`), and builds the rest itself. One more tool, `task`, hands work to its helpers (below). With `codemode`, pi's code mode, it writes a JavaScript script that calls these tools and the tools of [MCP servers](docs/computer.md#mcp-servers) in a sandbox; only what the script returns comes back to it.
 
-More in [docs/computer.md](docs/computer.md): `grep` and `find`, the screen and who holds it, masked secrets, Windows' administrator commands and lock screen, and a systemd scope per command on Linux.
+More in [docs/computer.md](docs/computer.md): `grep` and `find`, the screen and who holds it, masked secrets, Windows' administrator commands, the lock screen on Windows and macOS, and a systemd scope per command on Linux.
 
 ### 👥 Its own helpers
 
-Longer work does not keep it from talking. With its `task` tool the bot starts **children**: agents that work in the background with `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` and `task`, without the channel actions, on a brief it writes for them. It answers the person first, hands the work to a child, and stays free for the next message.
+Longer work does not keep it from talking. With its `task` tool the bot starts **children**: agents that work in the background with `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` and `task`, without the channel actions, on a brief it writes for them. It answers the person first, hands the work to a child, and stays free for the next message. When it runs a long command itself, a person's message still reaches it: after 10 seconds the command moves to the background and runs on, and the bot hears when it ends.
 
 It works like a [pi](https://github.com/earendil-works/pi) session: it reads `AGENTS.md` and uses [Agent Skills](https://agentskills.io) from the same places pi does, so the skills you give pi, the bot can use too. Screenshots and photos are shrunk to fit the model, as in pi.
 

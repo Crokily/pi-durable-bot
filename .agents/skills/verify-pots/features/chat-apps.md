@@ -1,0 +1,43 @@
+# Connecting chat apps
+
+A person tells the bot which chat app to join ("join our Slack"). The bot sets itself up there with that app's skill. It makes its own app, writes the tokens to a file in the secrets folder, and adds a channel entry to its `bot.json`. It asks the person only for what it cannot do. A change to `bot.json` applies within seconds, with no restart. The gateway's output says `channel connected`, or `channel connect failed` with why, and Pots tries again. One bot can be in several apps at once, with one memory.
+
+**Surfaces.** Verifiable here: the test channel, real Slack (a throwaway app per run), real Discord (app Probe in server Probe Test), real Feishu, real email (AgentMail). Real Telegram for the bot's side: the test bot @colyclawbot (token in `~/.pots/secrets/telegram-test.env`) is an admin of the forum group TEST, `telegram:#-1004423766275`, and posts, edits, buttons and files there. Not reachable: a person's side on Telegram (the Bot API cannot write as a person; a person writes in a Telegram app), Telegram topics the bot makes (it lacks the Manage Topics right), Teams, WeChat and WhatsApp (fake platforms in `test/support/` only), and the bot making its own app in its browser (the run has no screen, and the shared desktop is others').
+
+## Sub-features
+
+- `connect-slack`, `connect-discord`, `connect-feishu` and `connect-email` connect the channel, and the bot hears and speaks there.
+- `connect-telegram`, `connect-teams`, `connect-wechat` and `connect-whatsapp` do the same on those apps.
+- `connect-live` a channel added to `bot.json` connects without a restart; one removed disconnects.
+- `connect-fail` a wrong token gives `channel connect failed` with the reason, and the other channels keep working.
+- `connect-several` one bot in several apps at once.
+
+## How to get to it (user POV)
+
+- Tell the bot in `pots chat` or on the chat page which app to join.
+- Edit `channels` in `~/.pots/bots/<id>/bot.json` by hand.
+
+## Driving it with verify-pots
+
+Preconditions:
+
+- `verify.ts up <id>` and `verify.ts doctor <id>`. The test channel logs one `channel connected` at start, so wait for the next one with `--count 2`.
+- Use one run at a time per test account. Two gateways on one Discord token or one mailbox both get its events.
+
+- **Slack.** Make and install a throwaway Slack app for the run. Run `verify.ts slack <id> app-create`. It prints the app, the bot user and the name. `verify.ts wait <id> --log "channel connected" --count 2` returns. Then `verify.ts slack <id> dm "hello"` and `verify.ts slack <id> history` show `person: hello`, then `bot: ack: ...`.
+- **Discord.** verify.ts has no command for it. Run `install -m 600 ~/.pots/secrets/discord-test.env <home>/secrets/discord.env`, then add `{"id": "discord", "type": "discord", "secrets": "<home>/secrets/discord.env"}` to `channels` in `<bot>/bot.json`. `verify.ts wait <id> --log "channel connected" --count 2` returns. `verify.ts pots <id> call discord "GET /users/@me/guilds"` lists `Probe Test`. A person's message needs the Discord client. Open it with `verify.ts screen <id> open https://discord.com/channels/<server ID>/<channel ID>`. verify.ts cannot type there, so use `xdotool` on the window ID that `screen open` printed.
+- **Feishu.** The same by hand with `~/.pots/secrets/feishu-test.env` as `<home>/secrets/feishu.env` and `{"id": "feishu", "type": "feishu", "secrets": "<home>/secrets/feishu.env"}`. After `channel connected`, `verify.ts pots <id> call feishu "GET /open-apis/im/v1/chats"` lists the app's groups, and `verify.ts pots <id> send "feishu:#<chat ID>" "hello"` posts there.
+- **Email.** Do it by hand with `AGENTMAIL_API_KEY` from `~/.pots/secrets/email-test-agentmail.env`. List the inboxes with `curl -s -H "Authorization: Bearer $AGENTMAIL_API_KEY" https://api.agentmail.to/v0/inboxes`, choose one for the bot and one for the person. Write `<home>/secrets/email.env` (mode 600) with `EMAIL_PASSWORD` and `AGENTMAIL_API_KEY`, both that key. Add `{"id": "email", "type": "email", "address": "<bot inbox>", "imap": {"host": "imap.agentmail.to"}, "smtp": {"host": "smtp.agentmail.to"}, "secrets": "<home>/secrets/email.env", "wakeFrom": ["email:@<person inbox>"]}`. `channel connected` comes.
+- **Wrong token.** Write `DISCORD_BOT_TOKEN=wrong` to `<home>/secrets/discord.env`. `gateway.log` gets `channel connect failed` with Discord's reason, and a DM on the test channel is still answered.
+- **Several at once.** With two channels up, `verify.ts pots <id> status` lists them after `channels`, such as `channels test, slack`.
+- **Proof.** `gateway.log` lines, `verify.ts slack <id> history --save slack.txt`, `verify.ts db <id> "SELECT address, kind, name FROM gw_places" --save places.txt`, `screen <id> shot <name>`.
+- **Telegram connect.** Run `verify.ts telegram <id> connect --chat -1004423766275`, then `verify.ts wait <id> --log "channel connected" --count 2`. `bot.json` has `wakeFrom: ["telegram:#-1004423766275"]` on the channel. `gateway.log` has `channel connected` for `telegram`. Then the bot posts in the test group (see messages.md); `down` deletes its posts. A person's message to the bot needs a person; skip it and say so.
+
+## Gotchas
+
+- Write absolute paths in the run's home. A `~` in `bot.json` is the run's HOME, `<run dir>/user`, not the person's.
+- Never point a run at a secrets file of a live bot, such as `slack-probe.env`. Two gateways on one token take each other's events.
+- `down` deletes the run's Slack app (unless `--keep-slack`) and the home with the copied tokens. The Discord and Feishu apps are shared test apps, and they stay.
+- The skills' first step, the bot making its app in its own browser, needs a screen the run does not have. Report it as not reached.
+- `npx vitest run test/telegram.test.ts test/teams.test.ts test/wechat.test.ts test/whatsapp.test.ts` runs those channels against fakes. Report that as test coverage, not as a verification on the real app.
+- `verify.ts pots <id> service logs` is refused, and in a shell of the run `pots service logs` prints only the run's `journalctl` refusal. Read `<evidence>/gateway.log`.

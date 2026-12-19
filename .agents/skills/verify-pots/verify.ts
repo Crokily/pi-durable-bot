@@ -8,8 +8,8 @@ import { request } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { MASK, secretsOfText } from "../../../src/core/secrets.ts";
-import { botDir, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, REPO, ROOT, type Run, runFile, runId, save } from "./lib.ts";
+import { MASK } from "../../../src/core/secrets.ts";
+import { botDir, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, mask, maskOutput, REPO, ROOT, type Run, runFile, runId, save, secretForms } from "./lib.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const PROC = existsSync("/proc/self/environ");
@@ -62,9 +62,10 @@ function processes(run: Run, spare: number[] = []): number[] {
     .filter((pid) => !spared.has(pid) && ours(pid, run));
 }
 
-const commandLine = (pid: number) => {
+/** What a process runs, to say which one: its secrets masked before it is cut, so no part of one shows. */
+const commandLine = (pid: number, run: Run) => {
   try {
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim().slice(0, 160);
+    return mask(run, readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim()).slice(0, 160);
   } catch {
     return `process ${pid}`;
   }
@@ -95,10 +96,10 @@ async function sweep(run: Run, spare: number[] = [], seconds = 10): Promise<Map<
   const end = Date.now() + seconds * 1000;
   for (let left = processes(run, spare); left.length; left = processes(run, spare)) {
     const hard = Date.now() > end;
-    if (Date.now() > end + 10_000) fail(`these processes of the run did not stop:\n${left.map(commandLine).join("\n")}`);
+    if (Date.now() > end + 10_000) fail(`these processes of the run did not stop:\n${left.map((pid) => commandLine(pid, run)).join("\n")}`);
     for (const pid of left) {
       if (stopped.has(pid) && !hard) continue;
-      if (!stopped.has(pid)) stopped.set(pid, commandLine(pid));
+      if (!stopped.has(pid)) stopped.set(pid, commandLine(pid, run));
       signal(pid, hard ? "SIGKILL" : "SIGTERM");
     }
     await new Promise((done) => setTimeout(done, hard ? 100 : 200));
@@ -188,6 +189,7 @@ async function up(id: string | undefined, flags: Flags): Promise<void> {
   }
   const run: Run = { id: id!, repo, commit: git(repo, "rev-parse", "HEAD"), dir, evidence, bot: !flags.has("no-bot"), env, idle: Number(flags.one("idle") ?? 300), windows: [] };
   save(run);
+  maskOutput(run);
   drive(run);
   // --env values stay in the run's state, which down deletes: they may be secrets.
   const shown = flags.raw.map((arg, i, all) => (all[i - 1] === "--env" ? `${arg.split("=")[0]}=[hidden]` : arg.startsWith("--env=") ? `--env=${arg.slice(6).split("=")[0]}=[hidden]` : arg));
@@ -456,24 +458,6 @@ function shellEnv(run: Run): void {
   console.log(`. ${quote(file)}`);
 }
 
-/** The run's secrets: the values Pots itself counts as secrets in its home's secrets folder, and the --env values. */
-function secretValues(run: Run): string[] {
-  const dir = join(home(run), "secrets");
-  const files = (existsSync(dir) ? readdirSync(dir) : []).map((name) => join(dir, name)).filter((file) => statSync(file).isFile());
-  const texts = [...files.map((file) => readFileSync(file, "utf8")), Object.entries(run.env).map(([key, value]) => `${key}=${value}`).join("\n")];
-  return texts.flatMap(secretsOfText);
-}
-
-/**
- * Each way a value may be written in a file: as it is, in a JSON string (also with \u escapes, or in a JSON string in
- * another), URL-encoded.
- */
-function written(value: string): string[] {
-  const json = JSON.stringify(value).slice(1, -1);
-  const ascii = json.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  return [value, json, ascii, JSON.stringify(json).slice(1, -1), encodeURIComponent(value)];
-}
-
 function replaceBytes(data: Buffer, form: Buffer, mask: Buffer): Buffer {
   const parts: Buffer[] = [];
   let at = 0;
@@ -510,7 +494,7 @@ function redactDatabase(file: string, forms: string[]): void {
 
 /** Every form of the run's secrets out of every evidence file, so the folder can be shared; fails when one is left. */
 function redact(run: Run): void {
-  const forms = [...new Set(secretValues(run).flatMap(written))].sort((a, b) => b.length - a.length);
+  const forms = secretForms(run);
   const bytes = forms.map((form) => Buffer.from(form));
   const has = (file: string) => {
     const data = readFileSync(file);
@@ -573,7 +557,8 @@ async function down(run: Run, flags: Flags): Promise<void> {
   await step("delete the run folder", () => rmSync(run.dir, { recursive: true, force: true }));
   const report = join(run.evidence, "cleanup-failed.txt");
   rmSync(report, { force: true });
-  if (failed.length) writeFileSync(report, `${failed.join("\n")}\n`);
+  // After the evidence lost its secrets: what failed may quote one.
+  if (failed.length) writeFileSync(report, mask(run, `${failed.join("\n")}\n`));
   console.log(`down. evidence kept in ${run.evidence}:\n${readdirSync(run.evidence, { recursive: true }).join("\n")}`);
   if (failed.length) {
     console.error(`verify: down did all it could, but these steps failed (also in ${report}):\n${failed.join("\n")}`);
@@ -642,6 +627,7 @@ const [id, ...args] = flags.positional;
 /** The run a command works on; the command drives it until it ends. */
 const driven = () => {
   const run = load(id);
+  maskOutput(run);
   drive(run);
   return run;
 };
@@ -650,9 +636,12 @@ try {
     case "lease":
       await lease(id!, Number(flags.one("waiter") ?? 0));
       break;
-    case "serve-model":
-      await serveModel(load(id), flags.one("script"));
+    case "serve-model": {
+      const run = load(id);
+      maskOutput(run);
+      await serveModel(run, flags.one("script"));
       break;
+    }
     case "checkout":
       await checkout(id, flags.one("deps-from"));
       break;
@@ -727,7 +716,7 @@ try {
       if (command && command !== "help") process.exitCode = 2;
   }
 } catch (error) {
-  if (!(error instanceof Failure)) throw error;
-  console.error(`verify: ${error.message}`);
-  process.exit(2);
+  // Through stderr as it is masked, also an error no command expected.
+  console.error(error instanceof Failure ? `verify: ${error.message}` : error);
+  process.exit(error instanceof Failure ? 2 : 1);
 }

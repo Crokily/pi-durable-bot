@@ -1,8 +1,9 @@
 // What every part of verify-pots shares: the run's state and folders, its environment, arguments and failure.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { MASK, secretsOfText } from "../../../src/core/secrets.ts";
 
 const SKILL = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(SKILL, "../../..");
@@ -132,7 +133,72 @@ export function environment(run: Run): NodeJS.ProcessEnv {
 
 export function keep(run: Run, flags: Flags, text: string): void {
   const name = flags.one("save");
-  if (name) writeFileSync(evidenceFile(run, name), `${text}\n`);
+  if (name) writeFileSync(evidenceFile(run, name), `${mask(run, text)}\n`);
+}
+
+// ---------------------------------------------------------------- secrets
+
+/** Long and varied enough to mask without hitting other text: Pots' own floor (src/core/secrets.ts). */
+const maskable = (value: string) => value.length >= 8 && new Set(value).size >= 4;
+
+/**
+ * The run's secrets: what Pots itself counts as secrets in its home's secrets folder (the Slack and Telegram tokens),
+ * every --env value whatever its key, and the password of a URL among them, which a log or an error may show alone.
+ * Read at each use, as connecting a channel adds a file; one seen stays known, also after down deletes the folder.
+ */
+const known = new Map<string, Set<string>>();
+function secrets(run: Run): string[] {
+  const dir = join(home(run), "secrets");
+  const files = (existsSync(dir) ? readdirSync(dir) : []).map((name) => join(dir, name)).filter((file) => statSync(file).isFile());
+  const values = [...files.flatMap((file) => secretsOfText(readFileSync(file, "utf8"))), ...Object.values(run.env).map((value) => value.trim())];
+  for (const value of [...values]) {
+    try {
+      const url = new URL(value);
+      if (url.password) values.push(url.password, decodeURIComponent(url.password), `${url.username}:${url.password}`);
+    } catch {
+      // not a URL
+    }
+  }
+  const seen = known.get(run.dir) ?? new Set();
+  known.set(run.dir, seen);
+  for (const value of values) if (maskable(value)) seen.add(value);
+  return [...seen];
+}
+
+/**
+ * Each way a value may be written: as it is, in a JSON string (also with \u escapes, or in a JSON string in another),
+ * URL-encoded.
+ */
+function written(value: string): string[] {
+  const json = JSON.stringify(value).slice(1, -1);
+  const ascii = json.replace(/[\u007f-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [value, json, ascii, JSON.stringify(json).slice(1, -1), encodeURIComponent(value)];
+}
+
+/** Every form of every secret of the run, longest first, so a longer one is masked whole. */
+export const secretForms = (run: Run) => [...new Set(secrets(run).flatMap(written))].sort((a, b) => b.length - a.length);
+
+/** text with every form of the run's secrets replaced by [secret]. */
+export function mask(run: Run, text: string): string {
+  return secretForms(run).reduce((masked, form) => masked.replaceAll(form, MASK), text);
+}
+
+let shown: Run | undefined;
+/**
+ * From now on, everything this process prints goes out masked for this run: stdout and stderr, whoever writes them
+ * (a command, a journey, an error, a process's command line).
+ */
+export function maskOutput(run: Run): void {
+  const first = !shown;
+  shown = run;
+  if (!first) return;
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+    stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+      const text = typeof chunk === "string" ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : undefined;
+      return write(text === undefined ? chunk : mask(shown!, text), ...(typeof chunk === "string" ? rest : rest.filter((arg) => typeof arg !== "string")));
+    }) as typeof stream.write;
+  }
 }
 
 /** What a command cannot do, said in one line: the command ends with exit 2, and down goes on with its next step. */

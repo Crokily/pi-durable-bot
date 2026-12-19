@@ -17,14 +17,19 @@ function testBot(): { file: string; token: string; chat?: string } {
   return { file, token, chat: value("TELEGRAM_TEST_CHAT") };
 }
 
+const RATE_LIMIT_TRIES = 5;
+const MAX_WAIT_S = 60;
+
 const runSecrets = (run: Run) => join(home(run), "secrets", "telegram.env");
 
 async function api(token: string, method: string, params: Record<string, unknown>): Promise<any> {
-  for (;;) {
+  for (let tries = 1; ; tries++) {
     const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(params) });
     const body = (await response.json()) as { ok: boolean; result?: unknown; description?: string; parameters?: { retry_after?: number } };
-    if (response.status === 429) {
-      await new Promise((done) => setTimeout(done, 1000 * (body.parameters?.retry_after ?? 1)));
+    // A few short waits, not forever: down goes on with its other steps and names what is left.
+    const wait = body.parameters?.retry_after ?? 1;
+    if (response.status === 429 && tries < RATE_LIMIT_TRIES && wait <= MAX_WAIT_S) {
+      await new Promise((done) => setTimeout(done, 1000 * wait));
       continue;
     }
     // Never the URL: it holds the token.

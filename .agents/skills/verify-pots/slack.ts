@@ -4,6 +4,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { botDir, fail, home, keep, REPO, save, type Flags, type Run } from "./lib.ts";
 
+const RATE_LIMIT_TRIES = 5;
+const MAX_WAIT_S = 60;
+
 /** The manager's token needs app_configurations:write, managed_apps:install, chat:write and im:write. */
 function managerToken(): string {
   const file = process.env.POTS_VERIFY_SLACK_MANAGER ?? join(process.env.HOME ?? "", ".pots/secrets/slack-probe-manager.env");
@@ -22,10 +25,13 @@ function botToken(run: Run): string {
 async function api(token: string, method: string, params: Record<string, unknown>): Promise<Record<string, any>> {
   const form = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) form.set(key, String(value));
-  for (;;) {
+  for (let tries = 1; ; tries++) {
     const response = await fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
     if (response.status === 429) {
-      await new Promise((done) => setTimeout(done, 1000 * Number(response.headers.get("retry-after") ?? 2)));
+      // A few short waits, not forever: down goes on with its other steps and names what is left.
+      const wait = Number(response.headers.get("retry-after") ?? 2);
+      if (tries >= RATE_LIMIT_TRIES || !(wait <= MAX_WAIT_S)) fail(`${method}: Slack limits the rate (try ${tries}, retry after ${wait} s)`);
+      await new Promise((done) => setTimeout(done, 1000 * wait));
       continue;
     }
     const body = (await response.json()) as Record<string, any>;

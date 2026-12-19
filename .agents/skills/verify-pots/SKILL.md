@@ -10,11 +10,11 @@ One CLI, `verify.ts`, in this folder. Every command takes a run ID; a run is one
 What keeps a run apart from this computer's own Pots, in the CLI and not only in these words:
 - Every process of the run starts with `POTS_VERIFY_RUN=<run folder>` in its environment and passes it on. `down`, and the lease when it lets go, stop every process that has it: the gateway, the model, whatever the bot's commands left running, and what those start while they stop, until none is left.
 - A tmux that the run's shell or the bot starts is a server of the run's own (`TMUX_TMPDIR` is the run's runtime folder), not the one every other process of this user shares.
-- `--env` cannot set the variables that isolate the run (`POTS_HOME`, `HOME`, `PATH`, `PI_CODING_AGENT_DIR`, `XDG_*`, `DISPLAY`, the user bus). Its values stay in the run's state, never in `run.json` or on stdout.
+- `--env` cannot set the variables that isolate the run (`POTS_HOME`, `HOME`, `PATH`, `PI_CODING_AGENT_DIR`, `XDG_*`, `DISPLAY`, the user bus). Its values stay in the run's state, never in `run.json`.
 - The run's `PATH` starts with its `bin/`, where `systemctl`, `journalctl`, `loginctl`, `systemd-run`, `launchctl` and `sudo` refuse. So the bot's own commands and a shell of the run reach no service manager, and `verify.ts pots <id> service` is refused.
 - Run IDs are one path segment, and `--save` names and screenshot names stay inside the run's evidence folder.
 - On Telegram the run's bot wakes only for the test group, and every Telegram call of the run's processes that would change another chat is refused before it leaves this computer (`telegram-guard.ts`).
-- `down` takes the run's secrets out of every evidence file: what Pots counts as secrets in its home's `secrets/` (Slack and Telegram tokens, what a password page saved) and the `--env` values, as they are, JSON-escaped or URL-encoded. It fails if one is left. The browser journal shows page link tokens as `[link]`.
+- The run's secrets are what Pots counts as secrets in its home's `secrets/` (Slack and Telegram tokens, what a password page saved), every `--env` value whatever its key, and the password of a URL among them. Like Pots, it leaves out values under 8 characters or with fewer than 4 different ones: masking those would hit other text. Everything `verify.ts` prints on a run, also the command lines of the processes `down` stops, shows them as `[secret]`. `down` takes them out of every evidence file, as they are, JSON-escaped or URL-encoded, and fails if one is left. The browser journal shows page link tokens as `[link]`.
 
 ```sh
 V=".agents/skills/verify-pots/verify.ts"   # from the repo root; Node 24

@@ -18,7 +18,7 @@ Before you push, run `npm run check`, the tests your change touches, and verify-
 
 CI checks which jobs the change needs (`.github/workflows/ci.yml`). Documentation and media that no code reads can skip the test and install jobs. Otherwise CI runs `npm run check`, `npm test` and the install tests on Linux, macOS and Windows. CI also runs TLC on the models the change touches.
 
-On Linux, `fails-on-base` compares the cases Vitest collects at the merge base and at `HEAD`. It runs each new case, and each case that was skipped there and runs now, on the old code with this change's tests and test helpers. The job summary and the artifact `fails-on-base` give each result; the job does not fail for them. A test of a fix should fail on the old code. When a new case passes, is skipped or has no result there, say why in the pull request: the reviewer checks each one. A test whose file does not load because the module it tests is new is expected. Give each case a distinct title within its suite, including each row of an `it.each`, so that its result can be told apart.
+On Linux, `fails-on-base` compares the cases Vitest collects at the merge base and at `HEAD`. It runs each new case, and each case that was skipped there and runs now, on the old code with its own dependencies and this change's tests and test helpers. A case that skips itself while it runs (`skip()`) counts as skipped there when its test file changes. The job summary and the artifact `fails-on-base` give each result; the job does not fail for them. A test of a fix should fail on the old code. When a new case passes, is skipped or has no result there, say why in the pull request: the reviewer checks each one. A test whose file does not load because the module it tests is new is expected. Cases with the same title in one suite, such as the rows of an `it.each`, run together, and the report cannot tell their results apart: give each a distinct title.
 
 When a test fails in CI, try it on that system before you rerun CI:
 
@@ -64,7 +64,7 @@ TLA2TOOLS=~/opt/tla/tla2tools.jar npm run tla
 npm run tla -- Inbox      # one model
 ```
 
-Name each source file by its repository path in the `.tla` that models it. If you change the source, update each model that names it. A `.cfg` change runs TLC but does not change the model. If the models still hold, add a line to the pull request's description with the exact path and the reason, as the error of the `Spec` check shows. The reviewer judges the reason.
+Name each source file by its repository path in the `.tla` that models it. If you change the source, update each model that names it. A `.cfg` change runs TLC but does not change the model. If the models still hold, add a line of text to the pull request's description, not in code or an HTML comment, with the exact path and the reason, as the error of the `Spec` check shows. The reviewer judges the reason.
 
 ```text
 Spec-unchanged: src/gateway/waker.ts: The log line does not change the deadline.

@@ -14,8 +14,8 @@ import type { CommandScopes } from "./scopes.ts";
 
 const MOVE_AFTER_MS = Math.round(10_000 * TIME_SCALE);
 // pi's bash tool spills its output to a file past these limits: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/tools/bash.ts#L115
-const KEEP_BYTES = 50 * 1024;
-const KEEP_LINES = 2_000;
+const PI_SPILL_BYTES = 50 * 1024;
+const PI_SPILL_LINES = 2_000;
 const SHOWN_BYTES = 4 * 1024;
 const SHOWN_LINES = 50;
 const COMMAND_CHARS = 200;
@@ -92,11 +92,11 @@ interface Call {
   timeout?: number;
   api: ToolExecutionApi;
   context: Context;
-  own: AbortController;
+  commandAbort: AbortController;
   unforward: () => void;
   env?: ExecutionEnv;
   startedAt?: number;
-  ended: boolean;
+  commandEnded: boolean;
   phase: "foreground" | "moving" | "background" | "ended";
   tee: Tee;
   timer?: ReturnType<typeof setTimeout>;
@@ -166,9 +166,9 @@ export class BackgroundCommands {
       ...(typeof args.timeout === "number" ? { timeout: args.timeout } : {}),
       api,
       context,
-      own: new AbortController(),
+      commandAbort: new AbortController(),
       unforward: () => {},
-      ended: false,
+      commandEnded: false,
       phase: "foreground",
       tee: new Tee(this.#host.secrets, task, this.#host.breakLog),
       moved: { promise, resolve },
@@ -240,12 +240,12 @@ export class BackgroundCommands {
     const exec: ExecutionEnv["exec"] = async (command, options, context) => {
       call.env = real;
       const signal = context.abortSignal;
-      const forward = () => call.own.abort();
+      const forward = () => call.commandAbort.abort();
       signal?.addEventListener("abort", forward, { once: true });
-      if (signal?.aborted) call.own.abort();
+      if (signal?.aborted) call.commandAbort.abort();
       call.unforward = () => signal?.removeEventListener("abort", forward);
       call.startedAt ??= Date.now();
-      call.ended = false;
+      call.commandEnded = false;
       const { window: _window, onOutput: _onOutput, ...rest } = options ?? {};
       this.#check(call);
       try {
@@ -262,13 +262,13 @@ export class BackgroundCommands {
               }
             },
           },
-          withAbortSignal(call.own.signal, withoutAbortSignal(context)),
+          withAbortSignal(call.commandAbort.signal, withoutAbortSignal(context)),
         );
         this.#output(call, call.tee.end());
         await call.tee.close();
         return result;
       } finally {
-        call.ended = true;
+        call.commandEnded = true;
         clearTimeout(call.timer);
       }
     };
@@ -291,7 +291,7 @@ export class BackgroundCommands {
   #check(call: Call): void {
     clearTimeout(call.timer);
     call.timer = undefined;
-    if (!this.#waiting || this.#closing || call.phase !== "foreground" || call.startedAt === undefined || call.ended) return;
+    if (!this.#waiting || this.#closing || call.phase !== "foreground" || call.startedAt === undefined || call.commandEnded) return;
     const left = call.startedAt + MOVE_AFTER_MS - Date.now();
     if (left > 0) {
       call.timer = setTimeout(() => this.#check(call), left);
@@ -301,16 +301,16 @@ export class BackgroundCommands {
   }
 
   async #move(call: Call): Promise<void> {
-    if (this.#closing || call.context.abortSignal?.aborted || call.ended) return;
+    if (this.#closing || call.context.abortSignal?.aborted || call.commandEnded) return;
     call.phase = "moving";
     let record: CommandRecord;
     try {
       const handle = await this.#handle(call);
-      if (this.#closing || call.context.abortSignal?.aborted || call.ended) {
+      if (this.#closing || call.context.abortSignal?.aborted || call.commandEnded) {
         call.phase = "foreground";
         return;
       }
-      const log = call.tee.plan();
+      const log = call.tee.reserveOwnPath();
       record = {
         task: call.task,
         tool: call.tool,
@@ -327,13 +327,13 @@ export class BackgroundCommands {
       }, call.context);
     } catch (error) {
       this.#host.log("could not move a command to the background", { task: call.task, error: String(error) });
-      call.tee.unplan();
+      call.tee.releaseOwnPath();
       if (call.phase === "moving") call.phase = "foreground";
-      if (!this.#closing && !call.ended) call.timer = setTimeout(() => this.#check(call), RETRY_MS);
+      if (!this.#closing && !call.commandEnded) call.timer = setTimeout(() => this.#check(call), RETRY_MS);
       return;
     }
     if (call.context.abortSignal?.aborted || this.#closing) {
-      call.tee.unplan();
+      call.tee.releaseOwnPath();
       call.phase = "foreground";
       await this.#host
         .commit(async (tx) => {
@@ -453,7 +453,7 @@ export class BackgroundCommands {
     const running = [...this.#calls.values()].filter((call) => call.phase === "background");
     for (const call of running) {
       call.stopped = true;
-      call.own.abort();
+      call.commandAbort.abort();
     }
     await within(Promise.allSettled(running.map((call) => call.done)), CLOSE_WAIT_MS);
     const now = Date.now();
@@ -523,7 +523,7 @@ const within = (promise: Promise<unknown>, ms: number) =>
   });
 
 class Tee {
-  readonly tail = new OutputBuffer({ maxBytes: KEEP_BYTES, maxLines: KEEP_LINES, retain: "tail" });
+  readonly tail = new OutputBuffer({ maxBytes: PI_SPILL_BYTES, maxLines: PI_SPILL_LINES, retain: "tail" });
   readonly #mask: MaskedStream | undefined;
   readonly #again: (text: string) => string;
   readonly #name: string;
@@ -585,12 +585,12 @@ class Tee {
     }
   }
 
-  plan(): string | undefined {
+  reserveOwnPath(): string | undefined {
     if (this.spill === undefined && this.own === undefined) this.own = join(tmpdir(), `pots-out-${randomBytes(6).toString("hex")}`, `${this.#name}.log`);
     return this.path;
   }
 
-  unplan(): void {
+  releaseOwnPath(): void {
     if (this.#opening === undefined) this.own = undefined;
   }
 

@@ -330,13 +330,15 @@ describe("desktop links", () => {
     const g = await fixture(mac, {
       checkScreenSharing: async (port, clientPort) => {
         asked.push([port, clientPort]);
-        throw new Error("not Screen Sharing");
+        throw new Error('Could not find service "com.apple.screensharing" in domain for system');
       },
     });
     try {
       writeFileSync(join(g.dir, "secrets", "mac.env"), login);
       g.vnc = { port: mac.port, passwordFile: "mac.env" };
-      await expect(g.desktop.create({ text: "Sign in" })).rejects.toThrow("Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in");
+      const refused = g.desktop.create({ text: "Sign in" });
+      await expect(refused).rejects.toThrow("Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in");
+      await expect(refused).rejects.toThrow('Could not find service "com.apple.screensharing" in domain for system');
       expect(asked).toEqual([[mac.port, mac.connections.at(-1)!.clientPort]]);
       expect(mac.connections.map((connection) => connection.login)).toEqual([undefined, undefined]);
       expect(mac.connections.some((connection) => connection.signedIn)).toBe(false);

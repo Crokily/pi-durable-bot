@@ -25,6 +25,7 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
+const BACKSPACE = 0xff08;
 const sha = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 
 function zip(files: Record<string, { data: Buffer; stored?: boolean }>): Buffer {
@@ -277,16 +278,21 @@ describe("Windows' lock screen", () => {
         return {
           press: async (keysym) => {
             await keys.press(keysym);
-            if (keysym === KEYSYM.control) {
-              state.typed = "";
+            if (keysym === KEYSYM.control) return;
+            if (keysym === BACKSPACE) {
+              state.typed = state.typed.slice(0, -1);
               return;
             }
             if (keysym === KEYSYM.enter) {
               if (state.typed === options.pin) state.locked = false;
+              state.typed = "";
               return;
             }
             state.typed += String.fromCodePoint(keysym);
-            if (!options.needsEnter && state.typed === options.pin) state.locked = false;
+            if (!options.needsEnter && state.typed === options.pin) {
+              state.locked = false;
+              state.typed = "";
+            }
           },
           close: () => keys.close(),
         };
@@ -467,6 +473,33 @@ describe("Windows' lock screen", () => {
     expect(lostBeforeEnter).toMatchObject({ locked: true, unlocked: false });
     expect(state.locked).toBe(true);
     expect([existsSync(tried), existsSync(owed)]).toEqual([true, false]);
+    await lock.stop();
+  });
+
+  it("clears the digits it typed before it lost the screen, so the next screen command signs in with the PIN", async () => {
+    writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
+    const { state, system } = windows({ pin: "1234" });
+    const opened = system.keys;
+    let holds = true;
+    system.keys = async (target) => {
+      const keys = await opened(target);
+      return {
+        press: async (key) => {
+          await keys.press(key);
+          if (key === keysym("2")) holds = false;
+        },
+        close: () => keys.close(),
+      };
+    };
+    const { vnc } = own();
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
+
+    expect(await lock.beforeScreen(() => holds)).toMatchObject({ locked: true, unlocked: false });
+    expect(state.typed).toBe("12");
+
+    system.keys = opened;
+    expect(await lock.beforeScreen(held)).toMatchObject({ locked: true, unlocked: true });
+    expect(state.locked).toBe(false);
     await lock.stop();
   });
 

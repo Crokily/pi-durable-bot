@@ -108,10 +108,10 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     dkimTempError = true;
   }
   const date = parsed.date?.getTime();
-  const references = messageIds(parsed.references);
-  const inReplyTo = messageIds(parsed.inReplyTo)[0];
+  const references = messageIds(fields(parsed.headerLines, "references"));
+  const inReplyTo = messageIds(fields(parsed.headerLines, "in-reply-to"))[0];
   const mail: Mail = {
-    id: messageIds(parsed.messageId)[0] ?? idOf(source),
+    id: messageIds(fields(parsed.headerLines, "message-id"))[0] ?? idOf(source),
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
@@ -167,9 +167,9 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
 
 async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
-  const inReplyTo = messageIds(parsed.inReplyTo)[0];
+  const inReplyTo = messageIds(fields(parsed.headerLines, "in-reply-to"))[0];
   return {
-    id: messageIds(parsed.messageId)[0] ?? "",
+    id: messageIds(fields(parsed.headerLines, "message-id"))[0] ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
     ...returnPath(parsed),
@@ -178,7 +178,7 @@ async function readHead(headers: Buffer, at: number): Promise<Mail> {
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
     ...(inReplyTo ? { inReplyTo } : {}),
-    references: messageIds(parsed.references),
+    references: messageIds(fields(parsed.headerLines, "references")),
     text: "",
     files: [],
     ...automatic(parsed.headers, parsed.headerLines, parsed.from),
@@ -202,18 +202,26 @@ function fields(lines: ParsedMail["headerLines"], name: string): string[] {
   return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
-/** A msg-id's left part may be a quoted string, with spaces, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4 */
-const ID_PART = String.raw`(?:[^<>\s"]|"(?:[^"\\]|\\.)*")+`;
-
-/** The msg-ids of a Message-ID, In-Reply-To or References field, without the comments and phrases around them: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
-function messageIds(value: string | string[] | undefined): string[] {
-  const all = (Array.isArray(value) ? value : value ? [value] : []).flatMap((entry) => entry.match(new RegExp(`<${ID_PART}>`, "g")) ?? []);
-  return [...new Set(all)];
+/**
+ * The msg-ids of Message-ID, In-Reply-To or References fields as written, skipping the quoted strings and comments around
+ * them, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
+ * An ID's left part may be a quoted string with spaces, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-4
+ */
+function messageIds(values: string[]): string[] {
+  const tokens = /"(?:[^"\\]|\\.)*"|(\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\))|<((?:[^<>\s"]|"(?:[^"\\]|\\.)*")+)>|[^"(<]+|[^]/g;
+  const ids = values.flatMap((value) => {
+    const found = [...value.matchAll(tokens)];
+    const bracketed = found.flatMap((token) => (token[2] === undefined ? [] : [`<${token[2]}>`]));
+    if (bracketed.length) return bracketed;
+    const bare = found.filter((token) => token[1] === undefined).map((token) => token[0]).join("").trim();
+    return /^[^\s"<>()@]+@[^\s"<>()@]+$/.test(bare) ? [`<${bare}>`] : [];
+  });
+  return [...new Set(ids)];
 }
 
 /** One msg-id as the agent gives it, with or without its angle brackets: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
 export function writtenMessageId(text: string): string | undefined {
-  const id = new RegExp(`^<?(${ID_PART}@[^<>\\s@"]+)>?$`).exec(text.trim())?.[1];
+  const id = /^<?((?:[^<>\s"@]+|"(?:[^"\\]|\\.)*")@[^<>\s"@]+)>?$/.exec(text.trim())?.[1];
   return id === undefined ? undefined : `<${id}>`;
 }
 

@@ -46,8 +46,8 @@ export const MODEL_NOTES: readonly ModelNote[] = [
     note: "Google's deepest model, for long coding work and open research; slower than Neon. No clear edge over the other makers' strongest models: for when Google is the only maker signed in.",
   },
   {
-    match: /gemini-4-hydrogen(?:-fast)?(?![\w.-])/,
-    note: "Google's fast model for everyday coding and agent work. In independent tests about as strong as GPT-6.2 Sol, with fewer made-up answers; at its highest thinking level it is slow and uses many tokens.",
+    match: /gemini-helium(?:-fast)?(?![\w.-])/,
+    note: "Google's fast model for high-volume work, parallel children, computer use and everyday coding; it replaces Gemini 4 Hydrogen, at the same price per token. In independent tests about level with GPT-6.2 Sol and faster, at about three times Sol's cost per task.",
   },
 ];
 

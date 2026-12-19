@@ -106,7 +106,7 @@ export class CommandScopes {
     this.#unit = new RegExp(`^${this.prefix}-(\\d+)-([0-9a-z]{3,})\\.scope$`);
     const { systemdRun, bash, slice } = support;
     const inner = `kill -USR1 "$PPID"; export -n ${COMMAND}; exec ${quote(bash)} -c "$${COMMAND}" 2>&3 3>&-`;
-    // systemd-run --scope expands ${NAME} in the command's arguments by default (added in systemd 254): https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html#--expand-environment=BOOL
+    // systemd-run --scope expands ${NAME} in the command it runs by default since systemd 258: https://github.com/systemd/systemd/blob/v258/NEWS#L34-L37
     // systemd stops a unit with SIGTERM to every process in its cgroup: https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html#KillMode=
     // A command gets the shell's ignored signals, not its traps: https://man7.org/linux/man-pages/man1/bash.1.html#COMMAND_EXECUTION_ENVIRONMENT
     this.#script = [

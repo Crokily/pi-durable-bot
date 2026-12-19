@@ -651,7 +651,7 @@ function answerProblem(value: unknown): string | undefined {
 
 const MAX_DRAIN = 64 * 1024 * 1024;
 
-/** A TCP that closes with received data unread may send a reset: https://datatracker.ietf.org/doc/html/rfc1122#section-4.2.2.13 */
+/** A TCP that closes with received data unread may send a reset: https://www.rfc-editor.org/rfc/rfc1122#page-88 */
 async function drained(request: IncomingMessage, answer: () => void): Promise<void> {
   if (!request.readableEnded) {
     let size = 0;

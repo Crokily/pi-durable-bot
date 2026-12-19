@@ -1377,10 +1377,6 @@ function referenceQuote(content: unknown): NonNullable<Happening["quote"]> | und
   }
 }
 
-/**
- * The quote of a reply in Teams' HTML, a blockquote of type http://schema.skype.com/Reply whose itemid is the quoted
- * message's ID: that ID, and the HTML without the quote.
- */
 function withoutQuote(html: string): { html: string; quoted?: string } {
   const start = /<blockquote\b[^>]*itemtype="http:\/\/schema\.skype\.com\/Reply"[^>]*>/i.exec(html);
   if (!start) return { html };

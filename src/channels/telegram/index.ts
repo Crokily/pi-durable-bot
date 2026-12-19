@@ -110,9 +110,10 @@ const REMEMBER = 50_000;
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
 
 /**
- * The forum topic's ID of the General topic. Telegram marks no message in it as a topic message and gives it no
- * message_thread_id, and refuses that ID in a send: a message without one goes there
- * (https://github.com/tdlib/telegram-bot-api/blob/master/telegram-bot-api/Client.cpp, is_topic_message).
+ * The forum topic's ID of the General topic (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.h#L70).
+ * The Bot API marks no message in it as a topic message (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L20929-L20932),
+ * gives it no message_thread_id (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L20870-L20875)
+ * and refuses that ID in a send (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L9492-L9494): a message without one goes there.
  */
 const GENERAL_TOPIC = 1;
 

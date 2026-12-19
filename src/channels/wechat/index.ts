@@ -12,7 +12,7 @@ import { VERSION } from "../../core/version.ts";
 /*
  * Personal WeChat (微信), through Tencent's WeChat ClawBot (微信ClawBot) plugin: the iLink bot API at
  * ilinkai.weixin.qq.com, the protocol of Tencent's MIT-licensed openclaw-weixin
- * (https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md). A person binds their WeChat to the bot by
+ * (https://github.com/Tencent/openclaw-weixin/blob/v3.0.0-beta-1/docs/protocol.md). A person binds their WeChat to the bot by
  * scanning a QR code; the bot then talks with that person in one chat, "微信ClawBot", and nowhere else.
  */
 

@@ -20,7 +20,7 @@ export class ToolEnvironments {
   wrap(models: Models): Models {
     const streamSimple: Models["streamSimple"] = (model, context, options) => {
       const environment = options?.signal ? this.#requests.get(options.signal) : undefined;
-      // pi-ai hands a provider every option a request names: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L917-L926
+      // pi-ai hands a provider every option a request names but transformHeaders: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L917-L926
       return models.streamSimple(model, context, environment ? ({ ...options, toolEnvironment: environment } as typeof options) : options);
     };
     return new Proxy(models, {

@@ -40,7 +40,7 @@ noVNC, which the desktop page loads in the browser, is not a dependency, and Dep
 
 ## Tests
 
-`npm test` runs [Vitest](https://vitest.dev) with [@effect/vitest](https://www.npmjs.com/package/@effect/vitest) on Node 24 or newer. Most test files start with a comment that says what they check. The fakes they run against, such as the fake platforms and the fake model, are in `test/support/`.
+`npm test` runs [Vitest](https://vitest.dev) with [@effect/vitest](https://www.npmjs.com/package/@effect/vitest) on Node 24 or newer. The fakes they run against, such as the fake platforms and the fake model, are in `test/support/`.
 
 The tests do not depend on who runs them, also from a bot's own shell. `test/support/environment.ts` gives them an environment of their own before they start. The tests' gateways use the fake model, `test/support/fake-model.ts`, through `PI_CODING_AGENT_DIR`, so your own `~/.pi/agent` is not used.
 
@@ -98,7 +98,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 pots start
 
 ## The system prompt and the prompt cache
 
-The system prompt is made of sections (`src/bot/bot.ts`). pi-durable renders them before each request and sends only the ones that changed, at the end of the conversation; on a model that takes system text only at the start, a change rewrites the start of every request, and the cache misses. The comment above the sections says what a section may hold and where a new one goes. `src/agent/retention.ts`, `src/agent/warming.ts` and `src/bot/idle-cache.ts` say how Pots keeps the cache between wakes.
+The system prompt is made of sections (`src/bot/bot.ts`). pi-durable renders them before each request and sends only the ones that changed, at the end of the conversation; on a model that takes system text only at the start, a change rewrites the start of every request, and the cache misses. So a section holds only facts that stay the same; what changes from one wake to the next (the time, the context use) goes in the wake. A new section goes at the end, before the memory, and every section but the memory always has a text. A section's name stays once it ships: the context section is still named `memory`, since a new name would send it again in every conversation. `src/agent/retention.ts`, `src/agent/warming.ts` and `src/bot/idle-cache.ts` say how Pots keeps the cache between wakes.
 
 To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1) answers have `usage.cacheWrite1h` above 0 when they wrote the cache; a child's have 0.
 

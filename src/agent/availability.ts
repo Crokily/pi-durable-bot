@@ -636,8 +636,10 @@ export class Availability {
   }
 
   #due(hold: Hold): number | undefined {
-    if (hold.until !== undefined) return hold.until + SECOND;
-    return hold.unchecked ? undefined : hold.pinged + PING_MS;
+    const own = hold.until !== undefined ? hold.until + SECOND : hold.unchecked ? undefined : hold.pinged + PING_MS;
+    const account = this.#holds.get(hold.model.provider);
+    if (own === undefined || account === hold || account?.until === undefined) return own;
+    return Math.max(own, account.until);
   }
 
   #arm(): void {
@@ -660,11 +662,6 @@ export class Availability {
     for (const hold of [...this.#holds.values()]) {
       const due = hold.pinging ? undefined : this.#due(hold);
       if (due === undefined || due > now) continue;
-      const account = this.#holds.get(hold.model.provider);
-      if (account !== undefined && account !== hold && account.until !== undefined && account.until > now) {
-        hold.pinged = now;
-        continue;
-      }
       if (hold.until === undefined && now >= hold.checksEnd) {
         hold.unchecked = true;
         for (const listener of this.#unchecked) {

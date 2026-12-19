@@ -202,15 +202,18 @@ function fields(lines: ParsedMail["headerLines"], name: string): string[] {
   return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
+/** A msg-id's left part may be a quoted string, with spaces, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4 */
+const ID_PART = String.raw`(?:[^<>\s"]|"(?:[^"\\]|\\.)*")+`;
+
 /** The msg-ids of a Message-ID, In-Reply-To or References field, without the comments and phrases around them: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
 function messageIds(value: string | string[] | undefined): string[] {
-  const all = (Array.isArray(value) ? value : value ? [value] : []).flatMap((entry) => entry.match(/<[^<>\s]+>/g) ?? []);
+  const all = (Array.isArray(value) ? value : value ? [value] : []).flatMap((entry) => entry.match(new RegExp(`<${ID_PART}>`, "g")) ?? []);
   return [...new Set(all)];
 }
 
 /** One msg-id as the agent gives it, with or without its angle brackets: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
 export function writtenMessageId(text: string): string | undefined {
-  const id = /^<?([^<>\s@]+@[^<>\s@]+)>?$/.exec(text.trim())?.[1];
+  const id = new RegExp(`^<?(${ID_PART}@[^<>\\s@"]+)>?$`).exec(text.trim())?.[1];
   return id === undefined ? undefined : `<${id}>`;
 }
 

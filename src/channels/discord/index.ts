@@ -318,8 +318,7 @@ export class DiscordChannel implements ChannelAdapter {
           return;
       }
       if (!STORED.has(t)) return;
-      // A link preview's update of an edited message does not change its edited_timestamp: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723
-      const eventId = t === "MESSAGE_UPDATE" && d.edited_timestamp ? `${t}:${d.id}:${d.edited_timestamp}` : `${t}:${this.#session}:${packet.s}`;
+      const eventId = `${t}:${this.#session}:${packet.s}`;
       const parent = this.#parentOf(d.channel_id);
       const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);
@@ -482,7 +481,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "MESSAGE_CREATE":
         return this.#message("message", d, at, parent);
       case "MESSAGE_UPDATE":
-        return d.edited_timestamp ? this.#message("edit", d, at, parent) : this.#update(d, at, parent);
+        return d.edited_timestamp && !(await this.#editLogged(d, parent)) ? this.#message("edit", d, at, parent) : this.#update(d, at, parent);
       case "MESSAGE_DELETE":
         return [await this.#deleted(d.id, d.channel_id, d.guild_id, at, d, parent)];
       case "MESSAGE_DELETE_BULK":
@@ -628,6 +627,17 @@ export class DiscordChannel implements ChannelAdapter {
         raw: message,
       },
     ];
+  }
+
+  /** A later update of an edited message, such as its link preview, keeps its edited_timestamp, read back to the millisecond: https://github.com/discord/discord-api-docs/issues/8281#issuecomment-4225496723 */
+  async #editLogged(message: ApiMessage, parent: string | undefined): Promise<boolean> {
+    const where = await this.#locate(message.channel_id, message.channel_type, parent);
+    const editedAt = Date.parse(message.edited_timestamp!);
+    const logged = (await this.#sink?.logged(this.#messageAt(where, message.id))) ?? [];
+    return logged.some((raw) => {
+      const known = raw as ApiMessage;
+      return known.id === message.id && typeof known.edited_timestamp === "string" && Date.parse(known.edited_timestamp) === editedAt;
+    });
   }
 
   async #update(message: ApiMessage, at: number, parent: string | undefined): Promise<Happening[]> {

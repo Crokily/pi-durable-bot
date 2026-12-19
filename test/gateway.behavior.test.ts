@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { formatClock } from "../src/core/time.ts";
+import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 
 let model: FakeModel;
 let gateway: TestGateway;
@@ -831,6 +832,45 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await pause(100);
     gateway.say("dm-alice", "alice", "now?");
     await waitFor(() => gateway.sent().length === 4, { what: "the answer", timeout: 10_000 });
+    forget();
+  });
+
+  it("says it stopped checking its model once the hold of its provider's whole account ends, when the 6 hours of checks ran out under that hold", async () => {
+    const scale = 0.001;
+    let reset = 0;
+    model = await startFakeModel((request) => {
+      if (request.model === "coworker") return { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } };
+      if (Date.now() >= reset * 1000) return coworker(request);
+      const headers = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" };
+      return { fail: { status: 429, message: "This request would exceed your account's rate limit. Please try again later.", headers } };
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: String(scale) } });
+    const helper = join(gateway.home, "bots", "helper");
+    const helperPlatform = join(gateway.home, "platform-helper");
+    const definition = JSON.parse(readFileSync(join(gateway.botDir, "bot.json"), "utf8"));
+    mkdirSync(helper);
+    writeFileSync(join(helper, "bot.json"), JSON.stringify({ ...definition, name: "Helper", model: "fake/helper", channels: [{ ...definition.channels[0], id: "helper-test", dir: helperPlatform }] }));
+    const db = new DatabaseSync(join(helper, "bot.sqlite"));
+    db.exec("CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO bot_state VALUES ('look_added', 'test')");
+    db.close();
+    const helperSent = () => readPlatform(helperPlatform).filter((record) => record.type === "message" && record.person === ME);
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    expect(gateway.sent()[0]!.text).toBe(noUsageLine());
+    const failedAt = agentRequests(model).find((request) => request.model === "coworker")!.at;
+    reset = Math.ceil((failedAt + 6 * 3_600_000 * scale + 1_000) / 1000);
+    appendRecordSync(platformFile(helperPlatform), { id: "m-bob", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "hello" });
+    await waitFor(() => helperSent().length === 1, { what: "the helper's stopped line" });
+    expect(helperSent()[0]!.text).toBe(noUsageLine(`at about ${formatClock(reset * 1000)}`));
+    const accountHeld = helperSent()[0]!.at;
+
+    await waitFor(() => gateway.sent().length === 2, { what: "the line that the checks stopped", timeout: 45_000 });
+    expect(gateway.sent()[1]).toMatchObject({ place: "dm-alice", text: UNCHECKED_LINE });
+    expect(gateway.sent()[1]!.at).toBeGreaterThanOrEqual(reset * 1000);
+    await waitFor(() => helperSent().length === 2, { what: "the helper's answer" });
+    expect(model.requests.filter((request) => request.model === "coworker" && request.at > accountHeld && request.at < reset * 1000)).toEqual([]);
     forget();
   });
 

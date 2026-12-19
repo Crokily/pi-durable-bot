@@ -5,7 +5,7 @@ import { type Api, type AssistantMessage, isRetryableAssistantError, type Model,
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
+import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, type HoldInfo, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack, renderModelReturn } from "../src/bot/prompt.ts";
 import { carriesOn, endedBy, endedLine, GAVE_UP, noUsageLeft, OUTAGE_LINES, outageLines, stopError, stopOf, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
@@ -289,6 +289,31 @@ describe("Pots' watch on model requests", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet", "ping anthropic/opus"]);
       expect(availability.holds()).toEqual([]);
+    } finally {
+      availability.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells who listens that it stopped checking a model whose checks ran out under its account's hold once that hold has ended, so the model's own hold is what they read", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-02T03:00:00.000Z") });
+    const availability = new Availability({ now: () => Date.now() });
+    try {
+      const start = Date.now();
+      const reset = (start + CHECKS_MS + PING_MS) / 1000;
+      const { models, requests } = provider(
+        { status: 429, message: { errorMessage: OLLAMA } },
+        { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" }, message: { errorMessage: RATE_LIMIT } },
+      );
+      const watched = availability.wrap(models);
+      const read: (HoldInfo | undefined)[] = [];
+      availability.onUnchecked((providerId, id) => read.push(availability.held(providerId, id)));
+      await ask(watched, model("opus"));
+      await ask(watched, model("sonnet"));
+      availability.start();
+      await vi.advanceTimersByTimeAsync(reset * 1000 + 2_000 - start);
+      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet", "ping anthropic/sonnet"]);
+      expect(read).toEqual([expect.objectContaining({ model: "anthropic/opus", all: false, unchecked: true })]);
     } finally {
       availability.close();
       vi.useRealTimers();

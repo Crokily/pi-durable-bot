@@ -258,11 +258,15 @@ describe("email channel: receiving", () => {
     server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", "In-Reply-To: <>"));
     server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>"));
     server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", "In-Reply-To: <e@example.com> (Erin's note)"));
-    await vi.waitFor(() => expect(stored).toHaveLength(6), { timeout: 10_000 });
-    const [a, b, c, d, e, f] = await Promise.all(stored.map((each) => one(each.raw)));
-    expect(new Set([a, b, c, d, e].map((each) => each!.place!.address)).size).toBe(5);
+    server.deliver(raw("Gina <gina@example.com>", "G", 'Message-ID: <"case review"@example.com>'));
+    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <h@example.com>", 'In-Reply-To: <"case review"@example.com>'));
+    await vi.waitFor(() => expect(stored).toHaveLength(8), { timeout: 10_000 });
+    const [a, b, c, d, e, f, g, h] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(new Set([a, b, c, d, e, g].map((each) => each!.place!.address)).size).toBe(6);
     expect(f!.place!.address).toBe(e!.place!.address);
     expect(f!.replyTo).toBe(e!.message);
+    expect(h!.place!.address).toBe(g!.place!.address);
+    expect(h!.replyTo).toBe(g!.message);
   });
 
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
@@ -658,6 +662,8 @@ describe("email channel: sending", () => {
     expect(server.received).toHaveLength(0);
     await channel!.call("send", { inReplyTo: "ext-1@mail.example.com", to: COLIN, subject: "Re: Hello", text: "hi" });
     expect((await simpleParser(server.received[0]!.raw)).inReplyTo).toBe("<ext-1@mail.example.com>");
+    await channel!.call("send", { inReplyTo: '<"case review"@example.com>', to: COLIN, subject: "Re: Case review", text: "hi" });
+    expect((await simpleParser(server.received[1]!.raw)).inReplyTo).toBe('<"case review"@example.com>');
   });
 
   it("makes the Message-ID of a send from its send ID with the bot's own key: the same again after a restart, another for another bot", { timeout: 30_000 }, async () => {

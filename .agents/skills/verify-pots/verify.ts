@@ -435,9 +435,10 @@ async function down(run: Run, flags: Flags): Promise<void> {
   if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, "platform.jsonl"));
   redact(run);
   if (ours(run.lock, run)) {
-    // flock and the lease: flock leads their process group.
+    // flock and the lease, its child: flock leads their process group.
+    const lease = existsSync(locked(run)) ? Number(readFileSync(locked(run), "utf8")) : undefined;
     process.kill(-run.lock, "SIGTERM");
-    await waitUntil("the lease to end", () => !ours(run.lock, run), 30);
+    await waitUntil("the lease to end", () => !ours(run.lock, run) && !ours(lease, run), 30);
   }
   // What the bot's commands left running, and anything else that started in the run.
   const left = processes(run);

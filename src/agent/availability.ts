@@ -425,7 +425,9 @@ export class Availability {
   }
 
   #info(hold: Hold): HoldInfo {
-    const due = this.#due(hold);
+    const own = this.#own(hold);
+    const accountDue = this.#accountDue(hold);
+    const next = own === undefined || accountDue === undefined ? own : Math.max(own, accountDue);
     return {
       model: `${hold.model.provider}/${hold.model.id}`,
       all: hold.key === hold.model.provider,
@@ -434,7 +436,7 @@ export class Availability {
       error: hold.error,
       stop: stopText(hold.model, hold.cause, hold.until),
       ...(hold.until === undefined ? {} : { until: hold.until }),
-      ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
+      ...(next === undefined ? {} : { next }),
       ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
       unchecked: hold.unchecked,
       passive: hold.passive,
@@ -635,11 +637,18 @@ export class Availability {
     this.#arm();
   }
 
-  #due(hold: Hold): number | undefined {
-    const own = hold.until !== undefined ? hold.until + SECOND : hold.unchecked ? undefined : hold.pinged + PING_MS;
+  #own(hold: Hold): number | undefined {
+    if (hold.until !== undefined) return hold.until + SECOND;
+    return hold.unchecked ? undefined : hold.pinged + PING_MS;
+  }
+
+  #accountDue(hold: Hold): number | undefined {
     const account = this.#holds.get(hold.model.provider);
-    if (own === undefined || account === hold || account?.until === undefined) return own;
-    return Math.max(own, account.until);
+    return account === undefined || account === hold ? undefined : this.#own(account);
+  }
+
+  #due(hold: Hold): number | undefined {
+    return hold.pinging || this.#accountDue(hold) !== undefined ? undefined : this.#own(hold);
   }
 
   #arm(): void {
@@ -648,7 +657,7 @@ export class Availability {
     if (!this.#started) return;
     let next: number | undefined;
     for (const hold of this.#holds.values()) {
-      const due = hold.pinging ? undefined : this.#due(hold);
+      const due = this.#due(hold);
       if (due !== undefined && (next === undefined || due < next)) next = due;
     }
     if (next === undefined) return;
@@ -660,7 +669,7 @@ export class Availability {
     const now = this.#now();
     const pings: Promise<void>[] = [];
     for (const hold of [...this.#holds.values()]) {
-      const due = hold.pinging ? undefined : this.#due(hold);
+      const due = this.#due(hold);
       if (due === undefined || due > now) continue;
       if (hold.until === undefined && now >= hold.checksEnd) {
         hold.unchecked = true;

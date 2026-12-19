@@ -754,7 +754,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(agentRequests(model)).toHaveLength(1);
     gateway.say("dm-alice", "alice", "hello?");
     await waitFor(() => failedRuns() === 2, { what: "the second run's stop" });
-    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; last error: 429/);
+    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check at .+; last error: 429/);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 20_000 });
     expect(model.requests.filter((request) => request.at < reset * 1000).filter((request) => !isPing(request))).toHaveLength(1);
     const ping = model.requests.find(isPing)!;

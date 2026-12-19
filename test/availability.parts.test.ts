@@ -262,7 +262,7 @@ describe("Pots' watch on model requests", () => {
     expect(works).toEqual(["openai/gpt: ", "anthropic/opus: anthropic"]);
   });
 
-  it("checks a model held for its own time once the account's later time has passed, and sets no timer in between", async () => {
+  it("checks a model held for its own time once its account's later hold has ended, shows that time as its check, and sets no timer in between", async () => {
     vi.useFakeTimers({ now });
     const availability = new Availability({ now: () => Date.now() });
     try {
@@ -276,18 +276,18 @@ describe("Pots' watch on model requests", () => {
       await ask(watched, model("opus"));
       await ask(watched, model("sonnet"));
       expect(availability.holds()).toMatchObject([
-        { model: "anthropic/opus", all: false, until: start + 10 * MINUTE },
-        { model: "anthropic/sonnet", all: true, until: reset * 1000 },
+        { model: "anthropic/opus", all: false, until: start + 10 * MINUTE, next: reset * 1000 + 1_000 },
+        { model: "anthropic/sonnet", all: true, until: reset * 1000, next: reset * 1000 + 1_000 },
       ]);
       availability.start();
       const timers = vi.spyOn(globalThis, "setTimeout");
       await vi.advanceTimersByTimeAsync(10 * MINUTE + 2_000);
       expect(timers).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(reset * 1000 - 1 - Date.now());
+      await vi.advanceTimersByTimeAsync(reset * 1000 + 999 - Date.now());
       expect(timers).not.toHaveBeenCalled();
       expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet"]);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet", "ping anthropic/opus"]);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet", "ping anthropic/sonnet", "ping anthropic/opus"]);
       expect(availability.holds()).toEqual([]);
     } finally {
       availability.close();

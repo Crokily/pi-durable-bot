@@ -187,15 +187,9 @@ type End = { answer?: number; failed?: string; stopped?: boolean };
 
 const ChildEnded = defineSignal({ name: "bot.child-ended", version: 1, schema: obj({ answer: opt(num()), failed: opt(str()), stopped: opt(bool()) }) });
 
-/**
- * A message from a person came for the main agent: the main agent's waits end, so it reaches the agent. One key per
- * wait, which ends at its first delivery.
- */
 export const WaitInterrupted = defineSignal({ name: "bot.wait-interrupted", version: 1, schema: obj({}) });
-/** The key of WaitInterrupted. */
 export const PERSON_CAME = "person";
 
-/** Whether a message from a person waits in a conversation's queue: Pots marks those it hands over with person. */
 export function personWaits(inbox: Readonly<InboxState> | undefined): boolean {
   return (inbox?.items ?? []).some((item) => item.mode !== "write" && (item.entry?.data as { person?: unknown } | undefined)?.person === true);
 }
@@ -705,8 +699,6 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         }
         const done = ids.filter((id) => Object.hasOwn(ended, id));
         const left = ids.filter((id) => !Object.hasOwn(ended, id));
-        // The main agent's own wait ends when a person's message comes for it; a child gets none, and a script's call
-        // waits for its script.
         const answerable = caller === undefined && api.conversationId === ROOT_CONVERSATION_ID && ((await api.getTask(api.taskId, call))?.input as { kind?: unknown } | undefined)?.kind === "model";
         const person =
           answerable && left.length > 0 && (personWaits(await api.snapshot(InboxDoc, ROOT_CONVERSATION_ID, call)) || (await api.readSignal(WaitInterrupted, PERSON_CAME, call))?.kind === "value");

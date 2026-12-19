@@ -25,7 +25,6 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-const BACKSPACE = 0xff08;
 const sha = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 
 function zip(files: Record<string, { data: Buffer; stored?: boolean }>): Buffer {
@@ -279,7 +278,7 @@ describe("Windows' lock screen", () => {
           press: async (keysym) => {
             await keys.press(keysym);
             if (keysym === KEYSYM.control) return;
-            if (keysym === BACKSPACE) {
+            if (keysym === KEYSYM.backspace) {
               state.typed = state.typed.slice(0, -1);
               return;
             }
@@ -317,6 +316,7 @@ describe("Windows' lock screen", () => {
 
   const holder = { bot: "/bots/ada", name: "Ada", agent: "the main agent", conversation: "1" };
   const keysym = (char: string) => char.codePointAt(0)!;
+  const typing = (pin: string) => [...[...pin].map(() => KEYSYM.backspace), ...[...pin].map(keysym)];
   const held = () => true;
 
   it("presses keys through a VNC server that answers only update requests for an area on a display", async () => {
@@ -361,7 +361,7 @@ describe("Windows' lock screen", () => {
     expect(await lock.beforeScreen(held)).toMatchObject({ locked: true, unlocked: true, note: expect.stringContaining("Pots unlocked it with the person's PIN") });
     expect(state.locked).toBe(false);
     const pressed = server.connections[0]!.keys;
-    expect(pressed.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...[..."1234"].map(keysym)]);
+    expect(pressed.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...typing("1234")]);
     expect(uses).toEqual({ acquired: 1, released: 1 });
     await lock.checkRelock();
     expect(state.locks).toBe(0);
@@ -381,7 +381,7 @@ describe("Windows' lock screen", () => {
     const { vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: long.system });
     expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
-    expect(server.connections[0]!.keys.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...[..."a1b2c3"].map(keysym), KEYSYM.enter]);
+    expect(server.connections[0]!.keys.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...typing("a1b2c3"), KEYSYM.enter]);
     lock.stop();
 
     writeFileSync(join(secrets, PIN_FILE), "PIN=0000\n");
@@ -460,7 +460,7 @@ describe("Windows' lock screen", () => {
     const owed = join(lockState, "relock-owed");
 
     const lost = await lock.beforeScreen(() => holds);
-    expect(pressed).toEqual([KEYSYM.control, keysym("1")]);
+    expect(pressed).toEqual([KEYSYM.control, ...typing("1234").slice(0, 5)]);
     expect(lost).toMatchObject({ locked: true, unlocked: false });
     expect(state.locked).toBe(true);
     expect([existsSync(tried), existsSync(owed)]).toEqual([false, false]);
@@ -469,7 +469,7 @@ describe("Windows' lock screen", () => {
     holds = true;
     lastBeforeLosing = keysym("4");
     const lostBeforeEnter = await lock.beforeScreen(() => holds);
-    expect(pressed).toEqual([KEYSYM.control, ...[..."1234"].map(keysym)]);
+    expect(pressed).toEqual([KEYSYM.control, ...typing("1234")]);
     expect(lostBeforeEnter).toMatchObject({ locked: true, unlocked: false });
     expect(state.locked).toBe(true);
     expect([existsSync(tried), existsSync(owed)]).toEqual([true, false]);
@@ -672,7 +672,7 @@ describe("Windows' lock screen", () => {
         const keys = await opened(target);
         return {
           press: async (keysym) => {
-            if (keysym !== KEYSYM.control) notedAtDigits.push(existsSync(owedFile()));
+            if (keysym !== KEYSYM.control && keysym !== KEYSYM.backspace) notedAtDigits.push(existsSync(owedFile()));
             await keys.press(keysym);
           },
           close: () => keys.close(),

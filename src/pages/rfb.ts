@@ -328,8 +328,9 @@ async function signIn(channel: VncConnection, target: VncTarget): Promise<void> 
     if (!target.requireApple) throw new VncError(`it asks for a user name and password (Apple Remote Desktop, 30), and Pots sends the ones in ${file} only to Apple Screen Sharing on a Mac, which it could not check here`);
     try {
       await target.requireApple(channel.socket.localPort!);
-    } catch {
-      throw new VncError(`Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in ${file}`);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new VncError(`Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in ${file}. The check failed: ${why}`);
     }
     const head = await channel.read(4);
     const keyLength = head.readUInt16BE(2);
@@ -480,7 +481,7 @@ function updateRequest(incremental: boolean, init: ServerInit): Buffer {
   return message;
 }
 
-export const KEYSYM = { enter: 0xff0d, control: 0xffe3, shift: 0xffe1, super: 0xffeb } as const;
+export const KEYSYM = { enter: 0xff0d, control: 0xffe3, shift: 0xffe1, super: 0xffeb, backspace: 0xff08 } as const;
 
 export interface KeyPresser {
   press(keysym: number, modifier?: number): Promise<void>;

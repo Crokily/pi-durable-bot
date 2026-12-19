@@ -316,9 +316,10 @@ export class WindowsLock {
         this.#owedNoMore();
         return NOT_HELD;
       };
-      for (const char of pin) {
+      const emptyField = Array<number>(pin.length).fill(KEYSYM.backspace);
+      for (const key of [...emptyField, ...[...pin].map((char) => char.codePointAt(0)!)]) {
         if (!held()) return lost(false);
-        await keys.press(char.codePointAt(0)!);
+        await keys.press(key);
       }
       await this.#system.sleep(1_500);
       if (!(await this.#system.locked())) return this.#unlocked();

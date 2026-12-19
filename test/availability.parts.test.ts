@@ -337,20 +337,20 @@ describe("Pots' watch on model requests", () => {
     const { models, requests } = provider({ status: 429, message: { errorMessage: OLLAMA } }, { status: 429, message: { errorMessage: OLLAMA } });
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
-    const summary = async () => (await watched.completeSimple(model("haiku"), { messages: [] }, { cacheRetention: "none" })).errorMessage;
-    expect(await summary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
+    const compactionSummary = async () => (await watched.completeSimple(model("haiku"), { messages: [] }, { cacheRetention: "none" })).errorMessage;
+    expect(await compactionSummary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
     now += MINUTE - 1;
     const local = await run(availability, watched, model("haiku"), failingOf());
     expect(local.errorMessage).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
     expect(requests).toEqual(["anthropic/haiku"]);
     now += 1;
-    expect(await summary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
-    expect(await summary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
+    expect(await compactionSummary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
+    expect(await compactionSummary()).toBe("Pots stopped asking anthropic/haiku: its usage limit is reached.");
     expect(requests).toEqual(["anthropic/haiku", "anthropic/haiku"]);
     now += MINUTE;
-    expect(await summary()).toBeUndefined();
+    expect(await compactionSummary()).toBeUndefined();
     expect(availability.held("anthropic", "haiku")).toBeUndefined();
-    expect(await summary()).toBeUndefined();
+    expect(await compactionSummary()).toBeUndefined();
     expect(requests).toHaveLength(4);
   });
 
@@ -581,12 +581,12 @@ describe("Pots' watch on model requests", () => {
     const down = () => ({ status: 503, message: { errorMessage: "503 overloaded" } });
     const { models } = provider(...Array.from({ length: 9 }, down), ...Array.from({ length: 9 }, down));
     const watched = new Availability({ now: clock }).wrap(models);
-    const summary = async (sessionId: string) => (await watched.completeSimple(model("opus"), { messages: [] }, { cacheRetention: "none", sessionId })).errorMessage;
+    const compactionSummary = async (sessionId: string) => (await watched.completeSimple(model("opus"), { messages: [] }, { cacheRetention: "none", sessionId })).errorMessage;
     for (let each = 0; each < 8; each++) {
-      expect(await summary("a")).toBe("503 overloaded");
-      expect(await summary("b")).toBe("503 overloaded");
+      expect(await compactionSummary("a")).toBe("503 overloaded");
+      expect(await compactionSummary("b")).toBe("503 overloaded");
     }
-    expect(await summary("a")).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
+    expect(await compactionSummary("a")).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
   });
 
   it("counts the failures of requests of no conversation in memory, a compaction's summary apart from a judge's, until one works", async () => {
@@ -596,15 +596,15 @@ describe("Pots' watch on model requests", () => {
     const { models, requests } = provider(...[1, 2, 3, 4].map(down), works, ...[5, 6, 7, 8, 9].map(down), ...[1, 2, 3, 4].map(timedOut));
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
-    const summary = async (which = model("opus")) => (await watched.completeSimple(which, { messages: [] }, { cacheRetention: "none" })).errorMessage;
+    const compactionSummary = async (which = model("opus")) => (await watched.completeSimple(which, { messages: [] }, { cacheRetention: "none" })).errorMessage;
     const judge = async () => (await watched.completeSimple(model("opus"), { messages: [] }, { cacheRetention: "short" })).errorMessage;
-    for (let each = 0; each < 4; each++) expect(await summary()).toBe("503 overloaded");
+    for (let each = 0; each < 4; each++) expect(await compactionSummary()).toBe("503 overloaded");
     expect(await judge()).toBeUndefined();
-    for (let each = 0; each < 4; each++) expect(await summary()).toBe("503 overloaded");
-    expect(await summary()).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
+    for (let each = 0; each < 4; each++) expect(await compactionSummary()).toBe("503 overloaded");
+    expect(await compactionSummary()).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
     expect(await judge()).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
     expect(requests).toHaveLength(10);
-    for (let each = 0; each < 4; each++) expect(await summary(free("qwen3:8b"))).toBe("504 gateway timeout");
+    for (let each = 0; each < 4; each++) expect(await compactionSummary(free("qwen3:8b"))).toBe("504 gateway timeout");
   });
 
   it("holds a model whose overloaded provider named a near time, with a failure that passes and says so", async () => {

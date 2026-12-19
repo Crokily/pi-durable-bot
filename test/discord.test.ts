@@ -84,7 +84,15 @@ function message(fields: Record<string, unknown>) {
 }
 
 function memorySink(
-  options: { lastAlive?: number; newest?: Record<string, string>; places?: string[]; fail?: (id: string) => boolean; forms?: Record<string, Record<string, unknown>>; sending?: (place: string) => void } = {},
+  options: {
+    lastAlive?: number;
+    newest?: Record<string, string>;
+    places?: string[];
+    fail?: (id: string) => boolean;
+    forms?: Record<string, Record<string, unknown>>;
+    sending?: (place: string) => void;
+    log?: Map<string, unknown>;
+  } = {},
 ) {
   const events: { id: string; raw: any }[] = [];
   const logs: string[] = [];
@@ -95,7 +103,7 @@ function memorySink(
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
     newestMessage: async (place) => options.newest?.[place],
-    logged: async () => [],
+    logged: async (message) => (options.log?.has(message) ? [options.log.get(message)] : []),
     sending: async (place) => options.sending?.(place),
     threads: async () => [],
     places: async () => options.places ?? [],
@@ -141,7 +149,8 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
   fake.route("POST", "/channels/(\\d+)/messages", (request, match) =>
     message({ id: String(++posted), channel_id: match[1], author: BOT, content: request.body.content, nonce: request.body.nonce, channel_type: undefined, guild_id: undefined }),
   );
-  const { sink, events, logs } = memorySink(options);
+  const log = options.log ?? new Map<string, unknown>();
+  const { sink, events, logs } = memorySink({ ...options, log });
   await channel.start(sink);
   const known = new Map([...GUILD.channels, ...GUILD.threads].map((channel) => [channel.id, { ...channel, guild_id: GUILD.id }]));
   fake.route("GET", "/channels/(\\d+)", (_request, match) => known.get(match[1]!) ?? new Reply(404, { message: "Unknown Channel", code: 10003 }));
@@ -152,7 +161,16 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
     return events.slice(before);
   };
   const translate = async (raw: unknown): Promise<Happening[]> => channel.translate(raw);
-  return { fake, channel, sink, events, logs, gateway, translate, dir };
+  const logInOrder = async (raws: unknown[]): Promise<Happening[]> => {
+    const happenings: Happening[] = [];
+    for (const raw of raws) {
+      const [happening] = await translate(raw);
+      if (happening?.message && ["message", "edit", "update"].includes(happening.kind)) log.set(happening.message, happening.raw);
+      happenings.push(happening!);
+    }
+    return happenings;
+  };
+  return { fake, channel, sink, events, logs, gateway, translate, logInOrder, dir };
 }
 
 const INTERACTION_TOKEN = "aW50ZXJhY3Rpb24tdG9rZW4tdGhhdC1tdXN0LW5vdC1sZWFr";
@@ -422,7 +440,7 @@ describe("Discord channel", () => {
   });
 
   it("translates an edit once, an update, a delete and reactions", async () => {
-    const { fake, gateway, translate } = await connect();
+    const { fake, gateway, logInOrder } = await connect();
     fake.route("GET", "/users/201", () => BOB);
     const edited = "2026-11-05T01:05:00.000000+00:00";
     const events = await gateway(
@@ -436,7 +454,7 @@ describe("Discord channel", () => {
         ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
       ],
     );
-    const [, edit, preview, update, added, removed, deleted] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
+    const [, edit, preview, update, added, removed, deleted] = await logInOrder(events.map((event) => event.raw));
     expect(edit).toMatchObject({ kind: "edit", at: Date.parse(edited), message: "discord:#20/501", text: "see https://example.com/new", person: { name: "Alice" } });
     expect(preview).toMatchObject({ kind: "update", message: "discord:#20/501", previews: [{ url: "https://example.com/new" }] });
     expect(update).toMatchObject({ kind: "update", message: "discord:#20/502", fromMe: false });
@@ -446,19 +464,22 @@ describe("Discord channel", () => {
     expect(deleted).toMatchObject({ kind: "delete", message: "discord:#20/501", place: { address: "discord:#20" }, fromMe: false });
   });
 
-  it("stores one edit, and its link preview that Discord sends with the edit time to the millisecond only as an update", async () => {
-    const { gateway, translate } = await connect();
+  it("logs one edit, and each later update of the edited message, such as its link preview, as an update, also after a restart", async () => {
+    const log = new Map<string, unknown>();
+    const first = await connect({ log });
     const edited = "2026-12-19T10:17:31.906232+00:00";
     const preview = { type: "link", url: "https://example.com/new", title: "New" };
-    const events = await gateway([
+    const events = await first.gateway([
       ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: edited, embeds: [] })],
       ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: "2026-12-19T10:17:31.906000+00:00", embeds: [preview] })],
-      ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
     ]);
-    const [edit, update] = await Promise.all(events.map(async (event) => (await translate(event.raw))[0]!));
-    expect(events.map((event) => event.raw.t)).toEqual(["MESSAGE_UPDATE", "MESSAGE_UPDATE", "MESSAGE_DELETE"]);
+    const [edit, update] = await first.logInOrder(events.map((event) => event.raw));
     expect(edit).toMatchObject({ kind: "edit", at: Date.parse(edited), message: "discord:#20/501", previews: [] });
     expect(update).toMatchObject({ kind: "update", message: "discord:#20/501", previews: [{ url: "https://example.com/new", title: "New" }] });
+    await first.channel.stop();
+    const again = await connect({ log });
+    const [hidden] = await again.gateway([["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: "2026-12-19T10:17:31.906000+00:00", embeds: [], flags: 4 })]]);
+    expect(await again.logInOrder([hidden!.raw])).toMatchObject([{ kind: "update", message: "discord:#20/501", previews: [] }]);
   });
 
   it("stores the bot being added to and removed from a server, not a server coming back after an outage", async () => {

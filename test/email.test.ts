@@ -269,6 +269,24 @@ describe("email channel: receiving", () => {
     expect(h!.replyTo).toBe(g!.message);
   });
 
+  it("takes no msg-id from a comment or a phrase around one", { timeout: 20_000 }, async () => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored));
+    const raw = (from: string, subject: string, ...fields: string[]) => [`From: ${from}`, `To: ${BOT}`, `Subject: ${subject}`, ...fields, "", subject, ""].join("\r\n");
+    server.deliver(raw("Alice <alice@example.com>", "A", "Message-ID: <a@example.com>"));
+    server.deliver(raw("Bob <bob@example.net>", "B", "Message-ID: <b@example.net>"));
+    server.deliver(raw("Carol <carol@example.com>", "C", "Message-ID: (not <a@example.com>) <c@example.com>"));
+    server.deliver(raw("Dave <dave@example.org>", "D", "Message-ID: <d@example.org>", 'In-Reply-To: "about <a@example.com>" <b@example.net>'));
+    server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>", "In-Reply-To: (about <a@example.com>) <b@example.net>"));
+    server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", 'In-Reply-To: "earlier correspondence"'));
+    server.deliver(raw("Gina <gina@example.com>", "G", "Message-ID: <g@example.com>", 'In-Reply-To: "earlier correspondence"'));
+    await vi.waitFor(() => expect(stored).toHaveLength(7), { timeout: 10_000 });
+    const [a, b, c, d, e, f, g] = await Promise.all(stored.map((each) => one(each.raw)));
+    expect(c!.message).toBe(`${c!.place!.address}/c@example.com`);
+    expect([d!.place!.address, d!.replyTo, e!.place!.address, e!.replyTo]).toEqual([b!.place!.address, b!.message, b!.place!.address, b!.message]);
+    expect(new Set([a, b, c, f, g].map((each) => each!.place!.address)).size).toBe(5);
+  });
+
   it("keeps the quote of an email the channel saw but the log keeps no text of, as of one from someone not on wakeFrom", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored));
@@ -656,7 +674,7 @@ describe("email channel: sending", () => {
 
   it('refuses an inReplyTo that is neither a message address nor one Message-ID, and sends nothing for it', async () => {
     await started();
-    for (const inReplyTo of ["", "   ", "<>", "payment reminder", "<a b@x>"]) {
+    for (const inReplyTo of ["", "   ", "<>", "payment reminder", "<a b@x>", "<a@b@c>"]) {
       await expect(channel!.call("send", { inReplyTo, to: COLIN, subject: "Hello", text: "hi" })).rejects.toThrow('"inReplyTo" takes a message address or a Message-ID');
     }
     expect(server.received).toHaveLength(0);

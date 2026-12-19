@@ -9,6 +9,7 @@ import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { PageHost, QUICK_TUNNEL_LOGIN_NOTE } from "../src/pages/host.ts";
 import { LOGIN_MINUTES, LOGIN_UNOPENED_MS, type LoginState, loginTimes, optionsForAnotherDevice } from "../src/pages/login.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { Availability } from "../src/agent/availability.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
 import { recordWakes } from "./support/wakes.ts";
@@ -39,7 +40,9 @@ function chat(id: string, name: string, auth: Provider["auth"]): Provider {
       ? fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 {"error":{"message":"Incorrect API key provided: ${options.apiKey}"}}` })
       : options?.apiKey?.includes("busy")
         ? fauxAssistantMessage("", { stopReason: "error", errorMessage: '429 {"error":{"message":"Rate limit reached"}}' })
-        : fauxAssistantMessage("OK");
+        : options?.apiKey?.includes("spent")
+          ? fauxAssistantMessage("", { stopReason: "error", errorMessage: '429 {"error":{"message":"Monthly usage limit reached"}}' })
+          : fauxAssistantMessage("OK");
   faux.appendResponses(Array.from({ length: 200 }, () => answer));
   return { ...faux.provider, id, name, auth };
 }
@@ -498,6 +501,25 @@ describe("an API key typed in pots login's terminal", () => {
     expect(readFileSync(auth, "utf8")).toBe(good);
     await login("sk-busy-1");
     expect(readFileSync(auth, "utf8")).toContain("sk-busy-1");
+  });
+});
+
+describe("an API key typed on a gateway's login or setup page", () => {
+  it("is tried with the provider itself while Pots holds the provider's model: a refused key is not written, and the hold stays", async () => {
+    const dir = temp();
+    const auth = join(dir, "auth.json");
+    const models = await ModelRuntime.create({ authPath: auth, modelsPath: join(dir, "models.json"), refreshOnCreate: false });
+    for (const provider of providers(new FakeSite())) models.registerNativeProvider(provider);
+    const typing = (key: string): AuthInteraction => ({ prompt: async () => key, notify: () => {} });
+    await models.login("fake-key", "api_key", typing("sk-spent-1"));
+    const availability = new Availability({ authFile: auth });
+    const watched = availability.wrap(models);
+    await watched.completeSimple(models.getModel("fake-key", "fake-key-small")!, { messages: [{ role: "user", content: "Hi", timestamp: Date.now() }] });
+    expect(availability.held("fake-key", "fake-key-small")).toMatchObject({ cause: "limit" });
+    const before = readFileSync(auth, "utf8");
+    await expect(watched.login("fake-key", "api_key", tryingKeys(watched, "fake-key", typing("sk-refused-1"), "fake-key-small"))).rejects.toBeInstanceOf(KeyRefused);
+    expect(readFileSync(auth, "utf8")).toBe(before);
+    expect(availability.held("fake-key", "fake-key-small")).toMatchObject({ cause: "limit" });
   });
 });
 

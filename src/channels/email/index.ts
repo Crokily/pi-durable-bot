@@ -697,6 +697,7 @@ class EmailChannel implements ChannelAdapter {
         id = parsed.message ?? "";
       } else {
         id = id.startsWith("<") ? id : `<${id}>`;
+        if (!id.includes("@")) throw new Error(`"inReplyTo" takes a message address or a Message-ID such as <id@example.com>, not ${JSON.stringify(params.inReplyTo)}`);
         conversation = this.#kept.ids[id]?.[0] ?? conversationKey(id);
       }
       if (!id) throw new Error('"inReplyTo" takes a message address or a Message-ID, not a conversation');

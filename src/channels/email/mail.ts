@@ -109,8 +109,9 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
   }
   const date = parsed.date?.getTime();
   const references = list(parsed.references);
+  const inReplyTo = nonEmptyId(parsed.inReplyTo);
   const mail: Mail = {
-    id: parsed.messageId?.trim() || idOf(source),
+    id: nonEmptyId(parsed.messageId) ?? idOf(source),
     at,
     ...(date !== undefined && Number.isFinite(date) ? { date } : {}),
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
@@ -119,7 +120,7 @@ async function read(source: Buffer, at: number, resolver: Resolver | undefined, 
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
     references,
     text,
     ...(whole.length > TEXT_LIMIT ? { cut: whole.length } : {}),
@@ -166,8 +167,9 @@ export function fileOf(parsed: ParsedMail, index: number | "html"): Buffer {
 
 async function readHead(headers: Buffer, at: number): Promise<Mail> {
   const parsed = await simpleParser(Buffer.concat([headers, Buffer.from("\r\n")]), { skipHtmlToText: true, skipTextToHtml: true });
+  const inReplyTo = nonEmptyId(parsed.inReplyTo);
   return {
-    id: parsed.messageId?.trim() ?? "",
+    id: nonEmptyId(parsed.messageId) ?? "",
     at,
     ...(parsed.from ? { from: mailboxes(parsed.from)[0]! } : {}),
     ...returnPath(parsed),
@@ -175,7 +177,7 @@ async function readHead(headers: Buffer, at: number): Promise<Mail> {
     to: mailboxes(parsed.to),
     cc: mailboxes(parsed.cc),
     subject: parsed.subject ?? "",
-    ...(parsed.inReplyTo ? { inReplyTo: parsed.inReplyTo.trim() } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
     references: list(parsed.references),
     text: "",
     files: [],
@@ -198,6 +200,11 @@ export function plainAddress(address: string): string | undefined {
 
 function fields(lines: ParsedMail["headerLines"], name: string): string[] {
   return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
+}
+
+function nonEmptyId(id: string | undefined): string | undefined {
+  const trimmed = id?.trim();
+  return trimmed && !/^<\s*>$/.test(trimmed) ? trimmed : undefined;
 }
 
 function list(value: string | string[] | undefined): string[] {
@@ -234,7 +241,7 @@ function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerL
   }
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;
-  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value === "multipart/report") {
+  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value?.toLowerCase() === "multipart/report") {
     return { automatic: `Automatic: a delivery report${type?.params?.["report-type"] ? ` (${type.params["report-type"]})` : ""}` };
   }
   return {};

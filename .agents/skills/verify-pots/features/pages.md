@@ -1,0 +1,44 @@
+# Pages
+
+For what does not fit in a chat message, the bot writes a web page in its `pages/` folder and sends a link from `pots page link`. It is a display page (a plan, a report, a dashboard) or an answer page, whose form sends the person's answers back and wakes the bot. Pots has four pages of its own. A password page (`pots page secret`) writes a typed key into a file in the secrets folder, never into the chat. A login page (`pots page login`, or `pots login --link` on the computer) signs in to models from any device. A desktop page (`pots page desktop`) gives the person the bot's screen for a step only they can do, and `Done` hands it back with a note. `pots page list` shows the links and `pots page unlink` takes one back. Links go through `publicUrl`, else a Cloudflare Quick Tunnel.
+
+**Surfaces.** Verifiable here: all five pages in headless Chrome, Firefox and WebKit, at desktop and phone width, through a loopback `publicUrl` or the real Quick Tunnel; the desktop page on an Xvnc display of the run's own. Not reachable: a real phone (touch, its keyboard, a password manager), subscription sign-ins on the login page (an API key against the fake model stands in), the shared desktop as the bot's screen, macOS Screen Sharing, Windows' UltraVNC.
+
+## Sub-features
+
+- `page-display` `pages/<name>/index.html`, linked with `pots page link <name> [--for <person>]`.
+- `page-answer` a form marked `data-pots`, with `pots.js`, sends answers; each wakes the bot.
+- `page-password` `pots page secret --file <file> --keys <K1,K2> [--text]` works once and puts the value only in the file.
+- `page-login` `pots page login [--provider] [--text]` and `pots login --link` give a page to sign in on, then `Done`.
+- `page-desktop` `pots page desktop --text [--input password|code|text] [--area x,y,w,h] [--minutes n]`, `--layout`.
+- `page-links` `pots page list`; `pots page unlink <ID or URL>` makes the link show Not found.
+
+## How to get to it (user POV)
+
+- Open a link the bot sent in the chat, on a computer or a phone.
+- Run `pots login --link` on the bot's computer and open the link it prints.
+
+## Driving it with verify-pots
+
+Preconditions:
+
+- `verify.ts up <id>`. Read `pages: port <N>` from `verify.ts pots <id> status` and write `{"publicUrl": "http://127.0.0.1:<N>"}` to `<home>/settings.json`, or leave it out to test the Quick Tunnel.
+- A journey of your own that opens `process.env.LINK`; run it as `LINK=<url> verify.ts browser <id> <journey.ts>`, and again with `--width 390 --height 844`.
+
+- **Display.** Write `<bot>/pages/plan/index.html`, then run `verify.ts pots <id> page link plan`. It prints JSON with `id`, `url` and `via`. The journey opens `url`; its screenshots show the page at both widths, and `verify.ts db <id> "SELECT name, opened_at FROM bot_pages"` has `opened_at` set.
+- **Answer.** Write a page with `<form data-pots>` and `<script src="../../__pots/kit/pots.js" defer></script>`. The journey fills it and submits. The journal has the POST with status 200, `gateway.log` a `wake`, and an `agent` line of `model.jsonl` the answers.
+- **Password.** Run `verify.ts pots <id> page secret --file demo.env --keys DEMO_KEY --text "Paste the demo key"`. The journey fills the field `DEMO_KEY`, presses `Save (this link works once)` and sees `Saved`. `grep -c '^DEMO_KEY=' <home>/secrets/demo.env` prints 1; `grep -rlF '<the value>' <evidence> <bot>` finds nothing; the link opened again shows that it ended; `bot_secret_links` has its `used_at`.
+- **Login.** Add a provider with no `apiKey` to `<run dir>/pi/models.json`, with `baseUrl` the fake model's URL from `up`'s output, as `test/login.test.ts` does. Run `verify.ts pots <id> page login --provider <it>`. The journey presses `Start`, chooses the API key way, types any key and sees `Signed in to <it>`, then presses `Done`. `bot_login_links` has the link `done`, `bot_logins` a row with way `api_key`, `verify.ts pots <id> login --list` lists its model, and the bot's next wake names the provider and never the key.
+- **pots login --link.** It waits past 120 seconds, so use the run's shell (README). Run `login --link`, open its link with the same journey, and the command ends after `Done` with what pi can use.
+- **Desktop.** Start a display of the run's own, with no password and on this computer only, with `Xvnc :<n> -geometry 1280x800 -localhost -rfbport <5900+n> -SecurityTypes None &`, and keep its PID. Add `"screen": {"DISPLAY": ":<n>"}, "vnc": {"port": <5900+n>}` to `<bot>/bot.json`. `verify.ts pots <id> page desktop --layout` shows 1280x800. Run `verify.ts pots <id> page desktop --text "Press Done when you see the desktop"`. The journey presses `Start`, sees the desktop, presses `Done`, and sees `Handed back to Coworker`. `bot_desktop_links` has the link ended, and the bot's next wake has the note. Kill the Xvnc PID at the end.
+- **Take back.** Run `verify.ts pots <id> page list`, then `verify.ts pots <id> page unlink <ID>`. The journey opens the old URL and gets Not found.
+- **Proof.** Screenshots of each page before and after the action, journal POST lines, the `bot_*_links` rows with `--save`, and copies of `<bot>/pages/` before `down`.
+
+## Gotchas
+
+- Without `publicUrl`, the first link starts a Quick Tunnel. Pots downloads cloudflared into `<home>/bin`, the link is on `trycloudflare.com`, and what is typed goes through Cloudflare.
+- Password, login, desktop and chat links bind to the first browser that presses `Start`. Make one link per engine.
+- Never print a secret value, also not in a journey's `note()`. Check files with `grep -c`.
+- Never give the bot the shared desktop `:0` as its screen. Other agents and a person use it.
+- `verify.ts pots` stops a command after 120 seconds. Commands that wait for a person need the run's shell.
+- `down` deletes the bot's folder with its pages and the secrets folder. Copy what you need first.

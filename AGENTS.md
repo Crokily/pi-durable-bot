@@ -4,12 +4,14 @@ Here to install or use Pots for someone, not to change its code? Read [docs/for-
 
 Opening an issue or a pull request here? Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
+To prove a change works as a person sees it (a real gateway, real chat apps, browsers, evidence), use the verify-pots skill: [.agents/skills/verify-pots/SKILL.md](.agents/skills/verify-pots/SKILL.md).
+
 1. Read `README.md` first. It explains what the bot is and how the layers fit together.
 2. Keep the layers apart. Platform concepts (Slack `ts`, channel types, subtypes) stay inside `src/channels/<platform>/`. The other layers speak only in channel, place, thread, message and person, and addresses are opaque strings. A need that is not only one chat app's, such as who may wake the bot, is met once in the gateway core, not with settings of one channel.
 3. Code gives mechanisms: receive, log, wake, send, schedule. Judgment belongs to the agent: whether to speak, where, when, and when to turn the page. Do not add a rule you would not tell a human coworker. Every event the bot receives is logged, at least who, where and when: code may decide not to wake the bot for it, but the bot can always find that it came.
 4. Prefer code mode over new tools. The agent has `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `send`, `react`, `call`, `task` (its children) and `codemode` (scripts that call the other tools and MCP servers), and writes the rest itself. Do not build a tool for what the agent already does with what it has: it was not trained on your tool, so it may keep its own way or get yours wrong.
 5. Never commit tokens, keys, personal data or runtime data. Runtime data lives in `~/.pots/`: bots in `bots/`, secrets in `secrets/`.
-6. Before you push, run `npm run check`, the tests your change touches (`npx vitest run --changed origin/main`), and verify-pots on the feature you changed (it is being built on the branch `verify-pots`). Do not run the full suite or `npm run tla` on a shared computer: CI runs them, and the checks below. See [docs/development.md](docs/development.md).
+6. Before you push, run `npm run check`, the tests your change touches (`npx vitest run --changed origin/main`), and verify-pots on the feature you changed ([.agents/skills/verify-pots](.agents/skills/verify-pots/SKILL.md)). Do not run the full suite or `npm run tla` on a shared computer: CI runs them, and the checks below. See [docs/development.md](docs/development.md).
 7. What pi-durable keeps (conversations, submissions, tasks, children) is stored only there: do not keep a copy of it in Pots' own tables in `bot.sqlite`. When a change of that state must reach the agent, make both in one pi-durable commit, with a request ID made from a durable ID. A table of ours for what only people see, such as `bot_working` for the typing indicator, is fine.
 
 ## Principles

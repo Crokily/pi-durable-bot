@@ -17,7 +17,7 @@ const SECOND = 1_000 * TIME_SCALE;
 const MINUTE = 60_000 * TIME_SCALE;
 /** The longest gap between two tries of a request that failed. */
 export const MAX_GAP_MS = 5 * MINUTE;
-/** The first gap; it doubles at each try up to MAX_GAP_MS: 2, 4, 8 … 256 seconds, then 5 minutes. */
+/** The first gap; it doubles at each try, up to MAX_GAP_MS. */
 export const FIRST_GAP_MS = Math.max(1, Math.round(2_000 * TIME_SCALE));
 /** A failing this long, or a wait time this far, is told: a line where people wait, a note for the agent. */
 export const NOTICE_MS = MINUTE;

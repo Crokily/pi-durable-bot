@@ -81,7 +81,7 @@ flowchart LR
 | Bot | Identity, persona, responsibilities, notes, timers, workspace and one long conversation. |
 | Agent | [pi-durable](https://github.com/earendil-works/pi): runs the model, journals every step, owns the tools. |
 
-The outbox keeps messages in order per destination address. It queues them by the place address when the channel provides one. Otherwise it uses the address the bot sent to. A person and their existing chat can have separate queues even when both addresses lead to the same chat. Each send waits for the previous one in its queue to finish or fail, so a retry of a failed send can arrive later.
+The outbox keeps the messages to one place in order. It queues them by the place address when the channel provides one. Otherwise it uses the address the bot sent to. A person and their existing chat can have separate queues even when both addresses lead to the same chat. Each send waits for the previous one in its queue to finish or fail, so a retry of a failed send can arrive later.
 
 One gateway process runs every bot on the machine. Everything lives in `~/.pots/` (or `$POTS_HOME`): one folder per bot in `bots/`, channel tokens in `secrets/`, the memory the bots share about you in `memory/`, the gateway's output in `logs/` on macOS and Windows (on Linux, `pots service logs` reads the journal). Each bot folder holds:
 

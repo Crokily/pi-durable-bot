@@ -3,7 +3,7 @@
 How pi-durable-bot is tested and checked, and how to see what a running bot did. For what the bot is and how the layers fit together, read the [README](../README.md) first.
 
 ```sh
-npm run check                              # type check and unused code
+npm run check                              # type check, unused code and comments
 npx vitest run --changed origin/main       # the tests your change touches
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
@@ -13,6 +13,8 @@ npm run tla                                # all TLA+ models: CI runs the ones y
 ```
 
 `npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
+
+The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, the last step of `npm run check`, fails on any other comment. An exception goes on the comment's first line, with an expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`.
 
 Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
 

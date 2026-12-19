@@ -186,7 +186,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 ### 🛟 持久化设计
 
-基于 [pi-durable](https://github.com/earendil-works/pi)，每一步都记进 journal。任务做到一半把进程杀掉，重启后它接着做。每个收到的事件都先写到磁盘，再确认收到。每条发出的消息都带一个 send ID；崩溃后，在平台允许的地方（Slack；Discord、飞书和 Lark 在一段时间内；邮件在服务器把副本留在“已发送”里时；见 [Status](docs/status.md)，英文），bot 会先查这条消息是不是已经发出去了，再决定要不要发。发到同一个地方的消息，按 bot 发出的顺序送达，前一条发好了才发下一条，所以分成几条的回复读起来顺序是对的；发到其他地方的消息不用等。
+基于 [pi-durable](https://github.com/earendil-works/pi)，每一步都记进 journal。任务做到一半把进程杀掉，重启后它接着做。每个收到的事件都先写到磁盘，再确认收到。每条发出的消息都带一个 send ID；崩溃后，在平台允许的地方（Slack；Discord、飞书和 Lark 在一段时间内；邮件在服务器把副本留在“已发送”里时；见 [Status](docs/status.md)，英文），bot 会先查这条消息是不是已经发出去了，再决定要不要发。发到同一个地方的消息，按 bot 发出的顺序送达，前一条发好了或发送失败了才发下一条，所以分成几条的回复读起来顺序是对的；发到其他地方的消息不用等。直接发给一个人、而不是发到一个地方的消息，单独排队：在 Telegram 上，发给一个人的消息（`telegram:@123`）和发到他私聊的消息（`telegram:#123`）到达的先后不一定。
 
 ### 模型没回应的时候
 

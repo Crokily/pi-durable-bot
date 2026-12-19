@@ -3,11 +3,11 @@
   // The CLI, src/cli/pots.ts, comes from the `start` and `pots` scripts in package.json (`bin` names the built file,
   // which knip does not map back). What else runs is loaded by path, so knip cannot follow it:
   // each channel's index.ts (src/channels/load.ts), the scripts, the page kit's browser scripts (served as files)
-  // and the skills' scripts (run by bots with node).
-  "entry": ["src/channels/*/index.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}"],
-  "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}"],
+  // the skills' scripts (run by bots with node), and the verify-pots CLI and its journeys (run by coding agents).
+  "entry": ["src/channels/*/index.ts", "scripts/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}", ".agents/skills/*/verify.ts", ".agents/skills/*/journeys/*.ts"],
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "kit/**/*.js", "skills/**/*.{js,mjs,cjs,ts}", ".agents/skills/**/*.ts"],
   // Not imported, but pinned to the version effect needs; see 0.3.1 in CHANGELOG.md.
   "ignoreDependencies": ["@effect/platform-node-shared"],
-  // Commands of the operating system, not of npm packages.
-  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run"]
+  // Commands of the operating system, not of npm packages (flock and ffmpeg: verify-pots on a Linux desktop).
+  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run", "flock", "ffmpeg"]
 }

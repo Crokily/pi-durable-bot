@@ -8,7 +8,11 @@ data/
 
 # local scratch files
 scratch/
-.claude/
+.claude/*
+!.claude/skills/
+
+# verify-pots evidence (.agents/skills/verify-pots)
+.verify/
 
 # private notes for this checkout
 CLAUDE.local.md

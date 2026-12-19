@@ -1,0 +1,70 @@
+// Run one journey, a Playwright script, in each browser engine against a run's pages. Each engine gets its own
+// context with a video, and every request that is not a GET is logged with its status, with link tokens hidden.
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import { environment, fail, touchLease, type Flags, type Run } from "./lib.ts";
+
+export interface Journey {
+  readonly page: Page;
+  readonly context: BrowserContext;
+  /** chrome, firefox or webkit. */
+  readonly engine: string;
+  readonly run: Run;
+  /** A new local setup page link from the run's gateway. */
+  readonly setupLink: () => Promise<string>;
+  /** A screenshot into this engine's evidence. */
+  readonly shot: (name: string) => Promise<void>;
+  /** A line in this engine's journal.jsonl. */
+  readonly note: (data: Record<string, unknown>) => void;
+}
+
+const hide = (url: string) => url.replace(/\/([icpdgl])\/[\w-]{16,}/g, "/$1/[link]");
+
+export async function browse(run: Run, journeyFile: string | undefined, flags: Flags, setupLink: () => Promise<string>): Promise<void> {
+  if (!journeyFile) fail("browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width px] [--height px]");
+  const journey = (await import(pathToFileURL(resolve(journeyFile)).href)) as { default: (journey: Journey) => Promise<void> };
+  const playwright = await import("playwright-core");
+  const engines = (flags.one("engines") ?? "chrome,firefox,webkit").split(",");
+  const viewport = { width: Number(flags.one("width") ?? 1280), height: Number(flags.one("height") ?? 800) };
+  const results: Record<string, unknown>[] = [];
+  for (const engine of engines) {
+    touchLease(run);
+    const dir = join(run.evidence, "browser", `${engine}-${viewport.width}`);
+    mkdirSync(dir, { recursive: true });
+    const journal = join(dir, "journal.jsonl");
+    const note = (data: Record<string, unknown>) => appendFileSync(journal, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`);
+    let browser: Browser | undefined;
+    try {
+      // Chrome is the installed Google Chrome; Firefox and WebKit are Playwright's builds.
+      const chrome = ["/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
+      const env = Object.fromEntries(Object.entries(environment(run)).filter((pair): pair is [string, string] => pair[1] !== undefined));
+      browser =
+        engine === "chrome"
+          ? await playwright.chromium.launch({ headless: true, env, ...(chrome ? { executablePath: chrome } : {}) })
+          : engine === "firefox" || engine === "webkit"
+            ? await playwright[engine].launch({ headless: true, env })
+            : fail(`unknown engine ${engine}: chrome, firefox or webkit`);
+      const context = await browser.newContext({ viewport, locale: "en-US", recordVideo: { dir, size: viewport } });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15_000);
+      page.on("response", (response) => {
+        const req = response.request();
+        if (req.method() !== "GET") note({ request: `${req.method()} ${hide(req.url())}`, status: response.status(), origin: req.headers().origin ?? "(none)" });
+      });
+      note({ engine, version: browser.version(), viewport });
+      await journey.default({ page, context, engine, run, setupLink, note, shot: async (name) => void (await page.screenshot({ path: join(dir, `${name}.png`), fullPage: flags.has("full-page") })) });
+      await context.close();
+      results.push({ engine, version: browser.version(), ok: true });
+    } catch (error) {
+      note({ error: String(error) });
+      results.push({ engine, ok: false, error: String(error).split("\n")[0] });
+    } finally {
+      await browser?.close();
+    }
+  }
+  writeFileSync(join(run.evidence, "browser", `summary-${viewport.width}.json`), JSON.stringify(results, null, 2));
+  for (const result of results) console.log(JSON.stringify(result));
+  if (results.some((result) => !result.ok)) process.exitCode = 1;
+}

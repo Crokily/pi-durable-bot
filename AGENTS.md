@@ -4,6 +4,8 @@ Here to install or use Pots for someone, not to change its code? Read [docs/for-
 
 Opening an issue or a pull request here? Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
+To prove a change works as a person sees it (a real gateway, real chat apps, browsers, evidence), use the verify-pots skill: [.agents/skills/verify-pots/SKILL.md](.agents/skills/verify-pots/SKILL.md).
+
 1. Read `README.md` first. It explains what the bot is and how the layers fit together.
 2. Keep the layers apart. Platform concepts (Slack `ts`, channel types, subtypes) stay inside `src/channels/<platform>/`. The other layers speak only in channel, place, thread, message and person, and addresses are opaque strings. A need that is not only one chat app's, such as who may wake the bot, is met once in the gateway core, not with settings of one channel.
 3. Code gives mechanisms: receive, log, wake, send, schedule. Judgment belongs to the agent: whether to speak, where, when, and when to turn the page. Do not add a rule you would not tell a human coworker. Every event the bot receives is logged, at least who, where and when: code may decide not to wake the bot for it, but the bot can always find that it came.

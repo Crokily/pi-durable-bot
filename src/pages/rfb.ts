@@ -318,15 +318,19 @@ async function signIn(channel: VncConnection, target: VncTarget): Promise<void> 
     if (type === 0) throw unsupported(types);
     channel.write(Buffer.from([type]));
   }
-  if (target.requireApple) {
-    if (type !== SECURITY_ARD) throw new VncError("unlocking a Mac needs Apple Remote Desktop's account sign-in (30)");
-    await target.requireApple(channel.socket.localPort!);
-  }
+  if (target.requireApple && type !== SECURITY_ARD) throw new VncError("it does not offer Apple Remote Desktop's account sign-in (30), the only one that takes a Mac login");
   if (type === SECURITY_VNC) {
     if (!target.password) throw new VncError('it asks for a password, and bot.json\'s "vnc" has no "passwordFile"');
     const challenge = await channel.read(16);
     channel.write(vncAuthResponse(target.password, challenge));
   } else if (type === SECURITY_ARD) {
+    const file = target.passwordFile ?? 'bot.json\'s "vnc"';
+    if (!target.requireApple) throw new VncError(`it asks for a user name and password (Apple Remote Desktop, 30), and Pots sends the ones in ${file} only to Apple Screen Sharing on a Mac, which it could not check here`);
+    try {
+      await target.requireApple(channel.socket.localPort!);
+    } catch {
+      throw new VncError(`Pots could not verify that it is Apple Screen Sharing, so it did not send the user name and password in ${file}`);
+    }
     const head = await channel.read(4);
     const keyLength = head.readUInt16BE(2);
     const prime = await channel.read(keyLength);

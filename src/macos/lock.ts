@@ -86,6 +86,10 @@ export class MacLock {
     this.#secrets = options.home ? join(options.home, "secrets") : SECRETS_DIR;
   }
 
+  checkServer(port: number, clientPort: number): Promise<void> {
+    return this.#system.checkServer(port, clientPort);
+  }
+
   beforeScreen(vnc: VncSetting | undefined, held: () => boolean): Promise<string | undefined> {
     const turn = this.#turn.then(() => this.#beforeScreen(vnc, () => !this.#stopping && held()));
     this.#turn = turn.catch(() => {});

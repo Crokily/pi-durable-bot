@@ -410,7 +410,12 @@ export class Bot implements WakeTarget {
         added: () => void timers.changed().catch((error: unknown) => print("timers did not look again", { error: String(error) })),
       },
       print,
-      desktop: { vnc: () => current().vnc, screen: () => screenOf(current().screen, process.env), ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}) },
+      desktop: {
+        vnc: () => current().vnc,
+        screen: () => screenOf(current().screen, process.env),
+        ...(env.mac ? { checkScreenSharing: (port, clientPort) => env.mac!.checkServer(port, clientPort) } : {}),
+        ...(env.windows ? { ownVnc: () => env.windows?.vnc } : {}),
+      },
       login: { models: () => env.models, ...piLoginHelpers },
       chat: {
         status: async () => statusFacts(await statusOf.read?.(), current().channels.find((channel) => channel.type === "terminal")?.id),

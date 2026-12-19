@@ -67,7 +67,7 @@ describe("signing in to a VNC server", () => {
 
   it("signs in as the user with Apple Remote Desktop's sign-in (30) when it has a user name and the server offers it", async () => {
     const mac = { user: "Ana Lima", password: "a long Mac password" };
-    const withUser = (server: FakeVnc, user: string, password: string): VncTarget => ({ port: server.port, user, password: Buffer.from(password), passwordFile: "vnc.env" });
+    const withUser = (server: FakeVnc, user: string, password: string): VncTarget => ({ port: server.port, user, password: Buffer.from(password), passwordFile: "vnc.env", requireApple: async () => {} });
     const server = await vnc({ version: "003.889", security: [SECURITY_ARD, 33, 36, SECURITY_VNC, 35], ...mac, width: 1512, height: 982 });
     expect(await readDesktopLayout(withUser(server, mac.user, mac.password))).toEqual({ width: 1512, height: 982 });
     expect(server.connections.at(-1)).toMatchObject({ type: SECURITY_ARD, signedIn: true, shared: true });
@@ -83,7 +83,7 @@ describe("signing in to a VNC server", () => {
     await readDesktopLayout(target(vncOnly, "a long Mac password"));
     expect(vncOnly.connections.at(-1)).toMatchObject({ type: SECURITY_VNC, signedIn: true });
     const tiger = await vnc({ password: "secret" });
-    await readDesktopLayout(withUser(tiger, mac.user, "secret"));
+    await readDesktopLayout({ port: tiger.port, user: mac.user, password: Buffer.from("secret"), passwordFile: "vnc.env" });
     expect(tiger.connections.at(-1)).toMatchObject({ type: SECURITY_VNC, signedIn: true });
     const only = await vnc({ security: [SECURITY_ARD], ...mac });
     await expect(readDesktopLayout(target(only, mac.password))).rejects.toThrow("it asks for a user name and password (Apple Remote Desktop, 30), and vnc.env has no VNC_USER");
@@ -102,7 +102,7 @@ describe("signing in to a VNC server", () => {
     }, 5);
     try {
       const started = performance.now();
-      await readDesktopLayout({ port: server.port, user: mac.user, password: Buffer.from(mac.password), passwordFile: "vnc.env" });
+      await readDesktopLayout({ port: server.port, user: mac.user, password: Buffer.from(mac.password), passwordFile: "vnc.env", requireApple: async () => {} });
       expect(performance.now() - started).toBeLessThan(5_000);
     } finally {
       clearInterval(beat);
@@ -296,12 +296,21 @@ describe("desktop links", () => {
 
   it("sign in as the VNC_USER of bot.json's password file where the server asks for a user", async () => {
     const mac = await vnc({ version: "003.889", security: [SECURITY_ARD], user: "Ana Lima", password: "a long Mac password" });
-    writeFileSync(join(f.dir, "secrets", "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
-    f.vnc = { port: mac.port, passwordFile: "mac.env" };
-    const link = await f.desktop.create({ text: "Sign in" });
-    expect(await f.desktop.view(link.token)).toMatchObject({ state: "open", size: { width: 1280, height: 800 } });
-    expect(mac.connections.length).toBeGreaterThan(0);
-    expect(mac.connections.every((connection) => connection.type === 30 && connection.signedIn)).toBe(true);
+    const asked: [number, number][] = [];
+    const g = await fixture(mac, { checkScreenSharing: async (port, clientPort) => void asked.push([port, clientPort]) });
+    try {
+      writeFileSync(join(g.dir, "secrets", "mac.env"), "VNC_USER=Ana Lima\nVNC_PASSWORD=a long Mac password\n");
+      g.vnc = { port: mac.port, passwordFile: "mac.env" };
+      const link = await g.desktop.create({ text: "Sign in" });
+      expect(await g.desktop.view(link.token)).toMatchObject({ state: "open", size: { width: 1280, height: 800 } });
+      expect(mac.connections.length).toBeGreaterThan(0);
+      expect(mac.connections.every((connection) => connection.type === 30 && connection.signedIn)).toBe(true);
+      expect(asked).toEqual(mac.connections.map((connection) => [mac.port, connection.clientPort]));
+    } finally {
+      await g.desktop.stop();
+      await g.sql.close();
+      g.leases.close();
+    }
   });
 
   it("send the Mac login in bot.json's password file only to a VNC server that the Mac shows is its Screen Sharing", async () => {

@@ -243,7 +243,7 @@ function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerL
   }
   const sender = from?.value[0]?.address?.toLowerCase() ?? "";
   const type = headers.get("content-type") as { value?: string; params?: { "report-type"?: string } } | undefined;
-  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value === "multipart/report") {
+  if (/^(mailer-daemon|postmaster)@/.test(sender) || type?.value?.toLowerCase() === "multipart/report") {
     return { automatic: `Automatic: a delivery report${type?.params?.["report-type"] ? ` (${type.params["report-type"]})` : ""}` };
   }
   return {};

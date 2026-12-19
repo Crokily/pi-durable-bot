@@ -142,7 +142,7 @@ More in [docs/computer.md](docs/computer.md): `grep` and `find`, the screen and 
 
 ### 👥 Its own helpers
 
-Longer work does not keep it from talking. With its `task` tool the bot starts **children**: agents that work in the background with `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` and `task`, without the channel actions, on a brief it writes for them. It answers the person first, hands the work to a child, and stays free for the next message.
+Longer work does not keep it from talking. With its `task` tool the bot starts **children**: agents that work in the background with `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` and `task`, without the channel actions, on a brief it writes for them. It answers the person first, hands the work to a child, and stays free for the next message. When it runs a long command itself, a person's message still reaches it: after 10 seconds the command moves to the background and runs on, and the bot hears when it ends.
 
 It works like a [pi](https://github.com/earendil-works/pi) session: it reads `AGENTS.md` and uses [Agent Skills](https://agentskills.io) from the same places pi does, so the skills you give pi, the bot can use too. Screenshots and photos are shrunk to fit the model, as in pi.
 

@@ -203,13 +203,26 @@ export class CommandScopes {
     return tokens.length;
   }
 
-  /** The bot's scopes that run now. Empty when systemd does not answer. */
-  async #list(): Promise<Scope[]> {
+  /**
+   * The scope of the command with this token, while it runs: undefined when it has none, as when systemd-run could not
+   * start it and the command runs without one, or when systemd does not answer.
+   */
+  async unit(token: string): Promise<string | undefined> {
+    const out = await systemctl(["show", "--property=Id,ActiveState", "--", `${this.prefix}-*-${token}.scope`]);
+    for (const block of out.split(/\n\s*\n/)) {
+      const fields = Object.fromEntries(block.split("\n").flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])));
+      if (fields.ActiveState === "active" && this.#unit.test(fields.Id ?? "")) return fields.Id;
+    }
+    return undefined;
+  }
+
+  /** The bot's scopes that run now. Undefined when systemd does not answer. */
+  async #list(): Promise<Scope[] | undefined> {
     let out: string;
     try {
       out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup", "--", `${this.prefix}-*.scope`]);
     } catch {
-      return [];
+      return undefined;
     }
     const scopes: Scope[] = [];
     for (const block of out.split(/\n\s*\n/)) {
@@ -226,15 +239,17 @@ export class CommandScopes {
    * crashed, and return those and what commands left running. A command's own process runs as long as Pots waits on the
    * command; a stop that went as it should leaves none.
    */
-  async recover(): Promise<{ stopped: string[]; left: LeftScope[] }> {
-    const scopes = await this.#list();
+  async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
+    const listed = await this.#list();
+    const scopes = listed ?? [];
     const stopped = scopes.filter((scope) => commandRuns(scope));
     // SIGTERM, and SIGKILL for what is left after the scope's stop timeout. One that ended meanwhile is not loaded any
     // more: systemctl says so and stops the others.
     if (stopped.length > 0) await systemctl(["stop", "--no-block", "--", ...stopped.map((scope) => scope.unit)]).catch(() => {});
     const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map((scope) => describe(scope)));
     // Not one whose processes ended meanwhile.
-    return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0) };
+    // looked: systemd answered, so a scope not among those stopped no longer ran.
+    return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
   }
 }
 
@@ -276,6 +291,8 @@ async function startTime(pid: number): Promise<number> {
 
 class ScopedExecutionEnv extends NodeExecutionEnv {
   readonly #scopes: CommandScopes;
+  /** The token of its last shell command: each tool call has an environment of its own, so its command's. */
+  token: string | undefined;
 
   constructor(options: ConstructorParameters<typeof NodeExecutionEnv>[0], scopes: CommandScopes) {
     super(options);
@@ -285,6 +302,7 @@ class ScopedExecutionEnv extends NodeExecutionEnv {
   override async exec(...[command, options, context]: Parameters<NodeExecutionEnv["exec"]>): ReturnType<NodeExecutionEnv["exec"]> {
     if (typeof command !== "string") return super.exec(command, options, context);
     const token = this.#scopes.token();
+    this.token = token;
     const result = await super.exec(this.#scopes.argv(command, token), options, context);
     if (!result.ok && result.error.code === "aborted") this.#scopes.interrupted(token);
     return result;

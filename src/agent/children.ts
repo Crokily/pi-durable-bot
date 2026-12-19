@@ -5,6 +5,7 @@ import {
   type Conversation,
   type ConversationId,
   type Cursor,
+  InboxDoc,
   configure,
   defineDoc,
   defineExtension,
@@ -247,6 +248,19 @@ type End = { answer?: number; failed?: string; stopped?: boolean };
 
 /** A child's end, for the task tool's waits, under the child's ID: how it ended. */
 const ChildEnded = defineSignal({ name: "bot.child-ended", version: 1, schema: obj({ answer: opt(num()), failed: opt(str()), stopped: opt(bool()) }) });
+
+/**
+ * A message from a person came for the main agent: the main agent's waits end, so it reaches the agent. One key per
+ * wait, which ends at its first delivery.
+ */
+export const WaitInterrupted = defineSignal({ name: "bot.wait-interrupted", version: 1, schema: obj({}) });
+/** The key of WaitInterrupted. */
+export const PERSON_CAME = "person";
+
+/** Whether a message from a person waits in a conversation's queue: Pots marks those it hands over with person. */
+export function personWaits(inbox: Readonly<InboxState> | undefined): boolean {
+  return (inbox?.items ?? []).some((item) => item.mode !== "write" && (item.entry?.data as { person?: unknown } | undefined)?.person === true);
+}
 
 function endOf(record: Readonly<ChildRecord>): End {
   const failed = record.result?.failed;
@@ -760,7 +774,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       "thinking: its thinking level, which it keeps, by default xhigh); it starts with an empty conversation and the brief, and has this tool too. " +
       "list: your children and the children they started, and what each one that works does now. result: a child's last final message (child: its ID). " +
       "wait: waits until all the children listed in children have ended, or any one of them (any: true), or until seconds have passed, " +
-      "then says which of these ended it and gives, for each child that ended, how it ended and its final message then; while you wait you do nothing else. " +
+      "then says which of these ended it and gives, for each child that ended, how it ended and its final message then; while you wait you do nothing else, until a message from a person comes for you. " +
       "send: a message to a child; a child that waits starts on it " +
       "at once, and one that works takes it when its current tool calls end. interrupt: ends the tool calls a child is in, such as a command " +
       "that hangs; the child goes on, sees that they were aborted, and takes the messages that wait for it. " +
@@ -880,10 +894,25 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         }
         const done = ids.filter((id) => Object.hasOwn(ended, id));
         const left = ids.filter((id) => !Object.hasOwn(ended, id));
-        const over = left.length === 0 ? "all" : args.any === true && done.length > 0 ? "any" : api.wake?.reason === "expired" || api.wake?.reason === "time" ? "time" : undefined;
+        // The main agent's own wait ends when a person's message comes for it; a child gets none, and a script's call
+        // waits for its script.
+        const answerable = caller === undefined && api.conversationId === ROOT_CONVERSATION_ID && ((await api.getTask(api.taskId, call))?.input as { kind?: unknown } | undefined)?.kind === "model";
+        const person =
+          answerable && left.length > 0 && (personWaits(await api.snapshot(InboxDoc, ROOT_CONVERSATION_ID, call)) || (await api.readSignal(WaitInterrupted, PERSON_CAME, call))?.kind === "value");
+        const over =
+          left.length === 0
+            ? "all"
+            : args.any === true && done.length > 0
+              ? "any"
+              : person
+                ? "person"
+                : api.wake?.reason === "expired" || api.wake?.reason === "time"
+                  ? "time"
+                  : undefined;
         if (over === undefined) {
           const waiting: Waiting = { ...(until === undefined ? {} : { until }), ended };
-          return { kind: "sleep", checkpoint: waiting, signals: left.map((id) => ChildEnded.key(id)), ...(until === undefined ? {} : { until }) };
+          const signals = [...left.map((id) => ChildEnded.key(id)), ...(answerable ? [WaitInterrupted.key(PERSON_CAME)] : [])];
+          return { kind: "sleep", checkpoint: waiting, signals, ...(until === undefined ? {} : { until }) };
         }
         const results = await api.commit(async (tx) => {
           const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
@@ -897,7 +926,9 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
             ? `All of them ended: ${done.join(", ")}.`
             : over === "any"
               ? `${done.length === 1 ? "One of them ended" : "Some of them ended"}: ${done.join(", ")}; ${left.join(", ")} ${works}.`
-              : `The time is up; ${left.join(", ")} ${works}.${done.length > 0 ? ` Ended: ${done.join(", ")}.` : ""}`;
+              : over === "person"
+                ? `The wait ended: a message from a person came for you. ${left.join(", ")} ${works} (not stopped).${done.length > 0 ? ` Ended: ${done.join(", ")}.` : ""}`
+                : `The time is up; ${left.join(", ")} ${works}.${done.length > 0 ? ` Ended: ${done.join(", ")}.` : ""}`;
         if (done.length === 0) return text(head);
         return text(await fitted(head, `\n${results.join("\n\n")}`, `wait-${api.taskId}`, "Together, their final messages are"));
       }

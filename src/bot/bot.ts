@@ -9,6 +9,7 @@ import type { PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase } from "../agent/agent.ts";
+import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
@@ -69,6 +70,7 @@ import {
   type PromptFacts,
   renderCacheUse,
   renderChildFailure,
+  renderCommandEnded,
   renderContext,
   renderTidy,
   renderExtraction,
@@ -236,6 +238,8 @@ export class Bot implements WakeTarget {
   readonly #scopes: CommandScopes | undefined;
   /** What the bot's commands left running when this gateway started, which the next wake that goes out takes. */
   #left: string | undefined;
+  /** The scopes of commands the last gateway still waited on, which this start stopped; undefined when it could not look. */
+  readonly #stoppedScopes: ReadonlySet<string> | undefined;
   /** Undefined when bot.json says "judge": "off". */
   #judge: Judge | undefined;
   readonly #control: ControlServer;
@@ -295,6 +299,7 @@ export class Bot implements WakeTarget {
     notes: MemoryNote[];
     scopes: CommandScopes | undefined;
     left: string | undefined;
+    stoppedScopes: readonly string[] | undefined;
   }) {
     this.id = init.id;
     this.paths = init.paths;
@@ -314,6 +319,7 @@ export class Bot implements WakeTarget {
     this.#notes = init.notes;
     this.#scopes = init.scopes;
     this.#left = init.left;
+    this.#stoppedScopes = init.stoppedScopes && new Set(init.stoppedScopes);
     this.#judge = init.judge;
     this.#control = new ControlServer(init.paths.socket, this.#routes());
     this.#working = new Working({
@@ -662,6 +668,8 @@ export class Bot implements WakeTarget {
         settle: (update) => settleMemory(sql, update),
         noted: (note) => notes.push(note),
       },
+      places: () => (bot ? bot.#runPlaces() : []),
+      commandEnded: (record, restarted) => self().#deliverCommandEnded(record, restarted),
       actions: {
         send: (to, text, sendId, trace) => self().send(to, text, sendId, trace),
         react: (message, emoji, remove, trace) => self().react(message, emoji, remove, trace),
@@ -678,7 +686,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
     // Crash tests: with one of these files in the bot folder, the process dies at that point, once.
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
@@ -721,6 +729,12 @@ export class Bot implements WakeTarget {
     // Right after the note about the model's failures is kept, before the answer that came with it. The next start must
     // ask the model again with that note, and keep no second one.
     agent.crashTests.afterModelBack = () => crashTest(paths.crashAfterModelBack, "crash test: dying after the note that the model answers again", "bot")(id);
+    // Right after a command's move to the background is kept, before its call returns; right after the end of a moved
+    // command is kept, before the main agent is told. The next start must tell the main agent once.
+    agent.crashTests.afterCommandMove = crashTest(paths.crashAfterCommandMove, "crash test: dying after a command moved", "task");
+    agent.crashTests.afterCommandOutcome = crashTest(paths.crashAfterCommandOutcome, "crash test: dying after a background command's end was kept", "task");
+    // The output file of a moved command fails while this file is there.
+    agent.crashTests.breakCommandLog = () => CRASH_TESTS && existsSync(paths.breakCommandLog);
     for (const row of await sql.all<{ submission: string; place: string; where: string | null }>(
       "SELECT submission, place, at_address AS \"where\" FROM bot_wakes WHERE submission IS NOT NULL AND place IS NOT NULL ORDER BY at DESC LIMIT 1000",
     )) {
@@ -940,6 +954,11 @@ export class Bot implements WakeTarget {
     return submission === undefined ? undefined : this.#submissionAt.get(submission);
   }
 
+  /** The places of the wakes the main agent's run works on now. */
+  #runPlaces(): Address[] {
+    return [...new Set((this.#agent.runInputs ?? []).flatMap((submission) => this.#submissionPlaces.get(submission) ?? []))];
+  }
+
   /** The place the main agent works on now, when its run is about one place. */
   #currentPlace(): Address | undefined {
     const places = new Set((this.#agent.runInputs ?? []).map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
@@ -949,14 +968,14 @@ export class Bot implements WakeTarget {
   async deliver(wake: PlaceWake, caller?: TelemetrySpan): Promise<Delivered> {
     const me = this.#gateway.channels.find((channel) => channel.owns(wake.place.address))?.me;
     const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
-    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), me, children);
+    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), me, children, this.#agent.backgroundCommands());
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
-    // A wake handed over again (after a failed try, or at a start) steers when the agent works on its place by now, as
-    // the waker would decide now: a later wake of the place that steers must not reach the agent before it.
-    const steer = wake.reason === "steer" || this.isWorkingOn(wake.place.address);
-    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, steer, caller, at);
+    // Every wake from a place joins a running run at its next step, also one from another place, as a coworker sees a
+    // message while at work. It is a person's: a command of the main agent that holds the run up moves to the
+    // background, and a wait of the main agent ends.
+    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true });
     if (event) {
       // People wait on the bot for this wake: while its model cannot answer, Pots tells them so.
       await this.#sql
@@ -965,7 +984,7 @@ export class Bot implements WakeTarget {
       // A steer goes into the run at its next step, which can be long in coming: it shows at once, unless the run waits
       // for its model, which is told instead.
       const waiting = this.#agent.retry !== undefined;
-      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, steer && !waiting);
+      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, !waiting);
       if (waiting) this.#tellStuck();
     }
     return delivered;
@@ -979,8 +998,10 @@ export class Bot implements WakeTarget {
     const children = await this.#agent.childrenNow(this.#workingChildren());
     // A wake a child set from its own commands, which have its ID in POTS_CHILD.
     const child = timer.set_by === "agent" && timer.child !== null ? this.#agent.children.find((each) => each.id === timer.child) : undefined;
-    const text = renderTimerWake(timer, await this.#agent.contextStatus(), children, child);
-    const delivered = await this.#submit(`timer:${timer.id}`, timer.set_by === "agent" ? "timer" : timer.set_by, child?.place, text, false, caller, child?.at);
+    const text = renderTimerWake(timer, await this.#agent.contextStatus(), children, child, this.#agent.backgroundCommands());
+    // A page's wake is a person's: an answer they gave, a link they used. It joins a running run as a message does.
+    const person = timer.set_by === "agent" && timer.child === null && timer.source === "pages";
+    const delivered = await this.#submit(`timer:${timer.id}`, timer.set_by === "agent" ? "timer" : timer.set_by, child?.place, text, person, caller, child?.at, person ? { person } : {});
     // A child that works for a place woke the agent: the people there see it typing, where the child was started.
     if (child?.place) await this.#wantTyping(delivered.submission, child.place, child.at ?? child.place, Date.now());
     return delivered;
@@ -992,7 +1013,7 @@ export class Bot implements WakeTarget {
     const id = failureRequestId(failure.reporter);
     const before = (await this.#sql.all<{ submission: string }>("SELECT submission FROM bot_wakes WHERE id = ?", id))[0];
     if (before) return before.submission;
-    const text = renderChildFailure(failure, await this.#agent.contextStatus());
+    const text = renderChildFailure(failure, await this.#agent.contextStatus(), Date.now(), this.#agent.backgroundCommands());
     const place = failure.child.place;
     const delivered = await this.#gateway.wake({ reason: "child", child: failure.child.id, ...(place ? { place } : {}) }, (caller) =>
       this.#submit(id, "child", place, text, false, caller, failure.child.at),
@@ -1007,8 +1028,38 @@ export class Bot implements WakeTarget {
     return delivered.submission;
   }
 
-  /** at: where in the place, the message or thread, when the wake is about one. */
-  async #submit(id: string, reason: string, place: Address | undefined, text: string, steer: boolean, caller?: TelemetrySpan, at?: Address): Promise<Delivered> {
+  /**
+   * A moved command ended: the main agent gets its end at its next step, or a run of its own. Once: the input takes the
+   * command's record out in its commit. It works for no place, so no one sees typing for it.
+   */
+  async #deliverCommandEnded(record: CommandRecord, restarted: boolean): Promise<void> {
+    if (CRASH_TESTS && existsSync(this.paths.failCommandEnd)) {
+      unlinkSync(this.paths.failCommandEnd);
+      throw new Error("crash test: the end of a background command could not be told");
+    }
+    const children = await this.#agent.childrenNow(this.#workingChildren());
+    // Unknown when this start could not look at the scopes.
+    const scope = record.unit === undefined ? undefined : this.#stoppedScopes?.has(record.unit);
+    const text = renderCommandEnded(record, { restarted, ...(scope === undefined ? {} : { scopeStopped: scope }) }, await this.#agent.contextStatus(), children, this.#agent.backgroundCommands());
+    await this.#gateway.wake({ reason: "command", command: record.task }, (caller) =>
+      this.#submit(`command-end:${record.task}`, "command", undefined, text, true, caller, undefined, { command: record.task }),
+    );
+  }
+
+  /**
+   * at: where in the place, the message or thread, when the wake is about one. person: a person's, which ends what holds
+   * the main agent up. command: the end of this moved command.
+   */
+  async #submit(
+    id: string,
+    reason: string,
+    place: Address | undefined,
+    text: string,
+    steer: boolean,
+    caller?: TelemetrySpan,
+    at?: Address,
+    more: { person?: boolean; command?: string } = {},
+  ): Promise<Delivered> {
     // What the memory passes changed since the last wake, once, at the end of this one, as Claude Code tells it. Taken
     // at once, so two wakes never give the same note; not by a wake given again after a crash, which does not go out
     // again; and put back when the wake could not go out.
@@ -1027,7 +1078,14 @@ export class Bot implements WakeTarget {
     }
     let submitted;
     try {
-      submitted = await this.#agent.submit({ id, text, steer, data: { reason, ...(place ? { place } : {}) }, caller });
+      submitted = await this.#agent.submit({
+        id,
+        text,
+        steer,
+        data: { reason, ...(place ? { place } : {}), ...(more.person ? { person: true } : {}) },
+        caller,
+        ...(more.command === undefined ? {} : { command: more.command }),
+      });
     } catch (error) {
       this.#notes.unshift(...notes);
       this.#left ??= left;
@@ -1441,7 +1499,7 @@ export class Bot implements WakeTarget {
 
   async turnPage(note: string): Promise<{ notesChars: number }> {
     const notes = await readFile(this.paths.notes, "utf8").catch(() => "");
-    await this.#agent.turnPage(renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren())));
+    await this.#agent.turnPage(renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren()), this.#agent.backgroundCommands()));
     this.#print("turn page", { notesChars: notes.length });
     return { notesChars: notes.length };
   }

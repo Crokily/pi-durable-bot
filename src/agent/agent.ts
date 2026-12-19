@@ -66,7 +66,11 @@ import {
   failureRequestId,
   keepAnswer,
   lastStep,
+  PERSON_CAME,
+  personWaits,
+  WaitInterrupted,
 } from "./children.ts";
+import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
 import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
@@ -238,6 +242,14 @@ export interface AgentOptions {
    */
   mcp?: Mcp;
   actions: AgentActions;
+  /** The places the main agent's run works on now, which a command that moves to the background keeps. */
+  places?: () => string[];
+  /**
+   * Tell the main agent that a command it moved to the background ended: submit it with `command`, which takes its record
+   * out in the same commit. Throws when it could not; it is tried again. restarted: Pots restarted since the command
+   * moved, so this process did not see its end.
+   */
+  commandEnded?: (record: CommandRecord, restarted: boolean) => Promise<void>;
   /** Where pi-durable's and pi-ai's spans go: submissions, task phases, tool calls, model requests. */
   telemetry?: TelemetryContext;
   log: (message: string, data?: Record<string, unknown>) => void;
@@ -355,6 +367,19 @@ export class Agent {
   #closing = false;
   /** Stops the last process did not finish; resume() finishes them. */
   #unfinishedStops: Stop[] = [];
+  /** The main agent's commands that move to the background while a person's message waits. */
+  #background!: BackgroundCommands;
+  #disposeInbox?: () => void;
+  /** A message from a person waits in the main conversation's queue. */
+  #personWaits = false;
+  /** The tool calls of the main conversation's current round. */
+  #tools: NonNullable<LiveState["tools"]> = [];
+  /** The task calls told that a person's message came, so their waits end. */
+  readonly #interrupted = new Set<string>();
+  /** resume() ran: work may start. */
+  #resumed = false;
+  /** The ends of moved commands being told now. */
+  readonly #telling = new Set<string>();
   /** The running tool calls that give output as they run, by tool task, with when their last output came. */
   readonly #outputs: Map<string, number | undefined>;
   /**
@@ -372,6 +397,9 @@ export class Agent {
     beforeChildKeep?: (child: string, signal: AbortSignal) => Promise<void>;
     beforeMemoryPass?: () => void;
     afterModelBack?: () => void;
+    afterCommandMove?: (task: string) => void;
+    afterCommandOutcome?: (task: string) => void;
+    breakCommandLog?: () => boolean;
   } = {};
 
   private constructor(options: AgentOptions, harness: Harness, root: Conversation, outputs: Map<string, number | undefined>) {
@@ -430,10 +458,32 @@ export class Agent {
     // last output is. Only in memory: a call does not run on after a restart.
     const outputs = new Map<string, number | undefined>();
     const secrets = options.secrets;
-    const timed = <T extends ToolRegistration>(tool: T): T =>
+    // The main agent's own commands, which move to the background when a person's message waits for it.
+    const background = new BackgroundCommands({
+      ...(secrets ? { secrets } : {}),
+      ...(options.scopes ? { scopes: options.scopes } : {}),
+      outputs,
+      commit: (change) => self().#root.commit(change, context),
+      places: () => options.places?.() ?? [],
+      ended: (task) => void self().#tellEnd(task, false),
+      screenFree: () => {
+        if (agent && agent.#runInputs === undefined) agent.#releaseScreen(String(ROOT_CONVERSATION_ID));
+      },
+      log: options.log,
+      afterMove: (task) => agent?.crashTests.afterCommandMove?.(task),
+      afterOutcome: (task) => agent?.crashTests.afterCommandOutcome?.(task),
+      breakLog: () => agent?.crashTests.breakCommandLog?.() ?? false,
+    });
+    // A call the main agent's model made: not a child's, a memory pass's, or a script's.
+    const mainCall = async (api: { conversationId: ConversationId; taskId: TaskId; getTask: (id: TaskId, context: Context) => Promise<{ input: JsonValue } | undefined> }, call: Context) =>
+      api.conversationId === ROOT_CONVERSATION_ID && ((await api.getTask(api.taskId, call))?.input as { kind?: unknown } | undefined)?.kind === "model";
+    const timed = <T extends ToolRegistration>(tool: T, movable?: "bash" | "screen"): T =>
       defineTool({
         ...tool,
         execute: async (args, api, call) => {
+          // The main agent's own bash or screen call, which moves to the background when a person's message waits:
+          // the background commands mask its output and keep when it last came.
+          if (movable && (await mainCall(api, call))) return background.run(movable, args as { command?: unknown; timeout?: unknown }, api, call, (inner) => tool.execute(args, inner, call));
           const key = String(api.taskId);
           outputs.set(key, undefined);
           // Masked as it streams, since what a call has given so far is kept in the log while it runs.
@@ -545,6 +595,7 @@ export class Agent {
           }
         },
       }),
+      "screen",
     );
 
     let harness: Harness | undefined;
@@ -730,7 +781,10 @@ export class Agent {
         defineTool({ ...read, execute: async (args, api, call) => withAgeNote(await read.execute(args, api, call), args.path, memoryFolders(), options.workspace) }),
         createWriteTool(),
         createEditTool(),
-        timed(defineTool({ ...createBashTool(), execute: async (args, api, call) => createBashTool({ prepare: environment(await childEnv(api.conversationId, () => api.snapshot(Children, ROOT_CONVERSATION_ID, call))) }).execute(args, api, call) })),
+        timed(
+          defineTool({ ...createBashTool(), execute: async (args, api, call) => createBashTool({ prepare: environment(await childEnv(api.conversationId, () => api.snapshot(Children, ROOT_CONVERSATION_ID, call))) }).execute(args, api, call) }),
+          "bash",
+        ),
         searchTool(createGrepToolDefinition(options.workspace)),
         searchTool(createFindToolDefinition(options.workspace)),
       ],
@@ -873,6 +927,7 @@ export class Agent {
     const root = await harness.root(context, { agent: { model, thinkingLevel: options.thinking } });
     await root.configure({ model, thinkingLevel: options.thinking, cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
+    agent.#background = background;
     agent.#warming = warming;
     agent.#retentions = retentions;
     agent.#childExtensions = childExtensions;
@@ -884,6 +939,7 @@ export class Agent {
       agent.#memory = memory;
     }
     await agent.#watchRun();
+    await agent.#watchInbox();
     await agent.#watchChildren((list) => (children = list));
     await agent.#holdUnfinishedStops();
     // bot.json may have changed the model while the bot was stopped: the children without a model of their own get it.
@@ -896,6 +952,11 @@ export class Agent {
   /** Continue the work the last process left unfinished. Call once the channels are up, so its tools can act. */
   async resume(): Promise<void> {
     this.#harness.resume();
+    this.#resumed = true;
+    this.#interruptWaits();
+    // Every moved command whose end the main agent was not told: its end, or what Pots knows of it.
+    const left = await this.#harness.snapshot(BackgroundCommandsDoc, ROOT_CONVERSATION_ID, context);
+    for (const task of Object.keys(left?.commands ?? {})) void this.#tellEnd(task, true);
     for (const stop of this.#unfinishedStops.splice(0)) await this.#finishStop(stop);
     await this.#memory?.recover();
     // What extraction did not cover before the last process stopped: a run that ended, but whose pass did not end.
@@ -954,12 +1015,15 @@ export class Agent {
       else if (this.#runSeen && (this.#runInputs === undefined || ended)) this.#runSince = Date.now();
       this.#runSeen = true;
       this.#runInputs = inputs;
+      this.#tools = live.tools ?? [];
+      queueMicrotask(() => this.#interruptWaits());
       if (!ended && !changed) return;
       // pi-durable calls an observer inside its commit, where it may not call pi-durable: the rest comes after it.
       queueMicrotask(() => {
         try {
           if (ended) {
-            this.#releaseScreen(String(ROOT_CONVERSATION_ID));
+            // A moved screen command keeps it until it ends.
+            if (!this.#background.screenRuns()) this.#releaseScreen(String(ROOT_CONVERSATION_ID));
             void this.#remember(ended);
           }
           if (changed) for (const listener of this.#runListeners) listener(inputs);
@@ -969,6 +1033,71 @@ export class Agent {
       });
     };
     this.#disposeView = await this.#observe(LiveDoc, update);
+  }
+
+  /** Follow the main conversation's queue: whether a person's message waits there. */
+  async #watchInbox(): Promise<void> {
+    this.#disposeInbox = await this.#observe(InboxDoc, (inbox) => {
+      this.#personWaits = personWaits(inbox);
+      // The moves only start the commands' timers; pi-durable's calls come after the commit.
+      const waits = this.#personWaits;
+      queueMicrotask(() => {
+        this.#background.setWaiting(waits);
+        this.#interruptWaits();
+      });
+    });
+  }
+
+  /**
+   * While a person's message waits, the main agent's task calls are told, once each, so a wait ends and the message
+   * reaches it. Not before resume(): no work starts before the bot exists.
+   */
+  #interruptWaits(): void {
+    const running = new Set(this.#tools.flatMap((slot) => (slot.name === "task" && slot.taskId !== undefined && slot.status !== "done" ? [String(slot.taskId)] : [])));
+    for (const task of this.#interrupted) if (!running.has(task)) this.#interrupted.delete(task);
+    if (!this.#resumed || this.#closing || !this.#personWaits) return;
+    for (const task of running) {
+      if (this.#interrupted.has(task)) continue;
+      this.#interrupted.add(task);
+      this.#root
+        .commit((tx) => tx.signal(Number(task) as TaskId, WaitInterrupted, PERSON_CAME, {}), context)
+        .catch((error: unknown) => {
+          if (!this.#closing) this.#options.log("could not end a wait for a person", { task, error: String(error) });
+        });
+    }
+  }
+
+  /**
+   * Tell the main agent that a moved command ended, as its record says: once, and again after a failure, a few seconds
+   * later, then later still, while the bot runs. The next start tells what is left.
+   */
+  async #tellEnd(task: string, restarted: boolean): Promise<void> {
+    const tell = this.#options.commandEnded;
+    if (!tell || this.#telling.has(task)) return;
+    this.#telling.add(task);
+    try {
+      let gap = 2_000 * TIME_SCALE;
+      while (!this.#closing) {
+        try {
+          const record = (await this.#harness.snapshot(BackgroundCommandsDoc, ROOT_CONVERSATION_ID, context))?.commands[task];
+          if (!record) return;
+          await tell(record, restarted);
+          return;
+        } catch (error) {
+          if (this.#closing) return;
+          this.#options.log("could not tell the end of a background command", { task, error: String(error) });
+        }
+        await new Promise((resolve) => setTimeout(resolve, gap));
+        gap = Math.min(gap * 2, 60_000 * TIME_SCALE);
+      }
+    } finally {
+      this.#telling.delete(task);
+    }
+  }
+
+  /** The main agent's commands that run in the background now, oldest first. */
+  backgroundCommands(): RunningCommand[] {
+    return this.#background.running();
   }
 
   /**
@@ -1258,9 +1387,12 @@ export class Agent {
     this.#warming?.cancel();
     this.#disposeView?.();
     this.#disposeChildren?.();
+    this.#disposeInbox?.();
     // The pass that runs ends when pi-durable closes; its fork is deleted at the next start.
     const passes = this.#memory?.close();
     try {
+      // Before pi-durable closes: the moved commands are marked stopped by Pots, in its document.
+      await this.#background.close();
       await this.#harness.close(context);
       await passes;
     } finally {
@@ -1285,23 +1417,35 @@ export class Agent {
    * pi-durable links the submission to it. Returns the submission ID and its stored trace context, which is the first
    * one for a submission made before.
    */
-  async submit(input: { id: string; text: string; steer: boolean; data?: JsonValue; caller?: TelemetrySpan | undefined }): Promise<{
+  async submit(input: { id: string; text: string; steer: boolean; data?: JsonValue; caller?: TelemetrySpan | undefined; command?: string }): Promise<{
     id: string;
     trace?: TelemetryCarrier;
   }> {
     // mcp.json is read again before the wake, so the request it starts names the servers there are now: the agent of a
     // request, with an extension for each server, is resolved before its sections render.
     this.#options.mcp?.reload();
-    const submission = await this.#root.submit(
-      {
-        type: "input",
-        content: input.text,
-        requestId: input.id,
-        whenBusy: input.steer ? "steer" : "followUp",
-        entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
-      },
-      input.caller ? withTelemetry(input.caller, context) : context,
-    );
+    const draft = {
+      type: "input" as const,
+      content: input.text,
+      requestId: input.id,
+      whenBusy: input.steer ? ("steer" as const) : ("followUp" as const),
+      entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
+    };
+    const caller = input.caller ? withTelemetry(input.caller, context) : context;
+    const { command } = input;
+    // The end of a moved command: its record goes in the same commit, so the agent is told once, also across a crash.
+    const submission =
+      command === undefined
+        ? await this.#root.submit(draft, caller)
+        : await this.#harness.submission(
+            await this.#root.commit(async (tx) => {
+              const id = await this.#root.admit(tx, draft);
+              delete (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[command];
+              return id;
+            }, caller),
+            context,
+          );
+    if (!submission) throw new Error("the submission is gone");
     const { trace } = await submission.status(context);
     return { id: String(submission.id), ...(trace ? { trace } : {}) };
   }

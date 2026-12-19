@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CacheEntry, CacheUse, ContextStatus } from "../agent/agent.ts";
 import type { Failing } from "../agent/availability.ts";
+import type { CommandRecord, RunningCommand } from "../agent/background.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
@@ -58,7 +59,6 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 
 # Children
 - With the task tool you start children: agents with read, write, edit, bash, grep, find, screen, codemode and the task tool. A child can start children of its own, also from a script. You see and can stop all of them.
-- While you wait for children, you cannot answer people, so a batch of children to wait for is work to hand to a child that starts and waits for them.
 - Give a child the work that runs commands, looks things up, or takes more than a minute or two, so that you stay free to answer people quickly. Before you hand work to a child, reply to the person first. Discussion and judgment that depend on the conversation stay with you.
 - When you hand work to a child, say in the brief that this is work you delegate to it, so it must wake you with pots wake when it is done.
 - Check what a child reports before you tell people.
@@ -480,8 +480,86 @@ function renderChildren(children: readonly ChildInfo[], label: string, now = Dat
   return working.length === 0 ? [] : [`${label} (${working.length}):`, ...working.map((child) => `- ${describeChild(child, now)}`)];
 }
 
-/** me: the bot's own person in the place's channel account, once it is connected. children: those that work for the place. */
-export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: PersonInfo, children: readonly ChildInfo[] = []): string {
+/** The main agent's commands that run in the background, as working children are listed. */
+function renderCommands(commands: readonly RunningCommand[], now = Date.now()): string[] {
+  if (commands.length === 0) return [];
+  const lines = [`Your commands running in the background (${commands.length}):`];
+  for (const each of commands) {
+    const command = each.command.replace(/\s+/g, " ").trim();
+    lines.push(
+      `- ${each.task} ${each.tool}, for ${age(now - each.startedAt)} (moved after ${age(each.movedAt - each.startedAt)}): ${command.length > 150 ? `${command.slice(0, 149)}…` : command}`,
+      `  ${each.lastOutput === undefined ? "No output yet." : `Last output ${age(now - each.lastOutput)} ago.`}${each.log === undefined ? "" : ` Output: ${each.log}`}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * A command the main agent moved to the background ended, or a restart came before Pots could tell it: what Pots knows,
+ * and no more. restarted: this process did not see the command run. scopeStopped: whether its scope was among those
+ * this start stopped, when it had one.
+ */
+export function renderCommandEnded(
+  record: CommandRecord,
+  how: { restarted: boolean; scopeStopped?: boolean },
+  status: ContextStatus,
+  children: readonly ChildInfo[] = [],
+  commands: readonly RunningCommand[] = [],
+  now = Date.now(),
+): string {
+  const head = `[command ended] background command ${record.task} (${record.tool})`;
+  const outcome = record.outcome;
+  const check = "Check whether it did its work before you run it again.";
+  const lines: string[] = [];
+  if (outcome) {
+    const end =
+      outcome.timedOut === true
+        ? `timed out after its time limit of ${record.timeout ?? "?"} s`
+        : outcome.error !== undefined
+          ? `failed: ${outcome.error}`
+          : `ended after ${age(outcome.endedAt - record.startedAt)}: exit code ${outcome.exitCode ?? "?"}`;
+    lines.push(`${head} ${end}.`, `Now: ${formatTime(now)}`);
+    if (how.restarted) lines.push("Pots restarted before it could tell you.");
+  } else if (record.stoppedByPots !== undefined) {
+    lines.push(`${head} was stopped when Pots stopped, at ${formatTime(record.stoppedByPots)}. ${check}`, `Now: ${formatTime(now)}`);
+  } else {
+    const known =
+      record.unit !== undefined
+        ? how.scopeStopped === undefined
+          ? ` Pots could not look at its scope ${record.unit} at this start: it may still run.`
+          : how.scopeStopped
+            ? " It still ran, and Pots stopped its scope at this start."
+            : " It no longer ran."
+        : record.pid !== undefined
+          ? ` It may still run: process ${record.pid}, which Pots started at ${formatTime(record.startedAt)}.`
+          : "";
+    lines.push(`${head}: Pots restarted before its end was recorded.${known} ${check}`, `Now: ${formatTime(now)}`);
+  }
+  lines.push(`Command: ${record.command}`, `Started: ${formatTime(record.startedAt)}, moved to the background after ${age(record.movedAt - record.startedAt)}`);
+  if (record.places.length > 0) lines.push(`Started while you worked on: ${record.places.join(", ")}`);
+  if (outcome) {
+    const tail = outcome.tail.replace(/\n$/, "");
+    // A file that misses output is not the whole of it: its note says what it misses.
+    const log = outcome.logNote === undefined ? record.log : undefined;
+    if (tail === "") lines.push(`Output: (none)${log === undefined ? "" : `. Output file: ${log}`}`);
+    else {
+      const count = tail.split("\n").length;
+      const label = outcome.truncated
+        ? `Output (last ${count} lines${log === undefined ? "" : `; whole output in ${log}`}):`
+        : `Output${log === undefined ? "" : ` (also in ${log})`}:`;
+      lines.push(label, ...tail.split("\n").map((line) => `  ${line}`));
+    }
+    if (outcome.logNote !== undefined) lines.push(outcome.logNote);
+  } else if (record.log !== undefined) lines.push(`Its output, as far as Pots kept it: ${record.log}`);
+  lines.push(...renderCommands(commands, now), ...renderChildren(children, "Your children working now", now), renderContext(status));
+  return lines.join("\n");
+}
+
+/**
+ * me: the bot's own person in the place's channel account, once it is connected. children: those that work for the place.
+ * commands: the main agent's commands that run in the background.
+ */
+export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: PersonInfo, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
   let why: string;
   switch (wake.reason) {
     case "mention":
@@ -515,6 +593,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
     `New events (${wake.events.length}):`,
     ...wake.events.map(renderEvent),
     ...renderChildren(children, "Your children working for this place"),
+    ...renderCommands(commands),
     renderContext(status),
   ];
   return lines.join("\n");
@@ -524,7 +603,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
  * A timed wake or a routine's wake. A wake set with pots wake makes no claim about who set it:
  * a script's note can hold outside text, such as an email's subject. child: the child whose commands set it.
  */
-export function renderTimerWake(timer: DueTimer, status: ContextStatus, children: readonly ChildInfo[] = [], child?: ChildInfo): string {
+export function renderTimerWake(timer: DueTimer, status: ContextStatus, children: readonly ChildInfo[] = [], child?: ChildInfo, commands: readonly RunningCommand[] = []): string {
   const now = Date.now();
   const lines: string[] = [];
   if (timer.set_by === "routine" && timer.run_id !== null && timer.run?.result !== "woke") lines.push(...renderRoutineFailure(timer, now));
@@ -548,6 +627,7 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
     if (timer.note) lines.push(`Note: ${timer.note.replace(/\r?\n/g, "\n  ")}`);
   }
   lines.push(...renderChildren(children, "Your children working now"));
+  lines.push(...renderCommands(commands, now));
   lines.push(renderContext(status));
   return lines.join("\n");
 }
@@ -637,7 +717,7 @@ function renderRoutineFailure(timer: DueTimer, now: number): string[] {
 }
 
 /** A child could not go on: why, and what it did last. */
-export function renderChildFailure(failure: ChildFailure, status: ContextStatus, now = Date.now()): string {
+export function renderChildFailure(failure: ChildFailure, status: ContextStatus, now = Date.now(), commands: readonly RunningCommand[] = []): string {
   const child = failure.child;
   const ran = child.since === undefined ? "" : `, ran ${age(now - child.since)}`;
   const lines = [
@@ -646,6 +726,7 @@ export function renderChildFailure(failure: ChildFailure, status: ContextStatus,
     `Child: ${child.id} "${child.title}"${child.place ? `, for ${child.place}` : ""}${child.routine ? `, started by routine ${child.routine}` : ""}${child.parent ? `, started by your child ${child.parent}, which no longer works` : ""}, started ${formatTime(child.startedAt)}${ran}`,
   ];
   if (failure.last) lines.push(`Last, it ${failure.last}`);
+  lines.push(...renderCommands(commands, now));
   lines.push(renderContext(status));
   return lines.join("\n");
 }
@@ -723,8 +804,8 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
   return lines.join("\n");
 }
 
-export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = []): string {
-  const working = renderChildren(children, "Your children working now");
+export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
+  const working = [...renderChildren(children, "Your children working now"), ...renderCommands(commands)];
   return `[turned the page] A new context starts here. You ended the previous context yourself.
 Now: ${formatTime(Date.now())}
 ${working.length > 0 ? `${working.join("\n")}\n` : ""}

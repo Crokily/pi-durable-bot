@@ -1,0 +1,31 @@
+# Each TLA+ model in spec/ keeps in step with the code it names, or the pull request's description says why it still
+# holds: scripts/spec.ts. It runs again when the description is edited, so a reason added there counts without a push.
+name: Spec
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - run: node scripts/spec.ts ${{ github.event.pull_request.base.sha }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}

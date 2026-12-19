@@ -8,8 +8,8 @@
 (* Models:                                                                 *)
 (* - A stopped period while the gateway is down: the clock still advances  *)
 (*   and a child in pi-durable may end or work again (the agent starts     *)
-(*   before the timers, bot.ts Bot.#open), and on start settleRoutines +   *)
-(*   routinesDue run BEFORE pending wakes are delivered                    *)
+(*   before the timers, src/bot/bot.ts Bot.#open), and on start            *)
+(*   settleRoutines + routinesDue run BEFORE pending wakes are delivered   *)
 (*   (timers.ts start, bug #183).                                          *)
 (* - Claim vs. start as separate steps (timers.ts routinesDue,             *)
 (*   execute, startChild; children.ts start): committing the "running"     *)
@@ -206,8 +206,9 @@ LaunchChildBusy ==
                    wakes, runWoken, reqWoken, missedNoteDues, crashes, deliverFails>>
 
 \* children.start fails (model refused / held / cap / error) without creating a child (children.ts start,
-\* timers.ts startChild). The check of the routine's model, before the commit, has a deadline (agent.ts routineChildModel):
-\* a provider that does not answer refuses the model, so this step or LaunchChildBusy always comes (Fairness).
+\* timers.ts startChild). The check of the routine's model, before the commit, has a deadline
+\* (src/agent/agent.ts routineChildModel): a provider that does not answer refuses the model, so this step or
+\* LaunchChildBusy always comes (Fairness).
 LaunchChildError ==
     /\ gateway = "up"
     /\ Work = "child"

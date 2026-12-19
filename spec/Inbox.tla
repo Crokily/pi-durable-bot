@@ -1,9 +1,9 @@
 ------------------------------- MODULE Inbox -------------------------------
 (***************************************************************************)
-(* The inbox and the waker of src/gateway: an event is on disk before the  *)
-(* adapter acknowledges it, is logged once, and is decided in the end,     *)
-(* also when the process dies at any point and the platform delivers      *)
-(* events again.                                                           *)
+(* The inbox and the waker, src/gateway/inbox.ts and                       *)
+(* src/gateway/waker.ts: an event is on disk before the adapter            *)
+(* acknowledges it, is logged once, and is decided in the end, also when   *)
+(* the process dies at any point and the platform delivers events again.   *)
 (*                                                                         *)
 (* All events are in one place. When the waker decides is in Debounce.tla; *)
 (* here it may decide on its batch at any time, with any reason (the      *)
@@ -69,7 +69,7 @@ VARIABLES
     decided,     \* events whose gw_events.wake is set
     pending,     \* gw_pending_wakes: wakes decided, not yet known to be delivered, as [id, events]
     text,        \* events whose platform data is on disk whole: gw_inbox.raw, and the log's rows
-    wakes,       \* wake IDs the agent got; pi-durable keeps one submission per ID
+    wakes,       \* wake IDs src/agent/agent.ts submitted to pi-durable, once per ID
     woken,       \* in how many different wakes each event reached the agent
     \* In memory: lost in a crash
     queue,       \* inbox events waiting to be applied, in order
@@ -201,8 +201,9 @@ ForgetWake(d) ==
     /\ deciding' = deciding \ {d}
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, text, wakes, woken, queue, batch, crashes>>
 
-\* The process dies between any two steps. Gateway.start: the pending wakes are delivered again with their IDs, the
-\* undecided events go to the waker, then the inbox events that were not applied are queued again, in order.
+\* The process dies between any two steps. At start (src/gateway/gateway.ts) the pending wakes are delivered again
+\* with their IDs, the undecided events go to the waker, then the inbox events that were not applied are queued again,
+\* in order.
 CrashAndRestart ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1

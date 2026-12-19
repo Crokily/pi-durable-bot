@@ -49,8 +49,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     MaxTries,     \* how many requests the checker follows
-    StopTries,    \* failed tries in a row at which the run stops (9)
-    CostlyTries,  \* failures that may have cost money at which the run stops (3)
+    StopTries,    \* failed tries in a row at which the run stops (9, MAX_TRIES of src/core/outage.ts)
+    CostlyTries,  \* failures that may have cost money at which the run stops (3, COSTLY_TRIES of src/core/outage.ts)
     Notice,       \* failures after which the failing is told (a minute)
     MaxCrashes
 
@@ -236,8 +236,9 @@ Speak ==
     /\ queue' = Append(queue, "answer")
     /\ UNCHANGED <<journal, platform, outbox, pc, note, preparing, hold, tries, crashes>>
 
-\* At the head, a notice checks for the agent's message in the place. If it came already, skip the notice without
-\* recording a send. Otherwise keep the send ID before posting. A send that a crash left unclear uses the same ID.
+\* At the head, a notice checks for the agent's message in the place (src/gateway/outbox.ts postLine, with
+\* src/gateway/log.ts lineId). If it came already, skip the notice without recording a send. Otherwise keep the send
+\* ID before posting. A send that a crash left unclear uses the same ID.
 Turn ==
     /\ queue # <<>>
     /\ LET first == Head(queue)

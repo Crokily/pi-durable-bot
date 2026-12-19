@@ -1,5 +1,7 @@
 # Type check, unused code and all tests on Linux, macOS and Windows for every pull request, and the package installed
-# and run as a person gets it. Releases run the tests again (release.yml).
+# and run as a person gets it; TLC on the TLA+ models whose spec or code changed. A pull request that changes only pages
+# no code reads runs the first job alone (scripts/changes.ts). Releases run the tests again (release.yml). spec.yml
+# checks that the models keep in step with their code.
 name: CI
 
 on:
@@ -14,7 +16,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What the rest needs to run: scripts/changes.ts.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.changes.outputs.tests }}
+      tla: ${{ steps.changes.outputs.tla }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - id: changes
+        run: node scripts/changes.ts ${{ github.event.pull_request.base.sha || '--all' }}
+
   test:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -24,33 +47,42 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: npm ci
+      - uses: ./.github/actions/test-setup
 
       - run: npm run check
-
-      - uses: actions/cache@v6
-        if: runner.os != 'Windows'
-        with:
-          path: |
-            ~/.cache/ms-playwright
-            ~/Library/Caches/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
-
-      - if: runner.os != 'Windows'
-        run: npx playwright-core install --with-deps firefox webkit
 
       - run: npm test
         env:
           POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
 
+  # How each test the pull request adds does on the code before it, for the reviewer: scripts/fails-on-base.ts. The
+  # report is in the job's summary and in its artifact fails-on-base. The job fails only when it cannot make the report.
+  fails-on-base:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/test-setup
+
+      - run: node scripts/fails-on-base.ts ${{ github.event.pull_request.base.sha }} "$RUNNER_TEMP/fails-on-base.md"
+        env:
+          POTS_TEST_BROWSERS: "1"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fails-on-base
+          path: ${{ runner.temp }}/fails-on-base.md
+
   # The packed package, installed globally without our lockfile, a bot made with pots init and a fake model, the gateway
   # as a background service, one message and its answer, and the service removed: scripts/install-test.ts.
   install:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +119,8 @@ jobs:
   # test makes the bot: scripts/install-script-test.ts. On Linux also in clean containers of three distributions, as
   # root, where it only installs.
   install-script:
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -127,3 +161,35 @@ jobs:
               bash -lc "pots --version && pots status"'
             echo "::endgroup::"
           done
+
+  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes.
+  tla:
+    needs: changes
+    if: needs.changes.outputs.tla != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJSON(needs.changes.outputs.tla) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: tla2tools.jar 1.7.4
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c
+
+      - run: node scripts/tlc.ts "$CONFIG"
+        env:
+          CONFIG: ${{ matrix.config }}
+          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar

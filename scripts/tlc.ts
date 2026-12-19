@@ -1,7 +1,8 @@
 // Check the TLA+ models in spec/ with TLC, the TLA+ model checker.
 //
-//   npm run tla              every model
-//   npm run tla -- Outbox    the configurations of one model
+//   npm run tla                         every model
+//   npm run tla -- Outbox               the configurations of one model
+//   npm run tla -- Outbox.failures.cfg  one configuration
 //
 // spec/<Model>.cfg and spec/<Model>.<variant>.cfg are configurations of spec/<Model>.tla.
 // Needs Java 11 or newer, and tla2tools.jar from https://github.com/tlaplus/tlaplus/releases in $TLA2TOOLS or in
@@ -23,7 +24,7 @@ const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", "java") 
 
 const only = process.argv[2];
 const configs = readdirSync(specDir)
-  .filter((file) => file.endsWith(".cfg") && (!only || file.split(".")[0] === only))
+  .filter((file) => file.endsWith(".cfg") && (!only || file === only || file.split(".")[0] === only))
   .sort();
 if (configs.length === 0) {
   console.error(`no configuration for ${only ?? "any model"} in ${specDir}`);

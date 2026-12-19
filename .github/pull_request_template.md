@@ -7,7 +7,7 @@
 <!-- What the change does, and why this way and not another. Name what users or bots will notice: settings, files in ~/.pots, a new dependency and why. For text the model reads (the system prompt, a tool's description, a skill), quote the old and the new wording. -->
 
 ## How it was tested
-<!-- The commands you ran and their result: npm run check, npm test, and npm run tla when AGENTS.md rule 6 asks for it. For a fix: that its new test fails without it. For a chat app or a system: whether you tried it on the real one, what worked there, and what you did not try. -->
+<!-- The commands you ran and their result, as AGENTS.md rule 6 says: npm run check, the tests your change touches, and verify-pots on the feature. CI runs the full suite, TLC and the checks of AGENTS.md. For a chat app or a system: whether you tried it on the real one, what worked there, and what you did not try. -->
 
 ## Not done
 <!-- What this does not do yet, or did not test. Delete the section if there is nothing. -->

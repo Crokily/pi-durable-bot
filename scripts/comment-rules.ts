@@ -24,18 +24,14 @@ const DIRECTIVES = [
   /^[@#]\s*source(?:Mapping)?URL=\S*\s*$/,
 ];
 
-// https://www.rfc-editor.org/rfc/rfc1034#section-3.5, with a top-level domain of letters: no IP address is a source.
+// https://www.rfc-editor.org/rfc/rfc1034#section-3.5
 const HOST_NAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 // https://www.rfc-editor.org/rfc/rfc6761#section-6
 const RESERVED_HOST = /(?:^|\.)(?:example|example\.com|example\.net|example\.org|test|invalid|localhost)$/;
 
 function isLink(candidate: string): boolean {
-  try {
-    const { protocol, hostname } = new URL(candidate.replace(/[)\].,;:!?'"`>]+$/, ""));
-    return (protocol === "http:" || protocol === "https:") && HOST_NAME.test(hostname) && !RESERVED_HOST.test(hostname);
-  } catch {
-    return false;
-  }
+  const url = URL.parse(candidate.replace(/[)\].,;:!?'"`>]+$/, ""));
+  return url !== null && HOST_NAME.test(url.hostname) && !RESERVED_HOST.test(url.hostname);
 }
 
 // https://reuse.software/spec-3.3/#format-of-copyright-notices
@@ -59,11 +55,11 @@ export function unwantedComments(file: string, text: string, today = new Date().
     const firstLine = comment.value.split("\n").map((l) => l.replace(/^\s*\*?/, "").trim()).find(Boolean) ?? "";
     const problem = (why: string) => [`${file}:${lineOf(comment.start)}: ${why}: ${firstLine.slice(0, 100)}`];
     if (/^exception until\b/i.test(firstLine)) {
-      const [, year, month, day, person, reason] = EXCEPTION.exec(firstLine) ?? [];
-      if (!reason || !/\p{L}/u.test(person!) || !realDate(Number(year), Number(month), Number(day))) {
+      const match = EXCEPTION.exec(firstLine);
+      if (!match || !/\p{L}/u.test(match[4]) || !realDate(Number(match[1]), Number(match[2]), Number(match[3]))) {
         return problem("exception without a real date, a person and a reason");
       }
-      const until = `${year}-${month}-${day}`;
+      const until = `${match[1]}-${match[2]}-${match[3]}`;
       return until >= today ? [] : problem(`exception expired on ${until}`);
     }
     if (DIRECTIVES.some((directive) => directive.test(comment.value))) return [];

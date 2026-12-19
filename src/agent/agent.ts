@@ -1258,7 +1258,7 @@ export class Agent {
     const { model } = written;
     if (model.provider !== this.#model.provider || model.id !== this.#model.modelId || written.thinking !== this.#thinking) return undefined;
     const head = (await this.#root.context(context)).head;
-    if (head && (written.after === undefined || head.id > written.after)) return undefined;
+    if (head && (written.entryAtSend === undefined || head.id > written.entryAtSend)) return undefined;
     const price = (counts: Partial<Usage>) =>
       calculateCost(model, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, ...counts }).total;
     const cacheWrite = model.cost.cacheWrite > 0;

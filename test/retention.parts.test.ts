@@ -71,7 +71,7 @@ describe("the main conversation's cache entry, as the process sees it written", 
     retentions.request("1", first, 10);
     send(wrapped, { signal: first });
     retentions.answered(first, answer(250_000, 300));
-    expect(retentions.written).toMatchObject({ retention: "long", lifetimeMs: 3_600_000, prompt: 250_000, output: 300, after: 10 });
+    expect(retentions.written).toMatchObject({ retention: "long", lifetimeMs: 3_600_000, prompt: 250_000, output: 300, entryAtSend: 10 });
     const at = retentions.written!.at;
 
     retentions.request("7", child);
@@ -80,12 +80,12 @@ describe("the main conversation's cache entry, as the process sees it written", 
     retentions.request("1", second, 12);
     send(wrapped, { signal: second });
     retentions.answered(second, answer(0, 0, "error"));
-    expect(retentions.written).toMatchObject({ at, prompt: 250_000, after: 10 });
+    expect(retentions.written).toMatchObject({ at, prompt: 250_000, entryAtSend: 10 });
 
     retentions.request("1", third, 14);
     send(wrapped, { signal: third }, model({ promptCache: { short: 300 } }));
     retentions.answered(third, answer(260_000, 0, "error"));
-    expect(retentions.written).toMatchObject({ retention: undefined, lifetimeMs: 300_000, prompt: 260_000, after: 14 });
+    expect(retentions.written).toMatchObject({ retention: undefined, lifetimeMs: 300_000, prompt: 260_000, entryAtSend: 14 });
   });
 
   it("lasts from a warm of its own request that worked, never from one before the request", () => {
@@ -120,7 +120,7 @@ describe("the main conversation's cache entry, as the process sees it written", 
       retentions.warmed(older, 3_000_000);
       expect(retentions.written).toMatchObject({ at: 3_000_000, prompt: 190_000 });
       retentions.answered(newer, answer(240_000, 200));
-      expect(retentions.written).toMatchObject({ at: 2_000_000, prompt: 240_000, after: 2 });
+      expect(retentions.written).toMatchObject({ at: 2_000_000, prompt: 240_000, entryAtSend: 2 });
       retentions.warmed(newer, 4_000_000);
       expect(retentions.written).toMatchObject({ at: 4_000_000, prompt: 240_000 });
       retentions.answered(older, answer(190_000, 100));

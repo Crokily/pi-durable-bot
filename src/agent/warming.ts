@@ -20,8 +20,8 @@ type CacheWarmerClass = new (models: Models, session: WarmerSession, getMode: ()
 interface Warmed {
   warmer: PiCacheWarmer;
   usage?: Usage;
-  repeats?: AbortSignal;
-  warm?: { at: number; of: AbortSignal | undefined };
+  repeatsRequest?: AbortSignal;
+  warm?: { at: number; repeatsRequest: AbortSignal | undefined };
 }
 
 export class CacheWarming {
@@ -70,7 +70,7 @@ export class CacheWarming {
         const carrier = propagation?.inject(telemetry!);
         if (propagation && carrier) warm.telemetry = propagation.extract(carrier) as TelemetrySpan;
         const warmer = this.#warmer(conversation);
-        this.#warmed.get(conversation)!.repeats = options.signal;
+        this.#warmed.get(conversation)!.repeatsRequest = options.signal;
         warmer.start({ model, context, options: warm }, () => this.#warmable(conversation));
       }
       return models.streamSimple(model, context, options);
@@ -111,13 +111,13 @@ export class CacheWarming {
         getBranch: () => (warmed?.usage ? [{ type: "message", message: { role: "assistant", usage: warmed.usage } }] : []),
         // pi's warmer appends a warm's usage only when the warm worked: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/cache-warmer.ts#L264-L265
         appendUsage: () => {
-          if (warmed?.warm?.of) this.onWarmed?.(conversation, warmed.warm.of, warmed.warm.at);
+          if (warmed?.warm?.repeatsRequest) this.onWarmed?.(conversation, warmed.warm.repeatsRequest, warmed.warm.at);
           return undefined;
         },
       };
       const models = this.#models;
       const streamSimple: Models["streamSimple"] = (model, context, options) => {
-        if (warmed) warmed.warm = { at: Date.now(), of: warmed.repeats };
+        if (warmed) warmed.warm = { at: Date.now(), repeatsRequest: warmed.repeatsRequest };
         return models.streamSimple(model, context, options);
       };
       const warmerModels = new Proxy(models, {

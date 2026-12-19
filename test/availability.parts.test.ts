@@ -121,8 +121,8 @@ describe("a conversation's failures, from its journal", () => {
     expect(await readFailing(journal([begun(100)]))).toBeUndefined();
     expect(await readTries(journal([entry(answer("stop", { timestamp: 1 })), entry(answer("aborted", { timestamp: 150 }))]))).toEqual({});
     const stop = entry(failed("Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.", 300, 0));
-    expect((await readFailing(journal([begun(100), begun(200), stop, begun(400)])))!).toMatchObject({ stopped: true, costly: 3, cutSince: true });
-    expect((await readFailing(journal([begun(100), begun(200), stop])))!.cutSince).toBeUndefined();
+    expect((await readFailing(journal([begun(100), begun(200), stop, begun(400)])))!).toMatchObject({ stopped: true, costly: 3, cutAfterNewestFailure: true });
+    expect((await readFailing(journal([begun(100), begun(200), stop])))!.cutAfterNewestFailure).toBeUndefined();
   });
 });
 
@@ -508,7 +508,7 @@ describe("Pots' watch on model requests", () => {
     const afterLimit = await once(overloaded, failingOf({ failures: 1, sent: 0, stopped: true, stopError: "Pots stopped asking anthropic/opus: its usage limit is reached." }));
     expect(afterLimit.result.errorMessage).toBe("Pots stopped asking anthropic/opus: its provider kept failing.");
     expect((await once(overloaded, failingOf({ failures: 1, sent: 1, stopped: true, stopError: "401 invalid x-api-key" }))).result.errorMessage).toBe("503 overloaded");
-    const usedTry = await once(overloaded, failingOf({ failures: 3, sent: 2, costly: 3, stopped: true, stopError: "Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.", cutSince: true }));
+    const usedTry = await once(overloaded, failingOf({ failures: 3, sent: 2, costly: 3, stopped: true, stopError: "Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.", cutAfterNewestFailure: true }));
     expect(usedTry.requests).toEqual([]);
     const cutOnly = provider(overloaded);
     const cutWatch = new Availability({ now: clock });

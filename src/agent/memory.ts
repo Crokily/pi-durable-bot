@@ -69,7 +69,7 @@ const TIDY_HOURS = 24;
 const TIDY_CHANGES = 5;
 const DAY = 86_400_000;
 const SHELL_TIMEOUT_SECONDS = 120;
-const NOT_RUN = new Set(["tool_unavailable", "invalid_arguments", "blocked", "interrupted", "restart_limit", "aborted", "abandoned"]);
+const PI_DURABLE_NOT_RUN_CODES = new Set(["tool_unavailable", "invalid_arguments", "blocked", "interrupted", "restart_limit", "aborted", "abandoned"]);
 
 export function tidyDue(progress: MemoryProgress, now = Date.now()): boolean {
   return progress.changes >= TIDY_CHANGES && (progress.tidiedAt === undefined || now - progress.tidiedAt >= TIDY_HOURS * 3_600_000);
@@ -97,7 +97,7 @@ function folderOf(path: string, folders: MemoryFolders): string | undefined {
   return [folders.own, folders.shared].find((folder) => within(path, folder));
 }
 
-async function memoryFile(path: string, folders: MemoryFolders): Promise<boolean> {
+async function linkFreeMemoryFile(path: string, folders: MemoryFolders): Promise<boolean> {
   const folder = folderOf(path, folders);
   if (!folder || !path.endsWith(".md")) return false;
   let current = folder;
@@ -203,7 +203,7 @@ function targets(name: string, args: Record<string, unknown>, cwd: string): stri
 export async function forkRefusal(name: string, args: Record<string, unknown>, folders: MemoryFolders, cwd: string): Promise<string | undefined> {
   const where = `${folders.own} or ${folders.shared}`;
   if (name === "read") return undefined;
-  if ((name === "write" || name === "edit") && typeof args.path === "string" && (await memoryFile(toolPath(cwd, args.path), folders))) return undefined;
+  if ((name === "write" || name === "edit") && typeof args.path === "string" && (await linkFreeMemoryFile(toolPath(cwd, args.path), folders))) return undefined;
   if (name === "bash") {
     const pipeline = typeof args.command === "string" ? parseShell(args.command) : "there is no command";
     if (typeof pipeline === "string") return shellConstraints(pipeline, where);
@@ -212,7 +212,7 @@ export async function forkRefusal(name: string, args: Record<string, unknown>, f
     if (pipeline[0]![0] !== "rm") return shellConstraints(why, where);
     const files = rmTargets(pipeline);
     if (!files) return shellConstraints("rm runs only alone, with no flags but -f, of absolute paths without ..", where);
-    for (const file of files) if (!(await memoryFile(file, folders))) return shellConstraints(`${file} is not a .md file in a memory folder, or a link is on its way`, where);
+    for (const file of files) if (!(await linkFreeMemoryFile(file, folders))) return shellConstraints(`${file} is not a .md file in a memory folder, or a link is on its way`, where);
     return undefined;
   }
   return `only read, read-only bash, and write/edit of .md files within ${where} are allowed in this context`;
@@ -357,7 +357,7 @@ export class MemoryPasses {
           afterTool: async (call, result, api) => {
             const state = fork(api.conversationId);
             // pi-durable runs afterTool also on the error results it writes itself: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/types.ts#L1234-L1238
-            if (!state || result.diagnostics?.some((each) => each.code !== undefined && NOT_RUN.has(each.code))) return undefined;
+            if (!state || result.diagnostics?.some((each) => each.code !== undefined && PI_DURABLE_NOT_RUN_CODES.has(each.code))) return undefined;
             for (const path of targets(call.name, call.arguments, this.#cwd)) {
               const now = await stateOf(path);
               const before = expected(state, path);

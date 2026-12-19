@@ -104,16 +104,16 @@ function prepared(files: readonly JudgeImageFile[]): Promise<(PreparedImage | un
 
 async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
   const all = takesImages && input.images?.length ? await prepared(input.images) : [];
-  const numbers = new Map<number, number>();
+  const imageNumbers = new Map<number, number>();
   const images: PreparedImage[] = [];
   let bytes = 0;
   all.forEach((image, index) => {
     if (!image || bytes + image.image.data.length > MAX_IMAGE_BYTES) return;
     bytes += image.image.data.length;
     images.push(image);
-    numbers.set(index, images.length);
+    imageNumbers.set(index, images.length);
   });
-  return { request: judgeRequest(input, numbers), images };
+  return { request: judgeRequest(input, imageNumbers), images };
 }
 
 const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, each) => sum + each.image.data.length, 0);
@@ -132,11 +132,11 @@ function failure(message: string, overflow: boolean, last: ProviderResponse | un
   return tooLong || refused ? new JudgeRefused(message, tooLong) : new Error(message);
 }
 
-export function judgeRequest(input: JudgeInput, images: ReadonlyMap<number, number> = new Map()): { state: JsonObject; questions: Record<keyof JudgeAnswer, ClassifierQuestion> } {
-  return { state: judgeState(input, images), questions: judgeQuestions(input.name) };
+export function judgeRequest(input: JudgeInput, imageNumbers: ReadonlyMap<number, number> = new Map()): { state: JsonObject; questions: Record<keyof JudgeAnswer, ClassifierQuestion> } {
+  return { state: judgeState(input, imageNumbers), questions: judgeQuestions(input.name) };
 }
 
-function judgeState(input: JudgeInput, images: ReadonlyMap<number, number>): JsonObject {
+function judgeState(input: JudgeInput, imageNumbers: ReadonlyMap<number, number>): JsonObject {
   const item = (each: JudgeItem): JsonObject => {
     if (!("id" in each)) return { time: each.time, notice: each.notice };
     if ("firstMessage" in each) {
@@ -179,7 +179,7 @@ function judgeState(input: JudgeInput, images: ReadonlyMap<number, number>): Jso
       ...(m.files
         ? {
             files: m.files.map(({ image, ...file }) => {
-              const number = image !== undefined ? images.get(image) : undefined;
+              const number = image !== undefined ? imageNumbers.get(image) : undefined;
               return { ...file, ...(number !== undefined ? { shown_as_image: number } : {}) };
             }),
           }

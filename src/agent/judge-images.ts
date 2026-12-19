@@ -10,7 +10,7 @@ const MAX_SIDE = 1568;
 const MIN_SIDE = 280;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_PIXELS = 40_000_000;
-const MAX_PNG_BYTES = 6 * 1024 * 1024;
+const MAX_PNG_BASE64_LENGTH = 6 * 1024 * 1024;
 
 export interface PreparedImage {
   readonly image: ImageContent;
@@ -68,7 +68,7 @@ function prepareBytes(
   const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
   const png = isPng ? job.png() : undefined;
   const data = png ? Buffer.from(png).toString("base64") : undefined;
-  if (data !== undefined && data.length <= MAX_PNG_BYTES) return { image: { type: "image", mimeType: "image/png", data }, width: fitted.width, height: fitted.height };
+  if (data !== undefined && data.length <= MAX_PNG_BASE64_LENGTH) return { image: { type: "image", mimeType: "image/png", data }, width: fitted.width, height: fitted.height };
   const jpeg = job.jpeg(85);
   if (!jpeg) return undefined;
   return { image: { type: "image", mimeType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") }, width: fitted.width, height: fitted.height };

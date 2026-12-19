@@ -175,14 +175,14 @@ export class CommandScopes {
   async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
     const listed = await this.#list();
     const scopes = listed ?? [];
-    const stopped = scopes.filter((scope) => commandRuns(scope));
+    const stopped = scopes.filter((scope) => commandStillInScope(scope));
     if (stopped.length > 0) await systemctl(["stop", "--no-block", "--", ...stopped.map((scope) => scope.unit)]).catch(() => {});
     const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map((scope) => describe(scope)));
     return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
   }
 }
 
-function commandRuns(scope: Scope): boolean {
+function commandStillInScope(scope: Scope): boolean {
   try {
     return readFileSync(`/proc/${scope.pid}/cgroup`, "utf8")
       .split("\n")

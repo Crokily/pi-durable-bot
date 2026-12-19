@@ -13,7 +13,7 @@ const RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templat
 
 // pi-coding-agent does not export these MCP modules: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/package.json#L14-L22
 
-interface Connection {
+interface PiMcpServerConnection {
   readonly name: string;
   readonly state: "connecting" | "connected" | "disconnected" | "needs-auth" | "failed" | "closed";
   readonly error: string | undefined;
@@ -57,10 +57,10 @@ interface Pi {
     exposure: McpExposure;
     namespace: { name: string };
     timeoutMs: number;
-    getClient: () => Promise<Connection>;
+    getClient: () => Promise<PiMcpServerConnection>;
     readableResources?: () => boolean;
   }): PiTool;
-  createMcpResourceToolDefinitions(options: { exposure: McpExposure; servers: () => readonly Connection[] }): PiTool[];
+  createMcpResourceToolDefinitions(options: { exposure: McpExposure; servers: () => readonly PiMcpServerConnection[] }): PiTool[];
 }
 
 interface Runtime {
@@ -70,10 +70,10 @@ interface Runtime {
     createTransport: (entry: McpServerEntry, cwd: string, authProvider: unknown) => unknown;
     credentials: Credentials;
     providerToken: (provider: string) => Promise<string | undefined>;
-    onTools: (connection: Connection) => void;
-    onChange: (connection: Connection) => void;
+    onTools: (connection: PiMcpServerConnection) => void;
+    onChange: (connection: PiMcpServerConnection) => void;
     log: unknown;
-  }) => Connection;
+  }) => PiMcpServerConnection;
   createDefaultTransport(entry: McpServerEntry, cwd: string, authProvider: unknown): unknown;
   McpOAuthCredentialStore: new () => Credentials;
   McpServerLog: new (path: string) => unknown;
@@ -121,7 +121,7 @@ interface SeenStore {
 interface Server {
   entry: McpServerEntry;
   key: string;
-  connection?: Connection;
+  connection?: PiMcpServerConnection;
   ready?: Promise<void>;
   signIn?: string;
   logged?: string;
@@ -342,7 +342,7 @@ export class Mcp {
     void closing.finally(() => this.#closing.delete(closing));
   }
 
-  #register(server: Server, connection: Connection): void {
+  #register(server: Server, connection: PiMcpServerConnection): void {
     const pi = this.#pi;
     const name = server.entry.name;
     const plain = [...new Set(connection.tools.map((tool) => tool.name))].map((tool) => pi.createMcpToolName(name, tool));
@@ -375,7 +375,7 @@ export class Mcp {
     this.#changed();
   }
 
-  #client(server: string, tool: string): Connection {
+  #client(server: string, tool: string): PiMcpServerConnection {
     const current = this.#servers.get(server);
     if (!current || !enabled(current.entry)) throw new Error(`MCP server "${server}" is disabled.`);
     const connection = current.connection;
@@ -389,13 +389,13 @@ export class Mcp {
     return connection;
   }
 
-  #resourceServers(): Connection[] {
+  #resourceServers(): PiMcpServerConnection[] {
     return [...this.#servers.values()].flatMap((server) =>
       server.connection?.hasResources && enabled(server.entry) && server.entry.config.exposure !== "hidden" ? [server.connection] : [],
     );
   }
 
-  #stateChanged(server: Server, connection: Connection): void {
+  #stateChanged(server: Server, connection: PiMcpServerConnection): void {
     if (connection.state !== "needs-auth") server.signIn = undefined;
     else server.signIn ??= this.#storedSignIn(connection);
     const problem = connection.state === "needs-auth" || connection.state === "failed" ? connection.state : undefined;
@@ -406,7 +406,7 @@ export class Mcp {
     if (connection.state === "connected" && connection.hasResources && this.#resourceTools.length === 0) this.#changed();
   }
 
-  #storedSignIn(connection: Connection): string {
+  #storedSignIn(connection: PiMcpServerConnection): string {
     const url = connection.oauthUrl;
     return url && this.#credentials ? JSON.stringify(this.#credentials.tokens(connection.name, url) ?? null) : "null";
   }

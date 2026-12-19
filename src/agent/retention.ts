@@ -9,7 +9,7 @@ export interface WrittenEntry {
   lifetimeMs: number | undefined;
   prompt: number;
   output: number;
-  after: number | undefined;
+  entryAtSend: number | undefined;
 }
 
 type Sent = Omit<WrittenEntry, "prompt" | "output">;
@@ -23,7 +23,7 @@ type Sent = Omit<WrittenEntry, "prompt" | "output">;
  */
 export class CacheRetentions {
   readonly #main: (conversation: string) => boolean;
-  readonly #requests = new WeakMap<AbortSignal, { conversation: string; after: number | undefined }>();
+  readonly #requests = new WeakMap<AbortSignal, { conversation: string; entryAtSend: number | undefined }>();
   readonly #sent = new WeakMap<AbortSignal, Sent>();
   #written: WrittenEntry | undefined;
   #seq = 0;
@@ -32,8 +32,8 @@ export class CacheRetentions {
     this.#main = main;
   }
 
-  request(conversation: string, signal: AbortSignal | undefined, after?: number): void {
-    if (signal) this.#requests.set(signal, { conversation, after });
+  request(conversation: string, signal: AbortSignal | undefined, entryAtSend?: number): void {
+    if (signal) this.#requests.set(signal, { conversation, entryAtSend });
   }
 
   answered(signal: AbortSignal | undefined, message: AssistantMessage): void {
@@ -42,7 +42,7 @@ export class CacheRetentions {
     const { input, cacheRead, cacheWrite, output } = message.usage;
     if (input + cacheRead + cacheWrite === 0) return;
     if (this.#written && this.#written.seq > sent.seq) return;
-    if (message.responseModel !== undefined && !sameModel(message.responseModel, sent.model.id)) {
+    if (message.responseModel !== undefined && !sameModelOrSnapshot(message.responseModel, sent.model.id)) {
       this.#written = undefined;
       return;
     }
@@ -79,7 +79,7 @@ export class CacheRetentions {
           thinking: options?.reasoning ?? "off",
           retention,
           lifetimeMs: getPromptCacheTtlMs(model, sent),
-          after: request.after,
+          entryAtSend: request.entryAtSend,
         });
       return models.streamSimple(model, context, sent);
     };
@@ -93,7 +93,7 @@ export class CacheRetentions {
   }
 }
 
-function sameModel(served: string, asked: string): boolean {
+function sameModelOrSnapshot(served: string, asked: string): boolean {
   return served === asked || (served.startsWith(`${asked}-`) && /^\d{4}-?\d{2}-?\d{2}$/.test(served.slice(asked.length + 1)));
 }
 

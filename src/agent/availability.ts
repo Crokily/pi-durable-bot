@@ -34,7 +34,7 @@ export interface Failing {
   ended: { at: number; error: string }[];
   stopped: boolean;
   stopError?: string;
-  cutSince?: true;
+  cutAfterNewestFailure?: true;
 }
 
 const WAIT = /\(Pots: no request before (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\)/;
@@ -148,7 +148,7 @@ export async function readTries(
     ended: ended.reverse(),
     stopped: !isRetryableAssistantError(newest),
     ...(isRetryableAssistantError(newest) ? {} : { stopError: newest.errorMessage ?? "" }),
-    ...(cutFirst ? { cutSince: true as const } : {}),
+    ...(cutFirst ? { cutAfterNewestFailure: true as const } : {}),
   };
   return { failing };
 }
@@ -477,7 +477,7 @@ export class Availability {
       }
       hold.checked = now;
     }
-    if (announced && (!announced.stopped || announced.cutSince) && announced.costly >= COSTLY_TRIES) {
+    if (announced && (!announced.stopped || announced.cutAfterNewestFailure) && announced.costly >= COSTLY_TRIES) {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }

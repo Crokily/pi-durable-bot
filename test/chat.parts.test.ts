@@ -273,7 +273,6 @@ describe("the chat link", () => {
     expect((await http(f, "GET", path)).status).toBe(200);
   });
 
-  // On Linux, where the page server's LAN address in these tests, 127.0.0.2, is one of this computer's.
   it.runIf(process.platform === "linux")("keeps the LAN note for the secret form, not as a banner over the page", async () => {
     const made = await f.host.chat(f.pages, { local: false, lan: true });
     const path = new URL(made.url).pathname;

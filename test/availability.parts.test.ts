@@ -306,7 +306,7 @@ describe("Pots' watch on model requests", () => {
     expect(isRetryableAssistantError(slow.result)).toBe(false);
     expect(slow.held).toMatchObject({ cause: "slow" });
     expect((await once(timedOut, failingOf({ failures: 2, sent: 2, costly: 2 }), free("qwen3:8b"))).result.errorMessage).toBe("504 gateway timeout");
-    // A model whose name pi-ai would read as a failure that passes is not named.
+    // pi-ai reads a 503 in an error message, as in "llama-503", as a failure that may pass (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/utils/retry.ts#L63).
     expect((await once(overloaded, failingOf({ failures: 8, sent: 8 }), model("llama-503"))).result.errorMessage).toBe("Pots stopped asking the model: its provider kept failing.");
   });
 
@@ -465,7 +465,7 @@ describe("Pots' watch on model requests", () => {
     expect(availability.wrap(watched)).toBe(watched);
     await ask(watched, model("opus"));
     expect(availability.held("anthropic", "opus")).toBeDefined();
-    // pi makes an empty auth.json when it first locks it: no login changed.
+    // pi writes an empty auth.json, "{}", when there is none (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/auth-storage.ts#L75-L79).
     writeFileSync(auth, "{}");
     await ask(watched, model("opus"));
     expect(requests).toHaveLength(1);

@@ -16,7 +16,7 @@ const work = realpathSync(mkdtempSync(join(tmpdir(), "pots-skills-")));
 
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-/** pi's rules for a skill name (the Agent Skills spec). */
+/** pi's rules for a skill name (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/skills.ts#L92-L112). */
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const { parseFrontmatter } = (await import(piModule("./utils/frontmatter.js"))) as {
@@ -236,7 +236,6 @@ describe("the pages skill", () => {
 
   it("says how to take screenshots as a phone, as a computer and in dark mode, with its script that sets the width", () => {
     const check = text.slice(text.indexOf("### Look at it before you send it"), text.indexOf("## Answer pages"));
-    // --window-size can not go below about 500 pixels, so a "phone" shot was a crop of a wider page.
     expect(check).not.toMatch(/^[^`]*--window-size=390/m);
     expect(check).toContain('shot.mjs "$url" 390 ');
     expect(check).toContain('shot.mjs "$url" 1440 ');

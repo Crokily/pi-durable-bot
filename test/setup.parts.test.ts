@@ -27,7 +27,7 @@ afterAll(() => {
 });
 process.env.FAKE_SETUP_KEY = "key-for-test";
 lanTimes.checkMs = 50;
-/** The LAN address the tests' page servers have: another loopback address, on Linux, where every 127.x.y.z is one. */
+/** Every 127.x.y.z address is a loopback address (https://www.rfc-editor.org/rfc/rfc1122#page-31). */
 const LAN_IP = "127.0.0.2";
 
 function chat(id: string): Provider {

@@ -172,7 +172,7 @@ describe("how a provider is paid", () => {
       {
         anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
         openai: { type: "api_key", source: "OPENAI_API_KEY" },
-        // pi calls a subscription's token from the environment an API key too.
+        // pi's Anthropic API key auth also takes the token in ANTHROPIC_OAUTH_TOKEN (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/providers/anthropic.ts#L44-L47).
         claude: { type: "api_key", source: "ANTHROPIC_OAUTH_TOKEN" },
       },
       { slow: { auth: "hangs" }, broken: { auth: "throws" } },

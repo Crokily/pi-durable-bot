@@ -143,8 +143,6 @@ async function connect(options: Parameters<typeof memorySink>[0] & { token?: str
   );
   const { sink, events, logs } = memorySink(options);
   await channel.start(sink);
-  // Discord answers a channel the guild has, even before its GUILD_CREATE was processed here: a typing sign or a send
-  // that starts first looks it up, and the 404 this fake would otherwise answer failed a CI job (issue #120).
   const known = new Map([...GUILD.channels, ...GUILD.threads].map((channel) => [channel.id, { ...channel, guild_id: GUILD.id }]));
   fake.route("GET", "/channels/(\\d+)", (_request, match) => known.get(match[1]!) ?? new Reply(404, { message: "Unknown Channel", code: 10003 }));
   const gateway = async (packets: [string, unknown][], stored = packets.length) => {
@@ -714,7 +712,6 @@ describe("Discord channel", () => {
     const content = () => fake.requested("POST", "/channels/\\d+/messages").at(-1)!.body.content;
     await channel.send("discord:#20", "见 https://example.com/a，看看。（https://example.com/b）", "s1");
     expect(content()).toBe("见 <https://example.com/a>，看看。（<https://example.com/b>）");
-    // Discord links a bare URL right after Chinese text itself, with its preview, and ends it at any space.
     await channel.send("discord:#20", "链接：https://example.com/a\u3000看看", "s2");
     expect(content()).toBe("链接：https://example.com/a\u3000看看");
     const full = `${"x".repeat(1978)} https://example.com/。`;

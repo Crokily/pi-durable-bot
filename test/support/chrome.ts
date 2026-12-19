@@ -9,11 +9,6 @@ const NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-br
 const MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const WINDOWS = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"];
 
-/**
- * The environment for Chrome, and for the screenshot script that starts it. On Windows, Chrome with the tests' empty
- * home folder as USERPROFILE runs but never opens its DevTools port, so it gets the user's own; it keeps its profile in
- * --user-data-dir all the same.
- */
 export function chromeEnv(): NodeJS.ProcessEnv {
   if (process.platform !== "win32") return process.env;
   const home = userInfo().homedir;
@@ -89,7 +84,7 @@ export async function startChrome(path: string): Promise<Chrome> {
   };
 
   const profile = mkdtempSync(join(tmpdir(), "pots-chrome-"));
-  // --use-mock-keychain: with the tests' empty home folder, Chrome on macOS waits for the keychain and never loads a page.
+  // On macOS, --use-mock-keychain keeps keychain dialogs from blocking Chrome (https://github.com/chromium/chromium/blob/d48beff99ba91e26d34d6e146f639511aade08b7/components/os_crypt/common/os_crypt_switches.h#L16-L18).
   const browser: ChildProcess = spawn(path, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--use-mock-keychain", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: chromeEnv() });
   let stderr = "";
   browser.stderr?.on("data", (chunk: Buffer) => {

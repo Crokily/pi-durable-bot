@@ -2,10 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { type WebSocket, WebSocketServer } from "ws";
 
-// A small Feishu on this computer: the OpenAPI under /open-apis, the long connection's endpoint discovery
-// (POST /callback/ws/endpoint) and its WebSocket, which speaks the SDK's pbbp2 frames (protobuf). The frames are
-// encoded and decoded here by hand, from the schema in @larksuiteoapi/node-sdk's lib/index.js, so the real WSClient
-// connects, takes events and acks them as it does with Feishu.
+// Feishu's long connection sends pbbp2 frames, which are protobuf (https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/proto-buf/pbbp2.js#L375-L394).
 
 export interface FakeRequest {
   method: string;
@@ -117,7 +114,7 @@ function fields(data: Uint8Array): { field: number; value: number | Uint8Array }
     const wire = tag & 7;
     if (wire === 0) {
       let value = readVarint();
-      // A negative int32, as a 64-bit varint.
+      // A negative int32 is a 64-bit two's complement varint (https://protobuf.dev/programming-guides/encoding/#signed-ints).
       if (value >= 1n << 63n) value -= 1n << 64n;
       out.push({ field: tag >> 3, value: Number(value) });
     } else if (wire === 2) {

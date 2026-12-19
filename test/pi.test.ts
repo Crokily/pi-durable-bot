@@ -102,7 +102,7 @@ describe("pi's context files, skills and images", { timeout: 90_000 }, () => {
     };
     model = await startFakeModel(script);
     gateway = new TestGateway({ model });
-    // A Retina screenshot; the model takes at most 2000x2000.
+    // pi resizes an image to at most 2000x2000 by default (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/image-resize-core.ts#L34-L36).
     image = join(gateway.home, "screen.png");
     writeFileSync(image, png(3024, 1964));
     await gateway.start();
@@ -153,7 +153,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    // pi warms at 90% of the entry's lifetime, keeping at least 10 seconds: here every 2 seconds.
+    // pi warms a cache entry at 90% of its lifetime, at least 10 seconds before it ends (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/cache-warming.ts#L46-L48).
     await waitFor(() => warms().length >= 2, { timeout: 20_000, what: "two warms" });
     const real = agentRequests(model).filter((request) => request.maxTokens !== 1);
     expect(real.at(-1)!.cacheRetention).toBe("24h");

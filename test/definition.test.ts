@@ -108,7 +108,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, JSON.stringify(definition));
     await gateway.start();
 
-    // A valid replacement can still fail at startup. Teams Playground binds only to loopback; keep its port in use.
     const server = createServer();
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -196,7 +195,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     const file = join(gateway.botDir, "bot.json");
     const errorFile = join(gateway.botDir, "bot.json.error");
     const definition = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    // The fake model has no thinking levels: pi makes max the nearest one it has.
+    // pi clamps a thinking level to one the model has, and a model without reasoning has only "off" (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/models.ts#L1318-L1348).
     writeFileSync(file, `${JSON.stringify({ ...definition, thinking: "max" }, null, 2)}\n`);
     await gateway.start();
     gateway.say("general", "alice", `@${ME} think hard`);
@@ -305,8 +304,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot started"), { what: "the second bot" });
     expect(await status()).toEqual(["coworker: Coworker, fake/coworker, idle, channels test", "second: Second, fake/coworker, idle, channels test"]);
 
-    // Windows does not delete a file that is open, and the running bot keeps its bot.sqlite open: there the bot stops
-    // when its bot.json goes, and then the rest of its folder can go.
+    // Windows does not delete a file that another handle has open (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew).
     rmSync(process.platform === "win32" ? join(second, "bot.json") : second, { recursive: true, force: true });
     await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot stopped"), { what: "the second bot to stop" });
     rmSync(second, { recursive: true, force: true });

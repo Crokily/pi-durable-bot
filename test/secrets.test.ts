@@ -126,7 +126,6 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
   it("gives the model and the log [secret] for a secret in a command's output, also split across chunks, in a script's result and in a routine's", async () => {
     const SECRET = "sk-live-0123456789ABCDEFghij";
     const CHAT_TOKEN = "chat-token-0123456789";
-    // TigerVNC's vncpasswd -f for "testpw12".
     const VNC = "testpw12";
     let file = "";
     let chat = "";

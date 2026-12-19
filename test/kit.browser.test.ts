@@ -561,7 +561,7 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
       await page.eval("localStorage.clear()");
       await page.close();
     }
-    // overflow-x: hidden on both html and body makes the body a box that clips and does not scroll: sticky stays put.
+    // body's overflow goes to the viewport only when html's overflow is visible (https://www.w3.org/TR/css-overflow-3/#overflow-propagation).
     page = await chrome.open(formPage({ css: "html, body { overflow-x: hidden; }", between: '<div style="height: 900px"></div>' }), { width: 390, height: 700 });
     try {
       await page.eval(`document.querySelector('input[value="test"]').click()`);
@@ -599,7 +599,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
   it("takes a phone-width page at that width, not a crop of a wider one", async () => {
     const url = chrome.serve(kitPage(`<p id="w">width</p><script>document.getElementById("w").textContent = innerWidth;</script>`));
     const png = join(out, "phone.png");
-    // Not spawnSync: the page comes from this process.
+    // spawnSync blocks this process's event loop until the child exits (https://nodejs.org/api/child_process.html#synchronous-process-creation).
     const stdout = await new Promise<string>((resolve, reject) =>
       execFile(process.execPath, [fileURLToPath(new URL("../skills/pages/shot.mjs", import.meta.url)), url, "390", png, "dark"], { env: { ...chromeEnv(), CHROME: path }, timeout: 30_000 }, (error, out, err) =>
         error ? reject(new Error(`${error.message}\n${err}`)) : resolve(out),

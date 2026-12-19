@@ -246,11 +246,11 @@ describe("the judge", { timeout: 60_000 }, () => {
 });
 
 describe("crashes and restarts", { timeout: 90_000 }, () => {
-  // A signal: Windows has none, and its stop request goes to the control endpoint, which comes at the end of the start.
+  // Windows does not support signals (https://nodejs.org/api/process.html#signal-events).
   it.skipIf(process.platform === "win32")("stops as it does later when it is stopped while it starts", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });
-    // Before the bots start: Node ends a process at once on a SIGTERM it has no handler for.
+    // Node exits on SIGTERM unless the process listens for it (https://nodejs.org/api/process.html#signal-events).
     await gateway.start(["start"], { until: "page server started" });
     const exited = gateway.exited();
     await gateway.stop();
@@ -387,7 +387,6 @@ describe("routines", { timeout: 60_000 }, () => {
     return result.stdout;
   };
   const wakesFrom = (start: string) => wakes(model).filter((wake) => wake.startsWith(start));
-  /** This test's node, for commands that must run a process of their own; a Windows path as Git Bash takes it. */
   const node = `"${process.execPath.replaceAll("\\", "/")}"`;
   const stay = (file: string) => `${node} -e "require('fs').appendFileSync('${file}', process.pid + '\\n'); setTimeout(() => {}, 20000)"`;
   const alive = (pid: number) => {
@@ -413,7 +412,6 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(wake).not.toContain("you set it");
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'inbox-watch' AND result = 'exit' AND exit_code = 0").length >= 3, { what: "three runs" });
     await potsOk("routine", "remove", "inbox-watch");
-    // A run that still runs ends on its own; on Windows its processes would keep the test's folder until then.
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'inbox-watch' AND result = 'running'").length === 0, { what: "the last run to end" });
     expect(gateway.query("SELECT set_by, source, request_id FROM bot_timers WHERE set_by != 'fallback'")).toEqual([{ set_by: "agent", source: "inbox-watch", request_id: "mail-1" }]);
     expect(wakesFrom("[wake] timed wake")).toHaveLength(1);
@@ -435,7 +433,6 @@ describe("routines", { timeout: 60_000 }, () => {
     await potsOk("routine", "add", "backup", "--every", "1s", "--run", "echo copying; echo the disk is full >&2; exit 3");
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'backup' AND exit_code = 3").length >= 3, { what: "three failed runs" });
     await potsOk("routine", "remove", "backup");
-    // A run that still runs ends on its own; on Windows its processes would keep the test's folder until then.
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'backup' AND result = 'running'").length === 0, { what: "the last run to end" });
     await waitFor(() => wakesFrom("[wake] routine backup failed").length === 1, { what: "the wake about the failure" });
     const wake = wakesFrom("[wake] routine backup failed")[0]!;
@@ -462,7 +459,6 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(gateway.query<{ result: string }>("SELECT DISTINCT result FROM bot_routine_runs WHERE routine = 'slow'")).toEqual([{ result: "timeout" }]);
   });
 
-  // Windows has no SIGTERM: there the gateway ends at once, as after a crash.
   it("stops the commands it runs when the gateway stops", async () => {
     await setUp();
     await potsOk("routine", "add", "long", "--every", "1s", "--run", stay("long.pid"));
@@ -554,7 +550,6 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("general", "bob", `@${ME} hello?`);
     await waitFor(() => gateway.sent().length === 2, { what: "both lines" });
     expect(gateway.sent().map((record) => record.place).sort()).toEqual(["dm-alice", "general"]);
-    // The output can come after the line it led to, as on Windows.
     await waitFor(() => failedRuns() === 2, { what: "both failed runs in the output" });
     forget();
   });

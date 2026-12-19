@@ -158,7 +158,7 @@ export class FakeSlack {
       } else if (file && header === `Bearer ${BOT_TOKEN}`) {
         response.writeHead(200, { "content-type": file.type }).end(file.content);
       } else {
-        // Without a token that may read the file, Slack answers with its sign-in page.
+        // Without a token that may read the file, Slack answers with an HTML page (https://github.com/slackapi/deno-slack-sdk/issues/285).
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<!DOCTYPE html><title>Slack</title>Sign in");
       }
       return;
@@ -206,7 +206,7 @@ export class FakeSlack {
       return;
     }
     const result = await this.#answer(call);
-    // The Web API answers 200 also for an error, with ok false.
+    // A Web API error is a JSON object with ok false (https://docs.slack.dev/apis/web-api/#responses).
     response.writeHead(200, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify(result));
   }
 

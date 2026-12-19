@@ -648,8 +648,7 @@ describe("Feishu channel: sending", () => {
     const [edit] = await channel.translate(events[1]!.raw);
     expect(edit).toMatchObject({ kind: "edit", fromMe: true, message: `feishu:#${GROUP}/${answer.data.message_id}`, text: "**Deploy?**\nTest, chosen by Bob" });
 
-    // A reply is a new message, not an edit of the message it answers. Feishu answers a card with a short form of it
-    // (as it does live): the card the bot sent is stored, with its buttons.
+    // Feishu gives back a card in a form that differs from the card JSON that was sent (https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content).
     const buttons = JSON.stringify({ schema: "2.0", header: { title: { tag: "plain_text", content: "Ship it?" } }, body: { elements: [{ tag: "button", text: { tag: "plain_text", content: "Yes" } }] } });
     fake.route("POST", "/im/v1/messages/(om_\\w+)/reply", (_request, match) =>
       apiMessage({ message_id: "om_reply1", chat_id: GROUP, msg_type: "interactive", root_id: match[1], parent_id: match[1], thread_id: "omt_1", body: { content: JSON.stringify({ title: "Ship it?", elements: [[{ tag: "img", image_key: "img_x" }, { tag: "text", text: " " }]] }) }, sender: { id: fake.appId, id_type: "app_id", sender_type: "app" }, create_time: String(TIME + 9), update_time: String(TIME + 9) }),

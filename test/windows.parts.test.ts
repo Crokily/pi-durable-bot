@@ -222,7 +222,6 @@ describe("UltraVNC", () => {
   });
 
   it("writes its password as UltraVNC reads it, and settings that keep it on this computer", () => {
-    // UltraVNC 1.8.3.2 as a service took this password with this line, on Windows 11.
     expect(ultraVncPassword("t3stpass")).toBe("3BEBFFEE0A9801893F");
     const line = ultraVncPassword("Ab3dEf7h");
     expect(decodeVncPasswordFile(Buffer.from(line.slice(0, 16), "hex"))?.toString()).toBe("Ab3dEf7h");

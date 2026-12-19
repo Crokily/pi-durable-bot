@@ -8,7 +8,7 @@ import { Links, type LinkWakes, retryTimes, sayWakes, type StartedRow } from "..
 const dirs: string[] = [];
 const opened: Database[] = [];
 afterAll(async () => {
-  // Closed first: Windows does not remove a folder with a database still open in it.
+  // Windows does not delete a file that is still open (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew).
   for (const sql of opened) await sql.close();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

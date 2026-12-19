@@ -33,7 +33,7 @@ class FakeSite {
 
 function chat(id: string, name: string, auth: Provider["auth"]): Provider {
   const faux = fauxProvider({ provider: id, models: [{ id: `${id}-large` }, { id: `${id}-small` }] });
-  // As a provider does: 401 for a key with "refused" in it (echoed, as OpenAI's 401 does), 429 for one with "busy".
+  // OpenAI answers a wrong key with 401 "Incorrect API key provided" and too many requests with 429 (https://platform.openai.com/docs/guides/error-codes).
   const answer = (_context: unknown, options: { apiKey?: string } | undefined) =>
     options?.apiKey?.includes("refused")
       ? fauxAssistantMessage("", { stopReason: "error", errorMessage: `401 {"error":{"message":"Incorrect API key provided: ${options.apiKey}"}}` })
@@ -267,7 +267,7 @@ describe("login pages", { timeout: 60_000 }, () => {
 
   it("make a link that shows nothing of the login before Start, and binds it to the first browser", async () => {
     await expect(f.host.login(f.pages, { provider: "nope" })).rejects.toThrow('bad --provider "nope": pi has no login or API key for it');
-    // pi's Google AI Ultra login uses pi's own Google client, which Google approved for pi only: Pots does not offer it.
+    // Google does not let one app use another app's Google AI Ultra client (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/auth/oauth/google-ai-ultra.ts#L16-L17).
     expect(f.models.getProvider("google-ai-ultra")?.auth.oauth).toBeDefined();
     await expect(f.host.login(f.pages, { provider: "google-ai-ultra" })).rejects.toThrow('bad --provider "google-ai-ultra": Pots does not offer its login');
     const made = await f.host.login(f.pages, { provider: "fake-paste", text: "Sign in to Fake for me, please.", person: "test:@alice" });
@@ -525,12 +525,12 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     process.env.POTS_LOGIN_TEST_VAR = "from-the-environment";
     try {
       const { path, cookie } = await started(f);
-      // pi would run this as a command, and its output would become the key.
+      // pi runs a key that starts with ! as a shell command and uses its output (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/resolve-config-value.ts#L140).
       const command = `!touch ${marker} && echo from-a-command`;
       expect((await signInKey(path, cookie, command)).outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key" });
       expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe(command);
       expect(existsSync(marker)).toBe(false);
-      // pi would put the variable in: ${NAME}, $NAME, and the escapes $$ and $! as they are.
+      // pi reads $NAME and ${NAME} as environment variables, and $$ and $! as a literal $ and ! (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/resolve-config-value.ts#L141-L142).
       const variable = "sk-$POTS_LOGIN_TEST_VAR-${POTS_LOGIN_TEST_VAR}-$$-$!x";
       expect((await signInKey(path, cookie, variable)).outcomes!.at(-1)).toMatchObject({ ok: true, provider: "fake-key", replaced: true });
       expect((await f.models.getAuth("fake-key"))?.auth.apiKey).toBe(variable);

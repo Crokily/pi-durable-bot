@@ -45,7 +45,7 @@ interface Answer {
   body: string;
 }
 
-/** An HTTP request with the path exactly as given: no client fixes "..", "%2e" or backslashes first. */
+/** The URL parser removes ".." and "%2e%2e" path segments and reads a backslash as a slash (https://url.spec.whatwg.org/#path-state). */
 function http(method: string, path: string, options: { body?: string; type?: string; to?: number } = {}): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = request(
@@ -124,7 +124,7 @@ describe("pages", { timeout: 120_000 }, () => {
         make();
         made.push(path);
       } catch (error) {
-        // Windows without the right to make symbolic links.
+        // Windows lets only users with the Create symbolic links user right make one (https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/create-symbolic-links).
         if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
       }
     };
@@ -153,7 +153,6 @@ describe("pages", { timeout: 120_000 }, () => {
       expect({ escape, status: answer.status }).toEqual({ escape, status: 404 });
       expect(answer.body).not.toContain("outside-secret");
     }
-    // The links of at least the symbolic link and the hard link were made, also on Windows CI.
     expect(made.length).toBeGreaterThanOrEqual(process.platform === "win32" ? 1 : 3);
 
     tryLink(() => symlinkSync(secrets, join(gateway.botDir, "pages", "evil"), process.platform === "win32" ? "junction" : "dir"), "evil");

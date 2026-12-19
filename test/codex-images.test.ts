@@ -97,7 +97,7 @@ describe("images with the ChatGPT login", () => {
   it("builds on pi's own provider, and steps aside when pi's makes images itself", async () => {
     const codex = await piCodexProvider();
     expect(codex?.id).toBe("openai-codex");
-    // pi adds the pi.dev catalog to its built-in providers; a pi upgrade that moves it fails here.
+    // pi wraps its built-in providers in the pi.dev catalog, which sets refreshModelsAuth to "configured" (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/remote-catalog-provider.ts#L126-L127).
     expect(codex?.refreshModelsAuth).toBe("configured");
     const images = withCodexImages(codex!);
     expect(images.getAllModels?.().filter((model) => model.type === "image")).toEqual([CODEX_IMAGE_MODEL]);

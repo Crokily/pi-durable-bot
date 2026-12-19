@@ -180,7 +180,7 @@ describe("the main conversation's cache entry, as the process sees it written", 
     const [first, fallback, next] = [new AbortController().signal, new AbortController().signal, new AbortController().signal];
     retentions.request("1", first);
     send(wrapped, { signal: first });
-    // A dated snapshot of the asked model, as OpenAI's API names the model that served it, is the same model.
+    // An OpenAI model name stands for a dated snapshot of it, such as gpt-4o-2024-08-06 for gpt-4o (https://developers.openai.com/api/docs/models/gpt-4o).
     retentions.answered(first, { ...answer(250_000, 1), responseModel: "m-2026-11-01" });
     expect(retentions.written).toMatchObject({ prompt: 250_000 });
     retentions.request("1", fallback);

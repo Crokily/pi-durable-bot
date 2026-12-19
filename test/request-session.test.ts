@@ -7,10 +7,7 @@ import type { Api, ClassifierApi, ClassifierModel, Model, Models } from "@earend
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openModels } from "../src/agent/models.ts";
 
-// A request outside a conversation (the judge, a login's check, the availability ping) has no session of pi-durable.
-// OpenCode refuses one without its x-opencode-session header (400 MissingSessionID), which pi-ai sends only with a
-// session ID: the bot's models give such a request one there, and leave other providers' requests as they were.
-// pi's opencode-go and openrouter providers, pointed at a server here that answers every request with an error.
+// pi-ai sends OpenCode's required x-opencode-session header only with a session ID (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/providers/opencode-headers.ts#L10-L18).
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -66,7 +63,7 @@ describe("requests outside a conversation", () => {
     const openrouter = chat(models, "openrouter", "openai-completions");
     await say(models, openrouter);
     await say(models, openrouter, "conversation-session");
-    // OpenRouter's session affinity header shows the session ID pi-ai was given.
+    // pi-ai sends the session ID to OpenRouter in x-session-id (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-completions.ts#L693-L695).
     expect(requests.map((headers) => headers["x-session-id"])).toEqual([undefined, "conversation-session"]);
   });
 });

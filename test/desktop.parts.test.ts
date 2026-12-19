@@ -45,7 +45,7 @@ describe("signing in to a VNC server", () => {
     expect(readVncSecret(join(dir, "bom.env"))).toEqual({ user: "Ana Lima", password: Buffer.from("a long Mac password") });
     writeFileSync(join(dir, "empty-user.env"), "VNC_USER=\nVNC_PASSWORD=pw\n");
     expect(() => readVncSecret(join(dir, "empty-user.env"))).toThrow("missing VNC_USER");
-    // TigerVNC 1.16's vncpasswd -f for "testpw12" (16 bytes: the password, then the view-only one).
+    // TigerVNC 1.16's vncpasswd -f for "testpw12" twice: the password, then the view-only one (https://github.com/TigerVNC/tigervnc/blob/v1.16.0/unix/vncpasswd/vncpasswd.cxx#L80-L95).
     writeFileSync(join(dir, "passwd"), Buffer.from("f977efe6a9b36c4ef977efe6a9b36c4e", "hex"));
     expect(readVncSecret(join(dir, "passwd"))).toEqual({ password: Buffer.from("testpw12") });
     writeFileSync(join(dir, "bad"), "PASSWORD=x\n");
@@ -108,7 +108,6 @@ describe("signing in to a VNC server", () => {
       clearInterval(beat);
     }
     expect(server.connections.at(-1)).toMatchObject({ type: 30, signedIn: true });
-    // createDiffieHellman with this prime held it for seconds.
     expect(longest).toBeLessThan(250);
   });
 
@@ -269,7 +268,7 @@ describe("desktop links", () => {
   afterEach(async () => {
     await f.desktop.stop();
     await f.sql.close();
-    // Windows does not delete a database file that is still open.
+    // Windows does not delete a file that another handle has open (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew).
     f.leases.close();
   });
 

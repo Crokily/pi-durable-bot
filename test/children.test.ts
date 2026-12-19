@@ -41,7 +41,7 @@ function script(request: FakeRequest): FakeReply {
     if (last.content.includes("nap first")) return { call: { name: "bash", arguments: { command: "sleep 8" } } };
     if (last.content.includes("save a memory")) {
       const index = /Contents of (\S+\/MEMORY\.md) \(the memory of/.exec(request.system)![1]!;
-      // In quotes: bash takes the backslashes of a Windows path away.
+      // In single quotes the shell keeps each backslash (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_02_02).
       return { call: { name: "bash", arguments: { command: `echo '- [Bob](bob.md) — likes coffee' >> '${index}'` } } };
     }
     return { text: "the answer is 42" };
@@ -124,7 +124,7 @@ const taskResult = (start: string) =>
     .filter((request) => !isChild(request))
     .flatMap((request) => request.messages.filter((message) => message.role === "tool" && message.content.startsWith(start)))
     .at(-1)?.content;
-/** Whether the hanging process still runs: on Windows, Git Bash's process IDs are not Windows', so undefined there. */
+/** A Cygwin process ID, as in Git Bash, is not the Windows one (https://cygwin.com/cygwin-ug-net/ps.html). */
 const hangRuns = () => {
   if (process.platform === "win32") return undefined;
   const pid = Number(readFileSync(join(gateway.botDir, "workspace", "hang.pid"), "utf8"));
@@ -160,8 +160,6 @@ describe("children", { timeout: 90_000 }, () => {
     expect(reports()).toHaveLength(0);
     expect(await resultOf("c1")).toMatch(/^c1 "research": ended \d+ s ago, waits for a message, for test:#general\nIts last final message:\nthe answer is 42$/);
 
-    // On Windows a stop ends the process at once, as a kill does, before the gateway writes the spans of its last second:
-    // there, wait until the last model request is written (with it, all that ended before it).
     if (process.platform === "win32") await waitFor(async () => /^Model requests: 5,/m.test(await gateway.command("trace")), { what: "the spans" });
     await gateway.stop();
     expect(await gateway.command("trace")).toMatch(/mention\s+test:#general\s+1 event\s+model 3×/);

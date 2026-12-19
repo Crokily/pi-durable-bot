@@ -218,7 +218,7 @@ export class TestGateway {
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
-    child.stdin.on("error", () => {}); // a command that ended before it read its input
+    child.stdin.on("error", () => {}); // A write to a command that has ended fails with EPIPE (https://nodejs.org/api/errors.html#common-system-errors).
     child.stdin.end(options.input ?? "");
     return new Promise((resolve, reject) => {
       let failed: Error | undefined;

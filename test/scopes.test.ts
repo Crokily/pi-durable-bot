@@ -21,7 +21,7 @@ function scopesWork(): boolean {
 }
 const SCOPES = scopesWork();
 
-/** Where this computer's systemd-run expands variables in a scope's command when asked to, as systemd 254 and later do. */
+/** systemd-run has --expand-environment= since systemd 254 (https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html#--expand-environment=BOOL). */
 function expansionWorks(): boolean {
   if (!SCOPES) return false;
   try {
@@ -47,8 +47,8 @@ const stay = (file: string) => `${node} -e "require('fs').appendFileSync('${file
 const LEAVE = `setsid ${stay("left.pid")} > /dev/null 2>&1 & echo left one`;
 const WAIT = `setsid ${stay("outside.pid")} > /dev/null 2>&1 & ${stay("waited.pid")}`;
 /**
- * Commands with what systemd-run expands in a scope's command when it expands: ${…} and $$, and an argument that starts
- * with $, which it leaves out when what follows is not a variable's name.
+ * systemd expands ${…} and $$ in a command (https://github.com/systemd/systemd/blob/v258/src/basic/env-util.c#L726-L746),
+ * and drops an argument that starts with $ when the rest is not a variable name (https://github.com/systemd/systemd/blob/v258/src/basic/env-util.c#L915-L951).
  */
 const DOLLARS = `f=report.txt; echo "\${f%.txt} \${#f} $$ $(cat /proc/self/cgroup)" > dollars.txt`;
 const LEADING_DOLLAR = `$BASH -c 'echo "\${0##*/} $$ $(cat /proc/self/cgroup)"' > leading.txt`;
@@ -76,10 +76,7 @@ const pids = (file: string) =>
 const pid = (file: string) => pids(file)[0]!;
 const key = () => gateway.slice.slice("app-pots-".length, -".slice".length);
 
-/**
- * The whole line a command wrote to the file with `>`, once it is there. The shell makes the file empty before the
- * command writes, and a routine's next run empties it again, so the text is read once and kept.
- */
+/** The shell empties a file it opens with `>` before the command writes (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_07_02). */
 async function written(file: string, what: string): Promise<string> {
   let text = "";
   await waitFor(
@@ -123,7 +120,7 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
   });
 
   it.runIf(EXPANSION)("runs the command as written where systemd-run expands variables in it, as systemd 258 and later do", async () => {
-    // A systemd-run that expands, as the default of systemd 258 and later is.
+    // systemd 258 expands variables in a scope's command by default (https://github.com/systemd/systemd/blob/v258/NEWS#L34-L37).
     const bin = mkdtempSync(join(tmpdir(), "pots-systemd-run-"));
     try {
       const real = execFileSync("sh", ["-c", "command -v systemd-run"], { encoding: "utf8" }).trim();
@@ -232,7 +229,7 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
 
 describe.runIf(process.platform === "linux")("commands without a systemd user manager", { timeout: 60_000 }, () => {
   it("run as they did before scopes", async () => {
-    // Without XDG_RUNTIME_DIR and the session bus, systemd-run --user finds no user manager.
+    // Without DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR, sd-bus cannot connect to the user bus (https://github.com/systemd/systemd/blob/v258/src/libsystemd/sd-bus/sd-bus.c#L1373-L1381).
     await setUp({ XDG_RUNTIME_DIR: undefined, DBUS_SESSION_BUS_ADDRESS: undefined });
     gateway.say("dm-alice", "alice", "where are you");
     expect(await written("where.txt", "the command")).toBe(readFileSync("/proc/self/cgroup", "utf8"));

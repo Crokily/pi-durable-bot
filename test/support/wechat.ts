@@ -101,7 +101,7 @@ export async function fakeWeChat() {
       response.writeHead(result.http).end(result.text ?? "");
       return;
     }
-    // uint64 IDs as WeChat writes them: JSON numbers, too large for a double.
+    // A JavaScript number holds integers exactly only up to 2^53 - 1 (https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER).
     const text = typeof result.raw === "string" ? result.raw : JSON.stringify(result).replace(/"(message_id|msg_id|svr_id)":"(\d+)"/g, '"$1":$2');
     response.writeHead(200, { "content-type": "application/json" }).end(text);
   });

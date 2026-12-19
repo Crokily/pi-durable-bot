@@ -40,7 +40,7 @@ function png(width: number, height: number): Buffer {
   for (let row = 0; row < height; row++) rows[row * (width + 1)] = 0;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
-/** A script that gives the model an image wider than models take: pi's default limit is 2000 pixels. */
+// pi resizes images to at most 2000 pixels wide by default (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/image-resize-core.ts#L35).
 const WIDE_IMAGE = `image("data:image/png;base64,${png(3000, 30).toString("base64")}");\nreturn "here it is";`;
 const MAIN_TOOLS = ["read", "write", "edit", "bash", "grep", "find", "send", "react", "call", "screen", "task", "codemode"];
 const CHILD_TOOLS = ["read", "write", "edit", "bash", "grep", "find", "task", "codemode", "screen"];
@@ -94,7 +94,7 @@ function script(request: FakeRequest): FakeReply {
     if (last?.role === "user" && last.content.startsWith("[message from the main agent]\nplease pause")) return { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done; echo paused" } } };
     return { text: "the answer is 42" };
   }
-  // On an OpenAI-style API a tool result's images follow it in a user message.
+  // pi sends a tool result's images to an OpenAI-style API in a user message after it (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-completions.ts#L1374-L1383).
   if (last?.role !== "user" || last.content.startsWith("Attached image")) return { text: "done" };
   const ask = /ask (c\d+) to (\w+)/.exec(last.content);
   if (ask) return { call: { name: "task", arguments: { action: "send", child: ask[1]!, message: `please ${ask[2]!}` } } };

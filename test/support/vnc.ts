@@ -7,25 +7,14 @@ export interface FakeVncOptions {
   readonly security?: readonly number[];
   readonly password?: string;
   readonly user?: string;
-  /**
-   * The Diffie-Hellman group of Apple Remote Desktop's sign-in: RFC 2409's 1024-bit group with generator 2 (by default),
-   * or RFC 3526's 4096-bit group with generator 5, as recent macOS offers.
-   */
+  /** RFC 2409's 1024-bit group (https://www.rfc-editor.org/rfc/rfc2409#section-6.2), or RFC 3526's 4096-bit prime (https://www.rfc-editor.org/rfc/rfc3526#section-5) with generator 5. */
   readonly dhGroup?: "modp2" | "modp16-g5";
   readonly resizable?: boolean;
   readonly width?: number;
   readonly height?: number;
   readonly name?: string;
-  /**
-   * The displays that make the framebuffer, where they sit in it. When given, it answers a non-incremental update
-   * request with the raw pixels of each display the request's area meets, and not at all when it meets none, as
-   * Apple's Screen Sharing does. Without, it answers with one pixel.
-   */
   readonly displays?: readonly { x: number; y: number; width: number; height: number }[];
-  /**
-   * The most bytes one raw row may have: a longer row closes the connection, as LibVNCServer (x11vnc) does past its
-   * 30,000-byte buffer.
-   */
+  /** LibVNCServer 0.9.13 closes the connection when one raw row is longer than its 30,000-byte buffer (https://github.com/LibVNC/libvncserver/blob/LibVNCServer-0.9.13/rfb/rfb.h#L558, https://github.com/LibVNC/libvncserver/blob/LibVNCServer-0.9.13/libvncserver/rfbserver.c#L3431-L3436). */
   readonly rawRowLimit?: number;
 }
 
@@ -152,9 +141,7 @@ export class FakeVnc {
       connection.type = type;
       let ok = true;
       if (type === 30) {
-        // Apple Remote Desktop: Diffie-Hellman, then the user name and password in AES-128-ECB. The 1024-bit group goes
-        // through Node's older DiffieHellman, apart from the client's code; generator 5 only through KeyObjects, as
-        // createDiffieHellman would spend seconds testing the 4096-bit prime.
+        // Security type 30 is Diffie-Hellman, then the user name and password in AES ECB (https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst#diffie-hellman-authentication).
         let prime: Buffer;
         let generator: number;
         let ours: Buffer;

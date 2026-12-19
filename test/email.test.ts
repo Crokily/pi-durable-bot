@@ -380,7 +380,7 @@ describe("email channel: receiving", () => {
     const deep = `${"<div>".repeat(200_000)}deep${"</div>".repeat(200_000)}`;
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "table", html: table, messageId: "<table@x>" }));
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "deep", html: deep, messageId: "<deep@x>" }));
-    // A header larger than mailparser takes (1 MB): no one can read it.
+    // mailparser's splitter takes at most 1 MB of header per MIME node (https://github.com/zone-eu/mailsplit/blob/v5.4.31/lib/message-splitter.js#L13).
     server.deliver(await email({ from: "eve@attacker.net", to: BOT, subject: "huge", text: "x", headers: { "X-Long": "a".repeat(2 * 1024 * 1024) }, messageId: "<huge@x>" }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "after", text: "still read", messageId: "<after@x>" }, signed));
     await vi.waitFor(() => expect(stored).toHaveLength(4), { timeout: 30_000 });
@@ -653,7 +653,7 @@ describe("email channel: sending", () => {
     await delivered({ subject: "News", text: "news", messageId: "<news@x>", headers: { "List-Id": "<news.acme.com>" } }, "Return-Path: <news-bounces@acme.com>\r\n");
     await delivered({ subject: "Null", text: "x", messageId: "<null@x>" }, "Return-Path: <>\r\n");
     await delivered({ subject: "None", text: "x", messageId: "<none@x>" });
-    // A comment that looks like an address, and a quoted local part with one in it: the path is what RFC 5322 reads.
+    // Return-Path holds one address in angle brackets, with comments in parentheses around it (https://www.rfc-editor.org/rfc/rfc5322#section-3.6.7).
     await delivered({ subject: "Comment", text: "x", messageId: "<comment@x>" }, "Return-Path: (<colin@example.com>) <>\r\n");
     await delivered({ subject: "Quoted", text: "x", messageId: "<quoted@x>" }, 'Return-Path: <"x<colin@example.com>"@acme.com>\r\n');
     await delivered({ subject: "Twice", text: "x", messageId: "<twice@x>" }, "Return-Path: <colin@example.com>\r\nAuto-Submitted: no\r\nAuto-Submitted: auto-generated\r\n");

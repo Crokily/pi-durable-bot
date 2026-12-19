@@ -139,7 +139,7 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   await touch("touchEnd");
   await tap("#keyboard-button");
   expect(await page.eval(`document.activeElement.id`)).toBe("typed");
-  // The on-screen keyboard shortens the visual viewport, not the layout viewport.
+  // The on-screen keyboard can shrink the visual viewport without affecting the layout viewport (https://developer.mozilla.org/en-US/docs/Web/API/Visual_Viewport_API).
   await page.eval(`Object.defineProperty(visualViewport, 'height', { value: 175 }); visualViewport.dispatchEvent(new Event('resize'))`);
   await frames();
   expect((await field()).visible).toBe(true);

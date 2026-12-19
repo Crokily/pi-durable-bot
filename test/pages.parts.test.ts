@@ -42,7 +42,7 @@ describe("page paths", () => {
   });
 });
 
-/** Make a link, or say why it cannot be made here: Windows without the right to make symbolic links. */
+/** Windows lets only users with the Create symbolic links user right make one (https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/create-symbolic-links). */
 function linkOrSkip(make: () => void): boolean {
   try {
     make();
@@ -61,7 +61,6 @@ describe("opening a page file", () => {
   });
 
   it("refuses a file, or a folder above it, swapped for a link between the check and the open", async () => {
-    // The native realpath, as the server's: on Windows the other one keeps short names such as RUNNER~1.
     const root = realpathSync.native(temp());
     const outside = temp();
     writeFileSync(join(outside, "secret.txt"), "outside-secret");
@@ -745,7 +744,7 @@ describe("the cloudflared download", () => {
   });
 
   it("opens the macOS .tgz after checking it, and checks the program in it too", async () => {
-    // An empty archive: two blocks of zeros.
+    // A tar archive ends with two 512-byte blocks of zeros (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/pax.html#tag_20_94_13_06).
     expect(untar(Buffer.alloc(1024), "cloudflared")).toBeUndefined();
     const bin = temp();
     const path = await downloadCloudflared(bin, {
@@ -801,7 +800,7 @@ describe.skipIf(!process.env.POTS_TEST_NETWORK)("the real cloudflared", { timeou
     const elsewhere = createServer((_req, res) => res.end("the person's own service"));
     for (const server of [origin, elsewhere]) await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const home = temp();
-    // A ~/.cloudflared/config.yml of the person's own, whose ingress would take a Quick Tunnel elsewhere, must not count.
+    // cloudflared reads ~/.cloudflared/config.yml when it is given no config file (https://github.com/cloudflare/cloudflared/blob/2026.10.7/config/configuration.go#L24-L35).
     const person = temp();
     mkdirSync(join(person, ".cloudflared"));
     writeFileSync(join(person, ".cloudflared", "config.yml"), `ingress:\n  - service: http://127.0.0.1:${(elsewhere.address() as { port: number }).port}\n`);
@@ -817,7 +816,6 @@ describe.skipIf(!process.env.POTS_TEST_NETWORK)("the real cloudflared", { timeou
     try {
       const address = await tunnel.ensure();
       expect(address).toMatch(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
-      // The tunnel gave the address once public DNS had its name, so the first try works, or one of the next few.
       let body = "";
       for (let i = 0; i < 10 && body !== "hello through the tunnel"; i++) {
         body = await fetch(address)

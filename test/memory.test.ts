@@ -195,7 +195,7 @@ describe("memory", { timeout: 90_000 }, () => {
     const script = (request: FakeRequest): FakeReply => {
       const last = request.messages.at(-1)!;
       if (last.role === "user" && last.content.includes("I drink coffee now")) return write(drink(), "Coffee.\n");
-      // In quotes: bash takes the backslashes of a Windows path away.
+      // In single quotes the shell keeps each backslash (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_02_02).
       if (last.role === "tool" && request.messages.at(-2)?.toolCalls?.[0] === "write") return { call: { name: "bash", arguments: { command: `rm '${old()}'` } } };
       return coworker(request);
     };
@@ -439,7 +439,7 @@ describe("memory parts", () => {
     symlinkSync(join(dir, "outside", "missing.txt"), join(folders.own, "dangling.md"));
     const outside = join(dir, "outside");
     const refused = async (name: string, args: Record<string, unknown>) => (await forkRefusal(name, args, folders, cwd)) !== undefined;
-    // The paths in single quotes, as bash needs them on Windows: there they hold backslashes, and ~ in a short name.
+    // In single quotes the shell keeps each character as it is, such as a backslash or the ~ of a short name (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_02_02).
     const sh = { own: `'${folders.own}'`, shared: `'${folders.shared}'`, outside: `'${outside}'`, db: `'${join(dir, "bot.sqlite")}'` };
     for (const command of [
       "ls -la",

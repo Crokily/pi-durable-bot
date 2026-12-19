@@ -139,11 +139,6 @@ export const settle = Effect.repeat(
   { times: 3 },
 );
 
-/**
- * Move the TestClock forward and let the woken work finish. The TestClock does not wait for promises, so a fiber that
- * wakes up and reads SQLite could see the clock already at the end of a long jump; steps of at most `step` keep every
- * piece of work at the time it belongs to.
- */
 export const advance = (ms: number, step = ms) =>
   Effect.gen(function* () {
     for (let left = ms; left > 0; left -= step) {

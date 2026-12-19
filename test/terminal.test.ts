@@ -2,9 +2,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserCommands, openBrowser, openWithFirst } from "../src/cli/ai.ts";
+import { openLink } from "../src/cli/page-link.ts";
 import { botPaths } from "../src/bot/definition.ts";
 
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
@@ -483,6 +484,24 @@ describe.runIf(process.platform === "darwin")("pots opens a page on macOS", () =
     const url = "https://auth.example.com/authorize?a=1&b=2";
     openBrowser(url);
     await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`browser --new-window ${url}\n`), { timeout: 3_000 });
+  });
+});
+
+describe.runIf(process.platform !== "win32")("pots opens a page link", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("in the browser through a file that sends it on, so the link's token is not in the process list", async () => {
+    home = mkdtempSync(join(tmpdir(), "pots-browser-"));
+    const opened = join(home, "opened");
+    for (const name of ["open", "xdg-open"]) writeFileSync(join(home, name), `#!/bin/sh\necho "$@" >> "${opened}"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${home}:${process.env.PATH}`);
+    vi.stubEnv("BROWSER", "");
+    const token = "AbCdEfGhIjKlMnOpQrStUvWx";
+    const url = `https://example.trycloudflare.com/i/${token}/`;
+    const file = openLink(url, home);
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${pathToFileURL(file).href}\n`), { timeout: 3_000 });
+    expect(readFileSync(opened, "utf8")).not.toContain(token);
+    expect(readFileSync(file, "utf8")).toContain(`url=${url}"`);
   });
 });
 

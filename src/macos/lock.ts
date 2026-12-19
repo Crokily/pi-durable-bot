@@ -12,6 +12,8 @@ import { POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { vncPasswordPath } from "../pages/desktop.ts";
 import { AppleLoginRefused, KEYSYM, type KeyPresser, openKeyPresser, readVncSecret } from "../pages/rfb.ts";
 
+const KEYSYM_A = 0x61;
+
 interface Session {
   uid: number;
   login: number;
@@ -145,7 +147,7 @@ export class MacLock {
       await this.#system.sleep(2_000);
       if (!(await locked())) return keep();
       if (!held()) return;
-      await keys.press(0x61, KEYSYM.super);
+      await keys.press(KEYSYM_A, KEYSYM.super);
       if (!(await locked())) return keep();
       if (!held()) return;
       keys.type(password.toString());

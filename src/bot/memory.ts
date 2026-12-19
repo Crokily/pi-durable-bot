@@ -8,6 +8,7 @@ const INDEX_LINES = 200;
 const INDEX_CHARS = 25_000;
 const LIST_FILES = 200;
 const HEAD_LINES = 30;
+const TIDIED_AT_KEY = "memory_dream_at";
 const HEAD_BYTES = 65_536;
 
 function size(chars: number): string {
@@ -209,7 +210,7 @@ async function progressOf(tx: Executor): Promise<MemoryProgress> {
   const rows = await tx.all<{ key: string; value: string }>("SELECT key, value FROM bot_state WHERE key IN ('memory_cursor', 'memory_changes', 'memory_dream_at')");
   const value = (key: string) => rows.find((row) => row.key === key)?.value;
   const cursor = value("memory_cursor");
-  const tidiedAt = value("memory_dream_at");
+  const tidiedAt = value(TIDIED_AT_KEY);
   return { ...(cursor === undefined ? {} : { cursor: Number(cursor) }), changes: Number(value("memory_changes") ?? 0), ...(tidiedAt === undefined ? {} : { tidiedAt: Number(tidiedAt) }) };
 }
 
@@ -238,7 +239,7 @@ export async function settleMemory(sql: Sql, update: MemorySettle): Promise<Memo
     await write(tx, "memory_changed", undefined);
     await write(tx, "memory_cursor", next.cursor === undefined ? undefined : String(next.cursor));
     await write(tx, "memory_changes", String(next.changes));
-    await write(tx, "memory_dream_at", next.tidiedAt === undefined ? undefined : String(next.tidiedAt));
+    await write(tx, TIDIED_AT_KEY, next.tidiedAt === undefined ? undefined : String(next.tidiedAt));
     return next;
   });
 }

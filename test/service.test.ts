@@ -54,6 +54,7 @@ describe("the systemd service", () => {
     await Effect.runPromise(manager.install({ system: false }));
     expect(readFileSync(files.user, "utf8")).toContain("WantedBy=default.target");
     expect(readFileSync(files.user, "utf8")).toContain("\nOOMPolicy=continue\n");
+    expect(readFileSync(files.user, "utf8")).toContain("\nTimeoutStopSec=30\n");
     expect(commands).toEqual([
       "systemctl --user show-environment",
       "systemctl --user daemon-reload",

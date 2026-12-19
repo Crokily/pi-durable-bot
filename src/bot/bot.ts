@@ -147,6 +147,7 @@ const MACHINE = describeMachine();
 const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none found.";
 const NO_SKILLS = "Skills: none found.";
 const WORKING_MIN_RESPOND = 0.8;
+const CONTEXT_SECTION_NAME = "memory";
 
 function liveModel(definition: BotDefinition): string {
   return JSON.stringify([definition.model, definition.thinking]);
@@ -502,7 +503,7 @@ export class Bot implements WakeTarget {
         { name: "work", render: async () => workSection(facts(), await noted()), pin: true },
         { name: "log", render: () => logSection(facts()), pin: true },
         { name: "folder", render: () => folderSection(facts()), pin: true },
-        { name: "memory", render: () => contextSection(facts()), pin: true },
+        { name: CONTEXT_SECTION_NAME, render: () => contextSection(facts()), pin: true },
         projectContext,
         skills,
         codemodeSection,

@@ -6,6 +6,7 @@ export const MASK = "[secret]";
 const MIN_SECRET_LENGTH = 8;
 const MAX_FILE_BYTES = 1_000_000;
 const CHECK_MS = 1_000;
+const READ_AGAIN = "";
 
 const NAMING_KEY = /(?:^|_)(?:NAME|USER|USERNAME|LOGIN|EMAIL|URL|URI|HOST|PORT|REGION|DOMAIN|ENDPOINT|DIR|PATH|FILE|(?:CLIENT|APP|ACCOUNT|TENANT|PROJECT|ORG|USER)?_?ID)$/i;
 
@@ -170,7 +171,7 @@ export class KnownSecrets {
       try {
         read.set(file.path, { signature: file.signature, values: secretsOfFile(file.path, this.#binary) });
       } catch {
-        read.set(file.path, { signature: "", values: before?.values ?? [] });
+        read.set(file.path, { signature: READ_AGAIN, values: before?.values ?? [] });
       }
     }
     this.#read = read;

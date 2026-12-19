@@ -10,7 +10,7 @@ import { judgeRequest } from "../src/agent/judge.ts";
 import type { JudgeInput, JudgeMessage } from "../src/core/judge.ts";
 import { localMinute } from "../src/core/time.ts";
 import { answeredNeeded, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread, quoteParts } from "../src/gateway/judge-input.ts";
-import { type LoggedMessage, type LoggedNotice, type LoggedPerson, type LoggedReaction, MessageLog, type RootlessThread } from "../src/gateway/log.ts";
+import { LOG_SCHEMA, type LoggedMessage, type LoggedNotice, type LoggedPerson, type LoggedReaction, MessageLog, type RootlessThread } from "../src/gateway/log.ts";
 
 const BOT = { name: "Probe", responsibilities: "Pots development", me: "p:@probe" };
 const PEOPLE: Record<string, { name: string; bot: number }> = {
@@ -440,6 +440,7 @@ describe("the judge's input", () => {
     ];
     const judged = input([], [event(shot)], { images });
     assert.deepStrictEqual(judged.images, images);
+    judged.images!.forEach((image, index) => assert.strictEqual(image, images[index]));
     assert.deepStrictEqual((judged.placeView[0] as JudgeMessage).files, [
       { name: "a.png", type: "image/png", image: 0 },
       { name: "notes.txt", type: "text/plain" },
@@ -536,6 +537,23 @@ const place = { address: "mem:#dev", kind: "channel" as const, name: "dev" };
 const by = (who: string, bot?: boolean) => ({ person: { address: `mem:@${who}`, name: who, ...(bot !== undefined ? { bot } : {}) } });
 
 describe("the log, for the judge", () => {
+  it.effect("tells the agent only of columns its tables have", () =>
+    Effect.gen(function* () {
+      const sql = yield* Effect.acquireRelease(
+        Effect.promise(() => openDatabase(":memory:")),
+        (db) => Effect.promise(() => db.close()),
+      );
+      yield* MessageLog.pipe(Effect.provide(MessageLog.layer(sql)));
+      const tables = [...LOG_SCHEMA.matchAll(/^- (gw_\w+)\(([^)]*)\)/gm)].map(([, table, columns]) => ({ table: table!, columns: columns!.split(", ") }));
+      const made = tables.filter(({ table }) => !["gw_forms", "gw_spans"].includes(table));
+      assert.deepStrictEqual(made.map(({ table }) => table), ["gw_events", "gw_messages", "gw_places", "gw_people", "gw_threads", "gw_outbox", "gw_inbox"]);
+      for (const { table, columns } of made) {
+        const has = (yield* Effect.promise(() => sql.all<{ name: string }>(`PRAGMA table_info(${table})`))).map((each) => each.name);
+        assert.deepStrictEqual(columns.filter((column) => !has.includes(column)), [], table);
+      }
+    }),
+  );
+
   it.effect("gives a place's own messages as its main view shows them, the last ones up to the end, and each thread's replies", () =>
     Effect.gen(function* () {
       const log = yield* memoryLog();

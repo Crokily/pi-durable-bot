@@ -34,16 +34,20 @@ export function openLink(url: string, home: string = POTS_HOME): string {
   return file;
 }
 
+const UPPER_HALF_BLOCK = "\u2580";
+const BLACK = 16;
+const WHITE = 231;
+
 export async function qrCode(url: string, colour = !process.env.NO_COLOR): Promise<string> {
   const { encode, renderUnicodeCompact } = await import("uqr");
   if (!colour) return renderUnicodeCompact(url, { border: 4 });
   const { data, size } = encode(url, { border: 4 });
   const dark = (x: number, y: number) => y < size && data[y]![x] === true;
-  const shade = (on: boolean) => (on ? 16 : 231);
+  const shade = (on: boolean) => (on ? BLACK : WHITE);
   const lines: string[] = [];
   for (let y = 0; y < size; y += 2) {
     let line = "";
-    for (let x = 0; x < size; x++) line += `\x1b[38;5;${shade(dark(x, y))};48;5;${shade(dark(x, y + 1))}m\u2580`;
+    for (let x = 0; x < size; x++) line += `\x1b[38;5;${shade(dark(x, y))};48;5;${shade(dark(x, y + 1))}m${UPPER_HALF_BLOCK}`;
     lines.push(`${line}\x1b[0m`);
   }
   return lines.join("\n");

@@ -111,6 +111,8 @@ const passthrough = (command: string, args: readonly string[]) =>
     return Effect.sync(() => child.kill());
   });
 
+const STOP_TIMEOUT_MS = 30_000;
+
 const LABEL = "io.github.crokily.pots";
 const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
 const xml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -136,7 +138,7 @@ const launchd: ServiceManager = {
   <key>WorkingDirectory</key><string>${xml(POTS_HOME)}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ExitTimeOut</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>${STOP_TIMEOUT_MS / 1000}</integer>
   <key>StandardOutPath</key><string>${xml(LOG_FILE)}</string>
   <key>StandardErrorPath</key><string>${xml(LOG_FILE)}</string>
 </dict>
@@ -179,7 +181,7 @@ Environment=${quote(`PATH=${gateway.path}`)}
 ${gateway.home ? `Environment=${quote(`POTS_HOME=${gateway.home}`)}\n` : ""}Restart=always
 RestartSec=5
 KillSignal=SIGTERM
-TimeoutStopSec=30
+TimeoutStopSec=${STOP_TIMEOUT_MS / 1000}
 OOMPolicy=continue
 
 [Install]
@@ -347,8 +349,6 @@ const TASK = "Pots";
 const launcher = join(POTS_HOME, "bin", "gateway.vbs");
 const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
-
-const STOP_TIMEOUT_MS = 30_000;
 
 export function askGatewayToStop(pid: number): Promise<boolean> {
   return new Promise((resolve) => {

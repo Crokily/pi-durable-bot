@@ -446,6 +446,21 @@ describe("Discord channel", () => {
     expect(deleted).toMatchObject({ kind: "delete", message: "discord:#20/501", place: { address: "discord:#20" }, fromMe: false });
   });
 
+  it("stores an edit once when Discord sends its link preview with the edit time to the millisecond only", async () => {
+    const { gateway, translate } = await connect();
+    const edited = "2026-12-19T10:17:31.906232+00:00";
+    const events = await gateway(
+      [
+        ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: edited })],
+        ["MESSAGE_UPDATE", message({ content: "see https://example.com/new", edited_timestamp: "2026-12-19T10:17:31.906000+00:00", embeds: [{ type: "link", url: "https://example.com/new" }] })],
+        ["MESSAGE_DELETE", { id: "501", channel_id: "20", guild_id: "10" }],
+      ],
+      2,
+    );
+    expect(events.map((event) => event.raw.t)).toEqual(["MESSAGE_UPDATE", "MESSAGE_DELETE"]);
+    expect(await translate(events[0]!.raw)).toMatchObject([{ kind: "edit", at: Date.parse(edited), message: "discord:#20/501" }]);
+  });
+
   it("stores the bot being added to and removed from a server, not a server coming back after an outage", async () => {
     const { gateway, translate } = await connect();
     const events = await gateway(

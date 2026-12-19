@@ -302,12 +302,22 @@ function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerL
   return {};
 }
 
+/** Compare a reply's quote with the parent without keeping a second copy of the text. Mail readers rewrap lines. */
+export function bodyHash(text: string): string {
+  return createHash("sha256").update(text.trim().replace(/\s+/g, " ")).digest("hex");
+}
+
+export type QuoteSource = { hash?: string; sender?: string; name?: string };
+
+/** The end of an attribution line, after the name of who wrote the quote. */
+const WROTE = /\s*(?:\bwrote|写道|寫道|\bescreveu)\s*[:：]$/i;
+
 /**
  * The text without the quote of an earlier email at its end: a run of "> " lines, and the line or two before it that
  * end with a colon and say who wrote it ("On Tue, … wrote:", "…写道："). Text after the quote, or a quote with no such
  * line, stays.
  */
-export function withoutQuote(text: string): { text: string; quote?: string } {
+export function withoutQuote(text: string, parent?: QuoteSource): { text: string; quote?: string } {
   const lines = text.split("\n");
   let end = lines.length;
   while (end > 0 && !lines[end - 1]!.trim()) end--;
@@ -325,6 +335,19 @@ export function withoutQuote(text: string): { text: string; quote?: string } {
   const line = lines[header]!.trim();
   const before = lines[header - 1]?.trim() ?? "";
   if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
+  // A mail reader may quote the HTML part or omit a signature. In that case look for the parent's
+  // address in the attribution, or for the name right before "wrote:", as Thunderbird and Fastmail write it. A colon
+  // alone ("New requirement:") tells us nothing about the author.
+  const attribution = lines.slice(header, start).join(" ").trim();
+  const address = /<\s*([^<>@\s]+@[^<>@\s]+)\s*>/.exec(attribution)?.[1]?.toLowerCase();
+  const named = address === undefined && !!parent?.name && WROTE.test(attribution) && attribution.replace(WROTE, "").toLowerCase().endsWith(parent.name.toLowerCase());
+  const attributed = named || (parent?.sender ? address === parent.sender : address !== undefined);
+  if (!attributed) {
+    if (parent?.hash) {
+      const quoted = lines.slice(start, end).map((part) => part.replace(/^\s*> ?/, "")).join("\n");
+      if (bodyHash(quoted) !== parent.hash) return { text };
+    } else if (!WROTE.test(attribution)) return { text };
+  }
   const kept = lines.slice(0, header).join("\n").trimEnd();
   if (!kept) return { text };
   return { text: kept, quote: lines.slice(header, end).join("\n") };

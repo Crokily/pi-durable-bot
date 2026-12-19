@@ -216,13 +216,13 @@ export class CommandScopes {
     return undefined;
   }
 
-  /** The bot's scopes that run now. Empty when systemd does not answer. */
-  async #list(): Promise<Scope[]> {
+  /** The bot's scopes that run now. Undefined when systemd does not answer. */
+  async #list(): Promise<Scope[] | undefined> {
     let out: string;
     try {
       out = await systemctl(["show", "--property=Id,ActiveState,ControlGroup", "--", `${this.prefix}-*.scope`]);
     } catch {
-      return [];
+      return undefined;
     }
     const scopes: Scope[] = [];
     for (const block of out.split(/\n\s*\n/)) {
@@ -239,15 +239,17 @@ export class CommandScopes {
    * crashed, and return those and what commands left running. A command's own process runs as long as Pots waits on the
    * command; a stop that went as it should leaves none.
    */
-  async recover(): Promise<{ stopped: string[]; left: LeftScope[] }> {
-    const scopes = await this.#list();
+  async recover(): Promise<{ stopped: string[]; left: LeftScope[]; looked: boolean }> {
+    const listed = await this.#list();
+    const scopes = listed ?? [];
     const stopped = scopes.filter((scope) => commandRuns(scope));
     // SIGTERM, and SIGKILL for what is left after the scope's stop timeout. One that ended meanwhile is not loaded any
     // more: systemctl says so and stops the others.
     if (stopped.length > 0) await systemctl(["stop", "--no-block", "--", ...stopped.map((scope) => scope.unit)]).catch(() => {});
     const left = await Promise.all(scopes.filter((scope) => !stopped.includes(scope)).map((scope) => describe(scope)));
     // Not one whose processes ended meanwhile.
-    return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0) };
+    // looked: systemd answered, so a scope not among those stopped no longer ran.
+    return { stopped: stopped.map((scope) => scope.unit), left: left.filter((scope) => scope.processes > 0), looked: listed !== undefined };
   }
 }
 

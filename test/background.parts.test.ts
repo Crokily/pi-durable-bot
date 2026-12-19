@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -23,18 +23,28 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STATUS = { used: 12_000, window: 128_000, compactAt: 100_000 };
 
 /** A bash call of the main agent, with the document of moved commands in memory; its moves wait for `gate`. */
-function setUp(gate: Promise<void> = Promise.resolve(), abort = new AbortController(), hostGate: () => Promise<void> = async () => {}) {
+function setUp(
+  gate: Promise<void> = Promise.resolve(),
+  abort = new AbortController(),
+  hostGate: () => Promise<void> = async () => {},
+  more: { failMoves?: number; onEnded?: (task: string, record: CommandRecord | undefined) => void; breakLog?: () => boolean } = {},
+) {
   const state: { commands: Record<string, CommandRecord> } = { commands: {} };
   const tx = { doc: async () => state };
   const ended: string[] = [];
+  let failMoves = more.failMoves ?? 0;
   const background = new BackgroundCommands({
+    ...(more.breakLog ? { breakLog: more.breakLog } : {}),
     outputs: new Map(),
     commit: async (change) => {
       await hostGate();
       return change(tx as never);
     },
     places: () => ["test:#general"],
-    ended: (task) => ended.push(task),
+    ended: (task) => {
+      ended.push(task);
+      more.onEnded?.(task, state.commands[task]);
+    },
     screenFree: () => {},
     log: () => {},
   });
@@ -51,6 +61,10 @@ function setUp(gate: Promise<void> = Promise.resolve(), abort = new AbortControl
     diagnostic: () => {},
     commit: async (change: (tx: never) => unknown) => {
       await gate;
+      if (failMoves > 0) {
+        failMoves--;
+        throw new Error("the database is busy");
+      }
       return change(tx as never);
     },
   } as unknown as ToolExecutionApi;
@@ -131,22 +145,26 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     return Number(readFileSync(file, "utf8"));
   };
 
-  it("stops a command whose move is being kept when the bot stops, and marks it stopped", async () => {
+  it("moves nothing when the bot stops while a move is kept; the stop ends the command with the call", async () => {
     let release!: () => void;
-    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+    const abort = new AbortController();
+    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)), abort);
     const file = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "pid");
     background.setWaiting(true);
-    void run(`echo $$ > ${sh(file)}; sleep 30`);
+    const result = run(`echo $$ > ${sh(file)}; sleep 30`);
     const pid = await pidOf(file);
-    // The move waits for its commit; the stop begins meanwhile, then the commit lands.
+    // The move waits for its commit; the stop begins meanwhile, then the commit lands, and the stop waits for it.
     await pause(400);
     const closed = background.close();
     await pause(200);
     release();
     await closed;
+    expect(state.commands).toEqual({});
+    // Then pi-durable aborts the call, as the harness does when it closes, and the command ends with it.
+    abort.abort();
+    await expect(result).rejects.toBeDefined();
     await pause(200);
     expect(alive(pid)).not.toBe(true);
-    expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
   });
 
   it("moves nothing when the call is aborted while its move is kept; the command ends with the call", async () => {
@@ -242,6 +260,149 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
   });
 });
 
+describe("moving a command, against the disk, the database and a stop that takes long", { timeout: 30_000 }, () => {
+  const alive = (pid: number) => {
+    if (process.platform === "win32") return undefined;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const sh = (path: string) => path.replaceAll("\\", "/");
+  const pidOf = async (file: string) => {
+    for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
+    return Number(readFileSync(file, "utf8"));
+  };
+
+  it("tells the end of a command that ended while its move was kept only once its output file has its output", async () => {
+    let release!: () => void;
+    let atEnd: string | undefined;
+    const { background, run } = setUp(new Promise((resolve) => (release = resolve)), undefined, undefined, {
+      onEnded: (_task, record) => (atEnd = record?.log && existsSync(record.log) ? readFileSync(record.log, "utf8") : undefined),
+    });
+    background.setWaiting(true);
+    const result = run("echo before; sleep 0.5; echo after");
+    await pause(1_200);
+    release();
+    await result;
+    await pause(300);
+    expect(atEnd).toBe("before\nafter\n");
+  });
+
+  it("says the file is incomplete when a command ended while its move was kept and the file cannot be made", async () => {
+    const blocker = join(mkdtempSync(join(tmpdir(), "pots-bg-")), "not-a-folder");
+    writeFileSync(blocker, "");
+    const saved = { TMPDIR: process.env.TMPDIR, TMP: process.env.TMP, TEMP: process.env.TEMP };
+    for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = join(blocker, "tmp");
+    try {
+      let release!: () => void;
+      const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+      background.setWaiting(true);
+      const result = run("echo before; sleep 0.5; echo after");
+      await pause(1_200);
+      release();
+      await result;
+      await pause(300);
+      const record = state.commands["41"]!;
+      expect(record.outcome!.logNote).toMatch(/^Its output file .* is incomplete: /);
+      const text = renderCommandEnded(record, { restarted: false }, STATUS);
+      expect(text).toContain("is incomplete");
+      expect(text).not.toContain("also in");
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
+  it("moves nothing once the bot stops, also when the move's record is kept after the stop's wait: the stop ends it with the call", async () => {
+    let release!: () => void;
+    const abort = new AbortController();
+    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)), abort);
+    const dir = mkdtempSync(join(tmpdir(), "pots-bg-"));
+    background.setWaiting(true);
+    const result = run(`echo $$ > ${sh(join(dir, "pid"))}; sleep 7; touch ${sh(join(dir, "did"))}`);
+    const pid = await pidOf(join(dir, "pid"));
+    await pause(400);
+    // The stop waits 5 s for the move, which is kept only after that.
+    await background.close();
+    release();
+    await pause(100);
+    // Then pi-durable aborts the call, as the harness does when it closes.
+    abort.abort();
+    await expect(result).rejects.toBeDefined();
+    await pause(300);
+    expect(alive(pid)).not.toBe(true);
+    await pause(2_500);
+    expect(existsSync(join(dir, "did"))).toBe(false);
+    expect(state.commands).toEqual({});
+  });
+
+  it("keeps the end of a command at the stop when keeping it had failed just before", async () => {
+    let fails = 1;
+    const { background, state, run } = setUp(undefined, undefined, async () => {
+      if (fails === 0) return;
+      fails--;
+      throw new Error("the database is busy");
+    });
+    background.setWaiting(true);
+    await run("echo work-done; sleep 0.3");
+    // The end's first commit fails; the stop comes while it waits to try again.
+    for (let tries = 0; tries < 100 && fails > 0; tries++) await pause(10);
+    await background.close();
+    expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "work-done\n" });
+  });
+
+  it("names pi's spill file at the stop when pi began it while the move was kept", async () => {
+    let release!: () => void;
+    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+    background.setWaiting(true);
+    const result = run("echo start; sleep 0.4; head -c 100000 /dev/zero | tr '\\0' a | fold -w 99; sleep 10");
+    await pause(1_200);
+    release();
+    await result;
+    await background.close();
+    const record = state.commands["41"]!;
+    expect(record.stoppedByPots).toBeTypeOf("number");
+    expect(existsSync(record.log!)).toBe(true);
+    expect(readFileSync(record.log!, "utf8").startsWith("start\n")).toBe(true);
+  });
+
+  it("names pi's spill file, not an incomplete note, when Pots' file failed before pi's spill began", async () => {
+    const { background, state, run } = setUp(undefined, undefined, undefined, { breakLog: () => true });
+    background.setWaiting(true);
+    await run("echo start; sleep 0.4; echo mid; sleep 0.2; head -c 100000 /dev/zero | tr '\\0' b | fold -w 99; echo end");
+    await pause(1_500);
+    const record = state.commands["41"]!;
+    expect(record.outcome!.logNote).toBeUndefined();
+    expect(readFileSync(record.log!, "utf8").length).toBeGreaterThan(100_000);
+    expect(renderCommandEnded(record, { restarted: false }, STATUS)).toContain(`whole output in ${record.log}`);
+  });
+
+  it("tries a move again when keeping its record failed once", async () => {
+    const { background, state, run } = setUp(undefined, undefined, undefined, { failMoves: 1 });
+    background.setWaiting(true);
+    const moved = await run("sleep 1.5; echo finished");
+    expect(textOf(moved)).toMatch(/^Still running, not finished/);
+    expect(Object.keys(state.commands)).toEqual(["41"]);
+    await background.close();
+  });
+
+  it("does not call Pots' file the whole output when the tail dropped its start before the move", async () => {
+    const { background, state, run } = setUp();
+    background.setWaiting(true);
+    // 30,000 bytes that are not UTF-8: below pi's 50 KB, so pi does not spill, but 90,000 bytes in the tail.
+    await run(`node -e "process.stdout.write('HEAD\\n'); process.stdout.write(Buffer.alloc(30000, 0xff)); process.stdout.write('\\nTAIL\\n')"; sleep 0.6; echo AFTER`);
+    await pause(1_200);
+    const record = state.commands["41"]!;
+    expect(record.outcome!.logNote).toBe(`Its output file ${record.log} misses the start of the output.`);
+    expect(renderCommandEnded(record, { restarted: false }, STATUS)).not.toContain("whole output in");
+  });
+});
+
 describe("the process of a command", () => {
   // pi-durable keeps it in a field its types call private: this fails when a new version moves it.
   it("is in the environment while the command runs, and leads its process group", async () => {
@@ -306,6 +467,10 @@ describe("what the agent reads about a moved command", () => {
     );
     expect(renderCommandEnded(record, { restarted: true, scopeStopped: false }, STATUS, [], [], NOW).split("\n")[0]).toBe(
       `[command ended] background command 48211 (bash): Pots restarted before its end was recorded. It no longer ran. ${check}`,
+    );
+    // This start could not look at the scopes: it says so, and no more.
+    expect(renderCommandEnded(record, { restarted: true }, STATUS, [], [], NOW).split("\n")[0]).toBe(
+      `[command ended] background command 48211 (bash): Pots restarted before its end was recorded. Pots could not look at its scope ${record.unit} at this start: it may still run. ${check}`,
     );
     const { unit: _unit, ...unscoped } = record;
     expect(renderCommandEnded({ ...unscoped, pid: 4242 }, { restarted: true }, STATUS, [], [], NOW).split("\n")[0]).toMatch(

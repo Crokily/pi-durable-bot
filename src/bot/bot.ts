@@ -238,8 +238,8 @@ export class Bot implements WakeTarget {
   readonly #scopes: CommandScopes | undefined;
   /** What the bot's commands left running when this gateway started, which the next wake that goes out takes. */
   #left: string | undefined;
-  /** The scopes of commands the last gateway still waited on, which this start stopped. */
-  readonly #stoppedScopes: ReadonlySet<string>;
+  /** The scopes of commands the last gateway still waited on, which this start stopped; undefined when it could not look. */
+  readonly #stoppedScopes: ReadonlySet<string> | undefined;
   /** Undefined when bot.json says "judge": "off". */
   #judge: Judge | undefined;
   readonly #control: ControlServer;
@@ -299,7 +299,7 @@ export class Bot implements WakeTarget {
     notes: MemoryNote[];
     scopes: CommandScopes | undefined;
     left: string | undefined;
-    stoppedScopes: readonly string[];
+    stoppedScopes: readonly string[] | undefined;
   }) {
     this.id = init.id;
     this.paths = init.paths;
@@ -319,7 +319,7 @@ export class Bot implements WakeTarget {
     this.#notes = init.notes;
     this.#scopes = init.scopes;
     this.#left = init.left;
-    this.#stoppedScopes = new Set(init.stoppedScopes);
+    this.#stoppedScopes = init.stoppedScopes && new Set(init.stoppedScopes);
     this.#judge = init.judge;
     this.#control = new ControlServer(init.paths.socket, this.#routes());
     this.#working = new Working({
@@ -686,7 +686,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, stoppedScopes: recovered?.stopped ?? [] });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
     // Crash tests: with one of these files in the bot folder, the process dies at that point, once.
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
@@ -1038,7 +1038,8 @@ export class Bot implements WakeTarget {
       throw new Error("crash test: the end of a background command could not be told");
     }
     const children = await this.#agent.childrenNow(this.#workingChildren());
-    const scope = record.unit === undefined ? undefined : this.#stoppedScopes.has(record.unit);
+    // Unknown when this start could not look at the scopes.
+    const scope = record.unit === undefined ? undefined : this.#stoppedScopes?.has(record.unit);
     const text = renderCommandEnded(record, { restarted, ...(scope === undefined ? {} : { scopeStopped: scope }) }, await this.#agent.contextStatus(), children, this.#agent.backgroundCommands());
     await this.#gateway.wake({ reason: "command", command: record.task }, (caller) =>
       this.#submit(`command-end:${record.task}`, "command", undefined, text, true, caller, undefined, { command: record.task }),

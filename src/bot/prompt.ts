@@ -524,10 +524,12 @@ export function renderCommandEnded(
     lines.push(`${head} was stopped when Pots stopped, at ${formatTime(record.stoppedByPots)}. ${check}`, `Now: ${formatTime(now)}`);
   } else {
     const known =
-      record.unit !== undefined && how.scopeStopped !== undefined
-        ? how.scopeStopped
-          ? " It still ran, and Pots stopped its scope at this start."
-          : " It no longer ran."
+      record.unit !== undefined
+        ? how.scopeStopped === undefined
+          ? ` Pots could not look at its scope ${record.unit} at this start: it may still run.`
+          : how.scopeStopped
+            ? " It still ran, and Pots stopped its scope at this start."
+            : " It no longer ran."
         : record.pid !== undefined
           ? ` It may still run: process ${record.pid}, which Pots started at ${formatTime(record.startedAt)}.`
           : "";

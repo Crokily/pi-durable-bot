@@ -31,6 +31,8 @@ const SHOWN_LINES = 50;
 const COMMAND_CHARS = 200;
 /** How long a stop waits for a command to end, and for an end that is being kept. */
 const CLOSE_WAIT_MS = 5_000;
+/** When a move could not be kept, how long before it is tried again. */
+const RETRY_MS = Math.round(1_000 * TIME_SCALE);
 
 /** How a moved command ended. */
 type CommandOutcome = {
@@ -159,9 +161,13 @@ export class BackgroundCommands {
   readonly #finishing = new Set<Promise<void>>();
   #waiting = false;
   #closing = false;
+  /** Settles when the bot stops: an end that waits to be kept again is tried once more at once. */
+  readonly #stopping: Promise<void>;
+  #stop!: () => void;
 
   constructor(host: BackgroundHost) {
     this.#host = host;
+    this.#stopping = new Promise((resolve) => (this.#stop = resolve));
   }
 
   /** Whether a person's message waits for the main agent now. */
@@ -391,10 +397,13 @@ export class BackgroundCommands {
       this.#host.log("could not move a command to the background", { task: call.task, error: String(error) });
       call.tee.unplan();
       if (call.phase === "moving") call.phase = "foreground";
+      // Tried again a while later, while a person still waits.
+      if (!this.#closing && !call.ended) call.timer = setTimeout(() => this.#check(call), RETRY_MS);
       return;
     }
-    if (call.context.abortSignal?.aborted) {
-      // Its abort reached the command while the record was kept: nothing moved, and nothing is told.
+    if (call.context.abortSignal?.aborted || this.#closing) {
+      // Its abort reached the command while the record was kept, or the bot stops: nothing moves, and nothing is told.
+      // The command stays the call's, so the stop ends it with the call.
       call.tee.unplan();
       call.phase = "foreground";
       await this.#host
@@ -404,7 +413,6 @@ export class BackgroundCommands {
         .catch((error: unknown) => this.#host.log("could not take back a move", { task: call.task, error: String(error) }));
       return;
     }
-    // A stop that began meanwhile waits for this move, then stops the command as a moved one.
     call.unforward();
     call.phase = "background";
     call.record = record;
@@ -476,11 +484,14 @@ export class BackgroundCommands {
     if (call.tool === "screen" && !this.screenRuns()) this.#host.screenFree();
     // A command that runs when Pots stops: the stop keeps how it ended.
     if (call.stopped) return;
-    const outcome = this.#outcome(call, settled);
-    const log = call.tee.path;
     const kept = (async () => {
-      // Tried again a while later when it fails, until it works or the bot stops; then the next start says what it knows.
-      for (let gap = 1_000 * TIME_SCALE; ; gap = Math.min(gap * 2, 30_000 * TIME_SCALE)) {
+      // Pots' file, which a move that ended with the command opens just now, has its output and says what it misses.
+      await call.tee.close();
+      const outcome = this.#outcome(call, settled);
+      const log = call.tee.path;
+      // Tried again a while later when it fails, until it works; once the bot stops, once more, then the next start says
+      // what it knows.
+      for (let gap = 1_000 * TIME_SCALE, last = false; ; gap = Math.min(gap * 2, 30_000 * TIME_SCALE)) {
         try {
           await this.#host.commit(async (tx) => {
             const record = (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[call.task];
@@ -492,9 +503,9 @@ export class BackgroundCommands {
           break;
         } catch (error) {
           this.#host.log("could not keep a background command's end", { task: call.task, error: String(error) });
-          if (this.#closing) return;
-          await new Promise((resolve) => setTimeout(resolve, gap));
-          if (this.#closing) return;
+          if (last) return;
+          if (!this.#closing) await Promise.race([new Promise((resolve) => setTimeout(resolve, gap)), this.#stopping]);
+          last = this.#closing;
         }
       }
       this.#host.afterOutcome?.(call.task);
@@ -519,6 +530,7 @@ export class BackgroundCommands {
    */
   async close(): Promise<void> {
     this.#closing = true;
+    this.#stop();
     for (const call of this.#calls.values()) clearTimeout(call.timer);
     await within(Promise.allSettled([...this.#calls.values()].map((call) => call.moving)), CLOSE_WAIT_MS);
     await within(Promise.allSettled(this.#finishing), CLOSE_WAIT_MS);
@@ -540,6 +552,10 @@ export class BackgroundCommands {
             // An exit code: it ended by itself before the stop reached it.
             if ("value" in settled) record.outcome = this.#outcome(call, settled);
             else record.stoppedByPots = now;
+            // pi's spill may have begun after the move.
+            const log = call.tee.path;
+            if (log === undefined) delete record.log;
+            else record.log = log;
           }
         })
         .catch((error: unknown) => this.#host.log("could not keep how the background commands ended", { error: String(error) }));
@@ -669,6 +685,8 @@ class Tee {
   /** pi made its spill file, which has the whole output from the start: Pots' file says so and ends. */
   spilled(path: string): void {
     this.spill ??= path;
+    // pi's file has the whole output, whatever Pots' own misses.
+    this.note = undefined;
     if (this.#opening === undefined || this.#off) return;
     this.#held.push(`\n[The whole output, from its start, goes on in ${path}.]\n`);
     if (this.#file && !this.#file.destroyed) {
@@ -699,8 +717,11 @@ class Tee {
     if (this.own === undefined || this.#opening !== undefined || this.spill !== undefined) return;
     const path = this.own;
     const dir = dirname(path);
-    // All the output so far: below pi's limits, or pi would have spilled it.
-    this.#held = [this.#again(this.tail.snapshot().text)];
+    // All the output so far: below pi's limits, or pi would have spilled it. pi counts raw bytes and the tail decoded
+    // text, so bytes that are not UTF-8 can make the tail drop its start before pi spills.
+    const sofar = this.tail.snapshot();
+    this.#held = [this.#again(sofar.text)];
+    if (sofar.droppedBytes > 0) this.note = `Its output file ${path} misses the start of the output.`;
     this.#opening = (async () => {
       try {
         await mkdir(dir, { mode: 0o700 });

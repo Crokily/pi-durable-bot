@@ -1,17 +1,18 @@
 ------------------------------- MODULE Outbox -------------------------------
 (***************************************************************************)
 (* The outbox of src/gateway/outbox.ts: one message per send ID, also when *)
-(* the process dies at any point, and the messages of a place on the       *)
-(* platform in the order of the sends.                                     *)
+(* the process dies at any point. Sends go out in order per destination    *)
+(* address. Two addresses can lead to the same chat.                       *)
 (*                                                                         *)
 (* The send tool in src/agent/agent.ts runs until pi-durable records its  *)
 (* result. After a crash the tool runs again with the same task ID, so    *)
 (* src/gateway/log.ts sees the same send ID in gw_outbox.                *)
 (*                                                                         *)
-(* Sends to one place wait in a line, in memory, in the order they came:   *)
-(* each goes on once the one before it has ended, posted or failed. Sends  *)
-(* to other places have lines of their own. At its turn, an automatic     *)
-(* line may be skipped without a send: Outage.tla models the decision.    *)
+(* lineOf uses the place address the adapter gives for the destination,    *)
+(* or the destination itself, e.g. a person's address. Each address has    *)
+(* its own line in memory. A send waits for the one before it to end,      *)
+(* posted or failed. An automatic line may be skipped at its turn. See     *)
+(* Outage.tla for that decision.                                           *)
 (*                                                                         *)
 (* Assumptions:                                                            *)
 (* - findSent is exact: a message the platform accepted is found by its    *)
@@ -23,9 +24,9 @@
 (*   not show.                                                             *)
 (* - One call at a time per send ID (one tool call). A second concurrent   *)
 (*   call fails on the primary key of gw_outbox and sends nothing.         *)
-(* - A send ID has one place. A call again with a send ID that gw_outbox   *)
+(* - A send ID has one address. A call again with a send ID that gw_outbox *)
 (*   has, also from a script with another text and destination, sends the *)
-(*   first call's text to its destination, in that place's line.           *)
+(*   first call's text to its destination, in that address's line.         *)
 (* - The sends come in the order of the calls, also when pi-durable runs   *)
 (*   the unfinished ones again after a crash: it starts the tool calls of  *)
 (*   an answer in call order, and resumes unfinished tasks in that order.  *)
@@ -46,27 +47,28 @@
 EXTENDS Naturals, Sequences
 
 CONSTANTS
-    Calls,      \* the place of each send, in the order of the calls
+    Calls,      \* the destination address of each send, in the order of the calls
     Notices,    \* the calls that may be skipped when their turn comes
     Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer
     MaxCrashes
 
-\* The calls of one answer: to place p, to place q, and to place p again.
-OneAnswer == <<"p", "q", "p">>
+\* A person and their existing DM can reach the same chat. Either address can go first,
+\* but the third send waits for the first, which uses the same address.
+OneAnswer == <<"person", "dm", "person">>
 
 \* The messages an automatic line may answer; "none": none yet (in memory), or no record.
 Answers == {"m1", "m2"}
 
 SendIds == 1..Len(Calls)
-Places == {Calls[s] : s \in SendIds}
-Place(s) == Calls[s]
+Addresses == {Calls[s] : s \in SendIds}
+Address(s) == Calls[s]
 
 VARIABLES
     outbox,    \* durable: gw_outbox state per send ID, "none", "sending" or "sent"
     posted,    \* the platform: its messages, as send IDs, in the order it took them
     done,      \* pi-durable has the tool's result, or an automatic line's call ended (also when skipped)
     pc,        \* in memory: where the running send call is
-    line,      \* in memory: per place, the sends in its line, in the order they came
+    line,      \* in memory: per address, the sends in its line, in the order they came
     crashes,
     retried,   \* history: the sends whose call failed and then ran again after a crash
     asked,     \* in memory: per send ID, the message the running call says it answers
@@ -81,7 +83,7 @@ Init ==
     /\ posted = <<>>
     /\ done = [s \in SendIds |-> "no"]
     /\ pc = [s \in SendIds |-> "new"]
-    /\ line = [p \in Places |-> <<>>]
+    /\ line = [a \in Addresses |-> <<>>]
     /\ crashes = 0
     /\ retried = {}
     /\ asked = [s \in SendIds |-> "none"]
@@ -93,14 +95,14 @@ Init ==
 Copies(s) == Len(SelectSeq(posted, LAMBDA t : t = s))
 
 \* The send leaves its line, as the outbox's effect ends: the next one there may go on.
-Leave(s) == line' = [line EXCEPT ![Place(s)] = Tail(@)]
+Leave(s) == line' = [line EXCEPT ![Address(s)] = Tail(@)]
 
-\* The agent's send call reaches the outbox, after every earlier call, and takes the last place in its place's line. It
+\* The agent's send call reaches the outbox, after every earlier call, and joins the end of its address's line. It
 \* says which message it answers, which may not be what a call of it before a crash said.
 Call(s) ==
     /\ pc[s] = "new"
     /\ \A t \in SendIds : t < s => pc[t] # "new"
-    /\ line' = [line EXCEPT ![Place(s)] = Append(@, s)]
+    /\ line' = [line EXCEPT ![Address(s)] = Append(@, s)]
     /\ pc' = [pc EXCEPT ![s] = "wait"]
     /\ \E m \in Answers : asked' = [asked EXCEPT ![s] = m]
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, kept, given, mismatched>>
@@ -108,7 +110,7 @@ Call(s) ==
 \* Its turn: every send before it in the line has ended.
 Turn(s) ==
     /\ pc[s] = "wait"
-    /\ Head(line[Place(s)]) = s
+    /\ Head(line[Address(s)]) = s
     /\ pc' = [pc EXCEPT ![s] = "read"]
     /\ UNCHANGED <<outbox, posted, done, line, crashes, retried, asked, kept, given, mismatched>>
 
@@ -116,7 +118,7 @@ Turn(s) ==
 Skip(s) ==
     /\ s \in Notices
     /\ pc[s] = "wait"
-    /\ Head(line[Place(s)]) = s
+    /\ Head(line[Address(s)]) = s
     /\ Leave(s)
     /\ done' = [done EXCEPT ![s] = "skipped"]
     /\ pc' = [pc EXCEPT ![s] = "idle"]
@@ -206,7 +208,7 @@ CrashAndRestart ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ pc' = [s \in SendIds |-> IF done[s] # "no" THEN "idle" ELSE "new"]
-    /\ line' = [p \in Places |-> <<>>]
+    /\ line' = [a \in Addresses |-> <<>>]
     /\ retried' = retried \cup {s \in SendIds : pc[s] = "failed"}
     /\ asked' = [s \in SendIds |-> "none"]
     /\ given' = [s \in SendIds |-> "none"]
@@ -224,7 +226,7 @@ TypeOK ==
     /\ done \in [SendIds -> {"no", "sent", "failed", "skipped"}]
     /\ \A s \in SendIds \ Notices : done[s] # "skipped"
     /\ pc \in [SendIds -> {"new", "wait", "read", "begin", "check", "send", "record", "finish", "failed", "idle"}]
-    /\ line \in [Places -> Seq(SendIds)]
+    /\ line \in [Addresses -> Seq(SendIds)]
     /\ crashes \in 0..MaxCrashes
     /\ retried \subseteq SendIds
     /\ asked \in [SendIds -> Answers \cup {"none"}]
@@ -244,15 +246,15 @@ SameAnswer == ~mismatched
 \* A send that finished well went out and is recorded.
 DoneMeansSent == \A s \in SendIds : done[s] = "sent" => outbox[s] = "sent" /\ Copies(s) = 1
 
-\* A place's messages are on the platform in the order of the sends; only a failed send tried again lands later.
+\* Posts to the same address are in send order. A failed send tried again may land later.
 InOrder ==
     \A i, j \in 1..Len(posted) :
-        i < j /\ Place(posted[i]) = Place(posted[j]) => posted[i] < posted[j] \/ posted[j] \in retried
+        i < j /\ Address(posted[i]) = Address(posted[j]) => posted[i] < posted[j] \/ posted[j] \in retried
 
-\* One send of a place at a time between its turn and its end: the first in the place's line.
+\* Only the first send in each address's line can be in progress.
 OneAtATime ==
     \A s \in SendIds :
-        pc[s] \in {"read", "begin", "check", "send", "record"} => line[Place(s)] # <<>> /\ Head(line[Place(s)]) = s
+        pc[s] \in {"read", "begin", "check", "send", "record"} => line[Address(s)] # <<>> /\ Head(line[Address(s)]) = s
 
 \* Every send goes out in the end, however often the process dies.
 EverySendGoesOut == <>(\A s \in SendIds : done[s] = "sent")

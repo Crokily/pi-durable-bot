@@ -2,7 +2,7 @@
 
 A person tells the bot which chat app to join ("join our Slack"). The bot sets itself up there with that app's skill. It makes its own app, writes the tokens to a file in the secrets folder, and adds a channel entry to its `bot.json`. It asks the person only for what it cannot do. A change to `bot.json` applies within seconds, with no restart. The gateway's output says `channel connected`, or `channel connect failed` with why, and Pots tries again. One bot can be in several apps at once, with one memory.
 
-**Surfaces.** Verifiable here: the test channel, real Slack (a throwaway app per run), real Discord (app Probe in server Probe Test), real Feishu, real email (AgentMail). Not reachable: Telegram beyond connecting (test bot @colyclawbot, token in `~/.pots/secrets/telegram-test.env`; it connects, but it can write only to a chat whose person sent it /start first, and the person side is typed by hand in a Telegram app), Teams, WeChat and WhatsApp (fake platforms in `test/support/` only), and the bot making its own app in its browser (the run has no screen, and the shared desktop is others').
+**Surfaces.** Verifiable here: the test channel, real Slack (a throwaway app per run), real Discord (app Probe in server Probe Test), real Feishu, real email (AgentMail). Real Telegram for the bot's side: the test bot @colyclawbot (token in `~/.pots/secrets/telegram-test.env`) is an admin of the forum group TEST, `telegram:#-1004423766275`, and posts, edits, buttons and files there. Not reachable: a person's side on Telegram (the Bot API cannot write as a person; a person writes in a Telegram app), Telegram topics the bot makes (it lacks the Manage Topics right), Teams, WeChat and WhatsApp (fake platforms in `test/support/` only), and the bot making its own app in its browser (the run has no screen, and the shared desktop is others').
 
 ## Sub-features
 
@@ -31,7 +31,7 @@ Preconditions:
 - **Wrong token.** Write `DISCORD_BOT_TOKEN=wrong` to `<home>/secrets/discord.env`. `gateway.log` gets `channel connect failed` with Discord's reason, and a DM on the test channel is still answered.
 - **Several at once.** With two channels up, `verify.ts pots <id> status` lists them after `channels`, such as `channels test, slack`.
 - **Proof.** `gateway.log` lines, `verify.ts slack <id> history --save slack.txt`, `verify.ts db <id> "SELECT address, kind, name FROM gw_places" --save places.txt`, `screen <id> shot <name>`.
-- **Telegram connect.** Run `verify.ts up <id> --bot-json '{"channels":[{"id":"telegram","type":"telegram","secrets":"<absolute path of telegram-test.env>"}]}'`, then `verify.ts wait <id> --log "channel connected" --count 2`. `gateway.log` has `channel connected` for `telegram`. Verified 2026-12-19 (`.verify/tg-connect`). Messages need a person who sent the bot /start first; skip them and say so.
+- **Telegram connect.** Run `verify.ts telegram <id> connect`, then `verify.ts wait <id> --log "channel connected" --count 2`. `gateway.log` has `channel connected` for `telegram`. Then the bot posts in the test group (see messages.md); `down` deletes its posts. A person's message to the bot needs a person; skip it and say so.
 
 ## Gotchas
 

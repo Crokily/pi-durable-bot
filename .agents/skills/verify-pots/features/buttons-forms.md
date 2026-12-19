@@ -2,7 +2,7 @@
 
 The bot asks with the chat app's own controls. These are buttons, menus and forms on Slack and Discord, inline buttons on Telegram, Adaptive Cards on Teams, and cards with buttons and forms on Feishu and Lark. A click wakes the bot within a second, without the judge, and names the button and who clicked. A single-use button (`once:`) takes the first click, marks who chose what, and only logs later clicks. For a form, the bot stores it first with `pots form add`; a button `form:<name>` then opens it at once, and the submission wakes the bot with the values.
 
-**Surfaces.** Verifiable here: real Slack and real Discord, with a person's clicks in the shared desktop's signed-in Chrome. Not reachable: the test channel (it has no buttons), Telegram, Teams and WhatsApp (fakes in `npm test` only), Feishu clicks (no Feishu client known on this computer).
+**Surfaces.** Verifiable here: real Slack and real Discord, with a person's clicks in the shared desktop's signed-in Chrome. Posting Telegram's inline buttons in the test group (chat-apps.md). Not reachable: the test channel (it has no buttons), a click on Telegram (it needs a person in a Telegram app), Teams and WhatsApp (fakes in `npm test` only), Feishu clicks (no Feishu client known on this computer).
 
 ## Sub-features
 

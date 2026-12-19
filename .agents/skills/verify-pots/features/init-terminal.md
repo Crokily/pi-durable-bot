@@ -34,9 +34,9 @@ Preconditions:
 
 ## Gotchas
 
-- Never run `pots init` in a run whose gateway is down unless you pass `--no-service`. Without it, init installs or restarts `pots.service` with `systemctl --user`. The run keeps `XDG_RUNTIME_DIR`, so that is the person's live service.
+- Pass `--no-service` to `pots init` in a run. Without it, init tries to install `pots.service` and fails: `systemctl` on the run's `PATH` refuses, as it would reach the person's live service.
 - With `--no-service`, init makes the bot and ends without waiting for it.
 - `verify.ts pots` gives no terminal. Init with a question left fails with `no terminal to ask in`. Pass every answer as a flag, or use tmux.
 - Name the bot `Coworker` (ID `coworker`) for `verify.ts say`, `db` and `wait` to read it. A second bot with the same name gets the ID `coworker-2`.
-- Never pass `--system` here. It needs sudo and writes `/etc/systemd/system/pots.service`.
+- `--system` fails here: `sudo` on the run's `PATH` refuses.
 - The fake model answers every try. To check a refused model, start the run with `--script` and a script that fails the try.

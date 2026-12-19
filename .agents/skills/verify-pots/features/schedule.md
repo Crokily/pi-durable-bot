@@ -46,5 +46,5 @@ Preconditions:
 - The clock is real. Use short times (`90s`) and `verify.ts wait --timeout` a little longer than the time.
 - The first run of `--every` is one interval from now, not at once.
 - `up` without `--look` starts the bot as one that has had `look` already, so no `look` row is there.
-- A `--run` command runs in the bot's shell as this user, inside the run's systemd scope. `down` stops what it left running.
+- A `--run` command runs in the bot's shell as this user. A run has no user manager, so there is no systemd scope; the command carries the run's environment, and `down` stops what it left running.
 - A routine `--child` needs a model script that answers child requests, else the child gets the default script's answers.

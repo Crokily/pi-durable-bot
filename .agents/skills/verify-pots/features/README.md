@@ -19,7 +19,7 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 - `verify.ts pots` gives no terminal and stops a command after 120 seconds. For a question in a terminal, or a command that waits longer, use a shell of the run: `eval "$(node .agents/skills/verify-pots/verify.ts env <id>)"`, then `node <checkout>/src/cli/pots.ts <args>`, inside `tmux new-session -d -s <id>-tty` with `tmux send-keys` and `tmux capture-pane -p`.
 - Links to the bot's pages (page, password, login, desktop, chat for another device) use `publicUrl` in `<home>/settings.json`, else a Cloudflare Quick Tunnel. For a local link, read the port from `verify.ts pots <id> status` (`pages: port <N>`) and write `{"publicUrl": "http://127.0.0.1:<N>"}` there.
 - A browser journey is a file of yours with a default export that takes a `Journey` (see `browser.ts`). Run it with `verify.ts browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width 390 --height 844]`. Pass a link in an environment variable the journey reads, such as `LINK=<url>`. Prefer roles and visible names.
-- A run cannot reach the person's service manager (its `XDG_RUNTIME_DIR` is its own) and `verify.ts pots <id> service ...` refuses. Never run the install line or `pots` outside a run's environment: both reach the person's live `pots.service` and `~/.pots`.
+- A run cannot reach the person's service manager: its `XDG_RUNTIME_DIR` is its own, and its `PATH` starts with `bin/`, where `systemctl`, `journalctl`, `sudo` and the like refuse. So `verify.ts pots <id> service ...` fails in every form. Never run the install line or `pots` outside a run's environment: both reach the person's live `pots.service` and `~/.pots`.
 - End every run with `verify.ts down <id>`. Copy what you need from `<home>` (memory, pages, secrets checks, `setup/setup.sqlite`, `terminal/platform.jsonl`) into `<evidence>` first. `down` deletes the home.
 
 ## Proof and skip reporting
@@ -31,6 +31,7 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 - Never print a secret value. Check a secrets file with `grep -c '^KEY='`.
 - Report each sub-feature as verified, failed or skipped, with the surface and the entry point used. A skip names the unmet precondition and what covers it elsewhere (a `test/*.test.ts` file, GitHub CI). A vitest run against a fake platform is not a verification on the real platform.
 - `down` keeps `<evidence>` with `gateway.log`, `model.log`, `model.jsonl`, a copy of `bot.sqlite` and `platform.jsonl`, `browser/` and your saved files.
+- Secrets reach a run only from files in `~/.pots/secrets` (as `slack <id> app-create` does), never as a `verify.ts` argument you would have to print.
 
 ## Feature entry contract
 
@@ -50,17 +51,18 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [install-line.md](install-line.md) | `install.sh --no-init` in a throwaway HOME, Linux arm64 | the line with `pots init` and the service, the update run, macOS, Windows, `install.ps1` (CI) |
 | [web-installer.md](web-installer.md) | setup page in headless Chrome, Firefox, WebKit, desktop and phone width | real phone, subscription sign-in, the computer's own browser |
 | [init-terminal.md](init-terminal.md) | `pots init` with flags, or in tmux, with the run's gateway up | the service step, `--system`, Windows' admin prompt (CI) |
-| [chat-apps.md](chat-apps.md) | test channel, Slack, Discord, Feishu, email (AgentMail), Telegram connect | Telegram, Teams, WeChat, WhatsApp, the bot's own browser setup |
-| [messages.md](messages.md) | test channel, terminal, Slack DM, email; Discord and Feishu with a person by hand | Telegram, Teams, WeChat, WhatsApp |
-| [buttons-forms.md](buttons-forms.md) | Slack and Discord with clicks in the shared desktop's Chrome | test channel (no buttons), Telegram, Teams, WhatsApp, Feishu clicks |
-| [files.md](files.md) | test channel in, chat page upload, Slack out | Telegram, Teams, WeChat, WhatsApp, phone file pickers |
+| [chat-apps.md](chat-apps.md) | test channel, Slack, Discord, Feishu, email (AgentMail), Telegram (the bot's side) | a person on Telegram, Teams, WeChat, WhatsApp, the bot's own browser setup |
+| [messages.md](messages.md) | test channel, terminal, Slack DM, email; Telegram sends and edits; Discord and Feishu with a person by hand | a person on Telegram, Teams, WeChat, WhatsApp |
+| [buttons-forms.md](buttons-forms.md) | Slack and Discord with clicks in the shared desktop's Chrome; Telegram buttons posted | test channel (no buttons), Telegram clicks, Teams, WhatsApp, Feishu clicks |
+| [files.md](files.md) | test channel in, chat page upload, Slack and Telegram out | Telegram in, Teams, WeChat, WhatsApp, phone file pickers |
 | [schedule.md](schedule.md) | Linux, any channel, real clock | a computer asleep or off (a stopped gateway stands in) |
 | [children.md](children.md) | Linux with the fake model | a real model choosing children's models |
 | [model-outage.md](model-outage.md) | fake model failures, lines on test channel, terminal, Slack | real provider limits and headers |
 | [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
 | [memory.md](memory.md) | memory files, index, tidy, extraction, turn page with model scripts | a real model's choice of what to keep |
 | [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
-| [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home | `pots service` here, launchd, Task Scheduler, systemd `--system` (CI) |
+| [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, `pots admin` refusing on Linux | `pots service` here, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
+| [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call | `pots mcp login` with a real OAuth server, a real model choosing a tool |
 | [several-bots.md](several-bots.md) | several bots in one run's gateway, terminal and test channel | a second Slack app per run |
 | [chat.md](chat.md) | `pots chat -m`, `pots chat` in tmux, chat page in headless browsers | real phone, macOS and Windows terminals |
 
@@ -77,3 +79,4 @@ Linux arm64, 2026-12-19, evidence in `.verify/<run>/` of the checkout that ran t
 | `s99-before` | order of sends to one place | 7d39bbb^ | real Slack DM, Slack web in Chrome | 3 of 4 bursts out of order |
 | `s99-after` | the same | 7d39bbb (#99) | the same | in order |
 | `tg-connect` | Telegram connect | b3b42c7 | real Telegram | connects; messages need a person's /start |
+| `tg-bot` | Telegram: the bot's send, edit, buttons, a post by the General topic's address, a file; cleanup | c51909d + this skill's fix round | real Telegram, test group TEST | all posted as Telegram returned them; down deleted all 4; no token in the evidence |

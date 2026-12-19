@@ -1,10 +1,10 @@
 // Run one journey, a Playwright script, in each browser engine against a run's pages. Each engine gets its own
-// context with a video, and every request that is not a GET is logged with its status, with link tokens hidden.
+// context with a video, and every request that is not a GET is logged with its status. The journal hides link tokens.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { environment, fail, touchLease, type Flags, type Run } from "./lib.ts";
+import { environment, evidenceFile, fail, type Flags, type Run } from "./lib.ts";
 
 export interface Journey {
   readonly page: Page;
@@ -20,7 +20,8 @@ export interface Journey {
   readonly note: (data: Record<string, unknown>) => void;
 }
 
-const hide = (url: string) => url.replace(/\/([icpdgl])\/[\w-]{16,}/g, "/$1/[link]");
+/** A page link's token, as in /s/<token>, ?link=<token> or #<token>, while the run's gateway still answers it. */
+const hide = (text: string) => text.replace(/(?<=[/=#])[\w-]{16,}/g, "[link]");
 
 export async function browse(run: Run, journeyFile: string | undefined, flags: Flags, setupLink: () => Promise<string>): Promise<void> {
   if (!journeyFile) fail("browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width px] [--height px]");
@@ -30,11 +31,10 @@ export async function browse(run: Run, journeyFile: string | undefined, flags: F
   const viewport = { width: Number(flags.one("width") ?? 1280), height: Number(flags.one("height") ?? 800) };
   const results: Record<string, unknown>[] = [];
   for (const engine of engines) {
-    touchLease(run);
     const dir = join(run.evidence, "browser", `${engine}-${viewport.width}`);
     mkdirSync(dir, { recursive: true });
     const journal = join(dir, "journal.jsonl");
-    const note = (data: Record<string, unknown>) => appendFileSync(journal, `${JSON.stringify({ at: new Date().toISOString(), ...data })}\n`);
+    const note = (data: Record<string, unknown>) => appendFileSync(journal, `${hide(JSON.stringify({ at: new Date().toISOString(), ...data }))}\n`);
     let browser: Browser | undefined;
     try {
       // Chrome is the installed Google Chrome; Firefox and WebKit are Playwright's builds.
@@ -51,10 +51,10 @@ export async function browse(run: Run, journeyFile: string | undefined, flags: F
       page.setDefaultTimeout(15_000);
       page.on("response", (response) => {
         const req = response.request();
-        if (req.method() !== "GET") note({ request: `${req.method()} ${hide(req.url())}`, status: response.status(), origin: req.headers().origin ?? "(none)" });
+        if (req.method() !== "GET") note({ request: `${req.method()} ${req.url()}`, status: response.status(), origin: req.headers().origin ?? "(none)" });
       });
       note({ engine, version: browser.version(), viewport });
-      await journey.default({ page, context, engine, run, setupLink, note, shot: async (name) => void (await page.screenshot({ path: join(dir, `${name}.png`), fullPage: flags.has("full-page") })) });
+      await journey.default({ page, context, engine, run, setupLink, note, shot: async (name) => void (await page.screenshot({ path: evidenceFile(run, join(dir, `${name}.png`)), fullPage: flags.has("full-page") })) });
       await context.close();
       results.push({ engine, version: browser.version(), ok: true });
     } catch (error) {
@@ -64,7 +64,7 @@ export async function browse(run: Run, journeyFile: string | undefined, flags: F
       await browser?.close();
     }
   }
-  writeFileSync(join(run.evidence, "browser", `summary-${viewport.width}.json`), JSON.stringify(results, null, 2));
+  writeFileSync(join(run.evidence, "browser", `summary-${viewport.width}.json`), hide(JSON.stringify(results, null, 2)));
   for (const result of results) console.log(JSON.stringify(result));
   if (results.some((result) => !result.ok)) process.exitCode = 1;
 }

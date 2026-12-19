@@ -1,14 +1,14 @@
 // What every part of verify-pots shares: the run's state and folders, its environment, arguments and failure.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SKILL = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(SKILL, "../../..");
 /** Short, so gateway.sock stays under the socket path limit. */
-export const ROOT = process.env.POTS_VERIFY_ROOT ?? join(tmpdir(), "pots-verify");
-export const EVIDENCE = process.env.POTS_VERIFY_EVIDENCE ?? join(REPO, ".verify");
+export const ROOT = resolve(process.env.POTS_VERIFY_ROOT ?? join(tmpdir(), "pots-verify"));
+export const EVIDENCE = resolve(process.env.POTS_VERIFY_EVIDENCE ?? join(REPO, ".verify"));
 /** On a computer shared with other heavy work, a lock file that npm installs and each run hold (flock). */
 export const LOCK = process.env.POTS_HEAVY_LOCK;
 const BOT = "coworker";
@@ -18,32 +18,41 @@ export interface Run {
   /** The Pots checkout that runs. */
   readonly repo: string;
   readonly commit: string;
-  /** Throwaway: home/ (POTS_HOME), pi/, user/ (HOME), platform/, bin/. Deleted by down. */
+  /** Throwaway: home/ (POTS_HOME), pi/, user/ (HOME), platform/, bin/, runtime/. Deleted by down. */
   readonly dir: string;
   /** Kept by down. */
   readonly evidence: string;
   readonly bot: boolean;
+  /** --env: kept only here, as its values may be secrets. */
   readonly env: Record<string, string>;
   /** With POTS_HEAVY_LOCK: the run lets the lock go after this many seconds without a verify.ts command on it. */
   readonly idle: number;
-  /** And when this process ends: the script or shell that drives the run. */
-  readonly driver?: number;
+  /** And when this process ends: the script or shell that drove the command that took the lock last. */
+  driver?: number;
   /** The lease process that holds the lock (flock's pid). */
   lock?: number;
   model?: { pid: number; url: string; script?: string };
   gateway?: { pid: number; from: number };
   slack?: { app: string; botUser?: string; dm?: string };
+  /** The Telegram test bot is connected: down deletes what it posted. */
+  telegram?: true;
   windows: string[];
 }
 
 // ---------------------------------------------------------------- runs
 
-export const runFile = (id: string) => join(ROOT, "runs", id, "state.json");
+/** A run's ID names its folders, so it is one plain path segment. */
+export function runId(id: string | undefined): string {
+  if (!id) fail("name the run: <id>");
+  if (!/^[\w.-]+$/.test(id) || /^\.+$/.test(id)) fail(`run ID ${id}: letters, digits, '.', '_' and '-', and not only dots`);
+  return id;
+}
+
+export const runFile = (id: string) => join(ROOT, "runs", runId(id), "state.json");
 
 export function load(id: string | undefined): Run {
-  if (!id) fail("name the run: <id>");
-  if (!existsSync(runFile(id))) fail(`no run ${id} (node verify.ts list)`);
-  return JSON.parse(readFileSync(runFile(id), "utf8")) as Run;
+  if (!existsSync(runFile(runId(id)))) fail(`no run ${id} (node verify.ts list)`);
+  return JSON.parse(readFileSync(runFile(id!), "utf8")) as Run;
 }
 
 export function save(run: Run): void {
@@ -54,40 +63,67 @@ export const home = (run: Run) => join(run.dir, "home");
 export const botDir = (run: Run) => join(home(run), "bots", BOT);
 export const leaseFile = (run: Run) => join(run.dir, "lease");
 
-/** Each command on a run, and each wait, says the run is driven now. */
-export function touchLease(run: Run): void {
-  if (existsSync(run.dir)) writeFileSync(leaseFile(run), "");
+/** A command that works on a run drives it: the lease sees that until the command ends. */
+export function drive(run: Run): void {
+  const touch = () => {
+    try {
+      writeFileSync(leaseFile(run), "");
+    } catch {
+      // down deleted the run
+    }
+  };
+  touch();
+  setInterval(touch, 1_000).unref();
 }
 
 export const gatewayLog = (run: Run) => join(run.evidence, "gateway.log");
+
+/** A file in the run's evidence folder, from a name or a path inside it; never outside it. */
+export function evidenceFile(run: Run, name: string): string {
+  const file = resolve(run.evidence, name);
+  const inside = relative(run.evidence, file);
+  if (!inside || isAbsolute(inside) || inside.split(sep)[0] === "..") fail(`${name}: not a file in ${run.evidence}`);
+  mkdirSync(dirname(file), { recursive: true });
+  return file;
+}
+
+/**
+ * What isolates a run: the variables it sets to its own folders, and the person's that it drops (their desktop, their
+ * user bus, their XDG folders). --env cannot set them.
+ */
+export const isolating = (key: string) => /^(POTS_HOME|POTS_VERIFY_\w*|PI_CODING_AGENT_DIR|HOME|USERPROFILE|PATH|XDG_\w*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)$/.test(key);
+
+/** The environment entry that every process of the run starts with and passes on to what it starts. */
+export const marker = (run: Run) => `POTS_VERIFY_RUN=${run.dir}`;
 
 /** The environment of every process of the run: its own home folders, no desktop, no browser to open. */
 export function environment(run: Run): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("POTS_") || ["DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "LC_ALL"].includes(key)) continue;
-    env[key] = value;
+    if (!isolating(key) && !key.startsWith("POTS_") && key !== "LC_ALL") env[key] = value;
   }
   return {
     ...env,
-    POTS_HOME: home(run),
-    PI_CODING_AGENT_DIR: join(run.dir, "pi"),
-    HOME: join(run.dir, "user"),
-    USERPROFILE: join(run.dir, "user"),
-    PATH: `${join(run.dir, "bin")}:${process.env.PATH ?? ""}`,
-    // No way to the person's user service manager: pots service, and the bot's command scopes, find none.
-    XDG_RUNTIME_DIR: join(run.dir, "runtime"),
     BROWSER: "true",
     NO_COLOR: "1",
     LC_MESSAGES: "C",
     ...(run.bot ? { POTS_BOT: BOT } : {}),
     ...run.env,
+    POTS_HOME: home(run),
+    POTS_VERIFY_RUN: run.dir,
+    PI_CODING_AGENT_DIR: join(run.dir, "pi"),
+    HOME: join(run.dir, "user"),
+    USERPROFILE: join(run.dir, "user"),
+    // bin/ first: no browser to open, and no service manager or sudo (verify.ts up writes them).
+    PATH: `${join(run.dir, "bin")}${delimiter}${process.env.PATH ?? ""}`,
+    // No user bus here, so systemd-run and systemctl find no user manager either.
+    XDG_RUNTIME_DIR: join(run.dir, "runtime"),
   };
 }
 
 export function keep(run: Run, flags: Flags, text: string): void {
   const name = flags.one("save");
-  if (name) writeFileSync(join(run.evidence, name), `${text}\n`);
+  if (name) writeFileSync(evidenceFile(run, name), `${text}\n`);
 }
 
 export function fail(message: string): never {
@@ -127,4 +163,3 @@ export class Flags {
   }
 }
 const BOOLEAN = ["no-bot", "look", "keep-slack", "full-page"];
-

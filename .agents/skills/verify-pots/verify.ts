@@ -5,46 +5,92 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { botDir, environment, leaseFile, touchLease, EVIDENCE, fail, Flags, gatewayLog, home, keep, load, LOCK, REPO, ROOT, type Run, runFile, save } from "./lib.ts";
+import { botDir, drive, environment, EVIDENCE, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, REPO, ROOT, type Run, runFile, runId, save } from "./lib.ts";
 
-/** True when pid runs and is a process of this run (its POTS_HOME, or for the lock holder its marker). */
-function ours(pid: number | undefined, run: Run, marker = `POTS_HOME=${home(run)}`): pid is number {
-  if (!pid) return false;
+const SELF = fileURLToPath(import.meta.url);
+const PROC = existsSync("/proc/self/environ");
+
+function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
+    return true;
   } catch {
     return false;
   }
+}
+
+/** True when pid runs and is a process of this run: it started with the run's marker in its environment. */
+function ours(pid: number | undefined, run: Run): pid is number {
+  if (!pid || !alive(pid)) return false;
+  // No /proc (macOS): trust the pid we recorded.
+  if (!PROC) return true;
   try {
-    const environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-    return environ.includes(marker) || cmdline.includes(marker);
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(marker(run));
   } catch {
-    // No /proc (macOS): trust the pid we recorded.
-    return true;
+    return false;
   }
 }
 
-/** The run this command drives, if any. */
-let driving: Run | undefined;
+/** pid and the processes it runs under. */
+function lineage(pid: number): number[] {
+  const pids: number[] = [];
+  for (let at = pid; at > 1 && !pids.includes(at); ) {
+    pids.push(at);
+    try {
+      at = Number(/^PPid:\s*(\d+)/m.exec(readFileSync(`/proc/${at}/status`, "utf8"))?.[1] ?? 0);
+    } catch {
+      break;
+    }
+  }
+  return pids;
+}
+
+/**
+ * Every process of the run, however it was started: the gateway, the model, the lease, and what the bot's commands
+ * left running. Not this process or those it runs under, nor the spared ones and theirs. Without /proc, the recorded ones.
+ */
+function processes(run: Run, spare: number[] = []): number[] {
+  if (!PROC) return [run.gateway?.pid, run.model?.pid, run.lock].filter((pid) => ours(pid, run));
+  const spared = new Set([process.pid, ...spare].flatMap(lineage));
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map(Number)
+    .filter((pid) => !spared.has(pid) && ours(pid, run));
+}
+
+const commandLine = (pid: number) => {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim().slice(0, 160);
+  } catch {
+    return `process ${pid}`;
+  }
+};
+
+/** Stop these processes: SIGTERM, then SIGKILL what is left after `seconds`. */
+async function stop(pids: number[], run: Run, seconds = 30): Promise<void> {
+  for (const pid of pids) if (ours(pid, run)) process.kill(pid, "SIGTERM");
+  const end = Date.now() + seconds * 1000;
+  while (pids.some((pid) => ours(pid, run)) && Date.now() < end) await new Promise((done) => setTimeout(done, 200));
+  for (const pid of pids) if (ours(pid, run)) process.kill(pid, "SIGKILL");
+}
 
 async function waitUntil(what: string, check: () => boolean, seconds: number): Promise<void> {
   const end = Date.now() + seconds * 1000;
   while (!check()) {
     if (Date.now() > end) fail(`timed out after ${seconds}s waiting for ${what}`);
-    // A command that waits is driving its run.
-    if (driving) touchLease(driving);
     await new Promise((done) => setTimeout(done, 200));
   }
 }
 
+/** The gateway's log lines from a byte offset. */
 function logLines(run: Run, from = 0): Record<string, unknown>[] {
   if (!existsSync(gatewayLog(run))) return [];
-  return readFileSync(gatewayLog(run), "utf8")
-    .slice(from)
+  return readFileSync(gatewayLog(run))
+    .subarray(from)
+    .toString("utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => {
@@ -71,18 +117,11 @@ async function startGateway(run: Run): Promise<void> {
       const lines = logLines(run, from);
       const failed = lines.find((line) => line.message === "bot start failed");
       if (failed) fail(`the bot did not start: ${String(failed.error)} (see ${gatewayLog(run)})`);
-      if (!ours(child.pid, run)) fail(`the gateway exited while starting (see ${gatewayLog(run)})`);
+      if (!ours(child.pid, run)) fail(holds(run) ? `the gateway exited while starting (see ${gatewayLog(run)})` : `the lease let the lock go and stopped the run: see the last line of ${gatewayLog(run)}`);
       return lines.some((line) => line.message === "started") && (!run.bot || lines.some((line) => line.message === "bot started"));
     },
     60,
   );
-}
-
-/** group: the whole process group the pid leads, as the lock holder and its sleep. */
-async function stopProcess(pid: number | undefined, run: Run, signal: NodeJS.Signals, marker?: string, group = false): Promise<void> {
-  if (!ours(pid, run, marker)) return;
-  process.kill(group ? -pid : pid, signal);
-  await waitUntil(`pid ${pid} to exit`, () => !ours(pid, run, marker), 30);
 }
 
 // ---------------------------------------------------------------- commands
@@ -104,20 +143,26 @@ async function checkout(commit: string | undefined, depsFrom: string | undefined
 }
 
 async function up(id: string | undefined, flags: Flags): Promise<void> {
-  if (!id || !/^[\w.-]+$/.test(id)) fail("up <id>: letters, digits, '.', '_' and '-'");
-  if (existsSync(runFile(id))) fail(`run ${id} exists: doctor it, or down it first`);
+  if (existsSync(runFile(runId(id)))) fail(`run ${id} exists: doctor it, or down it first`);
+  const env = Object.fromEntries(flags.all("env").map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+  const kept = Object.keys(env).filter(isolating);
+  if (kept.length) fail(`--env ${kept.join(", ")}: the run sets these itself, to keep it apart from this computer's Pots, pi, desktop and service manager`);
   const repo = resolve(flags.one("repo") ?? REPO);
-  const dir = join(ROOT, "runs", id);
-  const evidence = join(EVIDENCE, id);
+  const dir = join(ROOT, "runs", id!);
+  const evidence = join(EVIDENCE, id!);
   for (const sub of ["home", "pi", "user", "platform", "bin", "runtime"]) mkdirSync(join(dir, sub), { recursive: true });
   mkdirSync(evidence, { recursive: true });
   for (const name of ["xdg-open", "open"]) writeFileSync(join(dir, "bin", name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const env = Object.fromEntries(flags.all("env").map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
-  const driver = Number(flags.one("driver") ?? process.env.POTS_VERIFY_DRIVER ?? 0) || undefined;
-  const idle = Number(flags.one("idle") ?? 300);
-  const run: Run = { id, repo, commit: git(repo, "rev-parse", "HEAD"), dir, evidence, bot: !flags.has("no-bot"), env, idle, ...(driver ? { driver } : {}), windows: [] };
+  // A run reaches no service manager and no root: pots service, the bot's commands and a shell of the run get these first.
+  for (const name of ["systemctl", "journalctl", "loginctl", "systemd-run", "launchctl", "sudo"]) {
+    writeFileSync(join(dir, "bin", name), `#!/bin/sh\necho "verify-pots: ${name} is not for a run: it would reach this computer's own service manager (use verify.ts gateway <id> stop|start)" >&2\nexit 1\n`, { mode: 0o755 });
+  }
+  const run: Run = { id: id!, repo, commit: git(repo, "rev-parse", "HEAD"), dir, evidence, bot: !flags.has("no-bot"), env, idle: Number(flags.one("idle") ?? 300), windows: [] };
   save(run);
-  writeFileSync(join(evidence, "run.json"), JSON.stringify({ id, repo, commit: run.commit, started: new Date().toISOString(), flags: flags.raw }, null, 2));
+  drive(run);
+  // --env values stay in the run's state, which down deletes: they may be secrets.
+  const shown = flags.raw.map((arg, i, all) => (all[i - 1] === "--env" ? `${arg.split("=")[0]}=[hidden]` : arg.startsWith("--env=") ? `--env=${arg.slice(6).split("=")[0]}=[hidden]` : arg));
+  writeFileSync(join(evidence, "run.json"), JSON.stringify({ id, repo, commit: run.commit, started: new Date().toISOString(), flags: shown }, null, 2));
 
   await acquire(run, flags);
   await startModel(run, flags.one("script"));
@@ -138,60 +183,59 @@ async function up(id: string | undefined, flags: Flags): Promise<void> {
   console.log(JSON.stringify({ id, repo, commit: run.commit, home: home(run), evidence, model: run.model!.url, gateway: run.gateway!.pid }, null, 2));
 }
 
-const lockMarker = (run: Run) => `pots-verify-lock=${run.id}`;
+const locked = (run: Run) => join(run.dir, "locked");
+const holds = (run: Run) => !LOCK || (ours(run.lock, run) && existsSync(locked(run)));
 
 /**
  * Take the shared lock for this run, if the computer has one and the run does not hold it now. The lease process that
- * holds it lets go, and stops the gateway and the model, as soon as the run is not driven: no verify.ts command on it
- * for run.idle seconds, or its driver process (--driver) ended. gateway start takes it again.
+ * holds it belongs to this command: it lets go, and stops the run's processes, as soon as the run is not driven: no
+ * verify.ts command on it for run.idle seconds, or this command's driver (--driver, $POTS_VERIFY_DRIVER) ended.
  */
 async function acquire(run: Run, flags: Flags): Promise<void> {
-  if (!LOCK || (ours(run.lock, run, lockMarker(run)) && existsSync(join(run.dir, "locked")))) return;
-  rmSync(join(run.dir, "locked"), { force: true });
-  const wait = flags.one("lock-timeout") ?? "3600";
-  const holder = spawn("flock", ["-o", "-w", wait, LOCK, process.execPath, fileURLToPath(import.meta.url), "lease", run.id, lockMarker(run)], { detached: true, stdio: "ignore" });
+  if (holds(run)) return;
+  rmSync(locked(run), { force: true });
+  run.driver = Number(flags.one("driver") ?? process.env.POTS_VERIFY_DRIVER ?? 0) || undefined;
+  const wait = Number(flags.one("lock-timeout") ?? 3600);
+  const holder = spawn("flock", ["-o", "-w", String(wait), LOCK!, process.execPath, SELF, "lease", run.id], { env: { ...process.env, POTS_VERIFY_ROOT: ROOT, POTS_VERIFY_RUN: run.dir }, detached: true, stdio: "ignore" });
+  let ended = false;
+  holder.on("exit", () => (ended = true));
   holder.unref();
   run.lock = holder.pid!;
   save(run);
   console.error(`waiting for ${LOCK} ...`);
-  await waitUntil(`the lock ${LOCK}`, () => existsSync(join(run.dir, "locked")), Number(wait));
+  await waitUntil(
+    `the lock ${LOCK}`,
+    () => {
+      if (ended && !existsSync(locked(run))) fail(`the lease ended before the run had the lock: see the last line of ${gatewayLog(run)}`);
+      return existsSync(locked(run));
+    },
+    wait + 5,
+  );
 }
 
 /** The lease: runs while flock holds the lock for it, and ends (so flock lets go) when the run is no longer driven. */
 async function lease(run: Run): Promise<void> {
-  touchLease(run);
-  writeFileSync(join(run.dir, "locked"), String(process.pid));
-  const stop = (why: string) => {
-    for (const pid of [run.gateway?.pid, run.model?.pid]) if (ours(pid, run)) process.kill(pid, "SIGTERM");
-    rmSync(join(run.dir, "locked"), { force: true });
-    if (existsSync(run.evidence)) appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: lock released, gateway and model stopped: ${why}` })}\n`);
+  const release = async (why: string) => {
+    if (existsSync(run.evidence)) appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: lock released, the run's processes stopped: ${why}` })}\n`);
+    rmSync(locked(run), { force: true });
+    await stop(processes(run, run.driver ? [run.driver] : []), run);
     process.exit(0);
   };
   process.on("SIGTERM", () => process.exit(0));
-  for (;;) {
-    await new Promise((done) => setTimeout(done, 2_000));
+  for (let first = true; ; first = false) {
     if (!existsSync(runFile(run.id))) process.exit(0);
-    const fresh = load(run.id);
-    Object.assign(run, { gateway: fresh.gateway, model: fresh.model });
+    if (run.driver && !alive(run.driver)) await release(`its driver, process ${run.driver}, ended`);
     const idle = (Date.now() - statSync(leaseFile(run)).mtimeMs) / 1000;
-    if (idle > run.idle) stop(`no verify.ts command for ${Math.round(idle)} s`);
-    if (run.driver && !alive(run.driver)) stop(`its driver, process ${run.driver}, ended`);
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    if (idle > run.idle) await release(`no verify.ts command for ${Math.round(idle)} s`);
+    if (first) writeFileSync(locked(run), String(process.pid));
+    await new Promise((done) => setTimeout(done, 2_000));
   }
 }
 
 async function startModel(run: Run, script: string | undefined = run.model?.script): Promise<void> {
   rmSync(join(run.dir, "model.url"), { force: true });
   const out = openSync(join(run.evidence, "model.log"), "a");
-  const model = spawn(process.execPath, [fileURLToPath(import.meta.url), "serve-model", run.id, ...(script ? ["--script", resolve(script)] : [])], { env: environment(run), detached: true, stdio: ["ignore", out, out] });
+  const model = spawn(process.execPath, [SELF, "serve-model", run.id, ...(script ? ["--script", resolve(script)] : [])], { env: { ...environment(run), POTS_VERIFY_ROOT: ROOT }, detached: true, stdio: ["ignore", out, out] });
   closeSync(out);
   model.unref();
   await waitUntil("the fake model", () => existsSync(join(run.dir, "model.url")), 30);
@@ -203,18 +247,22 @@ async function startModel(run: Run, script: string | undefined = run.model?.scri
   );
 }
 
-async function serveModel(id: string | undefined): Promise<void> {
-  const run = load(id);
+async function serveModel(run: Run, custom: string | undefined): Promise<void> {
   const support = (await import(pathToFileURL(join(REPO, "test/support/fake-model.ts")).href)) as typeof import("../../../test/support/fake-model.ts");
-  const custom = process.argv.includes("--script") ? process.argv[process.argv.indexOf("--script") + 1] : undefined;
-  const script = custom ? ((await import(pathToFileURL(resolve(custom)).href)) as { default: Parameters<typeof support.startFakeModel>[0] }).default : support.coworker;
+  type Answer = NonNullable<Parameters<typeof support.startFakeModel>[0]>;
+  const script = custom ? ((await import(pathToFileURL(resolve(custom)).href)) as { default: Answer }).default : support.coworker;
   const log = join(run.evidence, "model.jsonl");
-  const model = await support.startFakeModel(async (req) => {
-    const reply = await script!(req);
-    const kind = support.isChild(req) ? "child" : support.isPing(req) ? "ping" : "agent";
-    appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, last: support.lastUser(req).slice(0, 4000), reply })}\n`);
-    return reply;
-  });
+  // Memory passes and tidies go to a script of yours too; without one they get the fake model's own answers.
+  const memory: Answer = custom ? script : (req) => ({ text: support.isTidy(req) ? "Nothing changed." : "Nothing to save." });
+  const logged =
+    (answer: Answer): Answer =>
+    async (req) => {
+      const reply = await answer(req);
+      const kind = support.isMemoryPass(req) || support.isTidy(req) ? "memory" : support.isChild(req) ? "child" : support.isPing(req) ? "ping" : "agent";
+      appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, last: support.lastUser(req).slice(0, 4000), reply })}\n`);
+      return reply;
+    };
+  const model = await support.startFakeModel(logged(script), { memory: logged(memory) });
   writeFileSync(join(run.dir, "model.url"), model.url);
 }
 
@@ -223,7 +271,7 @@ async function doctor(run: Run): Promise<void> {
   const head = git(run.repo, "rev-parse", "HEAD");
   checks.push(["checkout", head === run.commit, `${run.repo} at ${head.slice(0, 12)}${head === run.commit ? "" : ` (the run started at ${run.commit.slice(0, 12)})`}`]);
   checks.push(["isolated home", home(run) !== join(process.env.HOME ?? "", ".pots"), home(run)]);
-  const held = !LOCK || (ours(run.lock, run, lockMarker(run)) && existsSync(join(run.dir, "locked")));
+  const held = holds(run);
   checks.push(["lock", held, !LOCK ? "none (POTS_HEAVY_LOCK unset)" : held ? `${LOCK}, lease ${run.lock}, lets go after ${run.idle} s without a command${run.driver ? ` or when process ${run.driver} ends` : ""}` : `not held: the run was not driven and let it go, see gateway.log (gateway <id> start takes it again)`]);
   checks.push(["fake model", ours(run.model?.pid, run) && (await answers(run.model!.url)), run.model?.url ?? "not started"]);
   checks.push(["gateway", ours(run.gateway?.pid, run), `pid ${run.gateway?.pid ?? "-"}, log ${gatewayLog(run)}`]);
@@ -246,9 +294,8 @@ function answers(url: string): Promise<boolean> {
   });
 }
 
+/** The checkout's pots on the run's home. pots service and every other way to a service manager fail there (bin/). */
 function potsCommand(run: Run, args: string[], inherit = true): { ok: boolean; out: string } {
-  // launchd, systemd and Task Scheduler know one Pots service per user: the person's own.
-  if (args[0] === "service") fail("pots service acts on the person's own service, not on this run's gateway: use gateway <id> stop|start");
   try {
     const out = execFileSync(process.execPath, [join(run.repo, "src/cli/pots.ts"), ...args], { cwd: run.repo, env: environment(run), encoding: "utf8", timeout: 120_000, stdio: inherit ? ["inherit", "pipe", "inherit"] : "pipe" });
     if (inherit) process.stdout.write(out);
@@ -267,12 +314,16 @@ function potsCommand(run: Run, args: string[], inherit = true): { ok: boolean; o
 function say(run: Run, args: string[], flags: Flags): void {
   const [place, person, text] = args;
   if (!place || !person || text === undefined) fail("say <id> <place> <person> <text> [--thread <message id>] [--file <path>]");
-  const files = flags.all("file").map((file) => {
-    const name = file.split("/").pop()!;
-    copyFileSync(file, join(run.dir, "platform", name));
-    return { name, url: name };
+  const message = `m-${randomUUID()}`;
+  // Each file in a folder of its own, as a platform keeps each upload apart: two files may have one name.
+  const files = flags.all("file").map((file, i) => {
+    const url = join("files", message, String(i), basename(file));
+    mkdirSync(dirname(join(run.dir, "platform", url)), { recursive: true });
+    copyFileSync(file, join(run.dir, "platform", url));
+    const type = execFileSync("file", ["--brief", "--mime-type", file], { encoding: "utf8", timeout: 10_000 }).trim();
+    return { name: basename(file), type, size: statSync(file).size, url };
   });
-  const record = { id: `m-${randomUUID()}`, at: Date.now(), place, person, type: "message", text, ...(flags.one("thread") ? { thread: flags.one("thread") } : {}), ...(files.length ? { files } : {}) };
+  const record = { id: message, at: Date.now(), place, person, type: "message", text, ...(flags.one("thread") ? { thread: flags.one("thread") } : {}), ...(files.length ? { files } : {}) };
   appendFileSync(join(run.dir, "platform", "platform.jsonl"), `${JSON.stringify(record)}\n`);
   console.log(record.id);
 }
@@ -330,20 +381,49 @@ function setupLink(run: Run): Promise<string> {
   });
 }
 
+/** A shell of the run's own: the environment goes into a file of the run, and stdout names only the file. */
+function shellEnv(run: Run): void {
+  const env = environment(run);
+  const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+  const unset = Object.keys(process.env).filter((key) => !(key in env) && /^[A-Za-z_]\w*$/.test(key));
+  const lines = [...unset.map((key) => `unset ${key}`), ...Object.entries(env).filter(([key]) => process.env[key] !== env[key]).map(([key, value]) => `export ${key}=${quote(value ?? "")}`)];
+  const file = join(run.dir, "env.sh");
+  writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
+  console.log(`. ${quote(file)}`);
+}
+
+/** The run's secrets, the values in its home's secrets/*.env, out of every evidence file, so the folder can be shared. */
+function redact(run: Run): void {
+  const dir = join(home(run), "secrets");
+  const values = (existsSync(dir) ? readdirSync(dir) : []).flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n").map((line) => line.slice(line.indexOf("=") + 1).trim())).filter((value) => value.length >= 8);
+  const has = (file: string) => values.some((value) => readFileSync(file).includes(value));
+  for (const name of readdirSync(run.evidence, { recursive: true, encoding: "utf8" })) {
+    const file = join(run.evidence, name);
+    if (!statSync(file).isFile() || !has(file)) continue;
+    if (file.endsWith(".sqlite")) {
+      const db = new DatabaseSync(file);
+      for (const { name: table } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]) {
+        for (const { name: column } of db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as { name: string }[]) {
+          for (const value of values) db.prepare(`UPDATE "${table}" SET "${column}" = replace("${column}", ?, '[secret]') WHERE instr("${column}", ?) > 0`).run(value, value);
+        }
+      }
+      // Without it, the old values stay in the file's free pages.
+      db.exec("VACUUM");
+      db.close();
+    } else {
+      // latin1 maps each byte to one character, so a file that is not text keeps its other bytes.
+      const text = values.reduce((bytes, value) => bytes.replaceAll(value, "[secret]"), readFileSync(file).toString("latin1"));
+      writeFileSync(file, Buffer.from(text, "latin1"));
+    }
+    console.log(has(file) ? `a secret of the run is still in ${file}: delete it before you share the evidence` : `took the run's secrets out of ${name}`);
+  }
+}
+
 async function down(run: Run, flags: Flags): Promise<void> {
   if (run.slack && !flags.has("keep-slack")) await (await import("./slack.ts")).deleteApp(run);
+  if (run.telegram) await (await import("./telegram.ts")).cleanup(run);
   if (run.windows.length) (await import("./screen.ts")).closeWindows(run);
-  await stopProcess(run.gateway?.pid, run, "SIGTERM").catch(() => stopProcess(run.gateway?.pid, run, "SIGKILL"));
-  await stopProcess(run.model?.pid, run, "SIGTERM");
-  // What the bot's commands still run (src/agent/scopes.ts).
-  if (process.platform === "linux") {
-    const hash = (await import("node:crypto")).createHash("sha256").update(resolve(home(run))).digest("hex").slice(0, 8);
-    try {
-      execFileSync("systemctl", ["--user", "stop", `app-pots-${hash}.slice`], { stdio: "ignore", timeout: 10_000 });
-    } catch {
-      // no user manager, or nothing ran
-    }
-  }
+  await stop([run.gateway?.pid, run.model?.pid].filter((pid) => ours(pid, run)), run);
   const db = join(botDir(run), "bot.sqlite");
   if (existsSync(db)) {
     const copy = new DatabaseSync(db, { readOnly: true });
@@ -353,7 +433,16 @@ async function down(run: Run, flags: Flags): Promise<void> {
   }
   const platformFile = join(run.dir, "platform", "platform.jsonl");
   if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, "platform.jsonl"));
-  await stopProcess(run.lock, run, "SIGTERM", lockMarker(run), true);
+  redact(run);
+  if (ours(run.lock, run)) {
+    // flock and the lease: flock leads their process group.
+    process.kill(-run.lock, "SIGTERM");
+    await waitUntil("the lease to end", () => !ours(run.lock, run), 30);
+  }
+  // What the bot's commands left running, and anything else that started in the run.
+  const left = processes(run);
+  if (left.length) console.log(`stopped what the run left running:\n${left.map(commandLine).join("\n")}`);
+  await stop(left, run, 10);
   rmSync(run.dir, { recursive: true, force: true });
   console.log(`down. evidence kept in ${run.evidence}:\n${readdirSync(run.evidence, { recursive: true }).join("\n")}`);
 }
@@ -361,7 +450,7 @@ async function down(run: Run, flags: Flags): Promise<void> {
 function list(): void {
   const runs = join(ROOT, "runs");
   for (const id of existsSync(runs) ? readdirSync(runs) : []) {
-    if (!existsSync(runFile(id))) continue;
+    if (!existsSync(join(runs, id, "state.json"))) continue;
     const run = load(id);
     console.log(`${id}\t${run.commit.slice(0, 12)}\tgateway ${ours(run.gateway?.pid, run) ? "up" : "down"}\t${run.evidence}`);
   }
@@ -385,10 +474,10 @@ const HELP = `verify-pots: a real, isolated Pots, used as a person would. Eviden
           [--bot-json '<json merged into bot.json>'] [--env KEY=VALUE]...
                                               start a fake model and a gateway (one bot, "coworker", on the test channel)
   doctor <id>                                 is this run worth driving? exit 1 if not
-  gateway <id> stop|start|kill [--at <unix ms>]
+  gateway <id> stop|start [--driver <pid>]|kill [--at <unix ms>]
                                               stop (SIGTERM), start again on the same home, or kill (SIGKILL, a crash),
                                               with --at at that millisecond
-  env <id>                                    the run's environment for a shell: eval "$(node verify.ts env <id>)", then
+  env <id>                                    a shell of the run: eval "$(node verify.ts env <id>)", then
                                               node <checkout>/src/cli/pots.ts ... (pots chat, init in tmux)
   say <id> <place> <person> <text> [--thread <id>] [--file <path>]...
                                               a person writes on the test channel
@@ -401,99 +490,102 @@ const HELP = `verify-pots: a real, isolated Pots, used as a person would. Eviden
                                               run a Playwright journey in each engine, with video, screenshots, POSTs
   slack <id> app-create|dm <text>|history [--save <name>]|cleanup|app-delete
                                               a throwaway Slack app for this run's bot, and a person in its DM
-  screen <id> open <url>|shot <name>|close    the shared desktop's signed-in Chrome (DISPLAY=:0): own windows only
-  down <id> [--keep-slack]                    stop all, delete the platform objects and the home, keep the evidence
+  telegram <id> connect|cleanup               the Telegram test bot for this run's bot; cleanup (and down) deletes what
+                                              it posted
+  screen <id> open <http(s) url>|shot <name> [--window <id>]|close
+                                              the shared desktop's signed-in Chrome (DISPLAY=:0): own windows only
+  down <id> [--keep-slack]                    stop all the run's processes, delete the platform objects and the home,
+                                              keep the evidence
   list                                        runs on this computer
 `;
 
 // ---------------------------------------------------------------- main
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [command, ...rest] = process.argv.slice(2);
-  const flags = new Flags(rest);
-  const [id, ...args] = flags.positional;
-  if (id && command !== "up" && command !== "lease" && existsSync(runFile(id))) {
-    driving = load(id);
-    touchLease(driving);
+const [command, ...rest] = process.argv.slice(2);
+const flags = new Flags(rest);
+const [id, ...args] = flags.positional;
+/** The run a command works on; the command drives it until it ends. */
+const driven = () => {
+  const run = load(id);
+  drive(run);
+  return run;
+};
+switch (command) {
+  case "lease":
+    await lease(load(id));
+    break;
+  case "serve-model":
+    await serveModel(load(id), flags.one("script"));
+    break;
+  case "checkout":
+    await checkout(id, flags.one("deps-from"));
+    break;
+  case "up":
+    await up(id, flags);
+    break;
+  case "doctor":
+    await doctor(driven());
+    break;
+  case "gateway": {
+    const run = driven();
+    if (args[0] === "start") {
+      await acquire(run, flags);
+      if (!ours(run.model?.pid, run)) await startModel(run);
+      await startGateway(run);
+    } else if (args[0] === "stop") await stop([run.gateway?.pid].filter((pid) => ours(pid, run)), run);
+    else if (args[0] === "kill") {
+      // --at: at that moment (Unix ms), to the millisecond, as a power cut at the worst time.
+      const at = Number(flags.one("at") ?? 0);
+      if (at - Date.now() > 50) await new Promise((done) => setTimeout(done, at - Date.now() - 50));
+      while (Date.now() < at);
+      if (ours(run.gateway?.pid, run)) process.kill(run.gateway!.pid, "SIGKILL");
+      await waitUntil("the gateway to die", () => !ours(run.gateway?.pid, run), 30);
+    } else fail("gateway <id> stop|start|kill");
+    appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: gateway ${args[0]}` })}\n`);
+    break;
   }
-  switch (command) {
-    case "lease":
-      await lease(load(id));
-      break;
-    case "checkout":
-      await checkout(id, flags.one("deps-from"));
-      break;
-    case "up":
-      await up(id, flags);
-      break;
-    case "serve-model":
-      await serveModel(id);
-      break;
-    case "doctor":
-      await doctor(load(id));
-      break;
-    case "gateway": {
-      const run = load(id);
-      if (args[0] === "start") {
-        await acquire(run, flags);
-        if (!ours(run.model?.pid, run)) await startModel(run);
-        await startGateway(run);
-      }
-      else if (args[0] === "stop") await stopProcess(run.gateway?.pid, run, "SIGTERM");
-      else if (args[0] === "kill") {
-        // --at: at that moment (Unix ms), to the millisecond, as a power cut at the worst time.
-        const at = Number(flags.one("at") ?? 0);
-        if (at - Date.now() > 50) await new Promise((done) => setTimeout(done, at - Date.now() - 50));
-        while (Date.now() < at);
-        await stopProcess(run.gateway?.pid, run, "SIGKILL");
-      }
-      else fail("gateway <id> stop|start|kill");
-      appendFileSync(gatewayLog(run), `${JSON.stringify({ time: new Date().toISOString(), message: `verify: gateway ${args[0]}` })}\n`);
-      break;
-    }
-    case "env": {
-      // For a terminal of the run's own: eval "$(node verify.ts env <id>)". Unsets what this shell has that the run must not.
-      const env = environment(load(id));
-      const unset = Object.keys(process.env).filter((key) => !(key in env));
-      console.log([...unset.map((key) => `unset ${key}`), ...Object.entries(env).filter(([key]) => process.env[key] !== env[key]).map(([key, value]) => `export ${key}=${JSON.stringify(value)}`)].join("\n"));
-      break;
-    }
-    case "say":
-      say(load(id), args, flags);
-      break;
-    case "platform":
-      platform(load(id), args[0], flags);
-      break;
-    case "pots":
-      potsCommand(load(id), process.argv.slice(process.argv.indexOf(id!) + 1));
-      break;
-    case "db":
-      query(load(id), args[0], flags);
-      break;
-    case "wait":
-      await wait(load(id), flags);
-      break;
-    case "setup-link":
-      console.log(await setupLink(load(id)));
-      break;
-    case "browser":
-      await (await import("./browser.ts")).browse(load(id), args[0], flags, () => setupLink(load(id)));
-      break;
-    case "slack":
-      await (await import("./slack.ts")).slack(load(id), args, flags);
-      break;
-    case "screen":
-      await (await import("./screen.ts")).screen(load(id), args, flags);
-      break;
-    case "down":
-      await down(load(id), flags);
-      break;
-    case "list":
-      list();
-      break;
-    default:
-      console.log(HELP);
-      if (command && command !== "help") process.exitCode = 2;
+  case "env":
+    shellEnv(driven());
+    break;
+  case "say":
+    say(driven(), args, flags);
+    break;
+  case "platform":
+    platform(driven(), args[0], flags);
+    break;
+  case "pots":
+    potsCommand(driven(), process.argv.slice(process.argv.indexOf(id!) + 1));
+    break;
+  case "db":
+    query(driven(), args[0], flags);
+    break;
+  case "wait":
+    await wait(driven(), flags);
+    break;
+  case "setup-link":
+    console.log(await setupLink(driven()));
+    break;
+  case "browser": {
+    const run = driven();
+    await (await import("./browser.ts")).browse(run, args[0], flags, () => setupLink(run));
+    break;
   }
+  case "slack":
+    await (await import("./slack.ts")).slack(driven(), args, flags);
+    break;
+  case "telegram":
+    await (await import("./telegram.ts")).telegram(driven(), args);
+    break;
+  case "screen":
+    await (await import("./screen.ts")).screen(driven(), args, flags);
+    break;
+  case "down":
+    await down(driven(), flags);
+    break;
+  case "list":
+    list();
+    break;
+  default:
+    console.log(HELP);
+    if (command && command !== "help") process.exitCode = 2;
 }
-

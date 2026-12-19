@@ -2,7 +2,7 @@
 
 People send the bot files with a message. The gateway downloads each one into the bot's `files/tmp/` as soon as the message comes, up to 10 MB, and the wake gives their paths on the computer. The log keeps each file's name, type, size and URL, so the bot can download it again; a file that was not saved comes with its URL. The bot sends files with the chat app's own method through `call`, such as Slack's `files.uploadV2`. On the chat page, a person attaches files to a message.
 
-**Surfaces.** Verifiable here: files in on the test channel, files in on the chat page (headless browsers), files out on real Slack; Discord, Feishu and email by hand. Not reachable: Telegram, Teams, WeChat, WhatsApp, a phone's file picker, the 30-day cleanup.
+**Surfaces.** Verifiable here: files in on the test channel, files in on the chat page (headless browsers), files out on real Slack and on real Telegram (`pots <id> call telegram sendDocument`, the test group in chat-apps.md); Discord, Feishu and email by hand. Not reachable: files in on Telegram (a person sends them), Teams, WeChat, WhatsApp, a phone's file picker, the 30-day cleanup.
 
 ## Sub-features
 

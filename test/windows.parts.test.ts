@@ -429,6 +429,46 @@ describe("Windows' lock screen", () => {
     await lock.stop();
   });
 
+  it("presses no key once the screen command no longer holds the screen, and types again a PIN it did not finish", async () => {
+    writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
+    const { state, system } = windows({ pin: "1234", needsEnter: true });
+    const opened = system.keys;
+    const pressed: number[] = [];
+    let holds = true;
+    let lastBeforeLosing = keysym("1");
+    system.keys = async (target) => {
+      const keys = await opened(target);
+      return {
+        press: async (key) => {
+          pressed.push(key);
+          await keys.press(key);
+          if (key === lastBeforeLosing) holds = false;
+        },
+        close: () => keys.close(),
+      };
+    };
+    const { vnc } = own();
+    const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
+    const tried = join(lockState, "pin-tried");
+    const owed = join(lockState, "relock-owed");
+
+    const lost = await lock.beforeScreen(() => holds);
+    expect(pressed).toEqual([KEYSYM.control, keysym("1")]);
+    expect(lost).toMatchObject({ locked: true, unlocked: false });
+    expect(state.locked).toBe(true);
+    expect([existsSync(tried), existsSync(owed)]).toEqual([false, false]);
+
+    pressed.length = 0;
+    holds = true;
+    lastBeforeLosing = keysym("4");
+    const lostBeforeEnter = await lock.beforeScreen(() => holds);
+    expect(pressed).toEqual([KEYSYM.control, ...[..."1234"].map(keysym)]);
+    expect(lostBeforeEnter).toMatchObject({ locked: true, unlocked: false });
+    expect(state.locked).toBe(true);
+    expect([existsSync(tried), existsSync(owed)]).toEqual([true, false]);
+    await lock.stop();
+  });
+
   it("keeps a PIN it typed without seeing the screen unlock as tried, also for the next gateway, until the file changes", async () => {
     writeFileSync(join(secrets, PIN_FILE), "PIN=1234\n");
     const wrong = windows({ pin: "9999" });

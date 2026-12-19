@@ -21,6 +21,12 @@ const LOGINS_MS = 30_000 * TIME_SCALE;
 
 export const MODEL_BACK_ENTRY = "bot.model-back";
 
+const UNGUARDED = Symbol("unguarded");
+
+export function unguarded(models: Models): Models {
+  return (models as Models & { [UNGUARDED]?: Models })[UNGUARDED] ?? models;
+}
+
 export interface Failing {
   since: number;
   last: number;
@@ -449,6 +455,7 @@ export class Availability {
     const classify: Models["classify"] = (model, context, options) => this.#classify(models, model, context, options);
     const wrapped = new Proxy(models, {
       get(target, property) {
+        if (property === UNGUARDED) return target;
         if (property === "streamSimple") return streamSimple;
         if (property === "completeSimple") return completeSimple;
         if (property === "classify") return classify;

@@ -14,6 +14,7 @@ export const PIN_FILE = "windows-pin.env";
 const RELOCK_CHECK_MS = 5_000;
 const RELOCK_OWED_REFRESH_MS = 60_000;
 const RELOCK_OWED_FRESH_MS = 5 * 60_000;
+const NOT_HELD = "this screen command no longer holds the screen";
 
 const execFileAsync = promisify(execFile);
 
@@ -229,11 +230,11 @@ export class WindowsLock {
     return turn;
   }
 
-  beforeScreen(): Promise<Unlock> {
-    return this.#queue(() => this.#beforeScreen());
+  beforeScreen(held: () => boolean): Promise<Unlock> {
+    return this.#queue(() => this.#beforeScreen(held));
   }
 
-  async #beforeScreen(): Promise<Unlock> {
+  async #beforeScreen(held: () => boolean): Promise<Unlock> {
     let locked: boolean;
     try {
       locked = await this.#system.locked();
@@ -271,7 +272,7 @@ export class WindowsLock {
       return failed(error instanceof Error ? error.message : String(error));
     }
     try {
-      const typed = await this.#type(use.target, pin, stamp);
+      const typed = await this.#type(use.target, pin, stamp, held);
       if (typed !== "unlocked") {
         if (typed !== "failed") return typed === "not locked" ? { locked: false } : failed(typed);
         this.#owedNoMore();
@@ -293,13 +294,14 @@ export class WindowsLock {
     }
   }
 
-  async #type(target: VncTarget, pin: string, stamp: string): Promise<"unlocked" | "failed" | "not locked" | string> {
+  async #type(target: VncTarget, pin: string, stamp: string, held: () => boolean): Promise<"unlocked" | "failed" | "not locked" | string> {
     const wrong = await this.#system.wrongServer(target.port);
     if (wrong) return wrong;
     if (!(await this.#system.locked())) return "not locked";
     const keys = await this.#system.keys(target);
     try {
       if (!(await this.#system.locked())) return "not locked";
+      if (!held()) return NOT_HELD;
       await keys.press(KEYSYM.control);
       await this.#system.sleep(1_500);
       if (!(await this.#system.locked())) return "not locked";
@@ -309,9 +311,18 @@ export class WindowsLock {
         return `Pots could not note the relock it would owe: ${error instanceof Error ? error.message : String(error)}`;
       }
       this.#markTried(stamp);
-      for (const char of pin) await keys.press(char.codePointAt(0)!);
+      const lost = (wholePinTyped: boolean) => {
+        if (!wholePinTyped) this.#forgetTried();
+        this.#owedNoMore();
+        return NOT_HELD;
+      };
+      for (const char of pin) {
+        if (!held()) return lost(false);
+        await keys.press(char.codePointAt(0)!);
+      }
       await this.#system.sleep(1_500);
       if (!(await this.#system.locked())) return this.#unlocked();
+      if (!held()) return lost(true);
       await keys.press(KEYSYM.enter);
       for (let wait = 0; wait < 5; wait++) {
         await this.#system.sleep(1_000);
@@ -332,12 +343,16 @@ export class WindowsLock {
     }
   }
 
-  #unlocked(): "unlocked" {
+  #forgetTried(): void {
     try {
       rmSync(this.#triedFile, { force: true });
     } catch (error) {
       this.#options.print?.("could not remove the note of the PIN as tried", { error: String(error) });
     }
+  }
+
+  #unlocked(): "unlocked" {
+    this.#forgetTried();
     return "unlocked";
   }
 

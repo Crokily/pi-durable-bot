@@ -311,6 +311,7 @@ describe("Windows' lock screen", () => {
 
   const holder = { bot: "/bots/ada", name: "Ada", agent: "the main agent", conversation: "1" };
   const keysym = (char: string) => char.codePointAt(0)!;
+  const held = () => true;
 
   it("presses keys through a VNC server that answers only update requests for an area on a display", async () => {
     const apple = await FakeVnc.start({ password: "pw", width: 5120, height: 2003, displays: [{ x: 2560, y: 0, width: 2560, height: 1440 }] });
@@ -335,7 +336,7 @@ describe("Windows' lock screen", () => {
     const { system } = windows({ pin: "1234" });
     const { uses, vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
-    const unlock = await lock.beforeScreen();
+    const unlock = await lock.beforeScreen(held);
     expect(unlock).toMatchObject({ locked: true, unlocked: false });
     expect(unlock.locked && unlock.note).toContain("Windows' screen is locked: its sign-in screen covers the desktop");
     expect(unlock.locked && unlock.note).toContain(`pots page secret --file ${PIN_FILE} --keys PIN`);
@@ -351,14 +352,14 @@ describe("Windows' lock screen", () => {
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000 });
     const taken = leases.take("windows", holder);
     expect(taken.ok).toBe(true);
-    expect(await lock.beforeScreen()).toMatchObject({ locked: true, unlocked: true, note: expect.stringContaining("Pots unlocked it with the person's PIN") });
+    expect(await lock.beforeScreen(held)).toMatchObject({ locked: true, unlocked: true, note: expect.stringContaining("Pots unlocked it with the person's PIN") });
     expect(state.locked).toBe(false);
     const pressed = server.connections[0]!.keys;
     expect(pressed.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...[..."1234"].map(keysym)]);
     expect(uses).toEqual({ acquired: 1, released: 1 });
     await lock.checkRelock();
     expect(state.locks).toBe(0);
-    expect(await lock.beforeScreen()).toEqual({ locked: false });
+    expect(await lock.beforeScreen(held)).toEqual({ locked: false });
     if (taken.ok) taken.done();
     leases.release(holder.bot, holder.conversation);
     await lock.checkRelock();
@@ -373,23 +374,23 @@ describe("Windows' lock screen", () => {
     const long = windows({ pin: "a1b2c3", needsEnter: true });
     const { vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: long.system });
-    expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+    expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
     expect(server.connections[0]!.keys.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control, ...[..."a1b2c3"].map(keysym), KEYSYM.enter]);
     lock.stop();
 
     writeFileSync(join(secrets, PIN_FILE), "PIN=0000\n");
     const wrong = windows({ pin: "9999" });
     const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
-    const failed = await again.beforeScreen();
+    const failed = await again.beforeScreen(held);
     expect(failed).toMatchObject({ locked: true, unlocked: false });
     expect(failed.locked && failed.note).toContain("but it stayed locked. Pots does not type it again until the file changes");
     const connections = server.connections.length;
-    const second = await again.beforeScreen();
+    const second = await again.beforeScreen(held);
     expect(second.locked && second.note).toContain("did not unlock it before, so Pots does not type it again until the file changes");
     expect(server.connections).toHaveLength(connections);
     writeFileSync(join(secrets, PIN_FILE), "PIN=9999\n");
     utimesSync(join(secrets, PIN_FILE), new Date(), new Date(Date.now() + 5_000));
-    expect(await again.beforeScreen()).toMatchObject({ unlocked: true });
+    expect(await again.beforeScreen(held)).toMatchObject({ unlocked: true });
     again.stop();
   });
 
@@ -398,7 +399,7 @@ describe("Windows' lock screen", () => {
     const other = windows({ pin: "1234", wrongServer: "Pots' VNC service shows another session than this one" });
     const { vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: other.system });
-    const unlock = await lock.beforeScreen();
+    const unlock = await lock.beforeScreen(held);
     expect(unlock.locked && unlock.note).toContain("Pots did not unlock it: Pots' VNC service shows another session than this one");
     expect(server.connections).toHaveLength(0);
     expect(existsSync(join(lockState, "pin-tried"))).toBe(false);
@@ -408,7 +409,7 @@ describe("Windows' lock screen", () => {
     let calls = 0;
     person.system.locked = async () => (++calls >= 2 ? false : looks());
     const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: person.system });
-    expect(await again.beforeScreen()).toEqual({ locked: false });
+    expect(await again.beforeScreen(held)).toEqual({ locked: false });
     expect(server.connections).toHaveLength(0);
     await again.checkRelock();
     expect(person.state.locks).toBe(0);
@@ -424,7 +425,7 @@ describe("Windows' lock screen", () => {
     person.system.locked = async () => (++calls >= 3 ? false : looks());
     const { vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: person.system });
-    expect(await lock.beforeScreen()).toEqual({ locked: false });
+    expect(await lock.beforeScreen(held)).toEqual({ locked: false });
     expect(server.connections.flatMap((connection) => connection.keys)).toEqual([]);
     await lock.stop();
   });
@@ -474,10 +475,10 @@ describe("Windows' lock screen", () => {
     const wrong = windows({ pin: "9999" });
     const { vnc } = own();
     const first = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
-    expect(await first.beforeScreen()).toMatchObject({ unlocked: false });
+    expect(await first.beforeScreen(held)).toMatchObject({ unlocked: false });
     const connections = server.connections.length;
     const second = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system });
-    const again = await second.beforeScreen();
+    const again = await second.beforeScreen(held);
     expect(again.locked && again.note).toContain("did not unlock it before");
     expect(server.connections).toHaveLength(connections);
     first.stop();
@@ -489,7 +490,7 @@ describe("Windows' lock screen", () => {
     const flaky = windows({ pin: "1234", lockFails: 1 });
     const { vnc } = own();
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: flaky.system, relockCheckMs: 60_000 });
-    expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+    expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
     await lock.checkRelock();
     expect(flaky.state).toMatchObject({ locks: 1, locked: false });
     await lock.checkRelock();
@@ -498,7 +499,7 @@ describe("Windows' lock screen", () => {
     expect(flaky.state.locks).toBe(2);
 
     const taken = leases.take("windows", holder);
-    expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+    expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
     await lock.checkRelock();
     expect(flaky.state.locked).toBe(false);
     await lock.stop();
@@ -512,7 +513,7 @@ describe("Windows' lock screen", () => {
     const { system } = windows({ pin: "1234" });
     const { vnc } = own("portable");
     const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system });
-    const unlock = await lock.beforeScreen();
+    const unlock = await lock.beforeScreen(held);
     expect(unlock.locked && unlock.note).toContain("Pots did not unlock it: Pots' VNC server runs as this user, not as a Windows service");
     expect(server.connections).toHaveLength(0);
     lock.stop();
@@ -533,7 +534,7 @@ describe("Windows' lock screen", () => {
       const { vnc } = own();
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000, now });
       const taken = leases.take("windows", holder);
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       expect(owed()).toEqual({ session: "1", at: clock });
       expect(readFileSync(owedFile(), "utf8")).not.toContain("1234");
       const unlockedAt = clock;
@@ -558,14 +559,14 @@ describe("Windows' lock screen", () => {
       const taken = leases.take("windows", holder);
       const first = windows({ pin: "1234" });
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: first.system, now });
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       await lock.stop();
       expect(first.state.locked).toBe(true);
       expect(existsSync(owedFile())).toBe(false);
 
       const failing = windows({ pin: "1234", lockFails: 1 });
       const again = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: failing.system, now });
-      expect(await again.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await again.beforeScreen(held)).toMatchObject({ unlocked: true });
       await again.stop();
       expect(failing.state.locked).toBe(false);
       expect(existsSync(owedFile())).toBe(true);
@@ -579,11 +580,11 @@ describe("Windows' lock screen", () => {
       const { vnc } = own();
       const taken = leases.take("windows", holder);
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, now });
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       expect(existsSync(owedFile())).toBe(true);
       state.locked = true;
       rmSync(join(secrets, PIN_FILE));
-      expect(await lock.beforeScreen()).toMatchObject({ locked: true, unlocked: false });
+      expect(await lock.beforeScreen(held)).toMatchObject({ locked: true, unlocked: false });
       expect(existsSync(owedFile())).toBe(false);
       await lock.stop();
       if (taken.ok) taken.done();
@@ -645,7 +646,7 @@ describe("Windows' lock screen", () => {
         };
       };
       const first = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: quick.system, now });
-      expect(await first.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await first.beforeScreen(held)).toMatchObject({ unlocked: true });
       expect(notedAtDigits).toEqual([true, true, true, true]);
       await first.stop();
       expect(existsSync(owedFile())).toBe(false);
@@ -653,7 +654,7 @@ describe("Windows' lock screen", () => {
       mkdirSync(join(owedFile(), "in-the-way"), { recursive: true });
       const blocked = windows({ pin: "1234" });
       const second = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: blocked.system, now });
-      const unlock = await second.beforeScreen();
+      const unlock = await second.beforeScreen(held);
       expect(unlock.locked && unlock.note).toContain("Pots could not note the relock it would owe");
       expect(server.connections.at(-1)!.keys.filter((key) => key.down).map((key) => key.keysym)).toEqual([KEYSYM.control]);
       expect(existsSync(join(lockState, "pin-tried"))).toBe(false);
@@ -662,7 +663,7 @@ describe("Windows' lock screen", () => {
 
       const wrong = windows({ pin: "9999" });
       const third = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: wrong.system, now });
-      expect(await third.beforeScreen()).toMatchObject({ unlocked: false });
+      expect(await third.beforeScreen(held)).toMatchObject({ unlocked: false });
       expect(existsSync(owedFile())).toBe(false);
       await third.stop();
 
@@ -679,7 +680,7 @@ describe("Windows' lock screen", () => {
         return looks();
       };
       const fourth = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: unclear.system, relockCheckMs: 60_000, now });
-      expect(await fourth.beforeScreen()).toMatchObject({ unlocked: false });
+      expect(await fourth.beforeScreen(held)).toMatchObject({ unlocked: false });
       expect(existsSync(owedFile())).toBe(true);
       await fourth.checkRelock();
       expect(unclear.state).toMatchObject({ locks: 1, locked: true });
@@ -693,7 +694,7 @@ describe("Windows' lock screen", () => {
       const { state, system } = windows({ pin: "1234" });
       const { vnc } = own();
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000, now });
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       expect(existsSync(owedFile())).toBe(true);
       await lock.checkRelock();
       expect(state).toMatchObject({ locks: 1, locked: true });
@@ -706,7 +707,7 @@ describe("Windows' lock screen", () => {
       const { vnc } = own();
       const taken = leases.take("windows", holder);
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000, now });
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       const before = statSync(owedFile()).ino;
       clock += 70_000;
       await lock.checkRelock();
@@ -812,7 +813,7 @@ describe("Windows' lock screen", () => {
       const { vnc } = own();
       const taken = leases.take("windows", holder);
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system: slow.system, now });
-      expect(await lock.beforeScreen()).toMatchObject({ unlocked: true });
+      expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
       let looksLeft = 0;
       slow.system.lock = async () => {
         slow.state.locks++;

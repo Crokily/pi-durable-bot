@@ -497,8 +497,8 @@ export class Bot implements WakeTarget {
         before: env.mac
           ? (held) => env.mac!.beforeScreen(current().vnc, held)
           : env.windows
-            ? async () => {
-                const unlock = await env.windows!.lock.beforeScreen();
+            ? async (held) => {
+                const unlock = await env.windows!.lock.beforeScreen(held);
                 return unlock.locked ? unlock.note : undefined;
               }
             : undefined,

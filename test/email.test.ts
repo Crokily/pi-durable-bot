@@ -280,10 +280,12 @@ describe("email channel: receiving", () => {
     server.deliver(raw("Erin <erin@example.com>", "E", "Message-ID: <e@example.com>", "In-Reply-To: (about <a@example.com>) <b@example.net>"));
     server.deliver(raw("Frank <frank@example.com>", "F", "Message-ID: <f@example.com>", 'In-Reply-To: "earlier correspondence"'));
     server.deliver(raw("Gina <gina@example.com>", "G", "Message-ID: <g@example.com>", 'In-Reply-To: "earlier correspondence"'));
-    await vi.waitFor(() => expect(stored).toHaveLength(7), { timeout: 10_000 });
-    const [a, b, c, d, e, f, g] = await Promise.all(stored.map((each) => one(each.raw)));
+    server.deliver(raw("Hugo <hugo@example.com>", "H", "Message-ID: <h@example.com>", "In-Reply-To: b@example.net (no brackets)"));
+    await vi.waitFor(() => expect(stored).toHaveLength(8), { timeout: 10_000 });
+    const [a, b, c, d, e, f, g, h] = await Promise.all(stored.map((each) => one(each.raw)));
     expect(c!.message).toBe(`${c!.place!.address}/c@example.com`);
     expect([d!.place!.address, d!.replyTo, e!.place!.address, e!.replyTo]).toEqual([b!.place!.address, b!.message, b!.place!.address, b!.message]);
+    expect([h!.place!.address, h!.replyTo]).toEqual([b!.place!.address, b!.message]);
     expect(new Set([a, b, c, f, g].map((each) => each!.place!.address)).size).toBe(5);
   });
 

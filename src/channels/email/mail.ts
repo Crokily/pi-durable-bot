@@ -198,15 +198,20 @@ export function plainAddress(address: string): string | undefined {
   return /^[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+@[^\s\x00-\x1f\x7f"(),:;<>@[\\\]]+$/.test(value) ? value.toLowerCase() : undefined;
 }
 
+/** mailparser keeps a header line's bytes as a Latin-1 string; header fields may be UTF-8: https://www.rfc-editor.org/rfc/rfc6532#section-3.2 */
 function fields(lines: ParsedMail["headerLines"], name: string): string[] {
-  return lines.filter((each) => each.key === name).map((each) => each.line.slice(each.line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
+  return lines
+    .filter((each) => each.key === name)
+    .map((each) => Buffer.from(each.line, "latin1").toString("utf8"))
+    .map((line) => line.slice(line.indexOf(":") + 1).replace(/\r?\n[ \t]+/g, " ").trim());
 }
 
 /**
- * The msg-ids of a Message-ID, In-Reply-To or References field as written, and the text around them outside its comments
- * and quoted strings, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4
- * Comments nest, and an ID may hold spaces and comments next to its dots and its @, in the obsolete syntax a reader must
- * accept: https://www.rfc-editor.org/rfc/rfc5322#section-3.2.2 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
+ * The msg-ids of a Message-ID, In-Reply-To or References field, each as written, and the text around them outside its
+ * comments and quoted strings, which are not IDs: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4
+ * Comments nest, an ID's right part may be a domain literal, and an ID may hold spaces and comments next to its dots
+ * and its @, in the obsolete syntax a reader must accept: https://www.rfc-editor.org/rfc/rfc5322#section-3.2.2
+ * https://www.rfc-editor.org/rfc/rfc5322#section-3.4.1 https://www.rfc-editor.org/rfc/rfc5322#section-4.5.4
  */
 function scanMessageIds(value: string): { ids: string[]; rest: string } {
   const ids: string[] = [];
@@ -222,23 +227,24 @@ function scanMessageIds(value: string): { ids: string[]; rest: string } {
       }
     }
   };
-  const quoted = (): string | undefined => {
+  const enclosed = (close: string): string | undefined => {
     const start = i;
     for (i++; i < value.length; i++) {
       if (value[i] === "\\") i++;
-      else if (value[i] === '"') return value.slice(start, ++i);
+      else if (value[i] === close) return value.slice(start, ++i);
     }
     return undefined;
   };
   const messageId = (): string | undefined => {
-    let id = "";
+    const start = ++i;
+    let last = "";
     let gap = false;
     let valid = true;
-    for (i++; i < value.length; ) {
+    while (i < value.length) {
       const c = value[i]!;
       if (c === ">") {
-        i++;
-        return valid && id ? `<${id}>` : undefined;
+        const id = value.slice(start, i++).trim();
+        return valid && last ? `<${id}>` : undefined;
       }
       if (c === "<") return undefined;
       if (c === "(" || /\s/.test(c)) {
@@ -247,18 +253,18 @@ function scanMessageIds(value: string): { ids: string[]; rest: string } {
         gap = true;
         continue;
       }
-      const part = c === '"' ? quoted() : value[i++];
+      const part = c === '"' ? enclosed('"') : c === "[" ? enclosed("]") : value[i++];
       if (part === undefined) return undefined;
-      if (gap && id && !/[.@]$/.test(id) && !/^[.@]/.test(part)) valid = false;
+      if (gap && last && !/[.@]$/.test(last) && !/^[.@]/.test(part)) valid = false;
       gap = false;
-      id += part;
+      last = part;
     }
     return undefined;
   };
   while (i < value.length) {
     const c = value[i]!;
     if (c === "(") comment();
-    else if (c === '"') rest += quoted() ?? value.slice(i);
+    else if (c === '"') rest += enclosed('"') ?? "";
     else if (c === "<") {
       const id = messageId();
       if (id) ids.push(id);
@@ -278,12 +284,12 @@ function messageIds(values: string[]): string[] {
   return [...new Set(ids)];
 }
 
-/** One msg-id as the agent gives it, with or without its angle brackets, with one @ outside its quoted strings: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
+/** One msg-id as the agent gives it, with or without its angle brackets, with one @ outside its quoted strings, literals and comments: https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4 */
 export function writtenMessageId(text: string): string | undefined {
   const written = text.trim();
   const { ids, rest } = scanMessageIds(written.startsWith("<") ? written : `<${written}>`);
   const id = ids.length === 1 && !rest ? ids[0]! : undefined;
-  return id !== undefined && id.replace(/"(?:[^"\\]|\\.)*"/g, "").split("@").length === 2 ? id : undefined;
+  return id !== undefined && id.replace(/"(?:[^"\\]|\\.)*"|\[(?:[^\]\\]|\\.)*\]|\((?:[^()\\]|\\.)*\)/g, "").split("@").length === 2 ? id : undefined;
 }
 
 function mailboxes(value: AddressObject | AddressObject[] | undefined): Mailbox[] {

@@ -39,7 +39,9 @@ function run(command: string, args: readonly string[], options: { cwd?: string; 
     // npm and the pots command are .cmd files on Windows, which only a shell runs: https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows
     const shell = windows && !command.endsWith(".exe");
     const quoted = shell && /[\\/]/.test(command) ? `"${command}"` : command;
-    const child = spawn(quoted, args, { env, cwd: options.cwd ?? work, shell });
+    if (shell && args.some((arg) => arg.includes('"'))) return reject(new Error(`cmd.exe would split an argument with a double quote: ${args.join(" ")}`));
+    const words = shell ? args.map((arg) => (/[\s&|<>^]/.test(arg) ? `"${arg}"` : arg)) : args;
+    const child = spawn(quoted, words, { env, cwd: options.cwd ?? work, shell });
     let out = "";
     const show = (chunk: Buffer) => {
       out += chunk.toString("utf8");
@@ -154,10 +156,10 @@ async function repack(version: string): Promise<string> {
 }
 
 async function updatesItself(version: string, then: "restart" | "install"): Promise<void> {
-  const slash = (path: string) => path.replaceAll("\\", "/");
+  const path = (file: string) => (/\s/.test(file) ? `'${file.replaceAll("\\", "/")}'` : file.replaceAll("\\", "/"));
   const tgz = await repack(version);
   const service = `pots service ${then}${then === "install" && mode === "system" ? " --system" : ""}`;
-  const command = `npm install --global --prefix "${slash(prefix)}" --no-audit --no-fund "${slash(tgz)}" && ${service}`;
+  const command = `npm install --global --prefix ${path(prefix)} --no-audit --no-fund ${path(tgz)} && ${service}`;
   const asked = model.requests.length;
   const starts = (await startedVersions()).length;
   await run(pots, ["chat", "--bot", bot, "-m", `please run: ${command}`, "--timeout", "20"]);

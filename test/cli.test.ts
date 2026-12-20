@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { userInfo } from "node:os";
@@ -445,6 +446,20 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     } finally {
       other.kill();
     }
+    if (process.platform === "win32") {
+      const home = pathToFileURL(join(import.meta.dirname, "..", "src", "core", "home.ts")).href;
+      const listening = `import(process.argv[1]).then(({ gatewayPipe }) => require("node:net").createServer().listen(gatewayPipe(process.pid), () => console.log("listening")))`;
+      const piped = spawn(process.execPath, ["-e", listening, home], { stdio: ["ignore", "pipe", "inherit"] });
+      try {
+        await once(piped.stdout!, "data");
+        writeFileSync(join(gateway.home, "gateway.pid"), `${piped.pid}\n`);
+        expect(await status()).toBe(`gateway: running (process ${piped.pid})`);
+      } finally {
+        piped.kill();
+      }
+    }
+    writeFileSync(join(gateway.home, "gateway.pid"), `${process.platform === "win32" ? 4 : process.platform === "linux" ? 2 : 1}\n`);
+    expect(await status()).toBe("gateway: not running");
     await gateway.start(["--log-level", "debug", "start"]);
     try {
       expect(await status()).toMatch(/^gateway: running \(process \d+\)$/);

@@ -4,7 +4,7 @@ import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Console, Context, Effect, Layer, Option, Schedule } from "effect";
+import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
@@ -30,7 +30,7 @@ const gateway = {
 };
 const LOG_FILE = join(LOGS_DIR, "gateway.log");
 
-const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean } = {}) =>
+export const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean } = {}) =>
   Effect.try({
     try: () =>
       execFileSync(command, args, {
@@ -352,7 +352,13 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
 const TASK = "Pots";
 const launcher = join(POTS_HOME, "bin", "gateway.vbs");
 const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
+const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
+/**
+ * A task in Ready or Disabled runs nothing; Queued and Running do, and Unknown does not say.
+ * https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state
+ */
+const STOPPED = ["Ready", "Disabled", "Absent"];
 
 export function askGatewayToStop(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -368,81 +374,117 @@ export function askGatewayToStop(pid: number): Promise<boolean> {
   });
 }
 
-const stopWindowsGateway = Effect.gen(function* () {
-  const pid = runningGateway();
-  if (pid !== undefined && (yield* Effect.promise(() => askGatewayToStop(pid)))) {
-    const deadline = Date.now() + STOP_TIMEOUT_MS;
-    while (processRunning(pid) && Date.now() < deadline) yield* Effect.sleep("200 millis");
-  }
-  yield* powershell(`Stop-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue`).pipe(Effect.ignore);
-  const left = runningGateway();
-  if (left !== undefined) yield* run("taskkill", ["/PID", String(left), "/T", "/F"], { quiet: true }).pipe(Effect.ignore);
-  rmSync(PID_FILE, { force: true });
-});
+const stillOurs = (gateway: number | undefined) => (gateway !== undefined && processRunning(gateway) ? gateway : runningGateway());
 
-const windows: ServiceManager = {
-  kind: "Task Scheduler",
-  installed: () => existsSync(launcher),
-  install: (options) =>
-    Effect.gen(function* () {
-      const fresh = !existsSync(launcher);
-      mkdirSync(dirname(launcher), { recursive: true });
-      mkdirSync(LOGS_DIR, { recursive: true });
-      const vbscriptString = (text: string) => `"${text.replaceAll('"', '""')}"`;
-      const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
-      writeVbs(
-        launcher,
-        [
-          "' Written by pots service install. Task Scheduler runs it at logon.",
-          'Set shell = CreateObject("WScript.Shell")',
-          `shell.Environment("Process")("PATH") = ${vbscriptString(gateway.path)}`,
-          ...(gateway.home ? [`shell.Environment("Process")("POTS_HOME") = ${vbscriptString(gateway.home)}`] : []),
-          "Do",
-          `  code = shell.Run(${vbscriptString(command)}, 0, True)`,
-          "  If code = 0 Then Exit Do",
-          "  WScript.Sleep 5000",
-          "Loop",
-          "",
-        ].join("\r\n"),
-      );
-      yield* stopWindowsGateway;
-      yield* powershell(
-        [
-          `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(`"${launcher}"`)}`,
-          "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
-          "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
-          `$level = if ((Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue).Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
-          "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
-          `Register-ScheduledTask -TaskName ${powershellString(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
-          `Start-ScheduledTask -TaskName ${powershellString(TASK)}`,
-        ].join("; "),
-      ).pipe(
-        Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(launcher, { force: true })) : Effect.void)),
-      );
-      if (!fresh || options.admin === false) return;
-      const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
-      const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
-      if (!admin.ok) yield* Console.log(`pots admin is not set up (${admin.reason}), so the bot asks a person for administrator commands. pots admin --setup asks Windows again.`);
-      else if (!admin.already) yield* Console.log(`pots admin is set up: Windows' task "${ADMIN_TASK}" runs the bot's administrator commands without a prompt.`);
-    }),
-  uninstall: () =>
-    Effect.gen(function* () {
-      yield* stopWindowsGateway;
-      const { ADMIN_TASK, adminLauncher, removeAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
-      const { removeVncService, VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
-      if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
-      if (!(yield* Effect.promise(() => removeAdmin()))) yield* Console.log(`Windows' task "${ADMIN_TASK}" is still there: removing it needs administrator rights.`);
-      yield* powershell(`Unregister-ScheduledTask -TaskName ${powershellString(TASK)} -Confirm:$false -ErrorAction SilentlyContinue`).pipe(Effect.ignore);
-      rmSync(launcher, { force: true });
-      rmSync(adminLauncher(), { force: true });
-    }),
-  restart: () =>
-    Effect.gen(function* () {
-      yield* stopWindowsGateway;
-      yield* powershell(`Start-ScheduledTask -TaskName ${powershellString(TASK)}`);
-    }),
-  logs: (options) => tailFile(LOG_FILE, options),
+const ended = (pid: number, ms: number) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + ms;
+    while (processRunning(pid) && Date.now() < deadline) yield* Effect.sleep("200 millis");
+  });
+
+export interface WindowsSystem {
+  readonly exec: typeof run;
+  readonly ask: (pid: number) => Promise<boolean>;
+  readonly removeVncService: () => Promise<boolean>;
+  readonly removeAdmin: () => Promise<boolean>;
+}
+
+const windows: WindowsSystem = {
+  exec: run,
+  ask: askGatewayToStop,
+  removeVncService: async () => (await import("../windows/ultravnc.ts")).removeVncService(),
+  removeAdmin: async () => (await import("../windows/admin.ts")).removeAdmin(),
 };
+
+export function windowsManager({ exec, ask, removeVncService, removeAdmin }: WindowsSystem = windows): ServiceManager {
+  const powershell = (script: string) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+  const stopGateway = Effect.gen(function* () {
+    const pid = runningGateway();
+    if (pid !== undefined && (yield* Effect.promise(() => ask(pid)))) yield* ended(pid, STOP_TIMEOUT_MS);
+    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue; ${TASK_STATE}`));
+    const left = stillOurs(pid);
+    const killed = left === undefined ? undefined : yield* Effect.result(exec("taskkill", ["/PID", String(left), "/T", "/F"]));
+    if (left !== undefined) yield* ended(left, 5_000);
+    if (Result.isFailure(task) || !STOPPED.includes(task.success)) task = yield* Effect.result(powershell(TASK_STATE));
+    const live = stillOurs(left);
+    if (live !== undefined) {
+      const refused = live === left && killed !== undefined && Result.isFailure(killed) ? ` (${killed.failure.message})` : "";
+      return yield* Effect.fail(userError(`the gateway still runs as process ${live}${refused}`));
+    }
+    if (Result.isFailure(task)) return yield* Effect.fail(userError(`could not tell whether Windows' task "${TASK}" stopped, so it may start the gateway again: ${task.failure.message}`));
+    if (task.success === "Running") return yield* Effect.fail(userError(`Windows' task "${TASK}" still runs, so it can start the gateway again`));
+    if (!STOPPED.includes(task.success)) return yield* Effect.fail(userError(`could not tell whether Windows' task "${TASK}" stopped, so it may start the gateway again: Windows gives its state as "${task.success}"`));
+    rmSync(PID_FILE, { force: true });
+  });
+
+  return {
+    kind: "Task Scheduler",
+    installed: () => existsSync(launcher),
+    install: (options) =>
+      Effect.gen(function* () {
+        const fresh = !existsSync(launcher);
+        mkdirSync(dirname(launcher), { recursive: true });
+        mkdirSync(LOGS_DIR, { recursive: true });
+        const vbscriptString = (text: string) => `"${text.replaceAll('"', '""')}"`;
+        const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
+        writeVbs(
+          launcher,
+          [
+            "' Written by pots service install. Task Scheduler runs it at logon.",
+            'Set shell = CreateObject("WScript.Shell")',
+            `shell.Environment("Process")("PATH") = ${vbscriptString(gateway.path)}`,
+            ...(gateway.home ? [`shell.Environment("Process")("POTS_HOME") = ${vbscriptString(gateway.home)}`] : []),
+            "Do",
+            `  code = shell.Run(${vbscriptString(command)}, 0, True)`,
+            "  If code = 0 Then Exit Do",
+            "  WScript.Sleep 5000",
+            "Loop",
+            "",
+          ].join("\r\n"),
+        );
+        yield* stopGateway.pipe(
+          Effect.andThen(
+            powershell(
+              [
+                `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(`"${launcher}"`)}`,
+                "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
+                "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
+                `$level = if (${TASK_LOOKUP}.Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
+                "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
+                `Register-ScheduledTask -TaskName ${powershellString(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force | Out-Null`,
+                `Start-ScheduledTask -TaskName ${powershellString(TASK)}`,
+              ].join("; "),
+            ),
+          ),
+          Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(launcher, { force: true })) : Effect.void)),
+        );
+        if (!fresh || options.admin === false) return;
+        const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
+        const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
+        if (!admin.ok) yield* Console.log(`pots admin is not set up (${admin.reason}), so the bot asks a person for administrator commands. pots admin --setup asks Windows again.`);
+        else if (!admin.already) yield* Console.log(`pots admin is set up: Windows' task "${ADMIN_TASK}" runs the bot's administrator commands without a prompt.`);
+      }),
+    uninstall: () =>
+      Effect.gen(function* () {
+        yield* stopGateway;
+        const { ADMIN_TASK, adminLauncher } = yield* Effect.promise(() => import("../windows/admin.ts"));
+        const { VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
+        if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
+        if (!(yield* Effect.promise(() => removeAdmin()))) yield* Console.log(`Windows' task "${ADMIN_TASK}" is still there: removing it needs administrator rights.`);
+        yield* powershell(`if ${TASK_LOOKUP} { Unregister-ScheduledTask -TaskName ${powershellString(TASK)} -Confirm:$false -ErrorAction Stop }`).pipe(
+          Effect.mapError((error) => userError(`could not remove Windows' task "${TASK}": ${error.message}`)),
+        );
+        rmSync(launcher, { force: true });
+        rmSync(adminLauncher(), { force: true });
+      }),
+    restart: () =>
+      Effect.gen(function* () {
+        yield* stopGateway;
+        yield* powershell(`Start-ScheduledTask -TaskName ${powershellString(TASK)}`);
+      }),
+    logs: (options) => tailFile(LOG_FILE, options),
+  };
+}
 
 export const GATEWAY_START_WAIT_MS = 90_000;
 
@@ -567,4 +609,4 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     return lines.join("\n");
   });
 
-export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchdManager() : process.platform === "win32" ? windows : systemdManager());
+export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchdManager() : process.platform === "win32" ? windowsManager() : systemdManager());

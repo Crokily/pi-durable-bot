@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,14 +17,29 @@ export function runningGateway(checked?: Map<number, boolean>): number | undefin
   const pid = Number(readFileSync(PID_FILE, "utf8").trim());
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
   if (!processRunning(pid)) return undefined;
-  if (pid === process.pid) return pid;
+  if (pid === process.pid || gatewayPipeOpen(pid)) return pid;
   let gateway = checked?.get(pid);
   if (gateway === undefined) {
-    const args = commandLine(pid);
-    gateway = args === undefined || args.length === 0 || gatewayCommand(args);
+    gateway = gatewayCommand(commandLine(pid) ?? []);
     checked?.set(pid, gateway);
   }
   return gateway ? pid : undefined;
+}
+
+const PIPES = "\\\\.\\pipe\\";
+
+/**
+ * A pipe instance is deleted when the last handle to it closes, as when its process ends, so a process ID that another process took over has no gateway's pipe.
+ * https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipew#remarks
+ */
+function gatewayPipeOpen(pid: number): boolean {
+  if (process.platform !== "win32") return false;
+  const pipe = gatewayPipe(pid);
+  try {
+    return readdirSync(PIPES).some((name) => `${PIPES}${name}`.toLowerCase() === pipe);
+  } catch {
+    return false;
+  }
 }
 
 const VALUE_OPTIONS = new Set(["--log-level", "--completions"]);
@@ -77,7 +92,7 @@ export function processRunning(pid: number): boolean {
  * Windows has no SIGTERM: sending it ends the target process unconditionally.
  * https://nodejs.org/docs/latest-v24.x/api/process.html#signal-events
  */
-export const gatewayPipe = (pid: number) => `\\\\.\\pipe\\pots-gateway-${pid}`;
+export const gatewayPipe = (pid: number) => `${PIPES}pots-gateway-${pid}`;
 
 /**
  * A Unix socket path longer than sun_path throws: typically 103 bytes on macOS and 107 on Linux.

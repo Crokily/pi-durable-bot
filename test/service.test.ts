@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -6,14 +6,17 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
-const { launchdManager, notYours, systemdManager } = await import("../src/cli/service.ts");
+const { launchdManager, notYours, run, systemdManager, windowsManager } = await import("../src/cli/service.ts");
+const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+const POWERSHELL = process.platform === "win32" ? "powershell.exe" : "pwsh";
+const hasPowerShell = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]).status === 0;
 
 function fakeSystem(bin: string): Record<string, string> {
   for (const command of ["systemctl", "loginctl", "sudo"]) if (existsSync(join(bin, command))) accessSync(join(bin, command), constants.X_OK);
@@ -228,6 +231,219 @@ describe("the systemd service", () => {
       `sudo rm -f ${files.system}`,
       "sudo systemctl daemon-reload",
     ]);
+  });
+});
+
+describe("the Windows service", { timeout: 60_000 }, () => {
+  const started: ChildProcess[] = [];
+  const gateway = () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });
+    started.push(child);
+    return child;
+  };
+  const ended = async (child: ChildProcess) => {
+    child.kill("SIGKILL");
+    if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
+  };
+  beforeEach(() => mkdirSync(BIN_DIR, { recursive: true }));
+  afterEach(() => {
+    for (const child of started.splice(0)) child.kill("SIGKILL");
+    rmSync(PID_FILE, { force: true });
+  });
+
+  type Answer = string | Error;
+  const cleanup = (calls: string[]) => ({
+    removeVncService: async () => (calls.push("remove VNC service"), true),
+    removeAdmin: async () => (calls.push("remove admin task"), true),
+  });
+  function windowsWith(answers: { task: Answer[]; taskkill?: (pid: number) => Answer | Promise<Answer>; unregister?: Answer; ask?: (pid: number) => Promise<boolean> }) {
+    writeFileSync(join(BIN_DIR, "gateway.vbs"), "");
+    const calls: string[] = [];
+    const asked: number[] = [];
+    const answer = (value: Answer) => (value instanceof Error ? Effect.fail(userError(value.message)) : Effect.succeed(value));
+    const manager = windowsManager({
+      exec: (command, args) => {
+        if (command === "taskkill") {
+          calls.push(`taskkill ${args[1]}`);
+          return Effect.promise(async () => answers.taskkill!(Number(args[1]))).pipe(Effect.flatMap(answer));
+        }
+        const script = args.at(-1)!;
+        const call = script.includes("Unregister-ScheduledTask") ? "unregister" : script.includes("Stop-ScheduledTask") ? "stop task" : script.includes("Start-ScheduledTask") ? "start task" : "task state";
+        calls.push(call);
+        if (call === "unregister") return answer(answers.unregister ?? "");
+        if (call === "start task") return answer("");
+        return answer(answers.task.shift() ?? new Error("asked for the task's state more often than the test answers"));
+      },
+      ask: async (pid) => {
+        asked.push(pid);
+        return (await answers.ask?.(pid)) ?? false;
+      },
+      ...cleanup(calls),
+    });
+    return { manager, calls, asked };
+  }
+  const pidFile = () => (existsSync(PID_FILE) ? readFileSync(PID_FILE, "utf8").trim() : undefined);
+
+  it("asks the gateway to stop, and removes the task once it stopped", async () => {
+    const running = gateway();
+    writeFileSync(PID_FILE, `${running.pid}\n`);
+    const { manager, calls, asked } = windowsWith({ task: ["Ready"], ask: async () => (await ended(running), true) });
+    await Effect.runPromise(manager.uninstall());
+    expect(asked).toEqual([running.pid]);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
+    expect(pidFile()).toBeUndefined();
+    expect(manager.installed()).toBe(false);
+  });
+
+  it("ends a gateway that does not stop, and goes on once it ended", async () => {
+    const stuck = gateway();
+    writeFileSync(PID_FILE, `${stuck.pid}\n`);
+    const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async () => (await ended(stuck), "SUCCESS") });
+    await Effect.runPromise(manager.uninstall());
+    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`, "remove VNC service", "remove admin task", "unregister"]);
+    expect(pidFile()).toBeUndefined();
+  });
+
+  it("goes on when the gateway ended by itself before taskkill reached it", async () => {
+    const leaving = gateway();
+    writeFileSync(PID_FILE, `${leaving.pid}\n`);
+    const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async (pid) => (await ended(leaving), new Error(`ERROR: The process "${pid}" not found.`)) });
+    await Effect.runPromise(manager.uninstall());
+    expect(calls).toEqual(["stop task", `taskkill ${leaving.pid}`, "remove VNC service", "remove admin task", "unregister"]);
+    expect(pidFile()).toBeUndefined();
+  });
+
+  it("says the gateway still runs when taskkill cannot end it, keeps gateway.pid, and neither removes nor starts the task", async () => {
+    const stuck = gateway();
+    writeFileSync(PID_FILE, `${stuck.pid}\n`);
+    const refused = "ERROR: The process could not be terminated. Reason: Access is denied.";
+    const { manager, calls } = windowsWith({ task: ["Ready", "Ready"], taskkill: () => new Error(refused) });
+    const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
+    expect(error.message).toBe(`the gateway still runs as process ${stuck.pid} (${refused})`);
+    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`]);
+    expect(pidFile()).toBe(String(stuck.pid));
+    expect(manager.installed()).toBe(true);
+
+    calls.length = 0;
+    expect((await Effect.runPromise(Effect.flip(manager.restart()))).message).toBe(error.message);
+    expect(calls).not.toContain("start task");
+  });
+
+  it("says the gateway still runs when the task's launcher started it again", async () => {
+    const first = gateway();
+    writeFileSync(PID_FILE, `${first.pid}\n`);
+    let next: ChildProcess | undefined;
+    const { manager, calls } = windowsWith({
+      task: ["Ready"],
+      taskkill: async () => {
+        await ended(first);
+        next = gateway();
+        writeFileSync(PID_FILE, `${next.pid}\n`);
+        return "SUCCESS";
+      },
+    });
+    const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
+    expect(error.message).toBe(`the gateway still runs as process ${next!.pid}`);
+    expect(calls).toEqual(["stop task", `taskkill ${first.pid}`]);
+    expect(pidFile()).toBe(String(next!.pid));
+  });
+
+  it("says the task still runs when its launcher can start the gateway again", async () => {
+    const stuck = gateway();
+    writeFileSync(PID_FILE, `${stuck.pid}\n`);
+    const { manager, calls } = windowsWith({ task: ["Running", "Running"], taskkill: async () => (await ended(stuck), "SUCCESS") });
+    const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
+    expect(error.message).toBe(`Windows' task "Pots" still runs, so it can start the gateway again`);
+    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`, "task state"]);
+    expect(pidFile()).toBe(String(stuck.pid));
+    expect(manager.installed()).toBe(true);
+  });
+
+  it.each(["is ended", "ends by itself"])("does not take a task it cannot ask about for stopped, and keeps gateway.pid: the gateway %s", async (how) => {
+    const stuck = gateway();
+    writeFileSync(PID_FILE, `${stuck.pid}\n`);
+    const denied = "Get-ScheduledTask : Access is denied.";
+    const { manager, calls } = windowsWith({
+      task: [new Error(denied), new Error(denied)],
+      taskkill: async (pid) => (await ended(stuck), how === "is ended" ? "SUCCESS" : new Error(`ERROR: The process "${pid}" not found.`)),
+    });
+    const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
+    expect(error.message).toBe(`could not tell whether Windows' task "Pots" stopped, so it may start the gateway again: ${denied}`);
+    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`, "task state"]);
+    expect(pidFile()).toBe(String(stuck.pid));
+    expect(manager.installed()).toBe(true);
+  });
+
+  it("says so when the task cannot be removed, and keeps its launcher", async () => {
+    const denied = "Unregister-ScheduledTask : Access is denied.";
+    const { manager, calls } = windowsWith({ task: ["Ready"], unregister: new Error(denied) });
+    const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
+    expect(error.message).toBe(`could not remove Windows' task "Pots": ${denied}`);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
+    expect(manager.installed()).toBe(true);
+  });
+
+  function windowsThrough(task: string) {
+    writeFileSync(join(BIN_DIR, "gateway.vbs"), "");
+    const calls: string[] = [];
+    const printed: string[] = [];
+    const standIns = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      `function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) ${task} }`,
+      "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+      "function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param([string] $TaskName) 'unregistered' }",
+      "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) 'started' }",
+    ].join("; ");
+    const manager = windowsManager({
+      exec: (command, args, options) =>
+        command === "powershell.exe"
+          ? run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options).pipe(Effect.tap((out) => Effect.sync(() => printed.push(out))))
+          : Effect.fail(userError(`the test does not run ${command}`)),
+      ask: async () => false,
+      ...cleanup(calls),
+    });
+    return { manager, calls, printed };
+  }
+  it.runIf(hasPowerShell).each([
+    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /failed: .*Task query access denied/s],
+    ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
+    ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
+  ] as const)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
+    const gone = gateway();
+    await ended(gone);
+    writeFileSync(PID_FILE, `${gone.pid}\n`);
+    const { manager, calls, printed } = windowsThrough(task);
+    const said = await Effect.runPromise(Effect.match(manager.uninstall(), { onFailure: (error) => error.message, onSuccess: () => "Stopped and removed" }));
+    expect(said).toMatch(/^could not tell whether Windows' task "Pots" stopped, so it may start the gateway again: /);
+    expect(said).toMatch(says);
+    expect(pidFile()).toBe(String(gone.pid));
+    expect(manager.installed()).toBe(true);
+    expect(calls).toEqual([]);
+    expect(printed).not.toContain("unregistered");
+  });
+
+  it.runIf(hasPowerShell).each([
+    ["Ready", "[pscustomobject]@{ State = 'Ready' }", true],
+    ["Disabled", "[pscustomobject]@{ State = 'Disabled' }", true],
+    ["missing", "Write-Error -Category ObjectNotFound -Message 'No MSFT_ScheduledTask objects found with property TaskName equal to Pots.'", false],
+  ] as const)("takes a task that is %s for stopped, and removes it", async (_, task, unregisters) => {
+    const { manager, calls, printed } = windowsThrough(task);
+    await Effect.runPromise(manager.uninstall());
+    expect(pidFile()).toBeUndefined();
+    expect(manager.installed()).toBe(false);
+    expect(calls).toEqual(["remove VNC service", "remove admin task"]);
+    expect(printed.includes("unregistered")).toBe(unregisters);
+  });
+
+  it("neither asks nor ends a process that took over the gateway's process ID and whose command line it cannot read", async () => {
+    const stranger = process.platform === "win32" ? 4 : process.platform === "linux" ? 2 : 1;
+    writeFileSync(PID_FILE, `${stranger}\n`);
+    expect(runningGateway()).toBeUndefined();
+    const { manager, calls, asked } = windowsWith({ task: ["Ready"] });
+    await Effect.runPromise(manager.uninstall());
+    expect(asked).toEqual([]);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
+    expect(pidFile()).toBeUndefined();
   });
 });
 

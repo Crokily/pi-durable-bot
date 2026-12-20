@@ -28,8 +28,10 @@
 (*                                                                         *)
 (* While the run sleeps, once the failing is long enough to tell, Pots     *)
 (* posts one line in the place: send ID per outage, kept in the outbox     *)
-(* before the post. A line a crash left unclear goes again only while the  *)
-(* run still waits. When the run stops, Pots posts the line that says so.  *)
+(* before the post. When the run stops, Pots posts the line that says so.  *)
+(* At the next start, a line a crash left unclear goes again with its send *)
+(* ID: the stuck line while the run still waits, the ended line while no   *)
+(* run has followed the stopped one.                                       *)
 (*                                                                         *)
 (* When the model answers after a failing long enough to tell, the request *)
 (* carried a note, and Pots keeps the note in the journal before it keeps  *)
@@ -216,7 +218,7 @@ KeepAnswer ==
 \* A line is due. Finding why a run stopped and whom to tell may take until after the answer.
 Prepare(l) ==
     /\ l = "stuck" => pc = "sleep" /\ FailCount(journal) >= Notice
-    /\ l = "ended" => pc = "ended" /\ outbox[l] = "none"
+    /\ l = "ended" => pc = "ended"
     /\ l = "unchecked" => hold = "unchecked" /\ pc = "ended" /\ outbox[l] = "none" /\ \E told \in {"stuck", "ended"} : outbox[told] # "none"
     /\ outbox[l] # "sent"
     /\ l \notin preparing \cup Range(queue)

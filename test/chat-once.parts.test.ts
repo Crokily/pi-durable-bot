@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,7 @@ import { openDatabase } from "../src/agent/agent.ts";
 import { ControlServer, type Route } from "../src/bot/control.ts";
 import { botPaths } from "../src/bot/definition.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
-import { createChannel, terminalDir, terminalPerson } from "../src/channels/terminal/index.ts";
+import { createChannel, TERMINAL_BOT, terminalDir, terminalPerson } from "../src/channels/terminal/index.ts";
 import type { Address } from "../src/core/channel.ts";
 import type { PlaceWake } from "../src/core/wake.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
@@ -190,11 +190,17 @@ it("chat -m says at once that the terminal channel's wakeFrom keeps its message 
   );
 });
 
-it("chat -m sends nothing to a gateway older than itself, and says to restart it", { timeout: 30_000 }, async () => {
+it("chat -m changes nothing on a gateway older than itself, not even what it showed, and says to restart it", { timeout: 30_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "pots-chat-once-"));
   const dir = join(home, "bots", "ada");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "bot.json"), JSON.stringify({ name: "Ada", channels: [CHANNEL] }));
+  const dm = new TerminalDm(terminalDir(dir));
+  dm.say("are you there?");
+  dm.markShown(dm.read().cursor);
+  appendFileSync(dm.file, `${JSON.stringify({ id: "m-notice", type: "message", at: Date.now(), place: dm.place, person: TERMINAL_BOT, text: "build done" })}\n`);
+  const shown = readFileSync(join(dm.dir, "shown"), "utf8");
+  const end = dm.read().cursor;
   const server = new ControlServer(botPaths(dir).socket, { "GET /status": async () => ({ busy: false }) });
   try {
     await server.start();
@@ -203,7 +209,9 @@ it("chat -m sends nothing to a gateway older than itself, and says to restart it
       "ERROR\n  the Pots service that runs is older than this pots command and cannot tell when Ada has a message, so nothing was sent: run pots service restart, then send it again",
     );
     expect(result.status).toBe(1);
-    expect(new TerminalDm(terminalDir(dir)).read().lines).toEqual([]);
+    expect(readFileSync(join(dm.dir, "shown"), "utf8")).toBe(shown);
+    expect(result.stdout).toBe("");
+    expect(dm.read(end).lines).toEqual([]);
   } finally {
     await server.stop();
     rmSync(home, { recursive: true, force: true });

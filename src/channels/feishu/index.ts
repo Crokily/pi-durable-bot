@@ -8,6 +8,7 @@ import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLeve
 import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
+import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { keepLineBreaks } from "../markdown.ts";
 
 type Raw =
@@ -76,15 +77,12 @@ interface Message {
   mentions: { key: string; id?: string; name?: string; bot: boolean }[];
 }
 
-interface State {
+interface State extends CatchUpRecord<number> {
   chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
   dms: Record<string, string>;
   messages: Record<string, string>;
   reactions: Record<string, string>;
-  recovering: Record<string, number>;
-  fallback?: number;
-  ended?: string[];
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
@@ -169,7 +167,8 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #env: ChannelEnv;
   readonly #requestMs: number;
   readonly #stateFile: string;
-  #state: State;
+  readonly #state: State;
+  readonly #catchUp: CatchUp<number>;
   #saveTimer?: NodeJS.Timeout;
   #appId?: string;
   #appSecret?: string;
@@ -194,6 +193,7 @@ export class FeishuChannel implements ChannelAdapter {
     this.#requestMs = requestMs;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
+    this.#catchUp = new CatchUp(this.#state, (a, b) => a < b);
   }
 
   get me(): PersonInfo | undefined {
@@ -227,21 +227,16 @@ export class FeishuChannel implements ChannelAdapter {
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
     const lastAlive = sink.lastAlive();
     if (lastAlive !== undefined) {
-      const state = this.#state;
-      const timed = new Set<string>();
+      const newest: [string, number][] = [];
       for (const place of await sink.places()) {
         const chat = this.#chatOf(place);
-        const newest = chat ? await sink.newestMessage(place) : undefined;
-        if (!chat || !newest) continue;
-        const at = (await sink.logged(newest).catch(() => [])).map((raw) => this.#timeOfRaw(raw, newest)).find((time) => time !== undefined);
-        if (at === undefined) continue;
-        timed.add(chat);
-        state.recovering[chat] = Math.min(at, state.recovering[chat] ?? Infinity);
-        if (state.fallback !== undefined && !state.ended?.includes(chat)) state.recovering[chat] = Math.min(state.recovering[chat], state.fallback);
+        const message = chat ? await sink.newestMessage(place) : undefined;
+        if (!chat || !message) continue;
+        const at = (await sink.logged(message).catch(() => [])).map((raw) => this.#timeOfRaw(raw, message)).find((time) => time !== undefined);
+        if (at !== undefined) newest.push([chat, at]);
       }
-      for (const chat of state.ended ?? []) if (!timed.has(chat)) state.recovering[chat] = Math.min(lastAlive, state.recovering[chat] ?? Infinity);
-      state.fallback = Math.min(state.fallback ?? Infinity, lastAlive);
-      writeState(this.#stateFile, state);
+      this.#catchUp.missed(lastAlive, newest);
+      writeState(this.#stateFile, this.#state);
     }
     await this.#connect(sink);
   }
@@ -279,8 +274,7 @@ export class FeishuChannel implements ChannelAdapter {
           .then(async () => {
             const from = this.#pendingSince ?? since;
             this.#pendingSince = undefined;
-            const state = this.#state;
-            await this.#backfill(sink, (chat) => (state.fallback !== undefined && !state.ended?.includes(chat) ? Math.min(from, state.fallback) : from));
+            await this.#backfill(sink, from);
           })
           .catch((error) => sink.log("backfill failed", { error: String(error) }));
       },
@@ -701,8 +695,7 @@ export class FeishuChannel implements ChannelAdapter {
     const chat = (this.#state.chats[m.chat] ??= {});
     if (m.chatType && chat.kind !== m.chatType) chat.kind = m.chatType;
     if (m.chatType === "p2p" && m.sender?.startsWith("ou_") && m.sender !== this.#bot?.openId) this.#state.dms[m.sender] = m.chat;
-    const { fallback, ended, recovering } = this.#state;
-    if (chat.kind === "p2p" && fallback !== undefined && !ended?.includes(m.chat) && recovering[m.chat] === undefined) recovering[m.chat] = fallback;
+    if (chat.kind === "p2p") this.#catchUp.claim(m.chat);
     for (const mention of m.mentions) if (mention.id && mention.name && mention.id !== this.#bot?.openId) this.#knowName(mention.id, mention.name);
     this.#save();
   }
@@ -756,31 +749,29 @@ export class FeishuChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined) return;
-    const state = this.#state;
-    const work = this.#refilling.then(() => this.#backfill(sink, (chat) => state.recovering[chat] ?? state.fallback ?? lastAlive));
-    this.#refilling = work.then(() => {}, () => {});
-    if (!(await work)) return;
-    delete state.fallback;
-    delete state.ended;
-    this.#save();
+    const work = this.#refilling.then(() => this.#backfill(sink, lastAlive));
+    this.#refilling = work.catch(() => {});
+    await work;
   }
 
-  async #backfill(sink: ChannelSink, startOf: (chat: string) => number): Promise<boolean> {
+  async #backfill(sink: ChannelSink, since: number): Promise<void> {
     const signal = this.#stopping.signal;
+    const catchUp = this.#catchUp;
+    catchUp.missed(since);
+    const round = catchUp.round;
     let added = 0;
     const chats = new Set<string>();
     const recovering = this.#state.recovering;
-    const from = (chat: string) => Math.min(startOf(chat), recovering[chat] ?? Infinity);
     const keep = (chat: string) => {
       if (chats.has(chat)) return;
       chats.add(chat);
-      recovering[chat] = from(chat);
+      catchUp.claim(chat);
     };
     try {
       for (const place of await sink.places()) {
         const chat = this.#chatOf(place);
         if (!chat) continue;
-        recovering[chat] = from(chat);
+        catchUp.claim(chat);
         const kind = this.#state.chats[chat]?.kind;
         if (kind === "p2p" || kind === undefined) keep(chat);
       }
@@ -810,17 +801,15 @@ export class FeishuChannel implements ChannelAdapter {
         if (!page.has_more) break;
         pageToken = page.page_token;
       }
-      for (const chat of known) if (!chats.has(chat)) delete recovering[chat];
+      for (const chat of known) if (!chats.has(chat)) catchUp.done(chat, round);
       for (const chat of chats) {
-        if (signal.aborted) return false;
+        if (signal.aborted) return;
+        const start = catchUp.startOf(chat);
+        if (start === undefined) continue;
         try {
-          const done = await this.#backfillChat(sink, chat, recovering[chat] ?? startOf(chat), signal);
+          const done = await this.#backfillChat(sink, chat, start, signal);
           added += done.added;
-          if (done.complete) {
-            delete recovering[chat];
-            const state = this.#state;
-            if (state.fallback !== undefined && !state.ended?.includes(chat)) (state.ended ??= []).push(chat);
-          }
+          if (done.complete) catchUp.done(chat, round);
           this.#save();
         } catch (error) {
           if (isQuota(error) || signal.aborted) throw error;
@@ -829,16 +818,17 @@ export class FeishuChannel implements ChannelAdapter {
         dms();
       }
     } catch (error) {
-      if (signal.aborted) return false;
+      if (signal.aborted) return;
       if (isQuota(error)) {
         sink.log("backfill stopped: the monthly API quota is used up", { messages: added, error: String(error) });
-        return false;
+        return;
       }
       throw error;
     }
-    if (signal.aborted) return false;
+    if (signal.aborted) return;
+    catchUp.finished(round);
+    this.#save();
     sink.log("backfill done", { messages: added });
-    return true;
   }
 
   async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<{ added: number; complete: boolean }> {
@@ -1657,9 +1647,7 @@ function readState(file: string): State {
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
-      recovering: value.recovering ?? {},
-      ...(typeof value.fallback === "number" ? { fallback: value.fallback } : {}),
-      ...(value.ended ? { ended: value.ended } : {}),
+      ...readCatchUp(value),
     };
   } catch {
     return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {}, recovering: {} };

@@ -405,6 +405,51 @@ describe("login pages", { timeout: 60_000 }, () => {
     expect(f.woke).toHaveLength(2);
   });
 
+  it("says a sign-in replaced pi's login only when what pi stores changed, and passes on what the provider said", async () => {
+    let signedIn = false;
+    const kept = "Fake Outside is already signed in on this computer and keeps that sign-in.";
+    f.models.registerNativeProvider(
+      chat("fake-outside", "Fake Outside", {
+        oauth: {
+          name: "Fake Outside (subscription)",
+          isSubscription: true,
+          refresh: async (current: OAuthCredential) => current,
+          toAuth: async () => ({}),
+          async login(interaction: AuthInteraction) {
+            if (signedIn) interaction.notify({ type: "info", message: kept });
+            signedIn = true;
+            return { type: "oauth", access: "marker", refresh: "marker", expires: Number.MAX_SAFE_INTEGER };
+          },
+        },
+      }),
+    );
+    const shown: unknown[] = [];
+    const signIn = async (provider: string, way: "oauth" | "api_key", key?: string) => {
+      const { path, cookie } = await started(f);
+      const stored = (await stateOf(f, path, cookie)).choices![way].find((choice) => choice.id === provider)!.stored;
+      expect((await http(f, "POST", `${path}login`, { body: { provider, way, ...(stored ? { replace: stored } : {}) }, cookie })).json).toEqual({ ok: true });
+      if (key !== undefined) {
+        const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "secret", "the key question");
+        await http(f, "POST", `${path}answer`, { body: { question: asked.login!.question!.id, value: key }, cookie });
+      }
+      const outcome = (await until(f, path, cookie, (state) => state.login === undefined && (state.outcomes?.length ?? 0) > 0, "the outcome")).outcomes![0];
+      shown.push(outcome);
+      return outcome;
+    };
+    expect(await signIn("fake-outside", "oauth")).toMatchObject({ ok: true, replaced: false });
+    expect(await signIn("fake-outside", "oauth")).toMatchObject({ ok: true, replaced: false, said: [{ message: kept, links: [] }] });
+    await waitFor(() => f.woke.length === 2, { what: "two wakes" });
+    expect(f.woke[1]!.note).not.toContain("replaced");
+    expect(f.woke[1]!.note).toContain(`fake-outside said during the sign-in: "${kept}"`);
+    expect(await signIn("fake-key", "api_key", "sk-one")).toMatchObject({ ok: true, replaced: false });
+    expect(await signIn("fake-key", "api_key", "sk-one")).toMatchObject({ ok: true, replaced: false });
+    expect(await signIn("fake-key", "api_key", "sk-two")).toMatchObject({ ok: true, replaced: true });
+    await waitFor(() => f.woke.length === 5, { what: "five wakes" });
+    expect(f.woke[3]!.note).not.toContain("replaced");
+    expect(f.woke[4]!.note).toContain("It replaced the fake-key key that pi had before.");
+    expect(JSON.stringify([shown, f.woke])).not.toMatch(/marker|sk-one|sk-two/);
+  });
+
   it("leaves out the ways for the computer itself, and lets the person cancel a sign-in", async () => {
     const { path, cookie } = await started(f);
     await http(f, "POST", `${path}login`, { body: { provider: "fake-aws", way: "api_key" }, cookie });

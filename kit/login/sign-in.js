@@ -23,6 +23,9 @@ import {
   time,
 } from "../init/ui.js";
 
+export const said = (outcome) =>
+  (outcome?.said || []).map((item) => [plain(item.message, ""), ...item.links.flatMap((link) => [" ", outLink(link.url, link.label || link.url)])]);
+
 // Between Start and /login (including the replacement prompt), the server
 // knows the choices but not yet which one the person picked.
 export function currentSignIn(state) {

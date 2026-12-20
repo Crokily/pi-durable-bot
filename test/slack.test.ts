@@ -834,6 +834,38 @@ describe("backfill", () => {
     ]);
   });
 
+  it("gives a place whose backfill ended empty a start of its own at the next start, so a later downtime is read in it", async () => {
+    const lastAlive = Date.parse("2026-10-26T12:00:00Z");
+    const { fake, channel, sink, dir } = await connect({ lastAlive });
+    let failing = true;
+    fake.route("users.conversations", (params) =>
+      failing && params.cursor ? { ok: false, error: "internal_error" } : failing ? { channels: [GENERAL], response_metadata: { next_cursor: "1" } } : undefined,
+    );
+    await expect(channel.backfill(sink)).rejects.toThrow(/internal_error/);
+    await channel.stop();
+
+    const down = lastAlive + 600_000;
+    const missed = (down / 1000 + 60).toFixed(6);
+    const live = (down / 1000 + 120).toFixed(6);
+    fake.post(GENERAL.id, { user: BOB.id, text: "while you were away", ts: missed });
+    const second = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => second.stop());
+    const run2 = memorySink({ lastAlive: down });
+    await second.start(run2.sink);
+    fake.post(GENERAL.id, { user: ALICE.id, text: "live", ts: live });
+    fake.event(message({ ts: live, event_ts: live }));
+    await until(() => run2.events.length === 1);
+    await second.stop();
+
+    failing = false;
+    const third = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api);
+    cleanup.push(() => third.stop());
+    const run3 = memorySink({ lastAlive: down + 130_000, newest: { "slack:#C0GENERAL": `slack:#C0GENERAL/${live}` } });
+    await third.start(run3.sink);
+    await third.backfill(run3.sink);
+    expect(run3.events.map((event) => event.id)).toContain(`history:C0GENERAL:${missed}:`);
+  });
+
   it("drops the start of a place Slack says is not there for the bot, and keeps one whose reading failed for now", async () => {
     const lastAlive = Date.parse("2026-10-26T12:00:00Z");
     const { fake, channel, sink, dir } = await connect({ lastAlive });

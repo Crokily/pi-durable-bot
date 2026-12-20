@@ -26,6 +26,7 @@ import type {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
+import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { linkBareUrls } from "../markdown.ts";
 
 type Raw =
@@ -177,8 +178,8 @@ export class DiscordChannel implements ChannelAdapter {
   #lastEventAt = 0;
   #running = new AbortController();
   readonly #stateFile: string;
-  #state: State;
-  #sessions = 0;
+  readonly #state: CatchUpRecord<string>;
+  readonly #catchUp: CatchUp<string>;
   readonly #servers = new Set<string>();
   #storing: Promise<void> = Promise.resolve();
   #refilling: Promise<void> = Promise.resolve();
@@ -194,6 +195,7 @@ export class DiscordChannel implements ChannelAdapter {
     this.#api = api;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
+    this.#catchUp = new CatchUp(this.#state, (a, b) => BigInt(a) < BigInt(b));
   }
 
   get me(): PersonInfo | undefined {
@@ -210,16 +212,14 @@ export class DiscordChannel implements ChannelAdapter {
     const { DISCORD_BOT_TOKEN: token } = readSecrets(this.#secrets, SECRET_KEYS);
     const lastAlive = sink.lastAlive();
     if (lastAlive !== undefined) {
-      const state = this.#state;
+      const newest: [string, string][] = [];
       for (const place of await sink.places()) {
-        const newest = await sink.newestMessage(place);
-        const parsed = newest ? this.#tryParse(newest) : undefined;
-        if (!parsed || !("message" in parsed) || !parsed.message) continue;
-        keep(state.recovering, parsed.channel, parsed.message);
-        if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
+        const message = await sink.newestMessage(place);
+        const parsed = message ? this.#tryParse(message) : undefined;
+        if (parsed && "message" in parsed && parsed.message) newest.push([parsed.channel, parsed.message]);
       }
-      state.fallback = earlier(state.fallback, snowflakeAt(lastAlive));
-      writeState(this.#stateFile, state, 2);
+      this.#catchUp.missed(snowflakeAt(lastAlive), newest);
+      writeState(this.#stateFile, this.#state, 2);
     }
     this.#running = new AbortController();
     const client = new Client({
@@ -280,9 +280,7 @@ export class DiscordChannel implements ChannelAdapter {
           this.#servers.clear();
           for (const guild of d.guilds) this.#servers.add(guild.id);
           if (this.#readies++ > 0) {
-            this.#state.fallback = earlier(this.#state.fallback, snowflakeAt(previous - 60_000));
-            delete this.#state.ended;
-            this.#sessions++;
+            this.#catchUp.missed(snowflakeAt(previous - 60_000));
             try {
               writeState(this.#stateFile, this.#state, 2);
             } catch (error) {
@@ -881,10 +879,8 @@ export class DiscordChannel implements ChannelAdapter {
 
   async #backfill(sink: ChannelSink): Promise<void> {
     const stopping = this.#running.signal;
-    const sessions = this.#sessions;
-    const state = this.#state;
-    const recovering = state.recovering;
-    const startOf = (place: string): string | undefined => recovering[place] ?? state.fallback;
+    const catchUp = this.#catchUp;
+    const round = catchUp.round;
     const rest = this.#rest;
     let found = true;
     const channels: ApiChannel[] = [];
@@ -907,7 +903,7 @@ export class DiscordChannel implements ChannelAdapter {
     const failed = new Set<string>();
     // A thread archives after a while without activity, and an archived thread is not active: https://docs.discord.com/developers/topics/threads#active-%26-archived-threads
     for (const parent of parents) {
-      const start = startOf(parent.id);
+      const start = catchUp.startOf(parent.id);
       if (!start) continue;
       try {
         for (const thread of await this.#archivedSince(parent.id, timeOf(start))) {
@@ -929,20 +925,14 @@ export class DiscordChannel implements ChannelAdapter {
     }
     const placeOf = (channel: ApiChannel) => (THREADS.has(channel.type) && channel.parent_id ? channel.parent_id : undefined);
     const places = new Set([...parents.map((parent) => parent.id), ...channels.map((channel) => placeOf(channel) ?? channel.id)]);
-    for (const place of places) {
-      const start = startOf(place);
-      if (start) recovering[place] = start;
-    }
-    if (found && sessions === this.#sessions) {
-      delete state.fallback;
-      delete state.ended;
-    }
+    for (const place of places) catchUp.claim(place);
+    if (found) catchUp.finished(round);
     if (stopping.aborted) return;
-    writeState(this.#stateFile, state, 2);
+    writeState(this.#stateFile, this.#state, 2);
     let added = 0;
     for (const channel of channels) {
       const parent = placeOf(channel);
-      const start = recovering[parent ?? channel.id];
+      const start = catchUp.startOf(parent ?? channel.id);
       if (stopping.aborted) return;
       if (!start) continue;
       try {
@@ -955,11 +945,7 @@ export class DiscordChannel implements ChannelAdapter {
       }
     }
     if (stopping.aborted) return;
-    for (const place of places) {
-      if (failed.has(place)) continue;
-      delete recovering[place];
-      if (state.fallback && sessions === this.#sessions && !state.ended?.includes(place)) (state.ended ??= []).push(place);
-    }
+    for (const place of places) if (!failed.has(place)) catchUp.done(place, round);
     this.#save();
     sink.log("backfill done", { messages: added });
   }
@@ -1276,24 +1262,9 @@ function noAccess(error: unknown): boolean {
   return error instanceof DiscordAPIError && error.status === 403;
 }
 
-interface State {
-  recovering: Record<string, string>;
-  fallback?: string;
-  ended?: string[];
-}
-
-function earlier(a: string | undefined, b: string): string {
-  return a !== undefined && BigInt(a) < BigInt(b) ? a : b;
-}
-
-function keep(recovering: Record<string, string>, place: string, after: string): void {
-  recovering[place] = earlier(recovering[place], after);
-}
-
-function readState(file: string): State {
+function readState(file: string): CatchUpRecord<string> {
   try {
-    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
+    return readCatchUp(JSON.parse(readFileSync(file, "utf8")) as Partial<CatchUpRecord<string>>);
   } catch {
     return { recovering: {} };
   }

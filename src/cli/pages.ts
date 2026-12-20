@@ -137,7 +137,7 @@ const login = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Make a login link: Pots' own page, where one person signs in to a model provider with a subscription, or adds an API key (also TypeSafe's, for Jev), from any device, for every bot and pi on this computer. A new login replaces the provider's old one, and the page says so first. Nothing happens before they press Start, and only the browser that pressed Start first can use it. It works for an hour unopened, then 15 minutes after Start, for several logins. You are woken once for each login, with the provider and the models you can use now, never the login itself; and once at the end when nobody signed in.",
+    "Make a login link: Pots' own page, where one person signs in to a model provider with a subscription, or adds an API key (also TypeSafe's, for Jev), from any device, for every bot and pi on this computer. pi keeps one login per provider; when it has one, the page asks before a new sign-in. Nothing happens before they press Start, and only the browser that pressed Start first can use it. It works for an hour unopened, then 15 minutes after Start, for several logins. You are woken once for each login, with the provider, whether the login replaced pi's old one, what the provider said during the sign-in, and the models you can use now, never the login itself; and once at the end when nobody signed in.",
   ),
 );
 

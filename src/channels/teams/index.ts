@@ -27,6 +27,7 @@ import type {
 } from "../../core/channel.ts";
 import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
+import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
@@ -90,11 +91,10 @@ interface Conversation {
   chat?: string;
 }
 
-interface State {
+interface State extends CatchUpRecord<number> {
   conversations: Record<string, Conversation>;
   people: Record<string, { id?: string; name?: string }>;
   dms: Record<string, string>;
-  recovering: Record<string, number>;
 }
 
 interface Where {
@@ -200,7 +200,8 @@ export class TeamsChannel implements ChannelAdapter {
   readonly #endpoints: TeamsEndpoints;
   readonly #graph: string;
   readonly #stateFile: string;
-  #state: State;
+  readonly #state: State;
+  readonly #catchUp: CatchUp<number>;
   #app?: TeamsApp;
   #sink?: ChannelSink;
   #route?: { path: string; close(): void };
@@ -213,7 +214,6 @@ export class TeamsChannel implements ChannelAdapter {
   readonly #backfills = new Set<Promise<unknown>>();
   #stopping = new AbortController();
   readonly #droppedAt = new Map<string, number>();
-  #starts = new Map<string, number>();
   readonly #tokens = new Map<"bot" | "graph", { work: Promise<string | undefined>; started: number }>();
 
   constructor(id: string, options: TeamsOptions, env: ChannelEnv, endpoints: TeamsEndpoints = {}) {
@@ -224,6 +224,7 @@ export class TeamsChannel implements ChannelAdapter {
     this.#graph = endpoints.graph ?? GRAPH;
     this.#stateFile = join(env.botDir, "channels", options.playground ? `${id}.playground.json` : `${id}.json`);
     this.#state = readState(this.#stateFile);
+    this.#catchUp = new CatchUp(this.#state, (a, b) => a < b);
   }
 
   get me(): PersonInfo | undefined {
@@ -248,14 +249,19 @@ export class TeamsChannel implements ChannelAdapter {
     this.#tenantId = secrets?.TENANT_ID;
     if (this.#clientId) this.#botId = `28:${this.#clientId}`;
     this.#sink = sink;
-    this.#starts = new Map();
-    for (const place of await sink.places()) {
-      const parsed = this.#tryParse(place);
-      if (!parsed || !("conversation" in parsed)) continue;
-      const newest = await sink.newestMessage(place);
-      const message = newest ? this.#tryParse(newest) : undefined;
-      const at = message && "message" in message ? messageTime(message.message) : undefined;
-      if (at !== undefined) this.#starts.set(parsed.conversation, at);
+    const lastAlive = sink.lastAlive();
+    if (lastAlive !== undefined && !playground) {
+      const newest: [string, number][] = [];
+      for (const place of await sink.places()) {
+        const parsed = this.#tryParse(place);
+        if (!parsed || !("conversation" in parsed) || placeKind(parsed.conversation, this.#state.conversations[parsed.conversation]?.type) === "dm") continue;
+        const last = await sink.newestMessage(place);
+        const message = last ? this.#tryParse(last) : undefined;
+        const at = message && "message" in message ? messageTime(message.message) : undefined;
+        if (at !== undefined) newest.push([parsed.conversation, at]);
+      }
+      this.#catchUp.missed(lastAlive, newest);
+      writeState(this.#stateFile, this.#state, 2);
     }
     const app = new TeamsApp((activity) => this.#receive(sink, activity), {
       // Given a client secret, the SDK uses it and not the token (https://github.com/microsoft/teams.ts/blob/v2.2.2/packages/apps/src/token-manager.ts#L268-L275).
@@ -275,7 +281,7 @@ export class TeamsChannel implements ChannelAdapter {
         const since = (this.#droppedAt.get(geo) ?? Date.now()) - 60_000;
         this.#droppedAt.delete(geo);
         sink.log("socket reconnected", { region: geo });
-        this.#recover(sink, () => since).catch((error) => sink.log("backfill failed", { error: String(error) }));
+        this.#recover(sink, since).catch((error) => sink.log("backfill failed", { error: String(error) }));
       });
       try {
         await app.start();
@@ -896,19 +902,20 @@ export class TeamsChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const lastAlive = sink.lastAlive();
     if (lastAlive === undefined || this.#options.playground) return;
-    const starts = this.#starts;
-    await this.#recover(sink, (conversation) => starts.get(conversation) ?? lastAlive);
+    await this.#recover(sink, lastAlive);
   }
 
-  #recover(sink: ChannelSink, startOf: (conversation: string) => number): Promise<void> {
-    const run = this.#refilling.then(() => this.#backfill(sink, startOf));
+  #recover(sink: ChannelSink, since: number): Promise<void> {
+    const run = this.#refilling.then(() => this.#backfill(sink, since));
     this.#refilling = run.catch(() => {});
     return this.#track(run);
   }
 
-  async #backfill(sink: ChannelSink, startOf: (conversation: string) => number): Promise<void> {
+  async #backfill(sink: ChannelSink, from: number): Promise<void> {
     const stopping = this.#stopping.signal;
-    const recovering = this.#state.recovering;
+    const catchUp = this.#catchUp;
+    catchUp.missed(from);
+    const round = catchUp.round;
     const places: { place: string; conversation: string; kind: string; since: number }[] = [];
     for (const place of await sink.places()) {
       const parsed = this.#tryParse(place);
@@ -916,9 +923,8 @@ export class TeamsChannel implements ChannelAdapter {
       const conversation = parsed.conversation;
       const kind = placeKind(conversation, this.#state.conversations[conversation]?.type);
       if (kind === "dm") continue;
-      const since = Math.min(startOf(conversation), recovering[conversation] ?? Infinity);
-      recovering[conversation] = since;
-      places.push({ place, conversation, kind, since });
+      const since = catchUp.claim(conversation);
+      if (since !== undefined) places.push({ place, conversation, kind, since });
     }
     if (places.length) this.#save();
     let added = 0;
@@ -934,13 +940,16 @@ export class TeamsChannel implements ChannelAdapter {
           added++;
         }
         if (stopping.aborted) return;
-        delete recovering[conversation];
+        catchUp.done(conversation, round);
         this.#save();
       } catch (error) {
         if (stopping.aborted) return;
         sink.log("backfill skipped a place; it is read again from the same start next time", { place, error: errorText(error) });
       }
     }
+    if (stopping.aborted) return;
+    catchUp.finished(round);
+    this.#save();
     sink.log("backfill done", { messages: added });
   }
 
@@ -1571,7 +1580,7 @@ function errorText(error: unknown): string {
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { conversations: value.conversations ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, recovering: value.recovering ?? {} };
+    return { conversations: value.conversations ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, ...readCatchUp(value) };
   } catch {
     return { conversations: {}, people: {}, dms: {}, recovering: {} };
   }

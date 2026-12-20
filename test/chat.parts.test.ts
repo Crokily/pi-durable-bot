@@ -249,6 +249,7 @@ describe("the chat link", () => {
     const names = [
       ['what? "really" <yes>|no*.txt', 'what? "really" <yes>|no*.txt', /^what_ _really_ _yes_no_\.txt$/],
       ["a:b.png", "a:b.png", /^a_b\.png$/],
+      ["C:\\Users\\me\\a:b.png", "a:b.png", /^a_b\.png$/],
       ["CON.txt", "CON.txt", /^_CON\.txt$/],
       ["nul", "nul", /^_nul$/],
       ["COM1.tar.gz", "COM1.tar.gz", /^_COM1\.tar\.gz$/],

@@ -164,6 +164,15 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     gateway.say("dm-alice", "alice", "after the restart");
     await waitFor(() => wakes(model!).length >= 3, { what: "the wake after the restart" });
     expect(wakes(model).at(-1)).not.toContain("Pots now runs");
+
+    await gateway.stop();
+    const older = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
+    older.prepare("UPDATE bot_state SET value = '0.0.2' WHERE key = 'prompt_version'").run();
+    older.close();
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "back from an older Pots");
+    await waitFor(() => wakes(model!).length >= 4, { what: "the wake after an older Pots ran" });
+    expect(wakes(model).at(-1)).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before.`);
   });
 
   it("names every bot on the computer, which all get the same notice", () => {

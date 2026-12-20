@@ -200,7 +200,7 @@ export class Bot implements WakeTarget {
   readonly #notes: MemoryNote[];
   readonly #scopes: CommandScopes | undefined;
   #left: string | undefined;
-  readonly #ranBefore: string | undefined;
+  readonly #versionChange: { from: string; key: string } | undefined;
   readonly #stoppedScopes: ReadonlySet<string> | undefined;
   #judge: Judge | undefined;
   readonly #control: ControlServer;
@@ -237,7 +237,7 @@ export class Bot implements WakeTarget {
     notes: MemoryNote[];
     scopes: CommandScopes | undefined;
     left: string | undefined;
-    ranBefore: string | undefined;
+    versionChange: { from: string; key: string } | undefined;
     stoppedScopes: readonly string[] | undefined;
   }) {
     this.id = init.id;
@@ -258,7 +258,7 @@ export class Bot implements WakeTarget {
     this.#notes = init.notes;
     this.#scopes = init.scopes;
     this.#left = init.left;
-    this.#ranBefore = init.ranBefore;
+    this.#versionChange = init.versionChange;
     this.#stoppedScopes = init.stoppedScopes && new Set(init.stoppedScopes);
     this.#judge = init.judge;
     this.#control = new ControlServer(init.paths.socket, this.#routes());
@@ -350,6 +350,7 @@ export class Bot implements WakeTarget {
     await sql.exec(WAKES_SCHEMA);
     await addMissingColumns(sql, ADDED_COLUMNS);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
+    const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
 
     let bot: Bot | undefined;
     const self = () => {
@@ -571,7 +572,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, ranBefore: shownVersion, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -916,9 +917,11 @@ export class Bot implements WakeTarget {
 
   #news(told: Told): string | undefined {
     const news: string[] = [];
-    const before = told.ran ?? this.#ranBefore;
-    if (before !== undefined && before !== VERSION) news.push(renderVersionChange(before, VERSION));
-    if (told.ran !== VERSION) told.ran = VERSION;
+    const change = this.#versionChange;
+    if (change && told.ran !== change.key) {
+      news.push(renderVersionChange(change.from, VERSION));
+      told.ran = change.key;
+    }
     const latest = this.#env.newestRelease?.();
     if (latest !== undefined && isNewer(latest, VERSION) && told.release !== latest) {
       news.push(renderReleaseNotice(latest, VERSION, this.id, this.#env.botIds?.() ?? [this.id]));

@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 import { formatClock } from "../src/core/time.ts";
 
 let model: FakeModel;
@@ -831,6 +832,54 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await pause(100);
     gateway.say("dm-alice", "alice", "now?");
     await waitFor(() => gateway.sent().length === 4, { what: "the answer", timeout: 10_000 });
+    forget();
+  });
+
+  const holdAccount = async (first: FakeReply, resetAfter: number, afterReset: (request: FakeRequest) => FakeReply) => {
+    let reset = 0;
+    model = await startFakeModel((request) => {
+      if (reset && request.at >= reset) return afterReset(request);
+      if (request.model === "coworker") return first;
+      reset = request.at + resetAfter;
+      const headers = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset / 1000), "anthropic-ratelimit-unified-representative-claim": "seven_day" };
+      return { fail: { status: 429, message: "rate limit", headers } };
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.001" } });
+    const helper = join(gateway.home, "bots", "helper");
+    const platform = join(gateway.home, "platform-helper");
+    mkdirSync(helper);
+    copyFileSync(join(gateway.botDir, "bot.sqlite"), join(helper, "bot.sqlite"));
+    writeFileSync(join(helper, "bot.json"), JSON.stringify({ name: "Helper", model: "fake/helper", judge: "off", channels: [{ id: CHANNEL, type: "test", dir: platform, me: ME }] }));
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the model's stopped line" });
+    appendRecordSync(platformFile(platform), { id: "m-bob", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "hello" });
+    await waitFor(() => readPlatform(platform).some((line) => line.person === ME && line.text === noUsageLine(`at about ${formatClock(reset)}`)), { what: "the account's stopped line" });
+    return reset;
+  };
+
+  it("says it stopped checking its model after the account resets if the six hours ran out during the hold", async () => {
+    const spent = { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } };
+    const reset = await holdAccount(spent, 22_000, coworker);
+    expect(gateway.sent()[0]!.text).toBe(noUsageLine());
+    await waitFor(() => gateway.sent().length === 2, { what: "the line that checks stopped", timeout: 45_000 });
+    expect(gateway.sent()[1]).toMatchObject({ place: "dm-alice", text: UNCHECKED_LINE });
+    expect(gateway.sent()[1]!.at).toBeGreaterThanOrEqual(reset);
+    forget();
+  });
+
+  it("answers the waiting DM at the account reset even if the account's model gets a plain 429", async () => {
+    const limited = { status: 429, message: "rate limit" };
+    const reset = await holdAccount({ fail: { ...limited, headers: { "retry-after": "2" } } }, 5_000, (request) =>
+      request.model === "helper" ? { fail: limited } : coworker(request),
+    );
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the reset" });
+    for (const id of ["helper", "coworker"]) {
+      const ping = model.requests.find((request) => request.model === id && isPing(request));
+      expect(ping?.at).toBeGreaterThanOrEqual(reset);
+    }
+    expect(gateway.sent()[1]).toMatchObject({ place: "dm-alice", text: "ack: [wake] your model answers again" });
     forget();
   });
 

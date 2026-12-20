@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type Api, type AssistantMessage, isRetryableAssistantError, type Model, type Models } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
 import type { EntryRecord } from "@earendil-works/pi-durable";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack, renderModelReturn } from "../src/bot/prompt.ts";
@@ -260,6 +260,34 @@ describe("Pots' watch on model requests", () => {
     expect(requests).toEqual(["anthropic/opus", "openai/gpt", "ping anthropic/opus"]);
     expect(availability.held("anthropic", "sonnet")).toBeUndefined();
     expect(works).toEqual(["openai/gpt: ", "anthropic/opus: anthropic"]);
+  });
+
+  it("does not spin the timer when a model's wait ends before the account resets, and checks both at reset", async () => {
+    vi.useFakeTimers({ now });
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const availability = new Availability();
+    try {
+      const reset = now + 602_000;
+      const { models, requests } = provider(
+        { status: 429, headers: { "retry-after": "600" }, message: { errorMessage: RATE_LIMIT } },
+        { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset / 1000), "anthropic-ratelimit-unified-representative-claim": "seven_day" }, message: { errorMessage: RATE_LIMIT } },
+      );
+      const watched = availability.wrap(models);
+      await ask(watched, model("opus"));
+      await ask(watched, model("sonnet"));
+      availability.start();
+      await vi.advanceTimersByTimeAsync(reset - now - 1);
+      expect(availability.holds()[0]).toMatchObject({ model: "anthropic/opus", until: now + 600_000 });
+      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet"]);
+      expect(timer.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(requests.slice(2).sort()).toEqual(["ping anthropic/opus", "ping anthropic/sonnet"]);
+      expect(availability.holds()).toEqual([]);
+    } finally {
+      availability.close();
+      timer.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("holds only the model a limit names when the limit is not the whole account's, and believes no time over 8 days away", async () => {

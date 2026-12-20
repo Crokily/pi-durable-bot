@@ -244,6 +244,29 @@ describe("the chat link", () => {
     expect(shown.files).toEqual([{ name: "我的 图.png", type: "image/png" }]);
   });
 
+  it("keeps an upload whose name Windows refuses under a name every system takes, with its extension, and gives the bot the person's name", async () => {
+    const { path, cookie } = await started(f);
+    const names = [
+      ['what? "really" <yes>|no*.txt', 'what? "really" <yes>|no*.txt', /^what_ _really_ _yes_no_\.txt$/],
+      ["a:b.png", "a:b.png", /^a_b\.png$/],
+      ["CON.txt", "CON.txt", /^_CON\.txt$/],
+      ["nul", "nul", /^_nul$/],
+      ["COM1.tar.gz", "COM1.tar.gz", /^_COM1\.tar\.gz$/],
+      ["notes. ", "notes.", /^notes$/],
+      ["..", "..", /^file$/],
+      [".", ".", /^file$/],
+    ] as const;
+    for (const [index, [given, name, saved]] of names.entries()) {
+      const upload = await http(f, "POST", `${path}upload`, { raw: Buffer.from(given), headers: { "x-file-name": encodeURIComponent(given) }, cookie });
+      expect(upload.json, given).toMatchObject({ ok: true, file: { name } });
+      expect((await http(f, "POST", `${path}send`, { body: { id: `s${index}`, text: "", files: [upload.json.file.id] }, cookie })).json).toMatchObject({ ok: true });
+      const [file] = f.dm.read().lines.at(-1)!.files!;
+      expect(file!.name).toBe(name);
+      expect(file!.url!.split("/").at(-1)).toMatch(saved);
+      expect(readFileSync(join(f.dm.dir, file!.url!), "utf8")).toBe(given);
+    }
+  });
+
   it("works unopened for an hour, after Start until a day after the last action, and ends at Done", async () => {
     const unopened = await f.host.chat(f.pages, { local: false });
     const { path, cookie } = await started(f);

@@ -92,13 +92,17 @@ export function reason(result, fallback) {
     missing: W.missing,
     ended: W.ended,
     origin: W.origin,
-    "not-running": fill(W.notSent, facts),
+    "not-running": facts.name ? fill(W.notSent, facts) : fill(W.notRunningTitle, { name: facts.bot || "Pots" }),
     "no-terminal": W.failed,
   };
   if (Object.hasOwn(words, result.code)) return words[result.code];
   // What Pots says of an input is in English; a provider's or a server's error is in its own words.
   if (result.code === "invalid") return document.documentElement.lang === "en" ? plain(result.error, W.invalid) : W.invalid;
   return plain(result.error, fallback);
+}
+export function waitForBot(box) {
+  box.replaceChildren(reason({ code: "not-running" }), h("br"), fill(W.queued, { name: facts.bot || "Pots" }));
+  import("./wait.js");
 }
 
 const paths = {

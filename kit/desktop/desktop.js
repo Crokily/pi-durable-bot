@@ -71,8 +71,7 @@ const localTime = (ms) => new Date(ms - offset).toLocaleTimeString(document.docu
 
 async function refresh() {
   const answer = await api("state");
-  // While Pots restarts, its page server may not know the link for a moment; a session waits for it to come back.
-  if (answer.status === 404) return $("session") ? answer : showEnded("missing");
+  if (answer.status === 404) return showEnded("missing");
   if (!answer.state) return answer;
   link = answer;
   offset = answer.now - Date.now();
@@ -106,6 +105,7 @@ async function start() {
     else if (answer.code === "elsewhere") startMessage(W.elsewhere);
     else if (answer.code === "busy") startMessage(W.busy);
     else if (answer.code === "unreachable") startMessage(W.unreachable);
+    else if (answer.code === "not-running") return waitForBot();
     else if (answer.status === 404 || answer.status === 410) return refresh();
     else startMessage(answer.error || W.network);
     startButton.disabled = answer.code === "elsewhere";
@@ -114,6 +114,11 @@ async function start() {
   offset = answer.now - Date.now();
   link = { ...link, state: "started", mine: true, expires: answer.expires, started: answer.started, resizable: answer.resizable, size: answer.size, displays: answer.displays };
   await openSession();
+}
+
+function waitForBot() {
+  $("start-msg").replaceChildren(W.notRunning, h("br"), W.notRunningText);
+  import("../init/wait.js");
 }
 
 // ---- The session ----
@@ -505,7 +510,7 @@ async function dropped() {
   }
   const state = await refresh();
   if (over) return;
-  if (state.state && state.state !== "started" && state.status !== 404) return;
+  if (state.state && state.state !== "started") return;
   if (state.state === "started" && !state.mine) {
     // This browser no longer has the link's cookie: back to the start screen, which says so.
     $("session").hidden = true;

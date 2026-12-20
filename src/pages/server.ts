@@ -13,12 +13,13 @@ import { LOGIN_COOKIE, LOGIN_MINUTES } from "./login.ts";
 import { renderLoginEnded, renderLoginPage } from "./login-page.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 import { SETUP_COOKIE, type SetupLinks } from "./setup.ts";
-import { LANGUAGE_COOKIE, pickLanguage, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
+import { LANGUAGE_COOKIE, pickLanguage, renderNotRunning, renderSetupEnded, renderSetupPage, setupHeaders } from "./setup-page.ts";
 import { renderFailed, renderNotFound, renderSecretExpired, renderSecretForm, renderSecretSaved, renderSecretUsed, SECRET_PAGE_HEADERS } from "./secret-page.ts";
 import type { ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import { type Language, language } from "../core/language.ts";
 import type { BotPages, OpenedLink } from "./store.ts";
 import { type Scope, scopeOf } from "./links.ts";
+import type { LinkTable, StoppedLink, StoppedLinks } from "./stopped.ts";
 
 const MAX_BODY = 64 * 1024;
 const FILE_CACHE = "private, no-cache";
@@ -46,6 +47,7 @@ export interface PageServerHost {
   setup(): SetupLinks | undefined;
   setupPages(): BotPages | undefined;
   botNames(): string[];
+  stoppedLinks?(): StoppedLinks | undefined;
   stoppedChats?(): StoppedChats | undefined;
   readonly kitDir: string;
   readonly print: Print;
@@ -198,6 +200,10 @@ export class PageRequests {
     return undefined;
   }
 
+  #notRunning(table: LinkTable, token: string): StoppedLink | undefined {
+    return this.#host.stoppedLinks?.()?.live(table, token);
+  }
+
   #sameSite(request: IncomingMessage): boolean {
     const origin = request.headers.origin;
     if (!origin) return false;
@@ -219,10 +225,12 @@ export class PageRequests {
     const lang = chosen === "en" || chosen === "zh" ? chosen : pickLang(request.headers["accept-language"]);
     for (const [name, value] of Object.entries(desktopHeaders([request.headers.host, ...this.#host.publicHosts()]))) response.setHeader(name, value);
     const bot = await this.#desktopOwner(token);
+    const stopped = bot ? undefined : this.#notRunning("bot_desktop_links", token);
     const secret = cookie(request, DESKTOP_COOKIE);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
       const view = bot ? await bot.desktop.view(token, secret) : undefined;
+      if (stopped) return html(response, 503, renderDesktopEnded("not-running", stopped.name, lang));
       if (!bot || !view) return html(response, 404, renderDesktopEnded("missing", "", lang));
       if (view.state === "open" || view.state === "started") {
         return html(response, 200, renderDesktopPage(view, bot.botName, { lang, quickTunnel: this.#host.quickTunnel(), remote: process.platform }));
@@ -232,6 +240,7 @@ export class PageRequests {
     if (rest === "/state") {
       if (method !== "GET") return text(response, 405, "Use GET.");
       const view = bot ? await bot.desktop.view(token, secret) : undefined;
+      if (stopped) return json(response, 503, notRunning(stopped));
       if (!view) return json(response, 404, { state: "missing" });
       return json(response, 200, {
         state: view.state,
@@ -247,6 +256,7 @@ export class PageRequests {
     if (rest !== "/start" && rest !== "/end") return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
     if (!this.#sameSite(request)) return json(response, 403, originError(lang));
+    if (stopped) return json(response, 503, notRunning(stopped));
     if (!bot) return json(response, 404, { ok: false, code: "missing", error: "This link does not work." });
     if (rest === "/start") {
       request.resume();
@@ -276,15 +286,17 @@ export class PageRequests {
     const lang = pageLanguage(request, language());
     for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
     const bot = await this.#owner(token, async (each) => (await each.login.view(token)) !== undefined);
+    const stopped = bot ? undefined : this.#notRunning("bot_login_links", token);
     const secret = cookie(request, LOGIN_COOKIE);
-    const scope = (bot ? await bot.login.view(token) : undefined)?.scope ?? "public";
-    if (bot && !this.#inScope(request, scope, lan)) {
+    const scope = bot ? ((await bot.login.view(token))?.scope ?? "public") : stopped ? scopeOf(stopped.row) : "public";
+    if ((bot || stopped) && !this.#inScope(request, scope, lan)) {
       if (rest !== "/") return json(response, scope === "local" ? 403 : 404, { ok: false, code: scope === "local" ? "local" : "missing", error: scope === "local" ? "This link works only on the computer it was made for." : "This link does not work." });
       return scope === "local" ? html(response, 403, renderSetupEnded("local", lang)) : html(response, 404, renderLoginEnded("missing", "", lang));
     }
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
       const view = bot ? await bot.login.view(token, secret) : undefined;
+      if (stopped) return html(response, 503, renderNotRunning(stopped.name, lang));
       if (!bot || !view) return html(response, 404, renderLoginEnded("missing", "", lang));
       if (view.state === "open" || view.state === "started") {
         const providerName = view.provider ? await bot.login.providerName(view.provider, lang) : undefined;
@@ -296,6 +308,7 @@ export class PageRequests {
       if (method !== "GET") return text(response, 405, "Use GET.");
       const after = /[?&]after=(\d{1,15})(?:&|$)/.exec(query)?.[1];
       const state = bot ? await bot.login.state(token, secret, after === undefined ? undefined : Number(after), lang) : undefined;
+      if (stopped) return json(response, 503, notRunning(stopped));
       if (!state) return json(response, 404, { state: "missing" });
       if (response.destroyed) return;
       return json(response, 200, state);
@@ -303,6 +316,7 @@ export class PageRequests {
     if (!["/start", "/login", "/answer", "/cancel", "/done"].includes(rest)) return text(response, 404, "Not found.");
     if (method !== "POST") return text(response, 405, "Use POST.");
     if (!this.#scopeOrigin(request, scope)) return json(response, 403, originError(lang));
+    if (stopped) return json(response, 503, notRunning(stopped));
     if (!bot) return json(response, 404, { ok: false, code: "missing", error: "This link does not work." });
     if (rest === "/start") {
       request.resume();
@@ -365,13 +379,14 @@ export class PageRequests {
     const setup = this.#host.setup();
     const secret = cookie(request, SETUP_COOKIE);
     const view = setup ? await setup.view(token, secret) : undefined;
+    const stopped = setup ? undefined : this.#notRunning("setup_links", token);
     const lang = pageLanguage(request, view?.language ?? "en");
-    const scope = view ? scopeOf(view) : "public";
-    const refusedHere = view !== undefined && !this.#inScope(request, scope, lan);
+    const scope = view ? scopeOf(view) : stopped ? scopeOf(stopped.row) : "public";
+    const refusedHere = (view !== undefined || stopped !== undefined) && !this.#inScope(request, scope, lan);
     if (rest === "/") {
       if (method !== "GET" && method !== "HEAD") return text(response, 405, "Use GET.");
-      if (!setup || !view || (refusedHere && scope !== "local")) return html(response, 404, renderSetupEnded("missing", lang));
-      if (refusedHere) return html(response, 403, renderSetupEnded("local", lang));
+      if (refusedHere) return scope === "local" ? html(response, 403, renderSetupEnded("local", lang)) : html(response, 404, renderSetupEnded("missing", lang));
+      if (!setup || !view) return stopped ? html(response, 503, renderNotRunning(stopped.name, lang)) : html(response, 404, renderSetupEnded("missing", lang));
       if (view.state === "open" || view.state === "started") {
         return html(response, 200, renderSetupPage(view, { lang, lan: view.lan, quickTunnel: !view.local && !view.lan && this.#host.quickTunnel(), others: this.#host.botNames() }));
       }
@@ -379,8 +394,8 @@ export class PageRequests {
       return html(response, 410, renderSetupEnded(view.state, lang, resume));
     }
     const fail = (result: { status: number; code: string; error: string }) => json(response, result.status, { ok: false, code: result.code, error: result.error });
-    if (!setup || !view || (refusedHere && scope !== "local")) return fail({ status: 404, code: "missing", error: "This link does not work." });
-    if (refusedHere) return fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." });
+    if (refusedHere) return scope === "local" ? fail({ status: 403, code: "local", error: "This link works only on the computer it was made for." }) : fail({ status: 404, code: "missing", error: "This link does not work." });
+    if (!setup || !view) return stopped ? json(response, 503, notRunning(stopped)) : fail({ status: 404, code: "missing", error: "This link does not work." });
     if (rest === "/state" || rest === "/ais" || rest === "/models") {
       if (method !== "GET") return text(response, 405, "Use GET.");
       if (rest === "/state") {
@@ -447,7 +462,7 @@ export class PageRequests {
       if (refusedHere) return html(response, 403, renderChatEnded("local", lang));
       if (view.state === "open" || view.state === "started") {
         if (view.handoff || (view.state === "started" && !view.mine)) return html(response, 403, renderChatEnded("elsewhere", lang, view.local));
-        if (stopped && !view.mine) return html(response, 503, renderChatEnded("not-running", lang, view.local, name));
+        if (stopped && !view.mine) return html(response, 503, renderNotRunning(name, lang));
         const quickTunnel = !view.local && !view.lan && this.#host.quickTunnel();
         return html(response, 200, renderChatPage({ name, lang, mine: view.mine, local: view.local, lan: view.lan, quickTunnel }));
       }
@@ -613,6 +628,10 @@ export class PageRequests {
 
 function pageLanguage(request: IncomingMessage, fallback: Language): Language {
   return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
+}
+
+function notRunning(stopped: StoppedLink) {
+  return { ok: false, code: "not-running", error: `${stopped.name} is not running now; try again once it runs.` };
 }
 
 function originError(lang: Language) {

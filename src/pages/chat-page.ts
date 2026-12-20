@@ -20,11 +20,10 @@ export function renderChatPage(options: PageOptions & { name: string; mine?: boo
   return shell(options, title, mine ? "" : start, "init/chat", { name, mine, limits: CHAT_LIMITS });
 }
 
-export function renderChatEnded(state: string, lang: Language, local = false, name = ""): string {
+export function renderChatEnded(state: string, lang: Language, local = false): string {
   const w = SETUP_WORDS[lang];
   const again = local ? w.newChatHere : w.newChat;
   if (state === "elsewhere") return endedPage(lang, w.elsewhere, w.otherBrowser);
   if (state === "local") return endedPage(lang, w.localOnly, w.newChat);
-  if (state === "not-running") return endedPage(lang, fill(w.notRunningTitle, { name }), w.notRunningLater);
   return endedPage(lang, state === "done" ? w.chatDone : state === "missing" ? w.missing : w.ended, again, state === "done");
 }

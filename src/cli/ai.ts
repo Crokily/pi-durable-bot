@@ -361,7 +361,7 @@ const setUpLocal = (models: Models) =>
     const baseUrl = yield* Prompt.run(Prompt.String({ message: w.baseUrl, default: server.baseUrl }));
     const problem = localProblem({ baseUrl });
     if (problem) return yield* Effect.fail(userError(problem));
-    const apiKey = yield* Prompt.run(Prompt.String({ message: w.serverKey, default: "none" }));
+    const apiKey = yield* Prompt.run(Prompt.Password({ message: w.serverKey }).pipe(Prompt.map((key) => Redacted.value(key) || "none")));
     const listed = yield* Effect.promise(() => serverModels(baseUrl, apiKey));
     if (!listed.ok && listed.code === "unauthorized") return yield* Effect.fail(userError(w.keyRefused(baseUrl)));
     const modelId = listed.ok

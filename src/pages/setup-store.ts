@@ -1,11 +1,10 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import { openDatabase } from "../agent/agent.ts";
 import { addExtension, PI_AGY, piLoginHelpers } from "../agent/models.ts";
 import type { Print } from "../gateway/config.ts";
 import { sayWakes } from "./links.ts";
-import { SETUP_OWNER, SetupLinks } from "./setup.ts";
+import { SETUP_OWNER, SetupLinks, setupPaths } from "./setup.ts";
 import { BotPages } from "./store.ts";
 
 export interface SetupStore {
@@ -23,9 +22,9 @@ export async function openSetupStore(options: {
   startBot: (id: string) => Promise<void>;
   chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | undefined>;
 }): Promise<SetupStore> {
-  const dir = join(options.home, "setup");
+  const { dir, db } = setupPaths(options.home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const sql = await openDatabase(join(dir, "setup.sqlite"));
+  const sql = await openDatabase(db);
   const print: Print = (message, data) => options.print(message, { store: "setup", ...data });
   const pages = await BotPages.open({
     id: SETUP_OWNER,

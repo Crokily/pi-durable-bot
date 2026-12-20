@@ -82,14 +82,20 @@ ${
 </html>`;
 }
 
-export function endedPage(lang: Language, title: string, note: string, done = false): string {
+export function endedPage(lang: Language, title: string, note: string, done = false, facts = {}): string {
   return shell(
     { lang },
     title,
     `<section class="scene center"><div class="welcome" aria-hidden="true"${done ? ' data-pose="logo"' : ""}></div>
 <h1>${escape(title)}</h1><p>${escape(note)}</p></section>`,
     "init/ended",
+    facts,
   );
+}
+
+export function renderNotRunning(name: string, lang: Language): string {
+  const w = SETUP_WORDS[lang];
+  return endedPage(lang, fill(w.notRunningTitle, { name }), fill(w.queued, { name }), false, { wait: true });
 }
 
 export function renderSetupPage(view: { person: string; local: boolean }, options: PageOptions & { others: readonly string[] }): string {

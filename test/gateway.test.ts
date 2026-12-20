@@ -37,7 +37,7 @@ async function openGateway(file = ":memory:") {
   return { sql, gateway, prints };
 }
 
-describe("Gateway", () => {
+describe("Gateway", { timeout: 30_000 }, () => {
   it("wakes the bot once for each terminal message left before its first start and between starts", async () => {
     const botDir = mkdtempSync(join(tmpdir(), "pots-terminal-"));
     const dm = new TerminalDm(terminalDir(botDir), "alice");

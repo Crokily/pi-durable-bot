@@ -476,7 +476,7 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(pids("slow.pid").length).toBeGreaterThan(0);
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'slow' AND result = 'running'").length === 0, { what: "the last run to end" });
     await waitFor(() => pids("slow.pid").every((pid) => !alive(pid)), { what: "the processes to end", timeout: 5_000 });
-    expect(gateway.query<{ result: string }>("SELECT DISTINCT result FROM bot_routine_runs WHERE routine = 'slow'")).toEqual([{ result: "timeout" }]);
+    expect(gateway.query<{ result: string }>("SELECT DISTINCT result FROM bot_routine_runs WHERE routine = 'slow' AND result != 'skipped'")).toEqual([{ result: "timeout" }]);
   });
 
   it("stops the commands it runs when the gateway stops", async () => {

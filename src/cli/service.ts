@@ -144,13 +144,17 @@ export const launchdManager = (plist = plistPath, exec: typeof run = run): Servi
 </dict>
 </plist>
 `;
+      const fresh = !existsSync(plist);
       yield* writeFiles(() => {
         mkdirSync(LOGS_DIR, { recursive: true });
         mkdirSync(dirname(plist), { recursive: true });
         writeFileSync(plist, text);
       });
       yield* exec("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
-      yield* exec("launchctl", ["bootstrap", domain, plist]).pipe(Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }));
+      yield* exec("launchctl", ["bootstrap", domain, plist]).pipe(
+        Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }),
+        Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(plist, { force: true })) : Effect.void)),
+      );
     }),
   uninstall: () =>
     Effect.gen(function* () {

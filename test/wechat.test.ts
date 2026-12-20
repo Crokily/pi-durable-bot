@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
@@ -517,10 +518,10 @@ describe("the wechat-channel skill's login.mjs", () => {
     await new Promise((resolve) => control.close(resolve));
   });
 
-  const login = (...args: string[]) =>
+  const loginWith = (more: NodeJS.ProcessEnv, ...args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
       const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url, ...args], {
-        env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT, POTS_TEST_TIME_SCALE: "0.1" },
+        env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT, POTS_TEST_TIME_SCALE: "0.1", ...more },
       });
       let out = "";
       let err = "";
@@ -528,6 +529,27 @@ describe("the wechat-channel skill's login.mjs", () => {
       child.stderr.on("data", (chunk) => (err += chunk));
       child.on("close", (code) => resolve({ code: code ?? -1, out, err }));
     });
+  const login = (...args: string[]) => loginWith({}, ...args);
+  const workerRenamesFail = (times: number): NodeJS.ProcessEnv => {
+    const preload = join(dir, "worker-renames-fail.mjs");
+    writeFileSync(
+      preload,
+      [
+        'import fs from "node:fs";',
+        'import { syncBuiltinESMExports } from "node:module";',
+        'if (process.argv.includes("--worker")) {',
+        `  let left = ${times};`,
+        "  const rename = fs.renameSync;",
+        "  fs.renameSync = (from, to) => {",
+        '    if (String(to).endsWith(".login.json") && left-- > 0) throw Object.assign(new Error(`EPERM: operation not permitted, rename \'${from}\' -> \'${to}\'`), { code: "EPERM" });',
+        "    return rename(from, to);",
+        "  };",
+        "  syncBuiltinESMExports();",
+        "}",
+      ].join("\n"),
+    );
+    return { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}` };
+  };
   const binding = () => JSON.parse(readFileSync(join(dir, "new.env.login.json"), "utf8"));
   const shown = () => readFileSync(page, "utf8");
   const qrOnPage = () => /<svg [^]*?<\/svg>/.exec(shown())?.[0];
@@ -644,6 +666,24 @@ describe("the wechat-channel skill's login.mjs", () => {
     await waitFor(() => !existsSync(join(dir, "new.env.login.pin")), { what: "the old digits taken away" });
     expect(binding().state).toBe("digits");
     expect(wechat.calls("get_qrcode_status").some((each) => each.query.verify_code)).toBe(false);
+  });
+
+  it("says what its process wrote before it stopped, when it could not write the binding's file", { timeout: 30_000 }, async () => {
+    const first = await loginWith(workerRenamesFail(Infinity));
+    expect(first.code).toBe(1);
+    expect(first.out).toContain("its process is gone");
+    expect(first.out).toMatch(/Before it ended, its process wrote: EPERM: operation not permitted, rename '.+' -> '.+new\.env\.login\.json'/);
+    expect(binding().state).toBe("failed");
+    expect(shown()).toContain("没有绑定");
+    expect(shown()).not.toContain("EPERM");
+  });
+
+  it("writes the binding's file again when the system refused it for a moment, as Windows does while another process reads it", { timeout: 30_000 }, async () => {
+    const first = await loginWith(workerRenamesFail(2));
+    expect(first.code).toBe(0);
+    expect(first.out).toContain("Give the person this link.");
+    expect(binding()).toMatchObject({ state: "waiting", pid: expect.any(Number) });
+    expect(binding().pid).not.toBe(0);
   });
 
   it("ends a binding whose process should have ended long ago, though its PID is another process's now", { timeout: 30_000 }, async () => {

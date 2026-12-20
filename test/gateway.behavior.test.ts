@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { TerminalDm } from "../src/channels/terminal/dm.ts";
+import { terminalDir } from "../src/channels/terminal/index.ts";
 import { formatClock } from "../src/core/time.ts";
 
 let model: FakeModel;
@@ -138,6 +140,22 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
 
     await waitFor(() => gateway.sent().length === 4, { what: "the four messages" });
     expect(gateway.sent().map((record) => `${record.place}: ${record.text}`)).toEqual(["random: elsewhere", "general: part 1", "general: part 2", "general: part 3"]);
+  });
+});
+
+describe("a new bot's first start", { timeout: 60_000 }, () => {
+  it("wakes the bot once with its first wake, then with a terminal message that waited for the start", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, terminal: true });
+    writeFileSync(join(gateway.botDir, "first-wake.md"), "This is your first start. Say hello in your terminal channel.");
+    new TerminalDm(terminalDir(gateway.botDir)).say("are you there yet?");
+    await gateway.start();
+
+    await waitFor(() => wakes(model).some((wake) => wake.includes("are you there yet?")), { what: "the waiting message at the bot" });
+    await waitFor(() => gateway.query("SELECT 1 FROM bot_timers WHERE request_id = 'first-wake' AND state = 'fired'").length === 1, { what: "the first wake fired" });
+    const order = wakes(model).map((wake) => (wake.includes("This is your first start.") ? "first wake" : wake.includes("are you there yet?") ? "waiting message" : wakeLine(wake)));
+    expect(order.slice(0, 2)).toEqual(["first wake", "waiting message"]);
+    expect(order.filter((wake) => wake === "first wake")).toHaveLength(1);
   });
 });
 

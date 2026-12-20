@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +61,19 @@ function png(width: number, height: number): Buffer {
   const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, 0x80)]);
   const pixels = deflateSync(Buffer.concat(Array.from({ length: height }, () => row)));
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))]);
+}
+
+function noisyPng(width: number, height: number): Buffer {
+  const header = png(width, height);
+  const end = header.indexOf("IDAT") - 4;
+  const rows = Array.from({ length: height }, () => Buffer.concat([Buffer.from([0]), randomBytes(width * 3)]));
+  const data = deflateSync(Buffer.concat(rows));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from("IDAT"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([header.subarray(0, end), length, body, crc, header.subarray(header.indexOf("IEND") - 4)]);
 }
 
 function crc32(bytes: Buffer): number {
@@ -243,6 +257,46 @@ describe("the images the judge is given", () => {
     expect(exifOrientation(Buffer.concat([Buffer.from([0xff, 0xd8]), APP1_ORIENTATION_6]))).toBe(6);
     expect(exifOrientation(png(10, 10))).toBe(1);
     expect(exifOrientation(Buffer.from([0xff, 0xd8, 0xff, 0xda, 0, 2]))).toBe(1);
+  });
+
+  it("gives the chat judge's model its images within that model's limits, also one smaller than TypeSafe takes", async () => {
+    const shot = join(dir, "noisy.png");
+    const icon = join(dir, "icon.png");
+    await writeFile(shot, noisyPng(1568, 900));
+    await writeFile(icon, png(100, 100));
+    const claude = {
+      id: "claude",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      input: ["text", "image"],
+      reasoning: false,
+      contextWindow: 1_000_000,
+      inputLimits: { images: { resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4_718_592 } } },
+    };
+    let sent: Context | undefined;
+    const chat = createJudge(
+      "main",
+      {
+        getModel: () => claude,
+        refresh: async () => {},
+        completeSimple: async (_model: unknown, context: Context) => {
+          sent = context;
+          return { role: "assistant", content: [{ type: "text", text: '{"related": 0.9, "respond": 0.8}' }], stopReason: "stop" };
+        },
+      } as unknown as Models,
+      () => "anthropic/claude",
+    )!;
+    const input: JudgeInput = {
+      ...INPUT,
+      placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "see", files: [{ name: "noisy.png", image: 0 }, { name: "icon.png", image: 1 }] }],
+      images: [{ path: shot, type: "image/png" }, { path: icon, type: "image/png" }],
+    };
+    expect(await chat.fits!(input)).toBe(true);
+    await chat.judge(input);
+    const images = (sent!.messages[0]!.content as { type: string; data?: string }[]).filter((part) => part.type === "image");
+    expect(images).toHaveLength(2);
+    for (const image of images) expect(image.data!.length).toBeLessThanOrEqual(claude.inputLimits.images.resize.maxBytes);
+    expect(size(images[1]!.data!)).toEqual([100, 100]);
   });
 
   it("gives the classifier the images it takes, and the chat judge too, with each file saying which image it is", async () => {

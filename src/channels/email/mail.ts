@@ -39,7 +39,6 @@ export interface Mail {
   readonly references: readonly string[];
   readonly text: string;
   readonly cut?: number;
-  readonly unread?: true;
   readonly files: readonly MailFile[];
   readonly automatic?: string;
   readonly signatures?: readonly Signature[];
@@ -65,7 +64,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
   try {
     const head = await readHead(header, at);
     const megabytes = Math.round(size / 1024 / 1024);
-    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [], unread: true };
+    return { ...head, id: head.id || idOf(header), text: `(This email has ${megabytes} MB, more than Pots reads; only its header was read.)`, signatures: [] };
   } catch (error) {
     return unreadable(header, at, error);
   }
@@ -73,7 +72,7 @@ export async function readLarge(header: Buffer, at: number, size: number): Promi
 
 function unreadable(source: Buffer, at: number, error: unknown): Mail {
   const why = error instanceof Error ? error.message : String(error);
-  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [], unread: true };
+  return { id: idOf(source), at, to: [], cc: [], subject: "", references: [], text: `(Pots could not read this email: ${why}.)`, files: [] };
 }
 
 async function read(source: Buffer, at: number, resolver: Resolver | undefined, own: boolean): Promise<{ mail: Mail; dkimTempError: boolean }> {
@@ -245,27 +244,6 @@ function automatic(headers: Map<string, HeaderValue>, lines: ParsedMail["headerL
     return { automatic: `Automatic: a delivery report${type?.params?.["report-type"] ? ` (${type.params["report-type"]})` : ""}` };
   }
   return {};
-}
-
-export function withoutQuote(text: string): { text: string; quote?: string } {
-  const lines = text.split("\n");
-  let end = lines.length;
-  while (end > 0 && !lines[end - 1]!.trim()) end--;
-  let start = end;
-  while (start > 0 && (/^\s*>/.test(lines[start - 1]!) || (!lines[start - 1]!.trim() && start < end))) start--;
-  while (start < end && !lines[start]!.trim()) start++;
-  if (start === end || !/^\s*>/.test(lines[start]!)) return { text };
-  let header = start;
-  while (header > 0 && !lines[header - 1]!.trim()) header--;
-  const said = (line: string | undefined) => line !== undefined && /[:：]\s*$/.test(line.trim());
-  if (said(lines[header - 1])) header--;
-  else return { text };
-  const line = lines[header]!.trim();
-  const before = lines[header - 1]?.trim() ?? "";
-  if (before && !said(before) && (/<$/.test(before) || /^[^<]*>/.test(line) || (/>$/.test(before) && /^\S+[:：]$/.test(line)))) header--;
-  const kept = lines.slice(0, header).join("\n").trimEnd();
-  if (!kept) return { text };
-  return { text: kept, quote: lines.slice(header, end).join("\n") };
 }
 
 export function conversationName(subject: string): string {

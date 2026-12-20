@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
 import { lstat, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Context, Effect, Exit, Fiber, FiberSet, Layer } from "effect";
 import type { ChannelAdapter, FileInfo } from "../core/channel.ts";
+import { portableFileName } from "../core/file-name.ts";
 import type { WakeFile } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
@@ -60,7 +61,7 @@ export class Attachments extends Context.Service<
           const fibers = yield* Effect.forEach(filesOf(event), (file, index) =>
             FiberSet.run(
               running,
-              saveOne(adapter, file, join(folder, fileFolder(file, index), portableFileName(file, index))).pipe(
+              saveOne(adapter, file, join(folder, fileFolder(file, index), portableFileName(file.name ?? "", `file-${index + 1}`))).pipe(
                 Effect.tap((saved) => Effect.annotateCurrentSpan(saved.error ? { error: saved.error } : { saved: true })),
                 Effect.withSpan("files.save", { attributes: { channel: event.channel, event: event.id, file: index + 1 } }),
               ),
@@ -239,15 +240,3 @@ function fileFolder(file: FileInfo, index: number): string {
   return `${index + 1}-${digest(file.url ?? `${file.name ?? ""} ${file.size ?? ""}`)}`;
 }
 
-function portableFileName(file: FileInfo, index: number): string {
-  let name = basename((file.name ?? "").replace(/\\/g, "/"))
-    .replace(/[\u0000-\u001f<>:"|?*]+/g, "_")
-    .trim();
-  if (!name || /^\.+$/.test(name)) name = `file-${index + 1}`;
-  if (name.length > 120) {
-    const dot = name.lastIndexOf(".");
-    const extension = dot > 0 && name.length - dot <= 12 ? name.slice(dot) : "";
-    name = name.slice(0, 120 - extension.length) + extension;
-  }
-  return name;
-}

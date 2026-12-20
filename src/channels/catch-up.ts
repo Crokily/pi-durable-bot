@@ -48,9 +48,10 @@ export class CatchUp<P> {
   }
 
   done(place: string, round: number): void {
+    if (round !== this.#round) return;
     const record = this.#record;
     delete record.recovering[place];
-    if (record.fallback !== undefined && round === this.#round && !record.ended?.includes(place)) (record.ended ??= []).push(place);
+    if (record.fallback !== undefined && !record.ended?.includes(place)) (record.ended ??= []).push(place);
   }
 
   finished(round: number): void {

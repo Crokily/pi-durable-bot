@@ -2,7 +2,7 @@ import { follow, requests } from "../init/api.js";
 import { languageMenu } from "../init/language.js";
 import { mount } from "../init/creature.js";
 import { W, app, alertBox, button, ended, end, facts, fill, h, heading, icon, navigation, plain, providerList, reason, show, time } from "../init/ui.js";
-import { currentSignIn, signIn } from "./sign-in.js";
+import { currentSignIn, said, signIn } from "./sign-in.js";
 
 app.before(languageMenu());
 let api = requests();
@@ -142,6 +142,7 @@ function outcome(result) {
   const details = [];
   if (result.ok) {
     if (result.replaced) details.push(W.replaced);
+    details.push(...said(result));
     if (result.model) details.push(result.modelProblem ? plain(result.modelProblem, W.noAnswer) : fill(W.modelReady, result));
     if (result.judge) details.push(result.judgeProblem ? plain(result.judgeProblem, W.noAnswer) : fill(W.judgeReady, { model: result.judge }));
     if (!result.model && !result.judge) details.push(W.noModels);

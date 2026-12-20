@@ -13,7 +13,7 @@
 //   node login.mjs --env <path> [--pin <digits>] [--status] [--bot <bot ID>]
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,10 +72,25 @@ function writeWhole(file, text) {
   const part = `${file}.${randomBytes(6).toString("hex")}.part`;
   try {
     writeFileSync(part, text, { mode: 0o600 });
-    renameSync(part, file);
+    renameOver(part, file);
   } catch (error) {
     rmSync(part, { force: true });
     throw error;
+  }
+}
+
+/**
+ * Windows refuses to replace a file while another process has it open, as a run that reads the binding's file does, and
+ * takes it once that process closed it: https://github.com/isaacs/node-graceful-fs/blob/v4.2.11/polyfills.js#L86-L96
+ */
+function renameOver(from, to) {
+  for (let wait = 10; ; wait *= 2) {
+    try {
+      return renameSync(from, to);
+    } catch (error) {
+      if (wait > 640 || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
   }
 }
 
@@ -233,7 +248,7 @@ function paths(given) {
   const bot = given.bot ?? process.env.POTS_BOT;
   const home = process.env.POTS_HOME ?? join(homedir(), ".pots");
   const page = bot ? join(home, "bots", bot, "pages", PAGE) : undefined;
-  return { env, bot, state: `${env}.login.json`, pin: `${env}.login.pin`, link: `${env}.login.link.json`, page, lock: page && `${page}.lock` };
+  return { env, bot, state: `${env}.login.json`, pin: `${env}.login.pin`, link: `${env}.login.link.json`, log: `${env}.login.log`, page, lock: page && `${page}.lock` };
 }
 
 function read(file) {
@@ -326,6 +341,8 @@ function current(where) {
   const login = read(where.state);
   if (!login || ENDED.includes(login.state) || (alive(login.pid) && Date.now() - login.since < STALE_MS)) return login;
   const ended = { ...login, state: "failed", step: login.step + 1, note: "The binding stopped before it ended: its process is gone. Run login.mjs again for a new QR code." };
+  const wrote = processWrote(where);
+  if (wrote) ended.processWrote = wrote;
   delete ended.qrcode;
   delete ended.link;
   try {
@@ -336,12 +353,23 @@ function current(where) {
   }
   return ended;
 }
+
+/** What the binding's process wrote to its error output, such as why it stopped. */
+function processWrote(where) {
+  try {
+    return readFileSync(where.log, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 function show(login, where) {
   const [code, text] = report(login, where.env);
   const link = linkOf(where, login);
   if (link) console.log(`The page for the person: ${link.url}${link.note ? `\n${link.note}` : ""}`);
   else if (login.state === "waiting") console.log(`The QR code's link now (it changes when the code expires): ${login.link}`);
   console.log(text);
+  if (login.processWrote) console.log(`Before it ended, its process wrote: ${login.processWrote}`);
   if (login.pageError) console.log(`The page could not be updated: ${login.pageError}`);
   if (login.wakeFailed) console.log(`You were not woken for this: ${login.wakeFailed}`);
   return code;
@@ -530,11 +558,15 @@ async function main() {
     writeWhole(where.state, JSON.stringify(login));
     const linkError = linkPage(where, login);
 
-    const child = spawn(process.execPath, [SCRIPT, "--env", where.env, "--api", api, "--bot", where.bot, "--worker", login.id], { detached: true, stdio: "ignore", windowsHide: true });
+    const log = openSync(where.log, "w", 0o600);
+    const child = spawn(process.execPath, [SCRIPT, "--env", where.env, "--api", api, "--bot", where.bot, "--worker", login.id], { detached: true, stdio: ["ignore", "ignore", log], windowsHide: true });
+    closeSync(log);
+    let exited = false;
+    child.once("exit", () => (exited = true));
     child.unref();
     // Started once it has taken the binding's file; else the binding ends as failed once this run has ended.
     const started = Date.now() + 10_000;
-    while (read(where.state)?.pid === process.pid && Date.now() < started) await sleep(100);
+    while (!exited && read(where.state)?.pid === process.pid && Date.now() < started) await sleep(100);
     login = read(where.state) ?? login;
     if (login.pid === process.pid) writeWhole(where.state, JSON.stringify((login = { ...login, pid: 0 })));
     login = current(where) ?? login;

@@ -323,6 +323,20 @@ export class MessageLog extends Context.Service<
   }
 }
 
+export type Handover = "waiting" | "handed over" | "unlisted";
+
+export async function dmHandover(sql: SqlExecutor, message: Address): Promise<Handover> {
+  const event = await sql.get<{ wake: string | null; pending: number }>(
+    `SELECT e.wake, EXISTS (
+       SELECT 1 FROM gw_pending_wakes p, json_each(p.wake, '$.events') item WHERE json_extract(item.value, '$.id') = e.id
+     ) AS pending
+     FROM gw_events e WHERE e.message = ? AND e.kind = 'message' ORDER BY e.id LIMIT 1`,
+    message,
+  );
+  if (event?.wake === "unlisted") return "unlisted";
+  return (event?.wake === "dm" || event?.wake === "steer") && !event.pending ? "handed over" : "waiting";
+}
+
 export const db = <A>(run: () => Promise<A>): Effect.Effect<A, LogError> => Effect.tryPromise({ try: run, catch: LogError.from });
 
 const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> => Effect.flatMap(Clock.currentTimeMillis, (now) => db(() => run(now)));

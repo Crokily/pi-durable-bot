@@ -39,7 +39,7 @@ import type { Delivered, PlaceWake, WakeEvent, WakeTarget } from "../core/wake.t
 import type { Print, RunCommand } from "../gateway/config.ts";
 import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
-import { LINE_ID, LINE_IDS, type OutageNotice } from "../gateway/log.ts";
+import { dmHandover, LINE_ID, LINE_IDS, type OutageNotice } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
 import { Working } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
@@ -1368,6 +1368,10 @@ export class Bot implements WakeTarget {
       "GET /page/server": async () => this.#env.pages.status(),
       "POST /page/chat": async (body: Record<string, unknown>) => this.#env.pages.chat(this.#pages, { local: body.local === true, lan: body.lan === true, ...(optional(body.for) ? { person: optional(body.for)! } : {}) }),
       "GET /status": () => this.#status(),
+      "POST /status": async (body: Record<string, unknown>) => {
+        const handover = await dmHandover(this.#sql, text(body.message, "message"));
+        return { ...(await this.#status()), handover };
+      },
     };
   }
 

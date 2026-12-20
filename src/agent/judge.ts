@@ -1,10 +1,13 @@
 import {
+  type Api,
   type AssistantMessage,
+  type BaseModel,
   type ClassifierAnswer,
   type ClassifierQuestion,
   getSupportedThinkingLevels,
   isContextOverflow,
   type JsonObject,
+  type Model,
   type Models,
   type ProviderResponse,
 } from "@earendil-works/pi-ai";
@@ -23,13 +26,14 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
     takesImages: async () => (await model()).input.includes("image"),
     async fits(input) {
       const classifier = await model();
-      const { request, images } = await withImages(input, classifier.input.includes("image") && TYPESAFE);
+      const limits = classifierLimits(classifier);
+      const { request, images } = await withImages(input, limits);
       const text = JSON.stringify(request);
-      return fitsModel(text, images, classifier.contextWindow, CLASSIFIER_ANSWER_TOKENS) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
+      return fitsModel(text, images, classifier.contextWindow, CLASSIFIER_ANSWER_TOKENS) && fitsRequest(text, images, limits);
     },
     async judge(input, trace) {
       const classifier = await model();
-      const { request, images } = await withImages(input, classifier.input.includes("image") && TYPESAFE);
+      const { request, images } = await withImages(input, classifierLimits(classifier));
       const responses: ProviderResponse[] = [];
       const result = await models.classify(
         classifier,
@@ -55,15 +59,16 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
     takesImages: async () => (await chatModel()).input.includes("image"),
     async fits(input) {
       const model = await chatModel();
-      const { request, images } = await withImages(input, model.input.includes("image") && imageLimits(model));
+      const limits = chatLimits(model);
+      const { request, images } = await withImages(input, limits);
       const text = JSON.stringify(request, null, 1);
-      return fitsModel(CHAT_JUDGE_PROMPT + text, images, model.contextWindow) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
+      return fitsModel(CHAT_JUDGE_PROMPT + text, images, model.contextWindow) && fitsRequest(text, images, limits);
     },
     async judge(input, trace) {
       const model = await chatModel();
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
-      const { request, images } = await withImages(input, model.input.includes("image") && imageLimits(model));
+      const { request, images } = await withImages(input, chatLimits(model));
       const text = JSON.stringify(request, null, 1);
       const responses: ProviderResponse[] = [];
       const reply = await models.completeSimple(
@@ -87,8 +92,9 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
 }
 
 // TypeSafe takes requests up to 32 MiB: https://docs.typesafe.ai/images.md#limits
-const MAX_IMAGE_BYTES = 24 * 1024 * 1024;
-const MAX_REQUEST_BYTES = 30 * 1024 * 1024;
+const TYPESAFE_REQUEST_BYTES = 32 * 1024 * 1024;
+const IMAGES_SHARE_OF_REQUEST = 24 / 32;
+const INPUT_SHARE_OF_REQUEST = 30 / 32;
 const ANSWER_TOKENS = 4_096;
 const CLASSIFIER_ANSWER_TOKENS = 256;
 const ASCII_CHARS_PER_TOKEN = 3.5;
@@ -97,7 +103,31 @@ const USABLE_CONTEXT_SHARE = 0.9;
 const RETRYABLE_CLIENT_STATUSES = [408, 409, 429];
 
 const TYPESAFE = "typesafe";
-type ImagesFor = typeof TYPESAFE | ImageLimits;
+// pi's System One client takes PNG and JPEG for every service, and refuses other types for some: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/system-one-shared.ts#L130-L171
+const CLASSIFIER_IMAGE_TYPES = ["image/png", "image/jpeg"];
+type ImagesFor = typeof TYPESAFE | { readonly limits: ImageLimits; readonly types?: readonly string[] };
+
+interface RequestLimits {
+  readonly images: ImagesFor | false;
+  readonly maxImages: number;
+  readonly maxBytes: number;
+}
+
+type StatesLimits = Pick<BaseModel<string>, "input" | "inputLimits">;
+
+function requestLimits(model: StatesLimits, images: ImagesFor): RequestLimits {
+  const stated = model.inputLimits;
+  return {
+    images: model.input.includes("image") && images,
+    maxImages: Math.min(stated?.images?.maxPerRequest ?? Infinity, stated?.images?.maxPerMessage ?? Infinity),
+    maxBytes: stated?.maxRequestBytes ?? TYPESAFE_REQUEST_BYTES,
+  };
+}
+
+const chatLimits = (model: Model<Api>) => requestLimits(model, { limits: imageLimits(model) });
+
+const classifierLimits = (classifier: StatesLimits) =>
+  requestLimits(classifier, classifier.inputLimits?.images?.resize ? { limits: imageLimits(classifier as Model<Api>), types: CLASSIFIER_IMAGE_TYPES } : TYPESAFE);
 
 const preparedImages = new WeakMap<JudgeImageFile, Map<string, Promise<PreparedImage | undefined>>>();
 
@@ -105,7 +135,7 @@ function prepared(files: readonly JudgeImageFile[], target: ImagesFor): Promise<
   const key = JSON.stringify(target);
   const missing = files.filter((file) => !preparedImages.get(file)?.has(key));
   if (missing.length) {
-    const all = target === TYPESAFE ? judgeImages(missing) : modelImages(missing, target);
+    const all = target === TYPESAFE ? judgeImages(missing) : modelImages(missing, target.limits, target.types);
     missing.forEach((file, index) => {
       const byTarget = preparedImages.get(file) ?? new Map<string, Promise<PreparedImage | undefined>>();
       preparedImages.set(file, byTarget.set(key, all.then((list) => list[index])));
@@ -114,13 +144,13 @@ function prepared(files: readonly JudgeImageFile[], target: ImagesFor): Promise<
   return Promise.all(files.map((file) => preparedImages.get(file)!.get(key)!));
 }
 
-async function withImages(input: JudgeInput, target: ImagesFor | false): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
-  const all = target && input.images?.length ? await prepared(input.images, target) : [];
+async function withImages(input: JudgeInput, limits: RequestLimits): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
+  const all = limits.images && input.images?.length ? await prepared(input.images, limits.images) : [];
   const imageNumbers = new Map<number, number>();
   const images: PreparedImage[] = [];
   let bytes = 0;
   all.forEach((image, index) => {
-    if (!image || bytes + image.image.data.length > MAX_IMAGE_BYTES) return;
+    if (!image || images.length >= limits.maxImages || bytes + image.image.data.length > limits.maxBytes * IMAGES_SHARE_OF_REQUEST) return;
     bytes += image.image.data.length;
     images.push(image);
     imageNumbers.set(index, images.length);
@@ -128,7 +158,8 @@ async function withImages(input: JudgeInput, target: ImagesFor | false): Promise
   return { request: judgeRequest(input, imageNumbers), images };
 }
 
-const imageBytes = (images: readonly PreparedImage[]) => images.reduce((sum, each) => sum + each.image.data.length, 0);
+const fitsRequest = (text: string, images: readonly PreparedImage[], limits: RequestLimits) =>
+  Buffer.byteLength(text) + images.reduce((sum, each) => sum + each.image.data.length, 0) <= limits.maxBytes * INPUT_SHARE_OF_REQUEST;
 
 export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number, answerTokens = ANSWER_TOKENS): boolean {
   if (!(contextWindow > 0)) return true;

@@ -45,18 +45,24 @@ export async function judgeImages(files: readonly JudgeImageFile[]): Promise<(Pr
   }
 }
 
-export async function modelImages(files: readonly JudgeImageFile[], limits: ImageLimits): Promise<(PreparedImage | undefined)[]> {
+export async function modelImages(files: readonly JudgeImageFile[], limits: ImageLimits, types?: readonly string[]): Promise<(PreparedImage | undefined)[]> {
   const out: (PreparedImage | undefined)[] = [];
-  for (const file of files) out.push(await fitted(file, limits).catch(() => undefined));
+  for (const file of files) out.push(await fitted(file, limits, types).catch(() => undefined));
   return out;
 }
 
-async function fitted(file: JudgeImageFile, limits: ImageLimits): Promise<PreparedImage | undefined> {
+async function fitted(file: JudgeImageFile, limits: ImageLimits, types: readonly string[] | undefined): Promise<PreparedImage | undefined> {
   const bytes = new Uint8Array(await readFile(file.path));
   if (bytes.byteLength > MAX_FILE_BYTES) return undefined;
   const size = imageSize(bytes);
   if (!size || size.width * size.height > MAX_PIXELS) return undefined;
-  const result = await fitImage(bytes, file.type ?? "application/octet-stream", limits, await photonImages());
+  let result = await fitImage(bytes, file.type ?? "application/octet-stream", limits, await photonImages());
+  if (result.kind === "fitted" && types && !types.includes(result.image.mimeType)) {
+    const { convertToPng } = await import("@earendil-works/pi-coding-agent");
+    const png = await convertToPng(result.image.data, result.image.mimeType);
+    if (!png) return undefined;
+    result = await fitImage(new Uint8Array(Buffer.from(png.data, "base64")), png.mimeType, limits, await photonImages());
+  }
   if (result.kind !== "fitted") return undefined;
   const sent = imageSize(Buffer.from(result.image.data, "base64"));
   return sent && { image: result.image, ...sent };

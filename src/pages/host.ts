@@ -4,13 +4,14 @@ import { fileURLToPath } from "node:url";
 import type { ChannelHttp, ChannelRequest, ChannelResponse } from "../core/channel.ts";
 import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
+import { StoppedLinks } from "./stopped.ts";
 import type { DesktopGeometry } from "./displays.ts";
 import { ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
 import { listBots, nameOf } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
-import { SETUP_OWNER, type SetupLinks } from "./setup.ts";
+import { SETUP_OWNER, type SetupLinks, setupPaths } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import type { Scope } from "./links.ts";
 import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
@@ -97,9 +98,11 @@ export class PageHost {
 
   constructor(options: PageHostOptions) {
     this.#options = options;
-    const stopped = options.botsDir ? new StoppedChats({ botsDir: options.botsDir, secretsDir: options.secretsDir ?? options.home, running: (id) => this.#bots.has(id) }) : undefined;
+    const links = options.botsDir ? new StoppedLinks({ botsDir: options.botsDir, setupDb: setupPaths(options.home).db, running: (id) => this.#bots.has(id) }) : undefined;
+    const chats = links && new StoppedChats({ links, secretsDir: options.secretsDir ?? options.home });
     this.#requests = new PageRequests({
-      stoppedChats: () => stopped,
+      stoppedLinks: () => links,
+      stoppedChats: () => chats,
       bots: () => this.#bots.values(),
       quickTunnel: () => this.#quickTunnel(),
       publicHosts: () => this.#publicHosts(),

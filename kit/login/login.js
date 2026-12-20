@@ -1,7 +1,7 @@
 import { follow, requests } from "../init/api.js";
 import { languageMenu } from "../init/language.js";
 import { mount } from "../init/creature.js";
-import { W, app, alertBox, button, ended, end, facts, fill, h, heading, icon, navigation, plain, providerList, reason, show, time } from "../init/ui.js";
+import { W, app, alertBox, button, ended, end, facts, fill, h, heading, icon, navigation, plain, providerList, reason, show, time, waitForBot } from "../init/ui.js";
 import { currentSignIn, said, signIn } from "./sign-in.js";
 
 app.before(languageMenu());
@@ -42,17 +42,11 @@ async function start(pressed) {
   if (pressed) {
     const result = await api.start();
     if (!result) return;
-    if (!result.ok) {
-      go.disabled = false;
-      return failed(result, box);
-    }
+    if (!result.ok) return notStarted(result, box);
   }
   const state = await api.state();
   if (!state) return;
-  if (!state.ok || ended(state)) {
-    go.disabled = false;
-    return failed(state, box);
-  }
+  if (!state.ok || ended(state)) return notStarted(state, box);
   if (state.state === "started") {
     if (!state.mine) {
       api.dispose();
@@ -65,6 +59,12 @@ async function start(pressed) {
   }
   app.querySelector("#expires").prepend(fill(W.linkUntil, { time: time(state.expires - state.now + Date.now()) }) + " · ");
   go.disabled = false;
+}
+
+function notStarted(result, box) {
+  if (result.code === "not-running") return waitForBot(box);
+  go.disabled = false;
+  failed(result, box);
 }
 go.onclick = () => start(true);
 start(false);

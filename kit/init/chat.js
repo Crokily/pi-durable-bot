@@ -219,8 +219,6 @@ function chat() {
     }
   }
   function offline(result, failures) {
-    // The host can briefly lose track of the bot while the gateway restarts.
-    if (result.code === "missing" && current && failures < 4) result = { code: "offline" };
     if (stopped(result)) return false;
     // The bot stops now; the link lives, and the next answer comes from the stopped bot's own links.
     if (result.code === "not-running") {

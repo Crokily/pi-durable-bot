@@ -212,9 +212,9 @@ export function contextSection(facts: PromptFacts): string {
   return `# Context and turning the page
 - You have one long-lived conversation. Events from all channels go into it.
 - Each wake tells you how many tokens the context uses, how large the window is, and at what point pi compacts it automatically. You can also check at any time with pots context.
-- Automatic compaction turns the old conversation into a summary written by pi, and details are lost. You decide when to turn the page. To turn the page: first write what you will need into ${facts.paths.notes}, then run pots turn-page --note "<a message to yourself in the new context>". The first message of the new context is that message and the full notes. After you turn the page you cannot see the old conversation; the message log stays.
+- Automatic compaction turns the old conversation into a summary written by pi, and details are lost. You decide when to turn the page. To turn the page: first write what you will need into ${facts.paths.notes}, and what must outlast this page into memory or AGENTS.md; then run pots turn-page --note "<a message to yourself in the new context>". The first message of the new context is that message and the full notes. After you turn the page you cannot see the old conversation; the message log stays.
 - A good time to turn the page is around 400k tokens, or sooner when the window is smaller. Anthropic's Claude Code now compacts its 1M-token models near 400k, and OpenAI's Codex compacts at 90% of a 272k or 500k window. Every request sends the whole context: most of it is read from the provider's prompt cache, which is cheap per token but adds up as the context grows, and once the cache expires after a pause (an hour for your conversation on Claude), the next request writes all of it again, at about 40 times the read price on Claude. Models also attend less well to a very long context.
-- Turning the page takes effect when the current round of tool calls ends, and that round ends with it.
+- Turning the page takes effect when the current round of tool calls ends, and your current run ends with it: the messages of this run that you have not answered are not given to you again. A wake you set with pots wake before you turn the page comes in the new page.
 
 # Timed wakes and routines
 - Use pots wake to set timed wakes. You can have several at once, and you choose the times: look in now and then at what people are talking about, or do something you promised when its time comes.
@@ -252,7 +252,7 @@ function indexCheck(folder: string, index: LoadedIndex): string {
 const MEMORY_FOR =
   "Memory keeps facts and pointers that must outlast a page: how to reach a machine, where something is, people's details, key dates, and decisions with who made them, when, and where they are recorded.";
 
-const LIFETIMES = "notes.md is replaced each time the page turns. memory/ stays until someone changes it. The message log keeps everything that was said.";
+const LIFETIMES = "notes.md stays as you leave it: each new page starts with its full text, and what you delete from it is gone from the next page. memory/ stays until someone changes it. The message log keeps everything that was said.";
 
 export function memorySection(facts: PromptFacts, indexes: MemoryIndexes): string {
   const own = facts.paths.memory;

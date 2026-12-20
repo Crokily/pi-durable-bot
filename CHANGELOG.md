@@ -2,6 +2,11 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## Unreleased
+
+### Changed
+- The prompt now states that notes.md stays as the bot leaves it (it wrongly said it is replaced at each page turn), that turning the page also ends the current run (unanswered messages of that run are not given again; a wake set before comes in the new page), and that what must outlast a page goes into memory or AGENTS.md before the turn.
+
 ## 0.9.9 (2026-12-19)
 
 Send a message while the bot runs a long command, and it now answers you: after 10 seconds, the command goes on in the background, and the bot hears when it ends. A question can have single-use buttons: the first press counts on Telegram, Slack, Discord, Feishu/Lark and Teams. With your permission, a bot can unlock your Mac for its screen commands. The notices Pots posts while the model cannot answer no longer arrive after the bot's reply.

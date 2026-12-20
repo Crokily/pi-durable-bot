@@ -15,6 +15,9 @@ const { renderCommandEnded, renderHandoff } = await import("../src/bot/prompt.ts
 type CommandRecord = import("../src/agent/background.ts").CommandRecord;
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (done: () => boolean) => {
+  while (!done()) await pause(20);
+};
 const STATUS = { used: 12_000, window: 128_000, compactAt: 100_000 };
 
 function setUp(
@@ -64,7 +67,7 @@ function setUp(
   } as unknown as ToolExecutionApi;
   const call = withAbortSignal(abort.signal, BACKGROUND_CONTEXT);
   const run = (command: string) => background.run("bash", { command }, api, call, (inner) => createBashTool().execute({ command }, inner, call)) as Promise<ToolExecutionResult>;
-  return { background, state, ended, run };
+  return { background, state, ended, run, shown: () => output.snapshot().text };
 }
 
 const textOf = (result: ToolExecutionResult) => (result.output ?? []).map((part) => (part.type === "text" ? part.text : "")).join("");
@@ -214,21 +217,22 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
   });
 
   it("shows the end of one long line in the move, and the move itself", async () => {
-    const { background, run } = setUp();
+    const { background, run, shown } = setUp();
+    const moved = run("printf '%60000s' | tr ' ' x; echo; sleep 30");
+    await until(() => shown().endsWith("x\n"));
     background.setWaiting(true);
-    const moved = await run("printf '%60000s' | tr ' ' x; echo; sleep 1");
-    const text = textOf(moved);
+    const text = textOf(await moved);
     expect(text).toMatch(/^Still running, not finished: .*\(background command 41\)\.\nOutput so far \(its end\):\n…x+\nIts whole output goes to /);
     expect(Buffer.byteLength(text)).toBeLessThan(6_000);
     await background.close();
   });
 
   it("names pi's spill file, with the whole output, once a moved command's output passes pi's limits", async () => {
-    const { background, state, run } = setUp();
+    const { background, state, ended, run } = setUp();
     background.setWaiting(true);
     const moved = await run("echo start; sleep 0.5; head -c 200000 /dev/zero | tr '\\0' y | fold -w 99; echo last");
     const own = /^Its whole output goes to (\S+)\.$/m.exec(textOf(moved))![1]!;
-    await pause(1_500);
+    await until(() => ended.includes("41"));
     const record = state.commands["41"]!;
     expect(record.outcome).toMatchObject({ exitCode: 0, truncated: true });
     expect(record.log).not.toBe(own);

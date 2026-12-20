@@ -133,7 +133,8 @@ describe("pi's grep and find", { timeout: 90_000 }, () => {
     writeFileSync(join(folder, "deep", "data.txt"), "launch day again\n");
     await gateway.start();
     gateway.say("general", "alice", `@${ME} when do we launch?`);
-    await waitFor(() => agentRequests(model).some((request) => request.messages.filter((message) => message.role === "tool").length === 2), { what: "the find result" });
+    // pi downloads ripgrep and fd from GitHub on their first use when they are not on PATH, as on CI's runners (https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/tools-manager.ts#L338-L372).
+    await waitFor(() => agentRequests(model).some((request) => request.messages.filter((message) => message.role === "tool").length === 2), { what: "the find result", timeout: 80_000 });
     const [grep, find] = agentRequests(model)
       .find((request) => request.messages.filter((message) => message.role === "tool").length === 2)!
       .messages.filter((message) => message.role === "tool")

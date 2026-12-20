@@ -560,6 +560,22 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("takes up at the next start the line that a run ended, which a crash left unclear, and posts it once", async () => {
+    model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }));
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    gateway.crashAfterNextSend();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await gateway.exited();
+    const line = () => gateway.query<{ send_id: string; state: string }>("SELECT send_id, state FROM gw_outbox WHERE send_id LIKE 'ended:%'");
+    expect(line()).toEqual([{ send_id: expect.stringMatching(/:test:#dm-alice$/), state: "sending" }]);
+
+    await gateway.start();
+    await waitFor(() => line()[0]?.state === "sent", { what: "the line taken up again" });
+    expect(gateway.sent().map((record) => record.text)).toEqual([LOGIN_LINE]);
+    forget();
+  });
+
   it("also says so for a run that starts right after the failed one", async () => {
     model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }), { delayMs: 1_500 });
     gateway = new TestGateway({ model });

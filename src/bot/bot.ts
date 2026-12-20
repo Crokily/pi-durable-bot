@@ -8,7 +8,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import type { PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import { Agent, type Database, openDatabase } from "../agent/agent.ts";
+import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
@@ -29,6 +29,7 @@ import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
+import { isNewer } from "../core/release.ts";
 import { KnownSecrets } from "../core/secrets.ts";
 import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
@@ -81,7 +82,9 @@ import {
   renderModelReturn,
   type StoppedChild,
   renderPlaceWake,
+  renderReleaseNotice,
   renderTimerWake,
+  renderVersionChange,
   routineBrief,
   workSection,
 } from "./prompt.ts";
@@ -141,6 +144,8 @@ export interface BotEnvironment {
   windows?: { vnc: OwnVnc; lock: WindowsLock };
   mac?: MacLock;
   availability?: Availability;
+  newestRelease?: () => string | undefined;
+  botIds?: () => readonly string[];
 }
 
 const MACHINE = describeMachine();
@@ -195,6 +200,7 @@ export class Bot implements WakeTarget {
   readonly #notes: MemoryNote[];
   readonly #scopes: CommandScopes | undefined;
   #left: string | undefined;
+  readonly #versionChange: { from: string; key: string } | undefined;
   readonly #stoppedScopes: ReadonlySet<string> | undefined;
   #judge: Judge | undefined;
   readonly #control: ControlServer;
@@ -231,6 +237,7 @@ export class Bot implements WakeTarget {
     notes: MemoryNote[];
     scopes: CommandScopes | undefined;
     left: string | undefined;
+    versionChange: { from: string; key: string } | undefined;
     stoppedScopes: readonly string[] | undefined;
   }) {
     this.id = init.id;
@@ -251,6 +258,7 @@ export class Bot implements WakeTarget {
     this.#notes = init.notes;
     this.#scopes = init.scopes;
     this.#left = init.left;
+    this.#versionChange = init.versionChange;
     this.#stoppedScopes = init.stoppedScopes && new Set(init.stoppedScopes);
     this.#judge = init.judge;
     this.#control = new ControlServer(init.paths.socket, this.#routes());
@@ -342,6 +350,7 @@ export class Bot implements WakeTarget {
     await sql.exec(WAKES_SCHEMA);
     await addMissingColumns(sql, ADDED_COLUMNS);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
+    const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
 
     let bot: Bot | undefined;
     const self = () => {
@@ -568,7 +577,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -887,6 +896,7 @@ export class Bot implements WakeTarget {
         data: { reason, ...(place ? { place } : {}), ...(more.person ? { person: true } : {}) },
         caller,
         ...(more.command === undefined ? {} : { command: more.command }),
+        tell: (told) => this.#news(told),
       });
     } catch (error) {
       this.#notes.unshift(...notes);
@@ -894,6 +904,7 @@ export class Bot implements WakeTarget {
       throw error;
     }
     const { id: submission, trace } = submitted;
+    text = submitted.text;
     if (place) this.#submissionPlaces.set(submission, place);
     if (place && at) this.#submissionAt.set(submission, at);
     await this.#sql.run(
@@ -907,6 +918,21 @@ export class Bot implements WakeTarget {
       place && at ? at : null,
     );
     return { submission, run: trace };
+  }
+
+  #news(told: Told): string | undefined {
+    const news: string[] = [];
+    const change = this.#versionChange;
+    if (change && told.ran !== change.key) {
+      news.push(renderVersionChange(change.from, VERSION));
+      told.ran = change.key;
+    }
+    const latest = this.#env.newestRelease?.();
+    if (latest !== undefined && isNewer(latest, VERSION) && told.release !== latest) {
+      news.push(renderReleaseNotice(latest, VERSION, this.id, this.#env.botIds?.() ?? [this.id]));
+      told.release = latest;
+    }
+    return news.length > 0 ? news.join("\n\n") : undefined;
   }
 
   #lines(): OutageLines {

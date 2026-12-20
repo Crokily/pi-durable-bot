@@ -258,7 +258,7 @@ irm https://pots.sh/install.ps1 | iex
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。
+升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。Pots 每天向 npm 查一次最新版本，请求里只有包名。有新版时，bot 下次被唤醒时就会知道，并来问你；你同意后，它自己更新、自己重启。卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。
 
 <a id="choose-the-models"></a>
 

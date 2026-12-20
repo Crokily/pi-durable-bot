@@ -14,6 +14,7 @@ import {
   type Cursor,
   createRegistry,
   DEFAULT_COMPACTION_POLICY,
+  defineDoc,
   defineExtension,
   defineTool,
   type Extension,
@@ -116,6 +117,18 @@ interface AgentActions {
   react(message: string, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void>;
   call(channel: string, method: string, params: Record<string, unknown>, trace?: TelemetrySpan): Promise<unknown>;
 }
+
+export type Told = { release?: string; ran?: string };
+
+const ToldDoc = defineDoc<{ [Fact in keyof Told]?: { value: string; by: string } }>({
+  checkpointWhen: () => false,
+  kind: "bot.told",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+});
 
 export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -1119,8 +1132,17 @@ export class Agent {
     }
   }
 
-  async submit(input: { id: string; text: string; steer: boolean; data?: JsonValue; caller?: TelemetrySpan | undefined; command?: string }): Promise<{
+  async submit(input: {
     id: string;
+    text: string;
+    steer: boolean;
+    data?: JsonValue;
+    caller?: TelemetrySpan | undefined;
+    command?: string;
+    tell?: (told: Told) => string | undefined;
+  }): Promise<{
+    id: string;
+    text: string;
     trace?: TelemetryCarrier;
   }> {
     this.#options.mcp?.reload();
@@ -1132,21 +1154,40 @@ export class Agent {
       entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
     };
     const caller = input.caller ? withTelemetry(input.caller, context) : context;
-    const { command } = input;
+    const { command, tell } = input;
+    let text = input.text;
     const submission =
-      command === undefined
+      command === undefined && tell === undefined
         ? await this.#root.submit(draft, caller)
         : await this.#harness.submission(
             await this.#root.commit(async (tx) => {
-              const id = await this.#root.admit(tx, draft);
-              delete (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[command];
+              text = input.text;
+              if (tell && (await tx.submissionByRequest(ROOT_CONVERSATION_ID, input.id)) === undefined) {
+                const doc = await tx.doc(ToldDoc, ROOT_CONVERSATION_ID);
+                const told: Told = {};
+                for (const fact of ["release", "ran"] as const) {
+                  const kept = doc[fact];
+                  if (!kept) continue;
+                  const carrier = await tx.submissionByRequest(ROOT_CONVERSATION_ID, kept.by);
+                  if (carrier?.status === "unanswered" && carrier.entry === undefined) delete doc[fact];
+                  else told[fact] = kept.value;
+                }
+                const news = tell(told);
+                for (const fact of ["release", "ran"] as const) {
+                  const value = told[fact];
+                  if (value !== undefined && value !== doc[fact]?.value) doc[fact] = { value, by: input.id };
+                }
+                if (news) text = `${text}\n\n${news}`;
+              }
+              const id = await this.#root.admit(tx, { ...draft, content: text });
+              if (command !== undefined) delete (await tx.doc(BackgroundCommandsDoc, ROOT_CONVERSATION_ID)).commands[command];
               return id;
             }, caller),
             context,
           );
     if (!submission) throw new Error("the submission is gone");
     const { trace } = await submission.status(context);
-    return { id: String(submission.id), ...(trace ? { trace } : {}) };
+    return { id: String(submission.id), text, ...(trace ? { trace } : {}) };
   }
 
   async submitted(id: string): Promise<boolean> {

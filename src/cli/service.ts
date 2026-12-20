@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -441,6 +441,61 @@ const windows: ServiceManager = {
 };
 
 export const GATEWAY_START_WAIT_MS = 90_000;
+
+const SERVICE_LOG = join(LOGS_DIR, "service.log");
+const RUNNER = `const [entry, log, code, ...args] = process.argv.slice(1);
+const fs = require("node:fs");
+const out = fs.openSync(log, "a");
+const run = require("node:child_process").spawnSync(process.execPath, [entry, ...args], { stdio: ["ignore", out, out], windowsHide: true });
+fs.writeFileSync(code, String(run.status ?? 1));`;
+const STARTER = `const runner = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(RUNNER)}, ...process.argv.slice(1)], { detached: true, stdio: "ignore", windowsHide: true });
+runner.unref();
+process.stdout.write(String(runner.pid));`;
+
+export const outsideTheGateway = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    if (process.platform === "linux" || process.env.POTS_BOT === undefined || process.env.POTS_SERVICE_RUNNER !== undefined || runningGateway() === undefined) return false;
+    yield* writeFiles(() => mkdirSync(LOGS_DIR, { recursive: true }));
+    const code = join(LOGS_DIR, `service-${process.pid}-${Date.now()}.exit`);
+    let shown = existsSync(SERVICE_LOG) ? statSync(SERVICE_LOG).size : 0;
+    const started = spawnSync(process.execPath, ["-e", STARTER, gateway.entry, SERVICE_LOG, code, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, POTS_SERVICE_RUNNER: "1" },
+      windowsHide: true,
+    });
+    const runner = Number(started.stdout);
+    if (started.status !== 0 || !Number.isInteger(runner) || runner <= 0) return yield* Effect.fail(userError(`could not start pots ${args.join(" ")} outside the gateway: ${started.stderr || started.error?.message || "no process"}`));
+    yield* Console.log(`This command runs under the gateway it stops, so process ${runner} runs pots ${args.join(" ")} outside it. Its output goes to ${SERVICE_LOG}:`);
+    const show = () => {
+      if (!existsSync(SERVICE_LOG)) return;
+      const size = statSync(SERVICE_LOG).size;
+      if (size <= shown) return;
+      const buffer = Buffer.alloc(size - shown);
+      const file = openSync(SERVICE_LOG, "r");
+      try {
+        readSync(file, buffer, 0, buffer.length, shown);
+      } finally {
+        closeSync(file);
+      }
+      shown = size;
+      process.stdout.write(buffer);
+    };
+    while (!existsSync(code)) {
+      if (!processRunning(runner)) {
+        yield* Effect.sleep("200 millis");
+        if (existsSync(code)) break;
+        show();
+        return yield* Effect.fail(userError(`process ${runner} ended without saying how pots ${args.join(" ")} went; see ${SERVICE_LOG}`));
+      }
+      show();
+      yield* Effect.sleep("500 millis");
+    }
+    show();
+    const status = Number(readFileSync(code, "utf8"));
+    rmSync(code, { force: true });
+    if (status !== 0) return yield* Effect.fail(userError(`pots ${args.join(" ")} failed (exit code ${status})`));
+    return true;
+  });
 
 export interface BeforeRestart {
   readonly pid: number | undefined;

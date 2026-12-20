@@ -61,7 +61,7 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
 | [memory.md](memory.md) | memory files, index, tidy, extraction, turn page with model scripts | a real model's choice of what to keep |
 | [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
-| [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, `pots admin` refusing on Linux | `pots service` here, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
+| [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, the release notice, `pots admin` refusing on Linux | `pots service` here, the bot's own update, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
 | [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call | `pots mcp login` with a real OAuth server, a real model choosing a tool |
 | [several-bots.md](several-bots.md) | several bots in one run's gateway, terminal and test channel | a second Slack app per run |
 | [chat.md](chat.md) | `pots chat -m`, `pots chat` in tmux, chat page in headless browsers | real phone, macOS and Windows terminals |

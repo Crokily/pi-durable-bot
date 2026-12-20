@@ -853,7 +853,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
-  const holdAccount = async (first: FakeReply, resetAfter: number, afterReset: (request: FakeRequest) => FakeReply) => {
+  const HOLD_SCALE = 0.001;
+  const holdAccount = async (first: FakeReply, resetAfter: number, afterReset: (request: FakeRequest) => FakeReply | Promise<FakeReply>) => {
     let reset = 0;
     model = await startFakeModel((request) => {
       if (reset && request.at >= reset) return afterReset(request);
@@ -862,7 +863,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
       const headers = { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset / 1000), "anthropic-ratelimit-unified-representative-claim": "seven_day" };
       return { fail: { status: 429, message: "rate limit", headers } };
     });
-    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.001" } });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: String(HOLD_SCALE) } });
     const helper = join(gateway.home, "bots", "helper");
     const platform = join(gateway.home, "platform-helper");
     mkdirSync(helper);
@@ -877,9 +878,13 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     return reset;
   };
 
-  it("says it stopped checking its model after the account resets if the six hours ran out during the hold", async () => {
+  it("says it stopped checking its model after the account resets if the six hours ran out during the hold, also when its check comes while the account's check waits for its answer", async () => {
     const spent = { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } };
-    const reset = await holdAccount(spent, 22_000, coworker);
+    const checkGap = 5 * 60_000 * HOLD_SCALE;
+    const reset = await holdAccount(spent, 22_000, async (request) => {
+      if (request.model === "helper" && isPing(request)) await pause(checkGap + 100);
+      return coworker(request);
+    });
     expect(gateway.sent()[0]!.text).toBe(noUsageLine());
     await waitFor(() => gateway.sent().length === 2, { what: "the line that checks stopped", timeout: 45_000 });
     expect(gateway.sent()[1]).toMatchObject({ place: "dm-alice", text: UNCHECKED_LINE });

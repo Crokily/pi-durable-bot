@@ -54,6 +54,7 @@ interface State {
   startGate?: Promise<void>;
   chatFails?: number;
   chats?: { bot: string; token: string; replaces?: string }[];
+  botPages?: BotPages;
   tryGate?: Promise<void>;
   echo?: string;
 }
@@ -90,7 +91,8 @@ async function open(dir: string, state: State = { now: Date.now(), failStarts: 0
       return model === "fake-key/fake-key-large" ? '400 {"error":{"message":"model is overloaded","type":"x"}}' : undefined;
     },
     addAgy: async () => [],
-    chatLink: async (bot, _address, replaces) => {
+    chatLink: async (bot, address, replaces) => {
+      if (state.botPages) return state.botPages.chat.handOff(address, replaces);
       if (!state.chats) return undefined;
       if ((state.chatFails ?? 0) > 0) {
         state.chatFails! -= 1;
@@ -520,6 +522,49 @@ describe("the setup link", () => {
     expect((await http(f, "GET", `${path}state`, { cookie })).json.bot).toMatchObject({ chat: second.json.chat, handoff: "code-2" });
     f.state.now += SETUP_IDLE_MS + 1;
     expect((await http(f, "POST", `${path}handoff`, { body: {}, cookie })).json).toMatchObject({ ok: false, code: "made" });
+  });
+
+  it("hands out no new chat once the one it handed out ended with Done or pots page unlink, also after a try that found the bot stopped", async () => {
+    const sql = await openDatabase(join(f.dir, "bot.sqlite"));
+    const bot = await BotPages.open({ id: "ada", dir: join(f.dir, "ada"), sql, secretsDir: join(f.dir, "secrets"), name: () => "Ada", wakes: recordWakes([]), print: () => {}, clock: () => f.state.now, chat: { status: async () => ({ running: true, channels: ["terminal"] }) } });
+    f.host.register(bot);
+    f.state.botPages = bot;
+    const made = async (name: string) => {
+      const { path, cookie } = await started(f);
+      await http(f, "POST", `${path}try`, { body: { model: "fake-key/fake-key-small" }, cookie });
+      const created = await http(f, "POST", `${path}create`, { body: { name, model: "fake-key/fake-key-small" }, cookie });
+      return { path, cookie, chat: created.json.chat as string, handoff: created.json.handoff as string };
+    };
+    const chatStart = async (chat: string, handoff: string) => {
+      const start = await http(f, "POST", `${new URL(chat, "http://x/i/t/").pathname}start`, { body: { handoff } });
+      expect(start.json).toMatchObject({ ok: true });
+      return cookieOf(start);
+    };
+    try {
+      const done = await made("Ada");
+      const chatCookie = await chatStart(done.chat, done.handoff);
+      expect((await http(f, "POST", `${new URL(done.chat, "http://x/i/t/").pathname}done`, { body: {}, cookie: chatCookie })).json).toEqual({ ok: true });
+      const afterDone = await http(f, "POST", `${done.path}handoff`, { body: {}, cookie: done.cookie });
+      expect(afterDone.status).toBe(410);
+      expect(afterDone.json).toMatchObject({ ok: false, code: "made" });
+      f.state.botPages = undefined;
+      expect((await http(f, "POST", `${done.path}handoff`, { body: {}, cookie: done.cookie })).json).toMatchObject({ ok: false, code: "failed" });
+      f.state.botPages = bot;
+      expect((await http(f, "POST", `${done.path}handoff`, { body: {}, cookie: done.cookie })).json).toMatchObject({ ok: false, code: "made" });
+
+      const unlinked = await made("Bea");
+      await chatStart(unlinked.chat, unlinked.handoff);
+      const lost = await http(f, "POST", `${unlinked.path}handoff`, { body: {}, cookie: unlinked.cookie });
+      expect(lost.json).toMatchObject({ ok: true, chat: expect.any(String) });
+      expect(lost.json.chat).not.toBe(unlinked.chat);
+      expect(await f.host.unlink(bot, lost.json.chat)).toMatch(/^Unlinked C\d+\.$/);
+      expect((await http(f, "POST", `${unlinked.path}handoff`, { body: {}, cookie: unlinked.cookie })).json).toMatchObject({ ok: false, code: "made" });
+      expect((await bot.chat.list()).filter((link) => link.state === "open" || link.state === "started")).toEqual([]);
+    } finally {
+      bot.chat.stop();
+      bot.login.stop();
+      await sql.close();
+    }
   });
 
   it("finishes a create a restart cut off as made when the bot's folder is whole", async () => {

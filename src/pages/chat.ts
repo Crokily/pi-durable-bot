@@ -179,6 +179,14 @@ export class BotChats {
     return { id: made.link, token: made.token, expiresAt: made.expiresAt, ...(code ? { handoff: code } : {}) };
   }
 
+  async handOff(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string } | "ended"> {
+    const before = replaces ? await this.#links.find(replaces) : undefined;
+    if (replaces && (!before || !["open", "started"].includes(this.#links.state(before)))) return "ended";
+    const made = await this.create({ handoff: true, ...address });
+    if (before) await this.#end(before.id, "revoked");
+    return { token: made.token, handoff: made.handoff! };
+  }
+
   #view(row: ChatRow, secret?: string): ChatView {
     return { id: this.#links.id(row), state: this.#links.state(row) as Stored, mine: this.#links.mine(row, secret), expiresAt: row.expires_at, startedAt: row.started_at, handoff: row.handoff !== null, local: row.local === 1, lan: row.lan === 1 };
   }

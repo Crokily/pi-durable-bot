@@ -106,7 +106,7 @@ export interface SetupOptions {
   readonly tryModel: (models: Models, model: string) => Promise<string | undefined>;
   readonly addAgy: () => Promise<string[]>;
   readonly startBot: (id: string) => Promise<void>;
-  readonly chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | undefined>;
+  readonly chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | "ended" | undefined>;
 }
 
 const chatToken = (path: string | null) => (path ? /\/c\/([A-Za-z0-9_-]+)\/$/.exec(path)?.[1] : undefined);
@@ -426,20 +426,22 @@ export class SetupLinks {
       }
       const chat = await this.#handOff(row, id);
       await this.#end(row.id, "made");
-      return { ok: true as const, bot: { id, name: botName }, ...chat };
+      return { ok: true as const, bot: { id, name: botName }, ...(chat === "ended" ? { chat: null, handoff: null } : chat) };
     });
   }
 
-  async #handOff(row: SetupRow, bot: string): Promise<{ chat: string | null; handoff: string | null }> {
-    let chat: { token: string; handoff: string } | undefined;
+  async #handOff(row: SetupRow, bot: string): Promise<{ chat: string | null; handoff: string | null } | "ended"> {
+    let chat: { token: string; handoff: string } | "ended" | undefined;
     try {
       chat = await this.#options.chatLink?.(bot, { local: row.local === 1, lan: row.lan === 1 }, chatToken(row.chat));
     } catch (error) {
       this.#options.print("setup page: no chat link", { bot, error: error instanceof Error ? error.message : String(error) });
     }
-    const path = chat ? `../../c/${chat.token}/` : null;
-    await this.#sql.run("UPDATE setup_links SET chat = ?, handoff = ? WHERE id = ?", path, chat?.handoff ?? null, row.id);
-    return { chat: path, handoff: chat?.handoff ?? null };
+    if (chat === "ended") return chat;
+    if (!chat) return { chat: null, handoff: null };
+    const path = `../../c/${chat.token}/`;
+    await this.#sql.run("UPDATE setup_links SET chat = ?, handoff = ? WHERE id = ?", path, chat.handoff, row.id);
+    return { chat: path, handoff: chat.handoff };
   }
 
   async handoff(token: string, secret: string | undefined): Promise<Answer<{ chat: string; handoff: string }>> {
@@ -451,6 +453,7 @@ export class SetupLinks {
       const state = this.#links.state(row);
       if (state !== "made" || !row.bot || this.#clock() > (row.ended_at ?? 0) + SETUP_IDLE_MS) return ENDED(state);
       const chat = await this.#handOff(row, row.bot);
+      if (chat === "ended") return ENDED(state);
       this.#bump(row.id);
       if (!chat.chat || !chat.handoff) return refused(503, "failed", "The bot has no chat page now: try again in a moment.");
       return { ok: true as const, chat: chat.chat, handoff: chat.handoff };

@@ -35,7 +35,7 @@ com a assinatura de IA que você já paga.
 
 ## Passe uma tarefa pra ele
 
-Peça pelo celular. Ele só te chama quando precisa. Mais de 10 empresas também usam o Pots.
+Peça pelo celular. Ele só te chama quando precisa. Mais de 30 empresas também usam o Pots.
 
 ## Nos apps de conversa que você já usa
 

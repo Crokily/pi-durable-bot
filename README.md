@@ -35,7 +35,7 @@ on the AI subscription you already pay for.
 
 ## Send it a job
 
-Ask from your phone, and it only bothers you when it has to. 10+ companies use it too.
+Ask from your phone, and it only bothers you when it has to. 30+ companies use it too.
 
 ## The chat apps you already use
 

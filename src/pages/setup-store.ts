@@ -21,7 +21,7 @@ export async function openSetupStore(options: {
   models: Models;
   print: Print;
   startBot: (id: string) => Promise<void>;
-  chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | undefined>;
+  chatLink?: (bot: string, address: { local: boolean; lan: boolean }, replaces?: string) => Promise<{ token: string; handoff: string } | "ended" | undefined>;
 }): Promise<SetupStore> {
   const dir = join(options.home, "setup");
   mkdirSync(dir, { recursive: true, mode: 0o700 });

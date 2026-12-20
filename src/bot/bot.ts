@@ -1393,7 +1393,7 @@ export class Bot implements WakeTarget {
       };
   }
 
-  setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string }> {
+  setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string } | "ended"> {
     return this.#pages.chat.handOff(address, replaces);
   }
 }

@@ -2,12 +2,14 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { piModule } from "../src/agent/models.ts";
 import { botPaths } from "../src/bot/definition.ts";
-import { folderSection, type PromptFacts, workSection } from "../src/bot/prompt.ts";
+import { folderSection, logSection, type PromptFacts, workSection } from "../src/bot/prompt.ts";
+import { findShell } from "../src/windows/admin.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = ["desktop-page", "discord-channel", "email-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel", "whatsapp-channel"];
@@ -265,6 +267,31 @@ describe("the prompt", () => {
     secretsDir: join(work, "secrets"),
     sharedMemory: join(work, "memory"),
   };
+
+  const awkward = join(work, "Ada's $HOME\\b");
+  const inBash = (command: string) => spawnSync(findShell(), ["-c", command], { encoding: "utf8" });
+
+  it("gives a message log example that its bash runs also when the path has a space, a quote, a $ and a backslash", () => {
+    const paths = botPaths(join(awkward, "bots", "ada"));
+    mkdirSync(paths.dir, { recursive: true });
+    const db = new DatabaseSync(paths.db);
+    db.exec("CREATE TABLE messages (n INTEGER); INSERT INTO messages VALUES (42)");
+    db.close();
+    const example = logSection({ ...facts, paths }).split("\n").find((line) => line.trimStart().startsWith("node -e "))!;
+    const read = inBash(example.replace("SELECT ...", "SELECT n FROM messages"));
+    expect(read.stderr).toBe("");
+    expect(read.stdout).toContain("n: 42");
+  });
+
+  it("writes pots in full so that a shell runs it also when the path has a space, a quote, a $ and a backslash", () => {
+    const pots = join(awkward, "bin", "pots");
+    mkdirSync(dirname(pots), { recursive: true });
+    writeFileSync(pots, '#!/bin/sh\necho "pots $*"\n', { mode: 0o755 });
+    const inFull = /write it in full: (.+)$/m.exec(workSection({ ...facts, pots }))![1]!;
+    const called = inBash(inFull.replace("<command>", "status"));
+    expect(called.stderr).toBe("");
+    expect(called.stdout).toBe("pots status --bot ada\n");
+  });
 
   it("points to the channel skills and the pages skill, and to docs only for the outage lines' keys, on a page that exists", () => {
     const folder = folderSection(facts);

@@ -84,7 +84,7 @@ ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by defa
   pots form add <name> <JSON, or -> | remove <name> | list   a Slack or Discord form that a button with the ID form:<name> opens
   pots context
   pots turn-page --note <text>
-  Outside your own bash (for example in cron), write it in full: ${facts.pots} <command> --bot ${facts.id}
+  Outside your own bash (for example in cron), write it in full: ${shellWord(facts.pots)} <command> --bot ${facts.id}
 
 ${computerSection(facts)}`;
 }
@@ -170,11 +170,15 @@ ${modelNotes(noted)}
 ${computerSection(facts)}`;
 }
 
+function shellWord(text: string): string {
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
 export function logSection(facts: PromptFacts): string {
   const db = facts.paths.db;
   return `# Message log
 - SQLite file: ${db}. Open it read-only. For example:
-  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${db} "SELECT ..."
+  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${shellWord(db)} "SELECT ..."
 - Tables:
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.

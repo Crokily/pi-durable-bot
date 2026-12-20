@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { basename, join, posix } from "node:path";
+import { join, posix } from "node:path";
 import { defaultEmojiResolver } from "chat";
 import type { Address, FileInfo } from "../../core/channel.ts";
 import { CLAIM_LINE, removeClaim, writeSecrets } from "../../core/env-file.ts";
+import { portableFileName } from "../../core/file-name.ts";
 import { appendRecordSync, platformFile } from "../test/index.ts";
 import { type SecretRequest, secretRequest, TERMINAL_BOT, terminalChannel, terminalPerson } from "./index.ts";
 
@@ -235,11 +236,12 @@ export class TerminalDm {
   }
 
   saveFile(name: string, type: string, bytes: Uint8Array): FileInfo & { size: number } {
-    const plain = basename(name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f/]/g, "").trim().slice(-MAX_NAME) || "file";
+    const plain = posix.basename(name.replace(/\\/g, "/")).replace(/[\u0000-\u001f\u007f/]/g, "").trim().slice(-MAX_NAME) || "file";
     const folder = randomUUID();
+    const saved = portableFileName(plain, "file");
     mkdirSync(join(this.dir, "uploads", folder), { recursive: true, mode: 0o700 });
-    writeFileSync(join(this.dir, "uploads", folder, plain), bytes, { mode: 0o600 });
-    return { name: plain, type: type || "application/octet-stream", url: posix.join("uploads", folder, plain), size: bytes.length };
+    writeFileSync(join(this.dir, "uploads", folder, saved), bytes, { mode: 0o600 });
+    return { name: plain, type: type || "application/octet-stream", url: posix.join("uploads", folder, saved), size: bytes.length };
   }
 
   removeFile(url: string): void {

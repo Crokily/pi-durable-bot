@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
@@ -183,6 +183,24 @@ describe("what a wake gives", { timeout: 60_000 }, () => {
     expect(saved?.startsWith(join(gateway.botDir, "files", "tmp"))).toBe(true);
     expect(readFileSync(saved!, "utf8")).toBe("the numbers");
     expect(wake).toMatch(/^ {2}File: gone\.png \(image\/png\), not saved: download failed: .*\. URL: gone\.png$/m);
+  });
+
+  it("saves a file whose name Windows refuses under a name every system takes, and names it in the wake as the person did", async () => {
+    await setUp();
+    mkdirSync(gateway.platformDir, { recursive: true });
+    writeFileSync(join(gateway.platformDir, "report.txt"), "the numbers");
+    gateway.share("general", "alice", `@${ME} see these`, [
+      { name: "aux.txt", type: "text/plain", url: "report.txt" },
+      { name: "plan: final.", type: "text/plain", url: "report.txt" },
+    ]);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    const wake = wakes(model)[0]!;
+    const aux = /^ {2}File: aux\.txt \(text\/plain\), saved at (.+)$/m.exec(wake)?.[1];
+    const plan = /^ {2}File: plan: final\. \(text\/plain\), saved at (.+)$/m.exec(wake)?.[1];
+    expect(basename(aux!)).toBe("_aux.txt");
+    expect(basename(plan!)).toBe("plan_ final");
+    expect(readFileSync(aux!, "utf8")).toBe("the numbers");
+    expect(readFileSync(plan!, "utf8")).toBe("the numbers");
   });
 });
 

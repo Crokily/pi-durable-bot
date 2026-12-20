@@ -348,7 +348,13 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
 const TASK = "Pots";
 const launcher = join(POTS_HOME, "bin", "gateway.vbs");
 const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
-const TASK_LOOKUP = `(Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue)`;
+const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
+const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
+/**
+ * A task in Ready or Disabled runs nothing; Queued and Running do, and Unknown does not say.
+ * https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state
+ */
+const STOPPED = ["Ready", "Disabled", "Absent"];
 
 export function askGatewayToStop(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -372,16 +378,30 @@ const ended = (pid: number, ms: number) =>
     while (processRunning(pid) && Date.now() < deadline) yield* Effect.sleep("200 millis");
   });
 
-export function windowsManager(exec: typeof run = run, ask = askGatewayToStop): ServiceManager {
+export interface WindowsSystem {
+  readonly exec: typeof run;
+  readonly ask: (pid: number) => Promise<boolean>;
+  readonly removeVncService: () => Promise<boolean>;
+  readonly removeAdmin: () => Promise<boolean>;
+}
+
+const windows: WindowsSystem = {
+  exec: run,
+  ask: askGatewayToStop,
+  removeVncService: async () => (await import("../windows/ultravnc.ts")).removeVncService(),
+  removeAdmin: async () => (await import("../windows/admin.ts")).removeAdmin(),
+};
+
+export function windowsManager({ exec, ask, removeVncService, removeAdmin }: WindowsSystem = windows): ServiceManager {
   const powershell = (script: string) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
   const stopGateway = Effect.gen(function* () {
     const pid = runningGateway();
     if (pid !== undefined && (yield* Effect.promise(() => ask(pid)))) yield* ended(pid, STOP_TIMEOUT_MS);
-    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue; ${TASK_LOOKUP}.State`));
+    let task = yield* Effect.result(powershell(`Stop-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction SilentlyContinue; ${TASK_STATE}`));
     const left = stillOurs(pid);
     const killed = left === undefined ? undefined : yield* Effect.result(exec("taskkill", ["/PID", String(left), "/T", "/F"]));
     if (left !== undefined) yield* ended(left, 5_000);
-    if (Result.isFailure(task) || task.success === "Running") task = yield* Effect.result(powershell(`${TASK_LOOKUP}.State`));
+    if (Result.isFailure(task) || !STOPPED.includes(task.success)) task = yield* Effect.result(powershell(TASK_STATE));
     const live = stillOurs(left);
     if (live !== undefined) {
       const refused = live === left && killed !== undefined && Result.isFailure(killed) ? ` (${killed.failure.message})` : "";
@@ -389,6 +409,7 @@ export function windowsManager(exec: typeof run = run, ask = askGatewayToStop): 
     }
     if (Result.isFailure(task)) return yield* Effect.fail(userError(`could not tell whether Windows' task "${TASK}" stopped, so it may start the gateway again: ${task.failure.message}`));
     if (task.success === "Running") return yield* Effect.fail(userError(`Windows' task "${TASK}" still runs, so it can start the gateway again`));
+    if (!STOPPED.includes(task.success)) return yield* Effect.fail(userError(`could not tell whether Windows' task "${TASK}" stopped, so it may start the gateway again: Windows gives its state as "${task.success}"`));
     rmSync(PID_FILE, { force: true });
   });
 
@@ -442,8 +463,8 @@ export function windowsManager(exec: typeof run = run, ask = askGatewayToStop): 
     uninstall: () =>
       Effect.gen(function* () {
         yield* stopGateway;
-        const { ADMIN_TASK, adminLauncher, removeAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
-        const { removeVncService, VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
+        const { ADMIN_TASK, adminLauncher } = yield* Effect.promise(() => import("../windows/admin.ts"));
+        const { VNC_SERVICE } = yield* Effect.promise(() => import("../windows/ultravnc.ts"));
         if (!(yield* Effect.promise(() => removeVncService()))) yield* Console.log(`Pots' VNC service (${VNC_SERVICE}) is still there: removing it needs administrator rights.`);
         if (!(yield* Effect.promise(() => removeAdmin()))) yield* Console.log(`Windows' task "${ADMIN_TASK}" is still there: removing it needs administrator rights.`);
         yield* powershell(`if ${TASK_LOOKUP} { Unregister-ScheduledTask -TaskName ${powershellString(TASK)} -Confirm:$false -ErrorAction Stop }`).pipe(

@@ -251,13 +251,17 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   type Answer = string | Error;
+  const cleanup = (calls: string[]) => ({
+    removeVncService: async () => (calls.push("remove VNC service"), true),
+    removeAdmin: async () => (calls.push("remove admin task"), true),
+  });
   function windowsWith(answers: { task: Answer[]; taskkill?: (pid: number) => Answer | Promise<Answer>; unregister?: Answer; ask?: (pid: number) => Promise<boolean> }) {
     writeFileSync(join(BIN_DIR, "gateway.vbs"), "");
     const calls: string[] = [];
     const asked: number[] = [];
     const answer = (value: Answer) => (value instanceof Error ? Effect.fail(userError(value.message)) : Effect.succeed(value));
-    const manager = windowsManager(
-      (command, args) => {
+    const manager = windowsManager({
+      exec: (command, args) => {
         if (command === "taskkill") {
           calls.push(`taskkill ${args[1]}`);
           return Effect.promise(async () => answers.taskkill!(Number(args[1]))).pipe(Effect.flatMap(answer));
@@ -269,11 +273,12 @@ describe("the Windows service", { timeout: 60_000 }, () => {
         if (call === "start task") return answer("");
         return answer(answers.task.shift() ?? new Error("asked for the task's state more often than the test answers"));
       },
-      async (pid) => {
+      ask: async (pid) => {
         asked.push(pid);
         return (await answers.ask?.(pid)) ?? false;
       },
-    );
+      ...cleanup(calls),
+    });
     return { manager, calls, asked };
   }
   const pidFile = () => (existsSync(PID_FILE) ? readFileSync(PID_FILE, "utf8").trim() : undefined);
@@ -284,7 +289,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     const { manager, calls, asked } = windowsWith({ task: ["Ready"], ask: async () => (await ended(running), true) });
     await Effect.runPromise(manager.uninstall());
     expect(asked).toEqual([running.pid]);
-    expect(calls).toEqual(["stop task", "unregister"]);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
     expect(pidFile()).toBeUndefined();
     expect(manager.installed()).toBe(false);
   });
@@ -294,7 +299,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     writeFileSync(PID_FILE, `${stuck.pid}\n`);
     const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async () => (await ended(stuck), "SUCCESS") });
     await Effect.runPromise(manager.uninstall());
-    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`, "unregister"]);
+    expect(calls).toEqual(["stop task", `taskkill ${stuck.pid}`, "remove VNC service", "remove admin task", "unregister"]);
     expect(pidFile()).toBeUndefined();
   });
 
@@ -303,7 +308,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     writeFileSync(PID_FILE, `${leaving.pid}\n`);
     const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async (pid) => (await ended(leaving), new Error(`ERROR: The process "${pid}" not found.`)) });
     await Effect.runPromise(manager.uninstall());
-    expect(calls).toEqual(["stop task", `taskkill ${leaving.pid}`, "unregister"]);
+    expect(calls).toEqual(["stop task", `taskkill ${leaving.pid}`, "remove VNC service", "remove admin task", "unregister"]);
     expect(pidFile()).toBeUndefined();
   });
 
@@ -370,15 +375,16 @@ describe("the Windows service", { timeout: 60_000 }, () => {
 
   it("says so when the task cannot be removed, and keeps its launcher", async () => {
     const denied = "Unregister-ScheduledTask : Access is denied.";
-    const { manager, calls } = windowsWith({ task: [""], unregister: new Error(denied) });
+    const { manager, calls } = windowsWith({ task: ["Ready"], unregister: new Error(denied) });
     const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
     expect(error.message).toBe(`could not remove Windows' task "Pots": ${denied}`);
-    expect(calls).toEqual(["stop task", "unregister"]);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
     expect(manager.installed()).toBe(true);
   });
 
   function windowsThrough(task: string) {
     writeFileSync(join(BIN_DIR, "gateway.vbs"), "");
+    const calls: string[] = [];
     const printed: string[] = [];
     const standIns = [
       "$ProgressPreference = 'SilentlyContinue'",
@@ -387,42 +393,44 @@ describe("the Windows service", { timeout: 60_000 }, () => {
       "function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param([string] $TaskName) 'unregistered' }",
       "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) 'started' }",
     ].join("; ");
-    const manager = windowsManager(
-      (command, args, options) =>
+    const manager = windowsManager({
+      exec: (command, args, options) =>
         command === "powershell.exe"
           ? run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options).pipe(Effect.tap((out) => Effect.sync(() => printed.push(out))))
           : Effect.fail(userError(`the test does not run ${command}`)),
-      async () => false,
-    );
-    return { manager, printed };
+      ask: async () => false,
+      ...cleanup(calls),
+    });
+    return { manager, calls, printed };
   }
-  const notStopped = [
+  it.runIf(hasPowerShell).each([
     ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /failed: .*Task query access denied/s],
     ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
     ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
-  ] as const;
-  it.runIf(hasPowerShell).each(notStopped)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
+  ] as const)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
     const gone = gateway();
     await ended(gone);
     writeFileSync(PID_FILE, `${gone.pid}\n`);
-    const { manager, printed } = windowsThrough(task);
+    const { manager, calls, printed } = windowsThrough(task);
     const said = await Effect.runPromise(Effect.match(manager.uninstall(), { onFailure: (error) => error.message, onSuccess: () => "Stopped and removed" }));
     expect(said).toMatch(/^could not tell whether Windows' task "Pots" stopped, so it may start the gateway again: /);
     expect(said).toMatch(says);
     expect(pidFile()).toBe(String(gone.pid));
     expect(manager.installed()).toBe(true);
+    expect(calls).toEqual([]);
     expect(printed).not.toContain("unregistered");
   });
 
   it.runIf(hasPowerShell).each([
     ["Ready", "[pscustomobject]@{ State = 'Ready' }", true],
     ["Disabled", "[pscustomobject]@{ State = 'Disabled' }", true],
-    ["missing", `Write-Error -Category ObjectNotFound -Message "No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'."`, false],
+    ["missing", "Write-Error -Category ObjectNotFound -Message 'No MSFT_ScheduledTask objects found with property TaskName equal to Pots.'", false],
   ] as const)("takes a task that is %s for stopped, and removes it", async (_, task, unregisters) => {
-    const { manager, printed } = windowsThrough(task);
+    const { manager, calls, printed } = windowsThrough(task);
     await Effect.runPromise(manager.uninstall());
     expect(pidFile()).toBeUndefined();
     expect(manager.installed()).toBe(false);
+    expect(calls).toEqual(["remove VNC service", "remove admin task"]);
     expect(printed.includes("unregistered")).toBe(unregisters);
   });
 
@@ -433,7 +441,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     const { manager, calls, asked } = windowsWith({ task: ["Ready"] });
     await Effect.runPromise(manager.uninstall());
     expect(asked).toEqual([]);
-    expect(calls).toEqual(["stop task", "unregister"]);
+    expect(calls).toEqual(["stop task", "remove VNC service", "remove admin task", "unregister"]);
     expect(pidFile()).toBeUndefined();
   });
 });

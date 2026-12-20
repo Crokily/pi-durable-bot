@@ -417,4 +417,96 @@ describe("the images the judge is given", () => {
     const content = sent!.messages[0]!.content as { type: string }[];
     expect(content.map((part) => part.type)).toEqual(["text", "image"]);
   });
+
+  const MiB = 1024 * 1024;
+  const answered: ClassifierResult = {
+    api: "typesafe-system-one",
+    provider: "nace",
+    model: "drex-latest",
+    answers: { related: { type: "bool", probability: 0.4 }, respond: { type: "bool", probability: 0.6 } },
+    stopReason: "stop",
+    timestamp: 0,
+  };
+  const statedClassifier = (inputLimits: object | undefined, onAsk: (context: ClassifierContext) => void, contextWindow = 262_144) =>
+    createJudge(
+      "nace/drex-latest",
+      {
+        getModelOfType: () => ({ type: "classifier", id: "drex-latest", provider: "nace", api: "typesafe-system-one", input: ["text", "image"], contextWindow, inputLimits }),
+        refresh: async () => {},
+        classify: async (_model: unknown, context: ClassifierContext): Promise<ClassifierResult> => {
+          onAsk(context);
+          return answered;
+        },
+      } as unknown as Models,
+      () => "",
+    )!;
+  const DREX_LIMITS = { maxRequestBytes: 4 * MiB, images: { maxPerRequest: 8, resize: { maxWidth: 1280, maxHeight: 1280, maxBytes: 3 * MiB, jpegQuality: 80 } } };
+
+  it("gives a classifier that states its limits its images within them as PNG or JPEG, also one smaller than TypeSafe takes; one that states none gets TypeSafe's", async () => {
+    const shot = join(dir, "shot-noisy.png");
+    const icon = join(dir, "icon-small.png");
+    const gif = join(dir, "still.gif");
+    await writeFile(shot, noisyPng(1568, 900));
+    await writeFile(icon, png(100, 100));
+    await writeFile(gif, animatedGif(1).file);
+    const input: JudgeInput = {
+      ...INPUT,
+      placeView: [
+        { id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "see", files: [{ name: "shot.png", image: 0 }, { name: "icon.png", image: 1 }, { name: "still.gif", image: 2 }] },
+      ],
+      images: [{ path: shot, type: "image/png" }, { path: icon, type: "image/png" }, { path: gif, type: "image/gif" }],
+    };
+    let asked: ClassifierContext | undefined;
+    const drex = statedClassifier(DREX_LIMITS, (context) => (asked = context));
+    expect(await drex.fits!(input)).toBe(true);
+    expect(await drex.judge(input)).toEqual({ related: 0.4, respond: 0.6 });
+    const sent = asked!.images!.map((image) => ({ mimeType: image.mimeType, base64: image.data.length, ...imageSize(Buffer.from(image.data, "base64")) }));
+    expect(sent).toHaveLength(3);
+    for (const image of sent) {
+      expect(["image/png", "image/jpeg"]).toContain(image.mimeType);
+      expect(image.base64).toBeLessThanOrEqual(3 * MiB);
+      expect(Math.max(image.width!, image.height!)).toBeLessThanOrEqual(1280);
+    }
+    expect([sent[1]!.width, sent[1]!.height]).toEqual([100, 100]);
+    expect(Buffer.byteLength(JSON.stringify(asked))).toBeLessThanOrEqual(4 * MiB);
+
+    await statedClassifier(undefined, (context) => (asked = context)).judge(input);
+    expect(asked!.images!.map((image) => [image.mimeType, ...size(image.data)])).toEqual([["image/png", 1568, 900]]);
+  });
+
+  it("keeps a judge's request within the size and the number of images its model states, for a classifier and for the chat model", async () => {
+    const shots = await Promise.all(
+      [1, 2, 3].map(async (n) => {
+        const path = join(dir, `noisy-${n}.png`);
+        await writeFile(path, noisyPng(1000, 1000));
+        return { path, type: "image/png" };
+      }),
+    );
+    const withShots: JudgeInput = {
+      ...INPUT,
+      placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "see", files: shots.map((_, image) => ({ name: `noisy-${image}.png`, image })) }],
+      images: shots,
+    };
+    let asked: ClassifierContext | undefined;
+    const drex = statedClassifier(DREX_LIMITS, (context) => (asked = context));
+    expect(await drex.fits!(withShots)).toBe(true);
+    await drex.judge(withShots);
+    expect(asked!.images!.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(asked))).toBeLessThanOrEqual(4 * MiB);
+
+    await statedClassifier({ images: { maxPerRequest: 2 } }, (context) => (asked = context)).judge(withShots);
+    expect(asked!.images).toHaveLength(2);
+
+    const long: JudgeInput = { ...INPUT, placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "a".repeat(4 * MiB) }] };
+    expect(await statedClassifier(undefined, () => {}, 10_000_000).fits!(long)).toBe(true);
+    expect(await statedClassifier({ maxRequestBytes: 4 * MiB }, () => {}, 10_000_000).fits!(long)).toBe(false);
+    const chat = (inputLimits: object) =>
+      createJudge(
+        "main",
+        { getModel: () => ({ id: "g", provider: "google", api: "google-generative-ai", input: ["text", "image"], reasoning: false, contextWindow: 10_000_000, inputLimits }), refresh: async () => {} } as unknown as Models,
+        () => "google/g",
+      )!;
+    expect(await chat({}).fits!(long)).toBe(true);
+    expect(await chat({ maxRequestBytes: 4 * MiB }).fits!(long)).toBe(false);
+  });
 });

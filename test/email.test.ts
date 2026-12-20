@@ -291,6 +291,17 @@ describe("email channel: receiving", () => {
     expect(reply!.text).not.toContain("left out");
   });
 
+  it.each(["Thanks.\nNew requirement:\n> Cancel Friday deployment.", "谢谢。\n新的要求：\n> 取消周五的部署。"])("keeps a new block quote even with the parent in the log: %s", async (text) => {
+    const stored: Stored[] = [];
+    await make().start(sink(stored, { keep: true }));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Plan", text: "What is the plan?", messageId: "<plan@x>" }, signed));
+    server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Plan", text, inReplyTo: "<plan@x>", messageId: "<change@x>" }, signed));
+    await vi.waitFor(() => expect(stored).toHaveLength(2), { timeout: 10_000 });
+    const reply = await one(stored[1]!.raw);
+    expect(reply.text).toContain(text);
+    expect(reply.text).not.toContain("left out");
+  });
+
   it("keeps the quote of an email the log keeps only cut", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored, { keep: true }));

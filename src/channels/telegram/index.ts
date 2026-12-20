@@ -106,6 +106,8 @@ const MAX_TEXT = 4096;
 /** message_reaction comes only when allowed_updates names it, and only in chats where the bot is an admin (https://core.telegram.org/bots/api#update). */
 const UPDATES = ["message", "edited_message", "channel_post", "edited_channel_post", "message_reaction", "my_chat_member", "callback_query"];
 const POLL_SECONDS = 50;
+const REQUEST_MS = 30_000;
+const UPLOAD_MS_PER_BYTE = 60_000 / 5_000_000;
 const REMEMBER = 50_000;
 const FILE_FIELDS = new Set(["photo", "audio", "document", "video", "animation", "voice", "video_note", "sticker", "thumbnail", "cover", "media", "certificate"]);
 
@@ -142,18 +144,19 @@ export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
-export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org"): ChannelAdapter {
-  return new TelegramChannel(config.id, secretsFile(config), apiUrl);
+export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = "https://api.telegram.org", requestMs = REQUEST_MS): ChannelAdapter {
+  return new TelegramChannel(config.id, secretsFile(config), apiUrl, requestMs);
 }
 
 class TelegramChannel implements ChannelAdapter {
   readonly id: string;
   readonly #secrets: string;
   readonly #apiUrl: string;
+  readonly #requestMs: number;
   #token?: string;
   #bot?: TgBot;
   #sdk?: GatewayTelegramAdapter;
-  #stopping?: AbortController;
+  #stopping = new AbortController();
   #polling?: Promise<void>;
   /** The Bot API sends no update for the bot's own messages, other than some service messages (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L19701-L19733). */
   #sink?: ChannelSink;
@@ -163,10 +166,11 @@ class TelegramChannel implements ChannelAdapter {
   readonly #usernames = new Map<string, string>();
   readonly #chats = new Map<string, TgChat>();
 
-  constructor(id: string, secrets: string, apiUrl: string) {
+  constructor(id: string, secrets: string, apiUrl: string, requestMs: number) {
     this.id = id;
     this.#secrets = secrets;
     this.#apiUrl = apiUrl;
+    this.#requestMs = requestMs;
   }
 
   get me(): PersonInfo | undefined {
@@ -175,6 +179,7 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   async start(sink: ChannelSink): Promise<void> {
+    this.#stopping = new AbortController();
     this.#token = readSecrets(this.#secrets, SECRET_KEYS).TELEGRAM_BOT_TOKEN!;
     const bot = await this.#api<TgBot>("getMe").catch((error: unknown) => {
       // The Bot API answers a bad or unknown token with 401 Unauthorized (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/ClientManager.cpp#L73-L85, https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L18359-L18363).
@@ -190,13 +195,11 @@ class TelegramChannel implements ChannelAdapter {
     remember(this.#usernames, bot.username.toLowerCase(), String(bot.id));
     // getUpdates does not work while a webhook is set (https://core.telegram.org/bots/api#getupdates).
     await this.#api("deleteWebhook", { drop_pending_updates: false });
-    const stopping = new AbortController();
-    this.#stopping = stopping;
-    this.#polling = this.#poll(sink, stopping.signal);
+    this.#polling = this.#poll(sink, this.#stopping.signal);
   }
 
   async stop(): Promise<void> {
-    this.#stopping?.abort();
+    this.#stopping.abort();
     await this.#polling;
   }
 
@@ -219,7 +222,7 @@ class TelegramChannel implements ChannelAdapter {
       let updates: Update[];
       try {
         const params = { ...(offset === undefined ? {} : { offset }), timeout: POLL_SECONDS, allowed_updates: UPDATES };
-        updates = await this.#api<Update[]>("getUpdates", params, AbortSignal.any([signal, AbortSignal.timeout((POLL_SECONDS + 15) * 1000)]));
+        updates = await this.#api<Update[]>("getUpdates", params, { ms: (POLL_SECONDS + 15) * 1000 });
       } catch (error) {
         if (signal.aborted) return;
         const conflict = error instanceof TelegramError && error.code === 409;
@@ -635,7 +638,7 @@ class TelegramChannel implements ChannelAdapter {
     show: async (at) => {
       const target = await this.#target(at);
       if (this.#chats.get(target.chat)?.type === "channel") return;
-      await this.#api("sendChatAction", { chat_id: target.chat, action: "typing", ...inTopic(target.topic) }, undefined, false);
+      await this.#api("sendChatAction", { chat_id: target.chat, action: "typing", ...inTopic(target.topic) }, { retry: false });
     },
   };
 
@@ -758,44 +761,60 @@ class TelegramChannel implements ChannelAdapter {
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const id = /^telegram-file:(.+)$/.exec(file.url ?? "")?.[1];
     if (!id) throw new Error(`not a Telegram file URL: ${file.url}`);
-    const info = await this.#api<{ file_path?: string }>("getFile", { file_id: id }, signal);
+    const info = await this.#api<{ file_path?: string }>("getFile", { file_id: id }, { signal });
     if (!info.file_path) throw new Error("Telegram gave no path for the file");
     const response = await fetch(`${this.#apiUrl}/file/bot${this.#token}/${info.file_path}`, { signal });
     if (!response.ok || !response.body) throw new Error(`Telegram's file host answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
 
-  async #api<T>(method: string, params: Record<string, unknown> | FormData = {}, signal?: AbortSignal, retry = true): Promise<T> {
+  async #api<T>(
+    method: string,
+    params: Record<string, unknown> | FormData = {},
+    { signal: caller, retry = true, ms = this.#requestMs }: { signal?: AbortSignal; retry?: boolean; ms?: number } = {},
+  ): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);
-    for (let attempt = 1; ; attempt++) {
-      const json = !(params instanceof FormData);
-      let response: Response;
-      try {
-        response = await fetch(`${this.#apiUrl}/bot${this.#token}/${method}`, {
+    const json = !(params instanceof FormData);
+    const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
+    const deadline = Date.now() + total;
+    const timeout = AbortSignal.timeout(total);
+    const stopping = this.#stopping.signal;
+    const signal = AbortSignal.any([timeout, stopping, ...(caller ? [caller] : [])]);
+    let reached = false;
+    try {
+      for (let attempt = 1; ; attempt++) {
+        reached = true;
+        const response = await fetch(`${this.#apiUrl}/bot${this.#token}/${method}`, {
           method: "POST",
           ...(json ? { headers: { "content-type": "application/json" } } : {}),
           body: json ? JSON.stringify(params) : params,
-          ...(signal ? { signal } : {}),
+          signal,
         });
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
-        throw new Error(`Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`);
+        const data = (await response.json().catch((error: unknown) => {
+          if (signal.aborted) throw error;
+          return {};
+        })) as {
+          ok?: boolean;
+          result?: T;
+          description?: string;
+          error_code?: number;
+          parameters?: { retry_after?: number; migrate_to_chat_id?: number };
+        };
+        reached = false;
+        if (data.ok) return data.result as T;
+        // A group that became a supergroup: its new ID is in parameters.migrate_to_chat_id (https://core.telegram.org/bots/api#responseparameters).
+        const moved = data.parameters?.migrate_to_chat_id;
+        const description = (data.description ?? `HTTP ${response.status}`) + (moved !== undefined ? `; its new address is ${this.place(String(moved))}` : "");
+        const error = new TelegramError(method, data.error_code ?? response.status, description, data.parameters?.retry_after);
+        if (!retry || error.code !== 429 || error.retryAfter === undefined || error.retryAfter > 60 || attempt === 3 || Date.now() + error.retryAfter * 1000 > deadline) throw error;
+        await wait(error.retryAfter * 1000, undefined, { signal });
       }
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        result?: T;
-        description?: string;
-        error_code?: number;
-        parameters?: { retry_after?: number; migrate_to_chat_id?: number };
-      };
-      if (data.ok) return data.result as T;
-      // A group that became a supergroup: its new ID is in parameters.migrate_to_chat_id (https://core.telegram.org/bots/api#responseparameters).
-      const moved = data.parameters?.migrate_to_chat_id;
-      const description = (data.description ?? `HTTP ${response.status}`) + (moved !== undefined ? `; its new address is ${this.place(String(moved))}` : "");
-      const error = new TelegramError(method, data.error_code ?? response.status, description, data.parameters?.retry_after);
-      if (!retry || error.code !== 429 || error.retryAfter === undefined || error.retryAfter > 60 || attempt === 3) throw error;
-      await wait(error.retryAfter * 1000, undefined, signal ? { signal } : {});
+    } catch (error) {
+      if (error instanceof TelegramError || caller?.aborted) throw error;
+      // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
+      if (!timeout.aborted && !stopping.aborted) throw new Error(`Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`);
+      const why = timeout.aborted ? `Telegram ${method}: no answer within ${Math.ceil(total / 1000)} s` : `channel ${this.id} stopped`;
+      throw new Error(reached && !method.startsWith("get") ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
     }
   }
 }
@@ -955,6 +974,12 @@ async function withUploads(params: Record<string, unknown>): Promise<Record<stri
     form.append(field, await openAsBlob(file), basename(file));
   }
   return form;
+}
+
+function formSize(form: FormData): number {
+  let size = 0;
+  for (const [, value] of form) size += typeof value === "string" ? Buffer.byteLength(value) : value.size;
+  return size;
 }
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {

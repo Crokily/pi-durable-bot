@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Models } from "@earendil-works/pi-ai";
+import { isDeepStrictEqual } from "node:util";
+import type { AuthEvent, AuthInteraction, AuthPrompt, AuthType, Credential, CredentialStore, Models } from "@earendil-works/pi-ai";
 import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ADD_AGY, aiChoices, literalKey } from "../agent/ai-choices.ts";
 import { KeyRefused, piFeatureOff, tryingKeys } from "../agent/models.ts";
@@ -84,10 +85,15 @@ export interface Choice {
   readonly stored?: string;
 }
 
+interface Said {
+  readonly message: string;
+  readonly links: readonly { url: string; label?: string }[];
+}
+
 type Shown =
   | { readonly type: "auth_url"; readonly url: string; readonly instructions?: string }
   | { readonly type: "device_code"; readonly userCode: string; readonly verificationUri: string; readonly expiresAt?: number }
-  | { readonly type: "info"; readonly message: string; readonly links: readonly { url: string; label?: string }[] }
+  | ({ readonly type: "info" } & Said)
   | { readonly type: "progress"; readonly message: string };
 
 export type Question =
@@ -109,6 +115,7 @@ export type Outcome =
       readonly icon?: string;
       readonly way: AuthType;
       readonly replaced: boolean;
+      readonly said?: readonly Said[];
       readonly model?: string;
       readonly modelProblem?: string;
       readonly judge?: string;
@@ -618,6 +625,7 @@ export class BotLogins {
     const models = this.#models();
     const way = wayWords(login.way);
     let committed = false;
+    let replaced = false;
     let failure: Extract<Outcome, { ok: false }> | undefined;
     let end: (() => void) | undefined;
     const contenders = signInsOf(models, login.provider);
@@ -630,6 +638,7 @@ export class BotLogins {
       });
       login.events = login.events.filter((item) => item.type !== "progress");
       await this.#checkReplaces(live, login);
+      const before = await this.#storedLogin(login.provider);
       const deviceId = this.#options.deviceId ? await this.#options.deviceId() : undefined;
       const interaction = login.way === "api_key" ? tryingKeys(models, login.provider, this.#interaction(live, login), await this.#defaultModel(login.provider), (model) => this.#trying(live, login, model)) : this.#interaction(live, login);
       try {
@@ -640,6 +649,8 @@ export class BotLogins {
       }
       committed = true;
       savesByProvider.set(login.provider, (savesByProvider.get(login.provider) ?? 0) + 1);
+      const after = before && (await this.#storedLogin(login.provider));
+      replaced = after !== undefined && !isDeepStrictEqual(before, after);
     } catch (error) {
       const superseded = login.stopped === "superseded";
       const refusedKey = error instanceof KeyRefused && !login.stopped;
@@ -661,7 +672,8 @@ export class BotLogins {
       this.#bump(live);
       return;
     }
-    const base: Extract<Outcome, { ok: true }> = { ok: true, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces, models: 0 };
+    const said = login.events.flatMap((event) => (event.type === "info" ? [{ message: event.message, links: event.links }] : []));
+    const base: Extract<Outcome, { ok: true }> = { ok: true, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced, ...(said.length > 0 ? { said } : {}), models: 0 };
     const first = noteText(row, base, undefined);
     const n = await this.#sql.transaction(async (tx) => {
       const last = await tx.get<{ n: number | null }>("SELECT MAX(n) AS n FROM bot_logins WHERE link_id = ?", row.id);
@@ -674,7 +686,7 @@ export class BotLogins {
     if (this.#stopped) return;
     login.events = [...login.events.filter((item) => item.type !== "progress"), { type: "progress", message: "Signed in. Trying a model…" }];
     this.#bump(live);
-    const tried = await this.#tryAfter(login).catch((error: unknown) => ({ ...base, modelProblem: error instanceof Error ? error.message : String(error) }));
+    const tried = await this.#tryAfter(base).catch((error: unknown) => ({ ...base, modelProblem: error instanceof Error ? error.message : String(error) }));
     const safe = (problem: string | undefined) => (problem === undefined ? undefined : safeReason(problem, login.typed, "no answer"));
     const modelProblem = safe(tried.modelProblem);
     const judgeProblem = safe(tried.judgeProblem);
@@ -688,25 +700,36 @@ export class BotLogins {
     this.#bump(live);
   }
 
-  async #tryAfter(login: Running): Promise<Extract<Outcome, { ok: true }>> {
+  async #tryAfter(base: Extract<Outcome, { ok: true }>): Promise<Extract<Outcome, { ok: true }>> {
     const models = this.#models();
-    await models.refresh({ providers: [login.provider] }).catch(() => undefined);
-    const base = { ok: true as const, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, replaced: login.replaces };
-    const chat = await models.getAvailable(login.provider);
+    await models.refresh({ providers: [base.provider] }).catch(() => undefined);
+    const chat = await models.getAvailable(base.provider);
     if (chat.length > 0) {
-      const preferred = await this.#defaultModel(login.provider);
+      const preferred = await this.#defaultModel(base.provider);
       const tried = chat.find((model) => model.id === preferred) ?? chat[0]!;
       const name = `${tried.provider}/${tried.id}`;
       const problem = this.#options.tryModel ? await this.#options.tryModel(models, name) : undefined;
       return { ...base, model: name, models: chat.length, ...(problem ? { modelProblem: problem } : {}) };
     }
-    const judges = await models.getAvailableOfType("classifier", login.provider);
+    const judges = await models.getAvailableOfType("classifier", base.provider);
     if (judges.length > 0) {
       const name = `${judges[0]!.provider}/${judges[0]!.id}`;
       const problem = this.#options.tryJudge ? await this.#options.tryJudge(models, name) : undefined;
       return { ...base, judge: name, models: 0, ...(problem ? { judgeProblem: problem } : {}) };
     }
-    return { ...base, models: 0 };
+    return base;
+  }
+
+  async #storedLogin(provider: string): Promise<Credential | undefined> {
+    try {
+      // pi keeps what it stores in ModelRuntime's private credentials: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/model-runtime.ts#L177
+      const stored = (this.#models() as unknown as { credentials?: Partial<Pick<CredentialStore, "read">> }).credentials;
+      if (typeof stored?.read !== "function") throw new Error("pi's ModelRuntime has no credentials.read");
+      return await stored.read(provider);
+    } catch (error) {
+      await piFeatureOff(this.#options.print, "telling whether a login replaced pi's old one", error);
+      return undefined;
+    }
   }
 
   async #defaultModel(provider: string): Promise<string | undefined> {
@@ -840,6 +863,7 @@ function noteText(row: LinkRow, outcome: Extract<Outcome, { ok: true }>, listed:
   const parts = [
     `login page: someone used link ${linkId(row)} (made for ${madeFor(row.made_for)}) and signed in to ${outcome.name} (provider ${outcome.provider}, ${wayWords(outcome.way)}), for every bot and pi on this computer.`,
     outcome.replaced ? `It replaced the ${outcome.provider} ${outcome.way === "oauth" ? "login" : "key"} that pi had before.` : "",
+    outcome.said ? `${outcome.provider} said during the sign-in: ${outcome.said.map((item) => [JSON.stringify(item.message), ...item.links.map((link) => link.url)].join(" ")).join(" ")}` : "",
     chat.length > 0 ? `Usable now: ${list(chat)}.` : "",
     judges.length > 0 ? `Judges usable now: ${list(judges)}.` : "",
     outcome.model ? (outcome.modelProblem ? `${outcome.model} did not answer when Pots tried it with this login.` : `${outcome.model} answered when Pots tried it.`) : "",

@@ -1,6 +1,6 @@
 import { requests, chatPath, loginPath } from "./api.js";
 import { mount, position } from "./creature.js";
-import { currentSignIn, signIn } from "../login/sign-in.js";
+import { currentSignIn, said, signIn } from "../login/sign-in.js";
 import { languageMenu } from "./language.js";
 import { localServer } from "./local.js";
 import {
@@ -269,6 +269,7 @@ async function connect(item, way, fresh = false, resume) {
         return step(
           fill(W.signedIn, { provider: item.name }),
           grid,
+          ...said(outcome).map((line) => h("p", {}, line)),
           h("p", {}, W.judgeOnly),
           outcome.judgeProblem && h("div", { role: "alert" }, plain(outcome.judgeProblem, W.noAnswer)),
           button(W.pickMain, grid),
@@ -288,7 +289,7 @@ async function models(item, way, outcome) {
   const api = enter();
   rememberPanel({ provider: item.id });
   const box = h("div.stack", {}, h("p.busy", {}, spinner(), W.loading));
-  const pet = step(W.whichModel, grid, h("p", {}, W.modelNote), box);
+  const pet = step(W.whichModel, grid, ...said(outcome).map((line) => h("p", {}, line)), h("p", {}, W.modelNote), box);
   const retry = () => connect(item, way);
   const again = () => button(way === "api_key" ? W.againKey : W.again, retry, "quiet");
   const data = await api.models(item.id);

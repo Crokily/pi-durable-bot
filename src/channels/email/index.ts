@@ -8,11 +8,11 @@ import { expandHome, writeState } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
-import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver, withoutQuote } from "./mail.ts";
+import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver } from "./mail.ts";
 
 type Raw =
-  | { source: "inbox"; uidValidity: number; uid: number; conversation: string; trim?: boolean; mail: Mail }
-  | { source: "agentmail"; conversation: string; trim?: boolean; mail: Mail }
+  | { source: "inbox"; uidValidity: number; uid: number; conversation: string; mail: Mail }
+  | { source: "agentmail"; conversation: string; mail: Mail }
   | { source: "sent"; sendId?: string; conversation: string; mail: Mail };
 
 interface State {
@@ -247,8 +247,7 @@ class EmailChannel implements ChannelAdapter {
     const { mail, dkimTempError } = await readMail(await agentmail.source(messageId, this.#stopping.signal), at, this.#resolver);
     if (dkimTempError || this.#kept.ids[mail.id]) return;
     const conversation = this.#conversationOf(mail);
-    const trim = await this.#logHasWholeParent(mail, conversation);
-    await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, ...(trim ? { trim } : {}), mail } satisfies Raw);
+    await this.#sink!.receive(`message:${mail.id}`, { source: "agentmail", conversation, mail } satisfies Raw);
     this.#remember(mail.id, conversation);
     this.#write(this.#kept);
   }
@@ -312,8 +311,7 @@ class EmailChannel implements ChannelAdapter {
     const conversation = this.#conversationOf(mail);
     const known = this.#kept.ids[mail.id] !== undefined;
     if (!known) {
-      const trim = await this.#logHasWholeParent(mail, conversation);
-      const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, ...(trim ? { trim } : {}), mail };
+      const raw: Raw = { source: "inbox", uidValidity, uid: fetched.uid, conversation, mail };
       await this.#sink!.receive(`message:${mail.id}`, raw);
     }
     this.#remember(mail.id, conversation, fetched.uid);
@@ -403,9 +401,7 @@ class EmailChannel implements ChannelAdapter {
     if (m.bcc?.length) head.push(`Bcc: ${people(m.bcc)}`);
     if (m.replyTo?.length && !(m.replyTo.length === 1 && m.replyTo[0]!.address === m.from?.address)) head.push(`Reply-To: ${people(m.replyTo)}`);
     if (m.automatic) head.push(m.automatic);
-    const trimmed = raw.source !== "sent" && raw.trim ? withoutQuote(m.text) : { text: m.text };
-    let body = !trimmed.text.trim() && m.files.some((file) => file.index === "html") ? `(This email has no plain text part; its HTML part is the file ${HTML_FILE}.)` : trimmed.text;
-    if (trimmed.quote) body += "\n\n(The quoted earlier email of this conversation is left out.)";
+    let body = !m.text.trim() && m.files.some((file) => file.index === "html") ? `(This email has no plain text part; its HTML part is the file ${HTML_FILE}.)` : m.text;
     if (m.cut) body += `\n\n(Cut here: the email's text has ${m.cut} characters.)`;
     if (m.refused?.length) body += `\n\n(The SMTP server refused this email for ${m.refused.join(", ")}; the others got it.)`;
     const files: FileInfo[] = m.files.map((file) => ({
@@ -519,12 +515,6 @@ class EmailChannel implements ChannelAdapter {
 
   #legacyId(sendId: string): string {
     return `<${createHash("sha256").update(sendId).digest("hex").slice(0, 24)}.pots@${this.#settings.address.split("@")[1]}>`;
-  }
-
-  async #logHasWholeParent(mail: Mail, conversation: string): Promise<boolean> {
-    if (mail.inReplyTo === undefined) return false;
-    const parent = await this.#logged(this.#kept.ids[mail.inReplyTo]?.[0] ?? conversation, mail.inReplyTo);
-    return parent !== undefined && parent.cut === undefined && !parent.unread;
   }
 
   async #logged(conversation: string, messageId: string): Promise<Mail | undefined> {

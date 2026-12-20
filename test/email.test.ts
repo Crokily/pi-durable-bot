@@ -15,7 +15,7 @@ vi.mock("mailparser", async (original) => {
 import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
-import { conversationName, replySubject, withoutQuote } from "../src/channels/email/mail.ts";
+import { conversationName, replySubject } from "../src/channels/email/mail.ts";
 import type { ChannelAdapter, ChannelConfig, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
@@ -216,7 +216,7 @@ describe("email channel: receiving", () => {
     await vi.waitFor(() => expect(state().uid).toBe(3));
   });
 
-  it("puts an email and the replies to it in one place, also a reply that comes before what it answers, and leaves out the quote of an email it has", async () => {
+  it("puts an email and the replies to it in one place, also a reply that comes before what it answers, with every line of each", async () => {
     const stored: Stored[] = [];
     await make().start(sink(stored, { keep: true }));
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Trip", text: "Book a hotel", messageId: "<root@x>" }, signed));
@@ -243,7 +243,7 @@ describe("email channel: receiving", () => {
     expect(early!.place!.address).toBe(lunch!.place!.address);
     expect(early!.place!.address).not.toBe(root!.place!.address);
     expect(r1!.replyTo).toBe(`${root!.place!.address}/root@x`);
-    expect(r1!.text).toBe("Subject: Re: Trip\nTo: juno@example.org\n\nNear the station, please.\n\n(The quoted earlier email of this conversation is left out.)");
+    expect(r1!.text).toBe("Subject: Re: Trip\nTo: juno@example.org\n\nNear the station, please.\n\nOn Tue, Dec 9, 2026 at 3:00 PM Colin Zheng <\ncolin@example.com> wrote:\n> Book a hotel\n>");
     expect(early!.text).toContain("> Lunch?");
     expect((r1!.raw as { text?: string }).text).toBeUndefined();
   });
@@ -816,7 +816,6 @@ describe("email channel: sending", () => {
     await vi.waitFor(() => expect(stored.map((each) => each.id)).toContain("message:<thanks@x>"), { timeout: 10_000 });
     const thanks = await one(stored.find((each) => each.id === "message:<thanks@x>")!.raw);
     expect(thanks.place!.address).toBe(sent.place);
-    expect(thanks.text).not.toContain("left out");
   });
 
   it("knows its email by the Message-ID a server gives it, finds a send in Sent after a crash, and fails when it cannot look", { timeout: 30_000 }, async () => {
@@ -986,21 +985,13 @@ describe("email channel: bot.json", () => {
     expect(() => validateChannel({ ...base, agentmail: { api: "https://evil.example", ws: "wss://evil.example" } })).toThrow('"agentmail" is only for tests');
   });
 
-  it("writes a reply's subject and leaves out only a quote at the end", () => {
+  it("writes a reply's subject and names its conversation", () => {
     expect(replySubject("Trip")).toBe("Re: Trip");
     expect(replySubject("RE: Trip")).toBe("RE: Trip");
     expect(replySubject("回复：行程")).toBe("回复：行程");
     expect(conversationName("Re: Fwd: RE[2]: Trip")).toBe("Trip");
     expect(conversationName("回复：转发: 行程")).toBe("行程");
     expect(conversationName("Report: Q3")).toBe("Report: Q3");
-    expect(withoutQuote("Yes\n\nOn Tue Bob wrote:\n> Lunch?\n> Today").text).toBe("Yes");
-    expect(withoutQuote("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo").text).toBe("On Tue Bob wrote:\n> Lunch?\nYes\n> Today?\nNo");
-    expect(withoutQuote("Look at this:\n\n> a quote").text).toBe("Look at this:\n\n> a quote");
-    const price = "Do not make a reservation until I confirm the price.";
-    expect(withoutQuote(`${price}\nOn Tue, Dec 1, 2026 at 10:00 AM Bob <bob@x.com> wrote:\n> Book it?`).text).toBe(price);
-    expect(withoutQuote(`Yes\n\nOn Tue, Dec 1, 2026 at 10:00 AM Colin Zheng <\ncolin@example.com> wrote:\n> Lunch?`).text).toBe("Yes");
-    expect(withoutQuote(`Yes\n\nOn Tue, Dec 1, 2026 at 10:00 AM Colin Zheng <colin@example.com>\nwrote:\n> Lunch?`).text).toBe("Yes");
-    expect(withoutQuote(`好\n\n在 2026年12月1日 10:00，Colin <colin@example.com>\n写道：\n> 午饭？`).text).toBe("好");
   });
 });
 

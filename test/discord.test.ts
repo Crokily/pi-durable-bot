@@ -1080,6 +1080,42 @@ describe("Discord channel", () => {
     expect(run3.events.map((event) => event.raw.message?.id)).toContain(missed.id);
   });
 
+  it("reads the second outage when a new session overtakes an unfinished backfill for a channel that was already read", { timeout: 45_000 }, async () => {
+    const { fake, channel, sink, events, logs, dir, gateway } = await connect({ lastAlive: Date.now() - 900_000 });
+    oneChannel(fake);
+    const resume = Promise.withResolvers<void>();
+    let lists = 0;
+    let posted: string | undefined;
+    fake.route("GET", "/users/@me/guilds", () => [{ id: "10" }, { id: "11" }]);
+    fake.route("GET", "/guilds/10/channels", () => [{ ...textChannel("20", "general", 0, posted ?? null), guild_id: "10" }]);
+    fake.route("GET", "/guilds/11/channels", async () => {
+      if (++lists === 2) {
+        await resume.promise;
+      }
+      return lists < 3 ? new Reply(403, { message: "Missing Access", code: 50001 }) : [];
+    });
+    fake.route("GET", "/guilds/11/threads/active", () => ({ threads: [] }));
+    fake.route("GET", "/channels/20/messages", (request) =>
+      posted !== undefined && BigInt(posted) > BigInt(request.query.get("after")!) ? [message({ id: posted, content: "during the second outage" })] : [],
+    );
+    const file = join(dir, "channels", "discord.json");
+    const done = () => logs.filter((line) => line.startsWith("backfill done")).length;
+    await channel.backfill(sink);
+    expect(JSON.parse(readFileSync(file, "utf8")).ended).toEqual(["20"]);
+    fake.invalidSession();
+    try {
+      await until(() => lists === 2, 15_000);
+      fake.invalidSession();
+      posted = snowflake(Date.now());
+      await until(() => fake.identifies === 3, 15_000);
+      await gateway([["MESSAGE_CREATE", message({ id: snowflake(Date.now() + 1), content: "live after reconnect" })]]);
+    } finally {
+      resume.resolve();
+    }
+    await until(() => done() === 3, 15_000);
+    expect(events.map((event) => event.raw.message?.id)).toContain(posted);
+  });
+
   it("writes nothing more once stopped, so a backfill still under way does not undo what the next start kept", async () => {
     const { fake, channel, sink, dir } = await connect({ lastAlive: Date.now() - 600_000, newest: { "discord:#20": "discord:#20/2000" }, places: ["discord:#20"] });
     const kept = () => JSON.parse(readFileSync(join(dir, "channels", "discord.json"), "utf8")).recovering;

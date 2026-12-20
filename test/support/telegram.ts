@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 export const TOKEN = "123456:TEST-token-that-must-not-leak";
@@ -11,16 +11,17 @@ interface Call {
 }
 
 type Answer = { ok: true; result: unknown } | { ok: false; error_code: number; description: string; parameters?: { retry_after?: number; migrate_to_chat_id?: number } };
+type Scripted = Answer | ((response: ServerResponse) => unknown);
 
 export async function fakeTelegram() {
   const calls: Call[] = [];
   let updates: { update_id: number }[] = [];
   let wake: (() => void) | undefined;
-  const scripted = new Map<string, Answer[]>();
+  const scripted = new Map<string, Scripted[]>();
   const files = new Map<string, Uint8Array>();
   let nextMessage = 500;
 
-  const answer = async (method: string, params: Record<string, any>, closed: Promise<void>): Promise<Answer> => {
+  const answer = async (method: string, params: Record<string, any>, closed: Promise<void>): Promise<Scripted> => {
     const next = scripted.get(method)?.shift();
     if (next) return next;
     switch (method) {
@@ -89,6 +90,7 @@ export async function fakeTelegram() {
     }
     calls.push(call);
     const result = await answer(call.method, call.params, closed);
+    if (typeof result === "function") return void result(response);
     if (!response.destroyed) response.writeHead(result.ok ? 200 : (result.error_code ?? 400), { "content-type": "application/json" }).end(JSON.stringify(result));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -101,7 +103,7 @@ export async function fakeTelegram() {
       updates.push(...more);
       wake?.();
     },
-    script(method: string, ...answers: Answer[]) {
+    script(method: string, ...answers: Scripted[]) {
       scripted.set(method, [...(scripted.get(method) ?? []), ...answers]);
     },
     async close() {

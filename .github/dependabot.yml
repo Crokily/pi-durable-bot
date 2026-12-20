@@ -14,6 +14,8 @@ updates:
         patterns: ["@earendil-works/*"]
       effect:
         patterns: ["effect", "@effect/*"]
+      teams:
+        patterns: ["@microsoft/teams.*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

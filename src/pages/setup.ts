@@ -16,6 +16,7 @@ export const SETUP_UNOPENED_MS = 3_600_000;
 export const SETUP_IDLE_MS = 3_600_000;
 export const SETUP_COOKIE = "pots_setup";
 export const SETUP_OWNER = "~setup";
+export const setupPaths = (home: string) => ({ dir: join(home, "setup"), db: join(home, "setup", "setup.sqlite") });
 export const setupTimes = { waitMs: 20_000 };
 
 const MAX_NAME = 80;

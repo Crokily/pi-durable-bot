@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { botPaths } from "../bot/definition.ts";
 import { type StatusFacts, statusFacts } from "../bot/status-facts.ts";
 import { type DmLine, TerminalDm } from "../channels/terminal/dm.ts";
@@ -11,6 +10,7 @@ import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
 import { MAX_FILE_BYTES } from "../gateway/files.ts";
 import { ENDED, STOPPING, type LinkWakes, LINK_KEEP_MS, Links, MISSING, refused, type Refused, type Scope, scopeOf, type StartedRow } from "./links.ts";
+import type { StoppedLinks } from "./stopped.ts";
 
 export const CHAT_UNOPENED_MS = 3_600_000;
 export const CHAT_IDLE_MS = 24 * 3_600_000;
@@ -397,46 +397,35 @@ export interface StoppedChat {
 }
 
 export class StoppedChats {
-  readonly #botsDir: string;
-  readonly #running: (id: string) => boolean;
+  readonly #links: StoppedLinks;
   readonly #secretsDir: string;
   readonly #clock: () => number;
-  readonly #owners = new Map<string, string>();
   readonly #dms = new Map<string, TerminalDm>();
 
-  constructor(options: { botsDir: string; secretsDir: string; running: (id: string) => boolean; clock?: () => number }) {
-    this.#botsDir = options.botsDir;
-    this.#running = options.running;
+  constructor(options: { links: StoppedLinks; secretsDir: string; clock?: () => number }) {
+    this.#links = options.links;
     this.#secretsDir = options.secretsDir;
     this.#clock = options.clock ?? Date.now;
   }
 
   find(token: string, secret?: string): StoppedChat | undefined {
-    const owner = this.#owners.get(token);
-    const ids = owner ? [owner] : this.#ids();
-    for (const bot of ids) {
-      if (this.#running(bot)) continue;
-      const row = this.#row(bot, token);
-      if (!row) continue;
-      if (this.#owners.size > 10_000) this.#owners.clear();
-      this.#owners.set(token, bot);
-      const state = (row.state === "open" || row.state === "started") && row.expires_at <= this.#clock() ? "expired" : row.state;
-      const mine = row.browser !== null && secret !== undefined && hash(secret) === row.browser;
-      return { bot, name: this.#name(bot), view: { id: `C${row.id}`, state, mine, expiresAt: row.expires_at, startedAt: row.started_at, handoff: row.handoff !== null, local: row.local === 1, lan: row.lan === 1 } };
-    }
-    if (owner) this.#owners.delete(token);
-    return undefined;
+    const found = this.#links.find<ChatRow>("bot_chat_links", token);
+    if (!found) return undefined;
+    const { row } = found;
+    const state = (row.state === "open" || row.state === "started") && row.expires_at <= this.#clock() ? "expired" : row.state;
+    const mine = row.browser !== null && secret !== undefined && hash(secret) === row.browser;
+    return { bot: found.bot, name: found.name, view: { id: `C${row.id}`, state, mine, expiresAt: row.expires_at, startedAt: row.started_at, handoff: row.handoff !== null, local: row.local === 1, lan: row.lan === 1 } };
   }
 
   async state(found: StoppedChat, after?: string, signal?: AbortSignal): Promise<Answer<ChatState>> {
     if (found.view.state !== "started" || !found.view.mine) return found.view.state === "started" ? refused(403, "elsewhere", "Only the device that pressed Start can use this link.") : ENDED(found.view.state);
-    const dir = join(this.#botsDir, found.bot);
+    const dir = join(this.#links.botsDir, found.bot);
     const status = statusFacts(undefined, undefined, this.#why(dir));
     const dm = this.#dm(found.bot, dir);
     if (after !== undefined) {
       const deadline = Date.now() + chatTimes.waitMs;
       const waiters = new Set<() => void>();
-      while (!signal?.aborted && pageCursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && !this.#running(found.bot) && Date.now() < deadline) {
+      while (!signal?.aborted && pageCursor(dmCursor(after), status) === after && !dm.changedSince(dmCursor(after)) && !this.#links.running(found.bot) && Date.now() < deadline) {
         await pause(chatTimes.lookMs, waiters, signal);
       }
     }
@@ -444,39 +433,12 @@ export class StoppedChats {
     return { ok: true, cursor: pageCursor(read.cursor, status), lines: read.lines, open: read.open, status, now: this.#clock(), expires: found.view.expiresAt };
   }
 
-  #ids(): string[] {
+  #definition(dir: string): { channels?: unknown } {
     try {
-      return readdirSync(this.#botsDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
-    } catch {
-      return [];
-    }
-  }
-
-  #row(bot: string, token: string): ChatRow | undefined {
-    let db: DatabaseSync | undefined;
-    try {
-      db = new DatabaseSync(botPaths(join(this.#botsDir, bot)).db, { readOnly: true, timeout: 2_000 });
-      return db.prepare("SELECT * FROM bot_chat_links WHERE token = ?").get(token) as ChatRow | undefined;
-    } catch {
-      return undefined;
-    } finally {
-      db?.close();
-    }
-  }
-
-  #definition(dir: string): { name?: unknown; channels?: unknown } {
-    try {
-      return JSON.parse(readFileSync(botPaths(dir).definition, "utf8")) as { name?: unknown; channels?: unknown };
+      return JSON.parse(readFileSync(botPaths(dir).definition, "utf8")) as { channels?: unknown };
     } catch {
       return {};
     }
-  }
-
-  #name(bot: string): string {
-    const name = this.#definition(join(this.#botsDir, bot)).name;
-    return typeof name === "string" && name.trim() ? name : bot;
   }
 
   #why(dir: string): string | undefined {

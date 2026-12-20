@@ -92,7 +92,7 @@ export function reason(result, fallback) {
     missing: W.missing,
     ended: W.ended,
     origin: W.origin,
-    "not-running": fill(W.notSent, facts),
+    "not-running": facts.name ? fill(W.notSent, facts) : fill(W.notRunningTitle, { name: facts.bot || "Pots" }),
     "no-terminal": W.failed,
   };
   if (Object.hasOwn(words, result.code)) return words[result.code];

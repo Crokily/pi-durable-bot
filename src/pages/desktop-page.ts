@@ -107,6 +107,8 @@ const WORDS = {
     endedRevokedText: "Ask {bot} for a new link if you still need the desktop.",
     notFound: "This link does not work",
     notFoundText: "It may have ended, or been taken back.",
+    notRunning: "{bot} isn't running",
+    notRunningText: "This page goes on by itself once {bot} runs again.",
   },
   zh: {
     title: "{bot} 的桌面",
@@ -193,6 +195,8 @@ const WORDS = {
     endedRevokedText: "还需要的话，请 {bot} 再发一个链接。",
     notFound: "这个链接不能用",
     notFoundText: "它可能已经失效，或者被收回了。",
+    notRunning: "{bot} 没有在运行",
+    notRunningText: "{bot} 恢复运行后，这个页面会自动继续。",
   },
 } as const;
 
@@ -249,6 +253,7 @@ export function isLongText(text: string): boolean {
 }
 
 const KIT = "../../__pots/kit/desktop/";
+const WAIT_SCRIPT = "../../__pots/kit/init/wait.js";
 
 function page(lang: Lang, title: string, body: string, head = ""): string {
   return `<!doctype html>
@@ -305,7 +310,7 @@ export function renderDesktopPage(view: DesktopView, botName: string, options: {
   );
 }
 
-export function renderDesktopEnded(state: "done" | "cannot" | "expired" | "revoked" | "missing", botName: string, lang: Lang): string {
+export function renderDesktopEnded(state: "done" | "cannot" | "expired" | "revoked" | "missing" | "not-running", botName: string, lang: Lang): string {
   const words = WORDS[lang];
   const [title, text] =
     state === "done"
@@ -316,11 +321,14 @@ export function renderDesktopEnded(state: "done" | "cannot" | "expired" | "revok
           ? [words.endedExpired, words.endedExpiredText]
           : state === "revoked"
             ? [words.endedRevoked, words.endedRevokedText]
-            : [words.notFound, words.notFoundText];
+            : state === "not-running"
+              ? [words.notRunning, words.notRunningText]
+              : [words.notFound, words.notFoundText];
   const values = { bot: botName || "the bot" };
   return page(
     lang,
     fill(title, values),
     `<main class="page ended"><div class="check ${state === "done" || state === "cannot" ? "good" : "gone"}" aria-hidden="true"></div><h1>${escape(fill(title, values))}</h1><p class="meta">${escape(fill(text, values))}</p></main>`,
+    state === "not-running" ? `<script type="module" src="${WAIT_SCRIPT}"></script>\n` : "",
   );
 }

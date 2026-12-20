@@ -1393,10 +1393,8 @@ export class Bot implements WakeTarget {
       };
   }
 
-  async setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string }> {
-    const made = await this.#pages.chat.create({ handoff: true, ...address });
-    if (replaces) await this.#pages.chat.revoke(replaces);
-    return { token: made.token, handoff: made.handoff! };
+  setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string }> {
+    return this.#pages.chat.handOff(address, replaces);
   }
 }
 

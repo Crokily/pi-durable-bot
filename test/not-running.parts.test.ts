@@ -2,16 +2,18 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { ScreenLeases } from "../src/agent/screen.ts";
 import { PageHost } from "../src/pages/host.ts";
 import { SETUP_OWNER, SetupLinks } from "../src/pages/setup.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { chromePath, startChrome } from "./support/chrome.ts";
 import { FakeVnc } from "./support/vnc.ts";
 import { recordWakes } from "./support/wakes.ts";
 
 const PUBLIC = "https://pages.example.test";
+const chrome = chromePath();
 const dirs: string[] = [];
 const closing: (() => Promise<void> | void)[] = [];
 afterAll(async () => {
@@ -99,5 +101,49 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     host.register(setupPages);
     host.serveSetup(setup);
     for (const { path } of links) expect({ path, status: (await at(path)).status }).toEqual({ path, status: 200 });
+  });
+
+  it.skipIf(!chrome)("a page already open whose button is pressed then says so, waits, and is back on its start once the bot runs, with nothing started", { timeout: 60_000 }, async () => {
+    const home = mkdtempSync(join(tmpdir(), "pots-not-running-"));
+    dirs.push(home);
+    const vnc = await FakeVnc.start({ password: "pw" });
+    closing.push(() => vnc.close());
+    const { ada, setup } = await stores(home, vnc);
+    const login = await ada.login.create({ text: "", local: true });
+    const desktop = await ada.desktop.create({ text: "Sign in" });
+    const setupLink = await setup.create({ local: true, language: "en", person: "colin" });
+    const settingsFile = join(home, "settings.json");
+    writeFileSync(settingsFile, JSON.stringify({ publicUrl: PUBLIC }));
+    const gateway = async () => {
+      const host = new PageHost({ home, settingsFile, binDir: join(home, "bin"), print: () => {}, botsDir: join(home, "bots"), secretsDir: join(home, "secrets") });
+      closing.push(() => host.stop());
+      await host.start();
+      return host;
+    };
+    const before = await gateway();
+    before.register(ada);
+    before.serveSetup(setup);
+    const browser = await startChrome(chrome!);
+    closing.push(() => browser.stop());
+    const buttons = { [`/g/${login.token}/`]: "#go", [`/i/${setupLink.token}/`]: "#go", [`/d/${desktop.token}/`]: "#start-button" };
+    const pages = await Promise.all(
+      Object.entries(buttons).map(async ([path, button]) => {
+        const page = await browser.openUrl(`http://127.0.0.1:${before.port}${path}`);
+        await vi.waitFor(async () => expect(await page.eval(`document.querySelector("${button}").disabled`)).toBe(false), 5_000);
+        const seen = async () => ({ path, ...(await page.eval<{ notRunning: boolean; ready: boolean }>(`({ notRunning: /isn[’']t running/.test(document.body.innerText), ready: !document.querySelector("${button}")?.disabled })`)) });
+        return { path, seen, press: () => page.eval(`document.querySelector("${button}").click()`) };
+      }),
+    );
+
+    await before.stop();
+    const after = await gateway();
+    for (const { press, seen } of pages) {
+      await press();
+      await vi.waitFor(async () => expect((await seen()).notRunning).toBe(true), 5_000);
+    }
+    after.register(ada);
+    after.serveSetup(setup);
+    await vi.waitFor(async () => expect(await Promise.all(pages.map(({ seen }) => seen()))).toEqual(pages.map(({ path }) => ({ path, notRunning: false, ready: true }))), 10_000);
+    expect([(await ada.login.view(login.token))?.state, (await setup.view(setupLink.token))?.state, (await ada.desktop.view(desktop.token))?.state]).toEqual(["open", "open", "open"]);
   });
 });

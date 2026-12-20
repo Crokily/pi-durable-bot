@@ -18,6 +18,51 @@ export function markdownOfAst(ast: Message<unknown>["formatted"]): string {
   return markdownWriter.stringify(ast);
 }
 
+interface MarkdownNode {
+  type: string;
+  position?: { start: { offset?: number }; end: { offset?: number } };
+  children?: MarkdownNode[];
+}
+
+/**
+ * Slack reads markdown_text by CommonMark's rules for * and _ runs (https://spec.commonmark.org/0.31.2/#left-flanking-delimiter-run),
+ * but counts only ASCII punctuation as punctuation: to it the 。 in **"x"**。 is a letter, so the run does not close (https://github.com/Crokily/pi-durable-bot/pull/318).
+ * Such a neighbour goes as a character reference, as mdast-util-to-markdown sends a letter that keeps a run from forming (https://github.com/syntax-tree/mdast-util-to-markdown/blob/2.2.0/lib/util/encode-info.js).
+ */
+export function keepEmphasis(markdown: string): string {
+  if (!/[*_]/.test(markdown) || !/[^\x00-\x7f]/.test(markdown)) return markdown;
+  const encode = new Set<number>();
+  const past = (from: number, step: 1 | -1) => {
+    let at = from;
+    while (markdown[at] === markdown[from]) at += step;
+    return at;
+  };
+  const look = (outer: number, inner: number, marker: string) => {
+    if (/[\udc00-\udfff]/.test(markdown[outer] ?? "")) outer--;
+    const character = String.fromCodePoint(markdown.codePointAt(outer) ?? 0x20);
+    const letter = character > "\x7f" && !/\s/u.test(character);
+    if (letter && (marker === "_" || /[!-/:-@[-`{-~]/.test(markdown[inner] ?? ""))) encode.add(outer);
+  };
+  const visit = (node: MarkdownNode) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if ((node.type === "emphasis" || node.type === "strong") && start !== undefined && end !== undefined) {
+      look(past(start, -1), past(start, 1), markdown[start]!);
+      look(past(end - 1, 1), past(end - 1, -1), markdown[start]!);
+    }
+    node.children?.forEach(visit);
+  };
+  visit(markdownReader.parse(markdown) as MarkdownNode);
+  let out = "";
+  let at = 0;
+  for (const offset of [...encode].sort((a, b) => a - b)) {
+    const code = markdown.codePointAt(offset)!;
+    out += `${markdown.slice(at, offset)}&#x${code.toString(16).toUpperCase()};`;
+    at = offset + String.fromCodePoint(code).length;
+  }
+  return out + markdown.slice(at);
+}
+
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;

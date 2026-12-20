@@ -643,7 +643,11 @@ export class Availability {
   }
 
   #due(hold: Hold): number | undefined {
-    if (hold.until !== undefined) return hold.until + SECOND;
+    if (hold.until !== undefined) {
+      const due = hold.until + SECOND;
+      const reset = this.#holds.get(hold.model.provider)?.until;
+      return reset !== undefined && due < reset ? reset + SECOND : due;
+    }
     return hold.unchecked ? undefined : hold.pinged + PING_MS;
   }
 

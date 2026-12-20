@@ -610,6 +610,10 @@ export class Bot implements WakeTarget {
     let adapters: ChannelAdapter[] = [];
     try {
       adapters = await Promise.all(definition.channels.map((channel) => bot!.#loadChannel(channel)));
+      if (existsSync(paths.firstWake)) {
+        await bot.#deliverTimer(await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"), { requestId: "first-wake" }));
+        unlinkSync(paths.firstWake);
+      }
       await gateway.start(bot, adapters);
       await agent.resume();
       bot.#restoreTyping();
@@ -635,10 +639,6 @@ export class Bot implements WakeTarget {
         watchChildren(env.availability, stoppedChildren(agent.children, definition.model), definition.model);
       }
       await timers.start();
-      if (existsSync(paths.firstWake)) {
-        await timers.add(Date.now(), await readFile(paths.firstWake, "utf8"), { requestId: "first-wake" });
-        unlinkSync(paths.firstWake);
-      }
       statusOf.read = () => bot!.#status();
       await pages.resume();
       await bot.#control.start();

@@ -8,8 +8,9 @@ import {
   type Models,
   type ProviderResponse,
 } from "@earendil-works/pi-ai";
+import { type ImageLimits, imageLimits } from "@earendil-works/pi-durable/tools";
 import { type Judge, type JudgeAnswer, type JudgeImageFile, type JudgeInput, type JudgeItem, type JudgeMessage, JudgeRefused } from "../core/judge.ts";
-import { judgeImages, type PreparedImage } from "./judge-images.ts";
+import { judgeImages, modelImages, type PreparedImage } from "./judge-images.ts";
 import { requireModel } from "./models.ts";
 
 export type JudgeSetting = "main" | "off" | (string & {});
@@ -22,13 +23,13 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
     takesImages: async () => (await model()).input.includes("image"),
     async fits(input) {
       const classifier = await model();
-      const { request, images } = await withImages(input, classifier.input.includes("image"));
+      const { request, images } = await withImages(input, classifier.input.includes("image") && TYPESAFE);
       const text = JSON.stringify(request);
       return fitsModel(text, images, classifier.contextWindow, CLASSIFIER_ANSWER_TOKENS) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
     },
     async judge(input, trace) {
       const classifier = await model();
-      const { request, images } = await withImages(input, classifier.input.includes("image"));
+      const { request, images } = await withImages(input, classifier.input.includes("image") && TYPESAFE);
       const responses: ProviderResponse[] = [];
       const result = await models.classify(
         classifier,
@@ -54,7 +55,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
     takesImages: async () => (await chatModel()).input.includes("image"),
     async fits(input) {
       const model = await chatModel();
-      const { request, images } = await withImages(input, model.input.includes("image"));
+      const { request, images } = await withImages(input, model.input.includes("image") && imageLimits(model));
       const text = JSON.stringify(request, null, 1);
       return fitsModel(CHAT_JUDGE_PROMPT + text, images, model.contextWindow) && Buffer.byteLength(text) + imageBytes(images) <= MAX_REQUEST_BYTES;
     },
@@ -62,7 +63,7 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
       const model = await chatModel();
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
-      const { request, images } = await withImages(input, model.input.includes("image"));
+      const { request, images } = await withImages(input, model.input.includes("image") && imageLimits(model));
       const text = JSON.stringify(request, null, 1);
       const responses: ProviderResponse[] = [];
       const reply = await models.completeSimple(
@@ -95,19 +96,26 @@ const PIXELS_PER_IMAGE_TOKEN = 750;
 const USABLE_CONTEXT_SHARE = 0.9;
 const RETRYABLE_CLIENT_STATUSES = [408, 409, 429];
 
-const preparedImages = new WeakMap<JudgeImageFile, Promise<PreparedImage | undefined>>();
+const TYPESAFE = "typesafe";
+type ImagesFor = typeof TYPESAFE | ImageLimits;
 
-function prepared(files: readonly JudgeImageFile[]): Promise<(PreparedImage | undefined)[]> {
-  const missing = files.filter((file) => !preparedImages.has(file));
+const preparedImages = new WeakMap<JudgeImageFile, Map<string, Promise<PreparedImage | undefined>>>();
+
+function prepared(files: readonly JudgeImageFile[], target: ImagesFor): Promise<(PreparedImage | undefined)[]> {
+  const key = JSON.stringify(target);
+  const missing = files.filter((file) => !preparedImages.get(file)?.has(key));
   if (missing.length) {
-    const all = judgeImages(missing);
-    missing.forEach((file, index) => preparedImages.set(file, all.then((list) => list[index])));
+    const all = target === TYPESAFE ? judgeImages(missing) : modelImages(missing, target);
+    missing.forEach((file, index) => {
+      const byTarget = preparedImages.get(file) ?? new Map<string, Promise<PreparedImage | undefined>>();
+      preparedImages.set(file, byTarget.set(key, all.then((list) => list[index])));
+    });
   }
-  return Promise.all(files.map((file) => preparedImages.get(file)!));
+  return Promise.all(files.map((file) => preparedImages.get(file)!.get(key)!));
 }
 
-async function withImages(input: JudgeInput, takesImages: boolean): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
-  const all = takesImages && input.images?.length ? await prepared(input.images) : [];
+async function withImages(input: JudgeInput, target: ImagesFor | false): Promise<{ request: ReturnType<typeof judgeRequest>; images: PreparedImage[] }> {
+  const all = target && input.images?.length ? await prepared(input.images, target) : [];
   const imageNumbers = new Map<number, number>();
   const images: PreparedImage[] = [];
   let bytes = 0;

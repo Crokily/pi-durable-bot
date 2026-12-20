@@ -39,7 +39,6 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
-import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { type SqliteDatabase, SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type BashExecution, createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
@@ -79,6 +78,7 @@ import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
 import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
+import { photonImages } from "./photon.ts";
 import type { CommandScopes } from "./scopes.ts";
 import { NO_SCREEN, renderBusy, type Screen, ScreenLeases } from "./screen.ts";
 import { CacheRetentions } from "./retention.ts";
@@ -229,8 +229,6 @@ const DEFAULT_WINDOW = 200_000;
 const RESERVE_TOKENS = 32_768;
 const PI_ESTIMATE_UNDERCOUNT = 2;
 const MAX_WINDOW_SHARE = 0.15;
-
-let images: ReturnType<typeof createNodePhotonImages> | undefined;
 
 export class Agent {
   readonly #options: AgentOptions;
@@ -580,7 +578,7 @@ export class Agent {
         self().crashTests.afterModelBack?.();
       },
     });
-    const processor = await (images ??= createNodePhotonImages());
+    const processor = await photonImages();
     const read = createReadTool({ images: processor });
     const fitAll = createFitImagesExtension(processor);
     const fitImages = defineExtension({

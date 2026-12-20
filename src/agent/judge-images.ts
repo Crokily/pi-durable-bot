@@ -4,7 +4,10 @@
  */
 import { readFile } from "node:fs/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { fitImage } from "@earendil-works/pi-durable/images/fit";
+import type { ImageLimits } from "@earendil-works/pi-durable/tools";
 import type { JudgeImageFile } from "../core/judge.ts";
+import { photonImages } from "./photon.ts";
 
 const MAX_SIDE = 1568;
 const MIN_SIDE = 280;
@@ -40,6 +43,23 @@ export async function judgeImages(files: readonly JudgeImageFile[]): Promise<(Pr
   } finally {
     job?.close();
   }
+}
+
+export async function modelImages(files: readonly JudgeImageFile[], limits: ImageLimits): Promise<(PreparedImage | undefined)[]> {
+  const out: (PreparedImage | undefined)[] = [];
+  for (const file of files) out.push(await fitted(file, limits).catch(() => undefined));
+  return out;
+}
+
+async function fitted(file: JudgeImageFile, limits: ImageLimits): Promise<PreparedImage | undefined> {
+  const bytes = new Uint8Array(await readFile(file.path));
+  if (bytes.byteLength > MAX_FILE_BYTES) return undefined;
+  const size = imageSize(bytes);
+  if (!size || size.width * size.height > MAX_PIXELS) return undefined;
+  const result = await fitImage(bytes, file.type ?? "application/octet-stream", limits, await photonImages());
+  if (result.kind !== "fitted") return undefined;
+  const sent = imageSize(Buffer.from(result.image.data, "base64"));
+  return sent && { image: result.image, ...sent };
 }
 
 type Job = Parameters<typeof prepareBytes>[0];

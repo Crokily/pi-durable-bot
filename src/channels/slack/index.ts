@@ -27,6 +27,7 @@ import type {
 import { nestedOf } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
+import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { GatewaySlackAdapter, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
@@ -132,7 +133,8 @@ class SlackChannel implements ChannelAdapter {
   #botUserId?: string;
   readonly #places = new Map<string, { info: PlaceInfo; at: number }>();
   readonly #stateFile: string;
-  #state: State;
+  readonly #state: CatchUpRecord<string>;
+  readonly #catchUp: CatchUp<string>;
   #stopping = new AbortController();
 
   constructor(id: string, secrets: string, env: ChannelEnv, apiUrl: string | undefined, requests: SlackRequests) {
@@ -143,6 +145,7 @@ class SlackChannel implements ChannelAdapter {
     this.#requests = requests;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
+    this.#catchUp = new CatchUp(this.#state, (a, b) => a < b);
   }
 
   get me(): PersonInfo | undefined {
@@ -157,17 +160,17 @@ class SlackChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     const tokens = readSecrets(this.#secrets, SECRET_KEYS);
     this.#stopping = new AbortController();
-    const state = this.#state;
-    for (const place of await sink.places()) {
-      const newest = await sink.newestMessage(place);
-      const parsed = newest ? this.#parse(newest) : undefined;
-      if (!parsed || !("channel" in parsed) || !parsed.ts) continue;
-      keep(state.recovering, parsed.channel, parsed.ts);
-      if (state.fallback && !state.ended?.includes(parsed.channel)) keep(state.recovering, parsed.channel, state.fallback);
-    }
     const lastAlive = sink.lastAlive();
-    if (lastAlive) state.fallback = earlier(state.fallback, (lastAlive / 1000).toFixed(6));
-    writeState(this.#stateFile, state, 2);
+    if (lastAlive !== undefined) {
+      const newest: [string, string][] = [];
+      for (const place of await sink.places()) {
+        const message = await sink.newestMessage(place);
+        const parsed = message ? this.#parse(message) : undefined;
+        if (parsed && "channel" in parsed && parsed.ts) newest.push([parsed.channel, parsed.ts]);
+      }
+      this.#catchUp.missed((lastAlive / 1000).toFixed(6), newest);
+      writeState(this.#stateFile, this.#state, 2);
+    }
     const sdk = new GatewaySlackAdapter({
       mode: "socket",
       appToken: tokens.SLACK_APP_TOKEN!,
@@ -714,45 +717,38 @@ class SlackChannel implements ChannelAdapter {
   async backfill(sink: ChannelSink): Promise<void> {
     const client = this.#client;
     const stopping = this.#stopping.signal;
-    const state = this.#state;
-    const recovering = state.recovering;
+    const catchUp = this.#catchUp;
+    const round = catchUp.round;
     let added = 0;
     for await (const conversation of paginate((cursor) =>
       client.users.conversations({ types: "public_channel,private_channel,im,mpim", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) }),
     )) {
       if (stopping.aborted) return;
-      const places: string[] = [];
-      for (const place of ((conversation as { channels?: { id?: string }[] }).channels ?? [])) {
-        if (!place.id) continue;
-        if (!recovering[place.id] && state.fallback) recovering[place.id] = state.fallback;
-        if (recovering[place.id]) places.push(place.id);
+      const places: [string, string][] = [];
+      for (const { id } of (conversation as { channels?: { id?: string }[] }).channels ?? []) {
+        if (!id) continue;
+        const start = catchUp.claim(id);
+        if (start !== undefined) places.push([id, start]);
       }
-      writeState(this.#stateFile, state, 2);
-      for (const channel of places) {
+      writeState(this.#stateFile, this.#state, 2);
+      for (const [channel, start] of places) {
         if (stopping.aborted) return;
         try {
-          added += await this.#backfillPlace(sink, channel, recovering[channel]!);
+          added += await this.#backfillPlace(sink, channel, start);
           if (stopping.aborted) return;
-          this.#ended(channel);
+          catchUp.done(channel, round);
         } catch (error) {
           if (stopping.aborted) return;
           sink.log("backfill skipped a place", { channel, error: String(error) });
-          if (/channel_not_found|not_in_channel/.test(String(error))) this.#ended(channel);
+          if (/channel_not_found|not_in_channel/.test(String(error))) catchUp.done(channel, round);
         }
+        this.#save();
       }
     }
     if (stopping.aborted) return;
-    delete state.fallback;
-    delete state.ended;
+    catchUp.finished(round);
     this.#save();
     sink.log("backfill done", { messages: added });
-  }
-
-  #ended(channel: string): void {
-    const state = this.#state;
-    delete state.recovering[channel];
-    if (state.fallback && !state.ended?.includes(channel)) (state.ended ??= []).push(channel);
-    this.#save();
   }
 
   #save(): void {
@@ -1115,24 +1111,9 @@ function quietLogger(log: ChannelSink["log"]) {
   return logger;
 }
 
-interface State {
-  recovering: Record<string, string>;
-  fallback?: string;
-  ended?: string[];
-}
-
-function earlier(a: string | undefined, b: string): string {
-  return a !== undefined && a < b ? a : b;
-}
-
-function keep(recovering: Record<string, string>, channel: string, ts: string): void {
-  recovering[channel] = earlier(recovering[channel], ts);
-}
-
-function readState(file: string): State {
+function readState(file: string): CatchUpRecord<string> {
   try {
-    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { recovering: value.recovering ?? {}, ...(value.fallback ? { fallback: value.fallback } : {}), ...(value.ended ? { ended: value.ended } : {}) };
+    return readCatchUp(JSON.parse(readFileSync(file, "utf8")) as Partial<CatchUpRecord<string>>);
   } catch {
     return { recovering: {} };
   }

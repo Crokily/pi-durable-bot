@@ -1115,6 +1115,28 @@ describe("Teams: backfill", () => {
     expect(kept()).toEqual({});
   });
 
+  it("keeps where each place's backfill starts before it connects, so a crash before the backfill loses nothing", async () => {
+    const before = 1731800000000;
+    const down = before + 60_000;
+    const { channel, fake, sockets, events, dir } = await connect({ state, lastAlive: down, places: [`teams:#${CHAT}`], newest: { [`teams:#${CHAT}`]: `teams:#${CHAT}/${before}` } });
+    fake.route("GET", "/graph/v1.0/chats/[^/]+/messages", () => ({ value: [graphMessage(down + 60_000), graphMessage(down + 30_000)] }));
+    await sockets.send(activity({ id: String(down + 60_000), timestamp: at(down + 60_000) }));
+    expect(events.map((event) => event.id)).toEqual([`message:${CHAT}/${down + 60_000}`]);
+    await channel.stop();
+
+    const again = new TeamsChannel("teams", { secrets: join(dir, "teams.env"), mode: "socket", playground: false }, { botDir: dir, botName: "Pots", http: fakeHttp().http, log: () => {} }, {
+      serviceUrl: fake.serviceUrl,
+      graph: fake.graph,
+      token: fakeToken,
+      socket: fakeSockets().make,
+    });
+    const later = memorySink({ lastAlive: down + 70_000, places: [`teams:#${CHAT}`], newest: { [`teams:#${CHAT}`]: `teams:#${CHAT}/${down + 60_000}` } });
+    cleanup.push(() => again.stop());
+    await again.start(later.sink);
+    await again.backfill(later.sink);
+    expect(later.events.map((event) => event.raw.message.id)).toContain(String(down + 30_000));
+  });
+
   it("requests that wait for a token wait for one getting, and what it gives after stop goes nowhere", async () => {
     const gettings: { scope: string; resolve: (token: string) => void; reject: (error: Error) => void }[] = [];
     const token = (scope: string | string[]) =>

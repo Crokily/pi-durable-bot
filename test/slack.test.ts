@@ -978,6 +978,28 @@ describe("sending", () => {
     expect(posted()).toBe(full);
   });
 
+  it("keeps bold and italics next to a non-ASCII character, which Slack's Markdown takes for a letter, by sending that character as a reference", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    let sends = 0;
+    const sent = async (text: string) => {
+      await channel.send("slack:#C0GENERAL", text, `tool:${++sends}`);
+      return posted();
+    };
+    expect(await sent('3. 🔶 **第 7 题要不要写"我们有三个 agent"**。这是')).toBe('3. 🔶 **第 7 题要不要写"我们有三个 agent"**&#x3002;这是');
+    expect(await sent("- **Where are you based?**：Sydney")).toBe("- **Where are you based?**&#xFF1A;Sydney");
+    expect(await sent("[商店](https://shop.example/a)：**$21.99**。没查到")).toBe("[商店](https://shop.example/a)&#xFF1A;**$21.99**。没查到");
+    expect(await sent("关键是“**“按时”**”和🔶_(可选)_🔶")).toBe("关键是“**“按时”**”和&#x1F536;_(可选)_&#x1F536;");
+    expect(await sent("先看。_注意_。再看")).toBe("先看&#x3002;_注意_&#x3002;再看");
+    for (const kept of ["**数量填 20**。依据", "签名栏留给 **Alice Chen（Director）**和**你本人**；", '代码 `**"x"**。` 不变', "\\*\\*不是粗体\\*\\*。", '~~"删掉"~~。', '**"x"** 。']) {
+      expect(await sent(kept)).toBe(kept);
+    }
+    const full = `${"x".repeat(11991)} **"a"**。`;
+    expect(full).toHaveLength(12000);
+    expect(channel.checkText!("slack:#C0GENERAL", full)).toBeUndefined();
+    expect(await sent(full)).toBe(full);
+  });
+
   it("writes to a person in a DM", async () => {
     const { fake, channel } = await connect();
     const sent = await channel.send("slack:@U0ALICE", "psst", "tool:1");

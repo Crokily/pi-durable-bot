@@ -30,7 +30,7 @@ const gateway = {
 };
 const LOG_FILE = join(LOGS_DIR, "gateway.log");
 
-const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean } = {}) =>
+export const run = (command: string, args: readonly string[], options: { input?: string; quiet?: boolean } = {}) =>
   Effect.try({
     try: () =>
       execFileSync(command, args, {

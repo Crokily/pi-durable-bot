@@ -9,11 +9,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
-const { notYours, systemdManager, windowsManager } = await import("../src/cli/service.ts");
+const { notYours, run, systemdManager, windowsManager } = await import("../src/cli/service.ts");
 const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+const POWERSHELL = process.platform === "win32" ? "powershell.exe" : "pwsh";
+const hasPowerShell = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"]).status === 0;
 
 function fakeSystem(bin: string): Record<string, string> {
   for (const command of ["systemctl", "loginctl", "sudo"]) if (existsSync(join(bin, command))) accessSync(join(bin, command), constants.X_OK);
@@ -373,6 +375,55 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     expect(error.message).toBe(`could not remove Windows' task "Pots": ${denied}`);
     expect(calls).toEqual(["stop task", "unregister"]);
     expect(manager.installed()).toBe(true);
+  });
+
+  function windowsThrough(task: string) {
+    writeFileSync(join(BIN_DIR, "gateway.vbs"), "");
+    const printed: string[] = [];
+    const standIns = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      `function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) ${task} }`,
+      "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+      "function Unregister-ScheduledTask { [CmdletBinding(SupportsShouldProcess)] param([string] $TaskName) 'unregistered' }",
+      "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) 'started' }",
+    ].join("; ");
+    const manager = windowsManager(
+      (command, args, options) =>
+        command === "powershell.exe"
+          ? run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options).pipe(Effect.tap((out) => Effect.sync(() => printed.push(out))))
+          : Effect.fail(userError(`the test does not run ${command}`)),
+      async () => false,
+    );
+    return { manager, printed };
+  }
+  const notStopped = [
+    ["Windows refuses to say", "Write-Error -Category PermissionDenied -Message 'Task query access denied'", /failed: .*Task query access denied/s],
+    ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
+    ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
+  ] as const;
+  it.runIf(hasPowerShell).each(notStopped)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
+    const gone = gateway();
+    await ended(gone);
+    writeFileSync(PID_FILE, `${gone.pid}\n`);
+    const { manager, printed } = windowsThrough(task);
+    const said = await Effect.runPromise(Effect.match(manager.uninstall(), { onFailure: (error) => error.message, onSuccess: () => "Stopped and removed" }));
+    expect(said).toMatch(/^could not tell whether Windows' task "Pots" stopped, so it may start the gateway again: /);
+    expect(said).toMatch(says);
+    expect(pidFile()).toBe(String(gone.pid));
+    expect(manager.installed()).toBe(true);
+    expect(printed).not.toContain("unregistered");
+  });
+
+  it.runIf(hasPowerShell).each([
+    ["Ready", "[pscustomobject]@{ State = 'Ready' }", true],
+    ["Disabled", "[pscustomobject]@{ State = 'Disabled' }", true],
+    ["missing", `Write-Error -Category ObjectNotFound -Message "No MSFT_ScheduledTask objects found with property 'TaskName' equal to '$TaskName'."`, false],
+  ] as const)("takes a task that is %s for stopped, and removes it", async (_, task, unregisters) => {
+    const { manager, printed } = windowsThrough(task);
+    await Effect.runPromise(manager.uninstall());
+    expect(pidFile()).toBeUndefined();
+    expect(manager.installed()).toBe(false);
+    expect(printed.includes("unregistered")).toBe(unregisters);
   });
 
   it("neither asks nor ends a process that took over the gateway's process ID and whose command line it cannot read", async () => {

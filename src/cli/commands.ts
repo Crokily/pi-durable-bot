@@ -7,7 +7,7 @@ import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { agentCommands } from "./agent.ts";
 import { botCommand } from "./bots.ts";
 import { chatCommand } from "./chat.ts";
-import { control, listBots, userError } from "./control.ts";
+import { control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
 import { mcpCommand } from "./mcp.ts";
@@ -41,6 +41,13 @@ const status = Command.make("status", {}, () =>
     yield* Console.log(`gateway: ${pid === undefined ? "not running" : `running (process ${pid})`}`);
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
     yield* Console.log(yield* pageServerLine(pid !== undefined));
+    if (pid !== undefined) {
+      const answer = yield* gatewayCall("GET", "/version").pipe(Effect.timeoutOption(2_000));
+      if (Option.isSome(answer) && answer.value.ok) {
+        const { version, available } = answer.value.result as { version: string; available?: string };
+        if (available) yield* Console.log(`Pots ${version} is running. Update available: ${available}`);
+      }
+    }
     type Held = { model: string; all: boolean; since: number; why: string; until?: number; next?: number; checksEnd?: number; unchecked: boolean; passive: boolean; error: string; children: string[] };
     const held = new Map<string, Held>();
     for (const id of listBots()) {

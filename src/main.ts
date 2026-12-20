@@ -159,8 +159,7 @@ export async function runGateway(): Promise<void> {
               availability,
               windows,
               mac,
-              newestRelease: () => releases.latest,
-              botIds: () => [...running.keys()],
+              releaseNote: (dm, render) => releases.note(POTS_HOME, id, dm, (latest) => render(latest, [...running.keys()])),
             },
             print(id),
           );
@@ -243,7 +242,7 @@ export async function runGateway(): Promise<void> {
       setImmediate(() => void shutdown("stop request"));
       return "stopping";
     },
-    "GET /version": async () => ({ version: VERSION }),
+    "GET /version": async () => ({ version: VERSION, available: releases.available }),
     "GET /setup/address": async () => pages.addresses(),
     "POST /setup/link": async (body) => {
       const language = body.language === "zh" || body.language === "pt" ? body.language : "en";

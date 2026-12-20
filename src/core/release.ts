@@ -1,9 +1,14 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeState } from "./env-file.ts";
 import { TIME_SCALE } from "./time.ts";
-import { PACKAGE_NAME } from "./version.ts";
+import { PACKAGE_NAME, VERSION } from "./version.ts";
 
 const FIRST_CHECK_MS = 10 * 60_000 * TIME_SCALE;
 const CHECK_EVERY_MS = 24 * 3_600_000 * TIME_SCALE;
 const ANSWER_WAIT_MS = 30_000;
+const NOTICE_GAP_MS = 7 * 24 * 3_600_000 * TIME_SCALE;
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -44,6 +49,44 @@ function latestUrl(): string {
   return `${registry.replace(/\/+$/, "")}/${PACKAGE_NAME.replace("/", "%2f")}/latest`;
 }
 
+interface Assignment {
+  running: string;
+  at: number;
+  key: string;
+  passed: string[];
+}
+
+export interface ReleaseNote {
+  key: string;
+  file: string;
+  pass: string;
+}
+
+function assignment(file: string): Assignment | undefined {
+  if (!existsSync(file)) return undefined;
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  if (typeof saved?.running !== "string" || !SEMVER.test(saved.running) || !Number.isFinite(saved.at) || typeof saved.key !== "string" || !Array.isArray(saved.passed)) {
+    throw new Error(`invalid release notice in ${file}`);
+  }
+  return saved;
+}
+
+export function releaseNote(home: string, running: string, bot: string, dm: string, now: number, render: () => string): ReleaseNote | undefined {
+  const file = join(home, "release-notice.json");
+  const pass = join(home, "release-pass");
+  const key = createHash("sha256").update(JSON.stringify([running, bot, dm])).digest("hex").slice(0, 16);
+  const last = assignment(file);
+  let passed: string[] = [];
+  if (last?.running === running) {
+    const returned = existsSync(pass) && readFileSync(pass, "utf8").trim() === last.key;
+    if (!returned) return last.key === key ? { key, file, pass } : undefined;
+    passed = [...last.passed, last.key];
+    if (passed.includes(key)) return undefined;
+  } else if (last && (!isNewer(running, last.running) || now - last.at < NOTICE_GAP_MS)) return undefined;
+  writeState(file, { note: render(), running, at: now, key, passed }, 2);
+  return { key, file, pass };
+}
+
 export class ReleaseWatch {
   readonly #print: (message: string, data?: Record<string, unknown>) => void;
   #latest: string | undefined;
@@ -54,8 +97,19 @@ export class ReleaseWatch {
     this.#print = print;
   }
 
-  get latest(): string | undefined {
-    return this.#latest;
+  get available(): string | undefined {
+    return this.#latest && isNewer(this.#latest, VERSION) ? this.#latest : undefined;
+  }
+
+  note(home: string, bot: string, dm: string, render: (latest: string) => string): ReleaseNote | undefined {
+    const latest = this.available;
+    if (!latest) return undefined;
+    try {
+      return releaseNote(home, VERSION, bot, dm, Date.now(), () => render(latest));
+    } catch (error) {
+      this.#print("could not route the release notice", { error: String(error) });
+      return undefined;
+    }
   }
 
   start(): void {

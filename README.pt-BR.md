@@ -246,7 +246,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots login` | Faz login em provedores de modelos e avaliadores ou adiciona chaves de API e servidores locais, um de cada vez, para todos os bots deste computador. `--list` mostra o que dá para usar; `--link` imprime um link para a página de login, que pode ser aberta em qualquer dispositivo |
 | `pots mcp add \| remove \| list \| login \| logout` | Gerencia os [servidores MCP](docs/computer.md#mcp-servers) de todos os bots deste computador e seus logins |
 | `pots chat` | Conversa com um bot neste terminal; `--browser` abre a mesma conversa no navegador deste computador, `--link` mostra um link com QR code para outro dispositivo |
-| `pots status` | Mostra o estado do gateway, do serviço e de cada bot |
+| `pots status` | Mostra o estado do gateway, do serviço e de cada bot, e se há uma atualização disponível |
 | `pots service install \| uninstall \| restart \| logs` | Gerencia o gateway como serviço em segundo plano: launchd no macOS, systemd no Linux (`--system` para servidor) e Agendador de Tarefas no Windows. `install` e `restart` esperam o novo gateway iniciar e mostram a versão e os bots em execução |
 | `pots start` | Executa o gateway neste terminal em vez de usar o serviço |
 | `pots bot new \| list` | Cria e lista bots |
@@ -254,7 +254,11 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`. Uma vez por dia, o Pots pergunta ao npm qual é a versão mais nova; o pedido leva só o nome do pacote. Quando sai uma versão nova, o seu bot fica sabendo na próxima vez que acorda e pergunta a você; com o seu OK, ele se atualiza e reinicia sozinho. Para remover, rode `pots service uninstall` e, se instalou com o npm, `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta, e o Node.js que a linha de instalação colocou lá também.
+Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`.
+
+Uma vez por dia, o Pots consulta o npm. O pedido leva só o nome do pacote. Se o Pots encontrar uma atualização, ela aparece em `pots status`. O primeiro bot com quem você conversar em particular pode mencionar a novidade se ela for útil para você. Com a sua aprovação, ele atualiza o Pots e reinicia todos os bots neste computador. Se você disser "agora não" ou não responder, ele não insiste, mesmo que saiam outras versões. O Pots só volta a sugerir uma atualização depois que você atualizar e passar pelo menos uma semana desde a última sugestão.
+
+Para remover, rode `pots service uninstall` e, se instalou com o npm, `npm uninstall -g pi-durable-bot`. Os bots continuam em `~/.pots/` até você apagar essa pasta, e o Node.js que a linha de instalação colocou lá também.
 
 <a id="choose-the-models"></a>
 

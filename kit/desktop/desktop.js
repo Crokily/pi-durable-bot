@@ -105,7 +105,7 @@ async function start() {
     else if (answer.code === "elsewhere") startMessage(W.elsewhere);
     else if (answer.code === "busy") startMessage(W.busy);
     else if (answer.code === "unreachable") startMessage(W.unreachable);
-    else if (answer.code === "not-running") startMessage(W.notRunning);
+    else if (answer.code === "not-running") return waitForBot();
     else if (answer.status === 404 || answer.status === 410) return refresh();
     else startMessage(answer.error || W.network);
     startButton.disabled = answer.code === "elsewhere";
@@ -114,6 +114,11 @@ async function start() {
   offset = answer.now - Date.now();
   link = { ...link, state: "started", mine: true, expires: answer.expires, started: answer.started, resizable: answer.resizable, size: answer.size, displays: answer.displays };
   await openSession();
+}
+
+function waitForBot() {
+  $("start-msg").replaceChildren(W.notRunning, h("br"), W.notRunningText);
+  import("../init/wait.js");
 }
 
 // ---- The session ----

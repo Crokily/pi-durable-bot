@@ -100,6 +100,10 @@ export function reason(result, fallback) {
   if (result.code === "invalid") return document.documentElement.lang === "en" ? plain(result.error, W.invalid) : W.invalid;
   return plain(result.error, fallback);
 }
+export function waitForBot(box) {
+  box.replaceChildren(reason({ code: "not-running" }), h("br"), fill(W.queued, { name: facts.bot || "Pots" }));
+  import("./wait.js");
+}
 
 const paths = {
   globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-5.5 5-5.5 15 0 20 5.5-5 5.5-15 0-20Z",

@@ -26,6 +26,7 @@ import {
   say,
   show,
   spinner,
+  waitForBot,
 } from "./ui.js";
 
 // Once chat Start succeeds, the bridge's navigation loads the chosen language.
@@ -100,6 +101,7 @@ async function consent(accept) {
   scope.cancel("state");
   const result = await (accept ? scope.start() : scope.decline());
   if (stopped(result)) return;
+  if (result.code === "not-running") return waitForBot(issue);
   if (!result.ok) {
     go.disabled = cancel.disabled = false;
     issue.textContent = reason(result);

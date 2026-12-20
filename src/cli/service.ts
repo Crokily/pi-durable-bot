@@ -117,14 +117,14 @@ const LABEL = "io.github.crokily.pots";
 const plistPath = join(homedir(), "Library/LaunchAgents", `${LABEL}.plist`);
 const xml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-const launchd: ServiceManager = {
+export const launchdManager = (plist = plistPath, exec: typeof run = run): ServiceManager => ({
   kind: "launchd",
-  installed: () => existsSync(plistPath),
+  installed: () => existsSync(plist),
   install: () =>
     Effect.gen(function* () {
       const domain = `gui/${userInfo().uid}`;
       const env = { PATH: gateway.path, ...(gateway.home ? { POTS_HOME: gateway.home } : {}) };
-      const plist = `<?xml version="1.0" encoding="UTF-8"?>
+      const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -146,20 +146,20 @@ const launchd: ServiceManager = {
 `;
       yield* writeFiles(() => {
         mkdirSync(LOGS_DIR, { recursive: true });
-        mkdirSync(dirname(plistPath), { recursive: true });
-        writeFileSync(plistPath, plist);
+        mkdirSync(dirname(plist), { recursive: true });
+        writeFileSync(plist, text);
       });
-      yield* run("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
-      yield* run("launchctl", ["bootstrap", domain, plistPath]).pipe(Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }));
+      yield* exec("launchctl", ["bootout", `${domain}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
+      yield* exec("launchctl", ["bootstrap", domain, plist]).pipe(Effect.retry({ times: 64, schedule: Schedule.spaced("500 millis") }));
     }),
   uninstall: () =>
     Effect.gen(function* () {
-      yield* run("launchctl", ["bootout", `gui/${userInfo().uid}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
-      rmSync(plistPath, { force: true });
+      yield* exec("launchctl", ["bootout", `gui/${userInfo().uid}/${LABEL}`], { quiet: true }).pipe(Effect.ignore);
+      rmSync(plist, { force: true });
     }),
-  restart: () => run("launchctl", ["kickstart", "-k", `gui/${userInfo().uid}/${LABEL}`]).pipe(Effect.asVoid),
+  restart: () => exec("launchctl", ["kickstart", "-k", `gui/${userInfo().uid}/${LABEL}`]).pipe(Effect.asVoid),
   logs: (options) => tailFile(LOG_FILE, options),
-};
+});
 
 const userUnit = join(homedir(), ".config/systemd/user/pots.service");
 const systemUnit = "/etc/systemd/system/pots.service";
@@ -563,4 +563,4 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     return lines.join("\n");
   });
 
-export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchd : process.platform === "win32" ? windows : systemdManager());
+export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchdManager() : process.platform === "win32" ? windows : systemdManager());

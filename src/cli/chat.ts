@@ -208,6 +208,10 @@ export const chatInteractive = (id: string) =>
 const chatOnce = (id: string, text: string, timeoutMs: number) =>
   Effect.gen(function* () {
     const terminal = yield* terminalOf(id);
+    const sent = `m-${randomUUID()}`;
+    const status = controlAnswer(id, "POST", "/status", { message: terminal.dm.messageAddress(terminal.channel, sent) });
+    const before = yield* status;
+    if (!before.ok && before.code === "old") return yield* Effect.fail(userError(`the Pots service that runs is older than this pots command and cannot tell when ${terminal.name} has a message, so nothing was sent: run pots service restart, then send it again`));
     const earlier = terminal.dm.read(terminal.dm.shownUntil());
     for (const line of earlier.lines.filter((item) => item.from === "bot")) {
       const shown = render(terminal, line);
@@ -215,10 +219,6 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
     }
     let cursor = earlier.cursor;
     terminal.dm.markShown(cursor);
-    const sent = `m-${randomUUID()}`;
-    const status = controlAnswer(id, "POST", "/status", { message: terminal.dm.messageAddress(terminal.channel, sent) });
-    const before = yield* status;
-    if (!before.ok && before.code === "old") return yield* Effect.fail(userError(`the Pots service that runs is older than this pots command and cannot tell when ${terminal.name} has a message, so nothing was sent: run pots service restart, then send it again`));
     const since = Date.now();
     terminal.dm.say(text, { id: sent });
     const deadline = Date.now() + timeoutMs;

@@ -672,11 +672,13 @@ export class Availability {
       const due = hold.pinging ? undefined : this.#due(hold);
       if (due === undefined || due > now) continue;
       const account = this.#holds.get(hold.model.provider);
-      if (account !== undefined && account !== hold && account.until !== undefined && account.until > now) {
+      const accountChecks = account !== undefined && account !== hold && !account.unchecked;
+      const checksOver = hold.until === undefined && now >= hold.checksEnd;
+      if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         continue;
       }
-      if (hold.until === undefined && now >= hold.checksEnd) {
+      if (checksOver) {
         hold.unchecked = true;
         for (const listener of this.#unchecked) {
           try {

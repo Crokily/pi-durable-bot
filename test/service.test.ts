@@ -4,12 +4,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { afterAll, describe, expect, it } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
-const { notYours, systemdManager } = await import("../src/cli/service.ts");
+const { launchdManager, notYours, systemdManager } = await import("../src/cli/service.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -227,6 +228,32 @@ describe("the systemd service", () => {
       `sudo rm -f ${files.system}`,
       "sudo systemctl daemon-reload",
     ]);
+  });
+});
+
+describe("the launchd service", () => {
+  it("takes back a new plist that launchd did not load, and keeps the plist of a service it replaced", async () => {
+    const plist = join(mkdtempSync(join(home, "agents-")), "LaunchAgents", "io.github.crokily.pots.plist");
+    const manager = launchdManager(plist, (command, args) =>
+      args[0] === "bootstrap" ? Effect.fail(userError(`${[command, ...args].join(" ")} failed: Bootstrap failed: 5: Input/output error`)) : Effect.succeed(""),
+    );
+    const install = () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(Effect.flip(manager.install({ system: false })));
+          yield* TestClock.adjust("1 minute");
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
+
+    const fresh = await install();
+    expect(fresh.message).toBe(`launchctl bootstrap gui/${userInfo().uid} ${plist} failed: Bootstrap failed: 5: Input/output error`);
+    expect(existsSync(plist)).toBe(false);
+    expect(manager.installed()).toBe(false);
+
+    writeFileSync(plist, "<plist/>\n");
+    await install();
+    expect(manager.installed()).toBe(true);
   });
 });
 

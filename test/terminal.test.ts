@@ -183,7 +183,7 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       ],
     );
     const file = JSON.parse(readFileSync(join(home, "pi", "models.json"), "utf8")) as { providers: Record<string, { baseUrl: string; models: { id: string }[] }> };
-    expect(file.providers.local).toMatchObject({ baseUrl: "http://127.0.0.1:9/v1", models: [{ id: "m" }] });
+    expect(file.providers.local).toMatchObject({ baseUrl: "http://127.0.0.1:9/v1", apiKey: "none", models: [{ id: "m" }] });
     expect(statSync(join(home, "pi", "models.json")).mode & 0o777).toBe(0o600);
     expect(screen).toContain("local/m does not answer:");
     expect(screen).toContain(`local/m does not answer. It stays in ${join(home, "pi", "models.json")}.`);
@@ -306,6 +306,37 @@ describe.skipIf(!python)("pots in a terminal", { timeout: 90_000 }, () => {
       expect(auth().typesafe).toEqual({ type: "api_key", key: "good-key" });
       const listed = spawnSync(process.execPath, [POTS, "login", "--list"], { env: env(), encoding: "utf8" });
       expect(listed.stdout).toBe("Models (for --model):\n  local/coworker\nJudges (for --judge):\n  typesafe/jev-latest\n");
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("login takes a local server's key without showing it", async () => {
+    home = mkdtempSync(join(tmpdir(), "pots-terminal-"));
+    const server = await fakeModel();
+    try {
+      const screen = inTerminal(
+        ["login"],
+        [
+          ["Which AI do you pay for?", DOWN.repeat(4)],
+          ["Which AI do you pay for?", "\r"],
+          ["A local or OpenAI-compatible server", DOWN],
+          ["A local or OpenAI-compatible server", "\r"],
+          ["Which server?", DOWN.repeat(3)],
+          ["Which server?", "\r"],
+          ["base URL", "\x7f".repeat(40) + `${server.url}\r`],
+          ["API key", "sk-local-secret\r"],
+          ["Model ID", "coworker\r"],
+          ["context window", "\r"],
+          ["What next?", UP],
+          ["Show the models you can use now, and stop", "\r"],
+          ["<<the command ends>>", null],
+        ],
+      );
+      expect(screen).toContain("Ready: local/coworker.");
+      expect(screen).not.toContain("sk-local-secret");
+      const file = JSON.parse(readFileSync(join(home, "pi", "models.json"), "utf8")) as { providers: Record<string, { apiKey: string }> };
+      expect(file.providers.local!.apiKey).toBe("sk-local-secret");
     } finally {
       server.stop();
     }

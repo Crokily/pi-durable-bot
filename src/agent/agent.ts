@@ -120,7 +120,7 @@ interface AgentActions {
 
 export type Told = { release?: string; ran?: string };
 
-const ToldDoc = defineDoc<Told>({
+const ToldDoc = defineDoc<{ [Fact in keyof Told]?: { value: string; by: string } }>({
   checkpointWhen: () => false,
   kind: "bot.told",
   version: 1,
@@ -1163,8 +1163,20 @@ export class Agent {
             await this.#root.commit(async (tx) => {
               text = input.text;
               if (tell && (await tx.submissionByRequest(ROOT_CONVERSATION_ID, input.id)) === undefined) {
-                const told = await tx.doc(ToldDoc, ROOT_CONVERSATION_ID);
+                const doc = await tx.doc(ToldDoc, ROOT_CONVERSATION_ID);
+                const told: Told = {};
+                for (const fact of ["release", "ran"] as const) {
+                  const kept = doc[fact];
+                  if (!kept) continue;
+                  const carrier = await tx.submissionByRequest(ROOT_CONVERSATION_ID, kept.by);
+                  if (carrier?.status === "unanswered" && carrier.entry === undefined) delete doc[fact];
+                  else told[fact] = kept.value;
+                }
                 const news = tell(told);
+                for (const fact of ["release", "ran"] as const) {
+                  const value = told[fact];
+                  if (value !== undefined && value !== doc[fact]?.value) doc[fact] = { value, by: input.id };
+                }
                 if (news) text = `${text}\n\n${news}`;
               }
               const id = await this.#root.admit(tx, { ...draft, content: text });

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { isNewer } from "../src/core/release.ts";
 import { VERSION } from "../src/core/version.ts";
 import { renderReleaseNotice } from "../src/bot/prompt.ts";
-import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
+import { type FakeModel, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
 let model: FakeModel | undefined;
@@ -82,6 +82,48 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     await waitFor(() => wakes(model!).length >= 4, { what: "the wake with the next release" });
     expect(wakes(model).at(-1)).toContain(`Pots ${latest} is out; this computer runs ${VERSION}.`);
     expect(npm.asked.every((url) => url === "/pi-durable-bot/latest")).toBe(true);
+  });
+
+  it("is told again when the wake that carried it was withdrawn before the agent saw it", async () => {
+    const latest = newer(1);
+    const known = Promise.withResolvers<void>();
+    const childFails = Promise.withResolvers<void>();
+    const mainGoesOn = Promise.withResolvers<void>();
+    registry = createServer((_, response) => void known.promise.then(() => response.end(JSON.stringify({ version: latest }))));
+    await new Promise<void>((resolve) => registry!.listen(0, "127.0.0.1", resolve));
+    model = await startFakeModel(async (request) => {
+      if (isChild(request)) {
+        await childFails.promise;
+        return { fail: { status: 401, message: "the login expired" } };
+      }
+      const last = request.messages.at(-1)!;
+      if (last.role === "user" && last.content.includes("start a job")) return { call: { name: "task", arguments: { action: "start", title: "job", brief: "look up prices" } } };
+      if (last.role === "tool") await mainGoesOn.promise;
+      return { text: "done" };
+    });
+    gateway = new TestGateway({ model, env: { npm_config_registry: `http://127.0.0.1:${(registry.address() as AddressInfo).port}/`, POTS_TEST_TIME_SCALE: "0.00003" } });
+    const seen = () => model!.requests.filter((request) => !isChild(request)).some((request) => request.messages.some((message) => message.content.includes(`Pots ${latest} is out`)));
+    const failure = () => gateway!.query<{ status: string }>("SELECT status FROM pi_submissions WHERE request_id LIKE 'child-end:%'")[0];
+    try {
+      await gateway.start();
+      gateway.say("dm-alice", "alice", "start a job");
+      await waitFor(() => model!.requests.some(isChild), { what: "the child" });
+      known.resolve();
+      await waitFor(() => gateway!.output.some((line) => line.message === "newest release on npm"), { what: "the release check" });
+      childFails.resolve();
+      await waitFor(() => failure()?.status === "queued", { what: "the child's failure waiting for the main agent" });
+      expect(gateway.query<{ text: string }>("SELECT text FROM bot_wakes WHERE reason = 'child'")[0]?.text).toContain(`Pots ${latest} is out`);
+      await gateway.command("children", "--stop", "c1");
+      await waitFor(() => failure()?.status === "unanswered", { what: "the withdrawn wake" });
+      mainGoesOn.resolve();
+      gateway.say("dm-alice", "alice", "anything new?");
+      await waitFor(() => wakes(model!).some((wake) => wake.includes("anything new?")), { what: "the next wake" });
+      expect(seen()).toBe(true);
+    } finally {
+      known.resolve();
+      childFails.resolve();
+      mainGoesOn.resolve();
+    }
   });
 
   it("is not told when npm has no newer version, or cannot be reached", async () => {

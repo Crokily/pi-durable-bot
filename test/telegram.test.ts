@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
@@ -771,6 +772,58 @@ describe("sending", () => {
 
     await channel.call("pinChatMessage", { chat_id: -100200, message_id: 20 });
     expect(methods("pinChatMessage")[0]!.params).toEqual({ chat_id: -100200, message_id: 20 });
+  });
+
+  async function startWithin(requestMs: number, logs: string[] = []): Promise<void> {
+    channel = createChannel({ id: "telegram", type: "telegram", secrets: join(dir, "telegram.env") }, { botDir: dir, botName: "Pots", log: () => {} }, telegram.url, requestMs);
+    await channel.start(sink(undefined, logs));
+  }
+
+  it("gives up on a send Telegram does not answer, says it may have gone through, and keeps the long poll open", async () => {
+    const logs: string[] = [];
+    await startWithin(300, logs);
+    telegram.script("sendRichMessage", () => {});
+    telegram.script("getChat", () => {});
+    await expect(channel.send("telegram:#111", "on it", "s-hang")).rejects.toThrow(
+      /^Telegram sendRichMessage: no answer within 1 s; it may have gone through \(a message may have been sent\), so it was not sent again$/,
+    );
+    expect(methods("sendRichMessage")).toHaveLength(1);
+    expect(methods("sendMessage")).toEqual([]);
+    await expect(channel.call("getChat", { chat_id: -100200 })).rejects.toThrow(/^Telegram getChat: no answer within 1 s$/);
+    expect(methods("getUpdates")).toHaveLength(1);
+    expect(logs).toEqual([]);
+  });
+
+  it("says a send may have gone through when Telegram's answer stops halfway", async () => {
+    await startWithin(300);
+    telegram.script("sendRichMessage", (response) => response.writeHead(200, { "content-type": "application/json" }).write('{"ok":true,"result":{"message_id":'));
+    await expect(channel.send("telegram:#111", "on it", "s-half")).rejects.toThrow(/^Telegram sendRichMessage: no answer within 1 s; it may have gone through/);
+  });
+
+  it("ends a send Telegram has not answered when the channel stops, and says it may have gone through", async () => {
+    await channel.start(sink());
+    telegram.script("sendRichMessage", () => {});
+    const sending = channel.send("telegram:#111", "on it", "s-stop").then(() => undefined, (error: Error) => error.message);
+    await vi.waitFor(() => expect(methods("sendRichMessage")).toHaveLength(1));
+    await channel.stop();
+    expect(await sending).toBe("channel telegram stopped; it may have gone through (a message may have been sent), so it was not sent again");
+  });
+
+  it("gives Telegram's refusal at once when it asks to wait longer than the request has left", async () => {
+    await startWithin(300);
+    telegram.script("sendRichMessage", { ok: false, error_code: 429, description: "Too Many Requests: retry after 5", parameters: { retry_after: 5 } });
+    await expect(channel.send("telegram:#111", "on it", "s-429")).rejects.toThrow(/^Telegram sendRichMessage: Too Many Requests: retry after 5$/);
+    expect(methods("sendRichMessage")).toHaveLength(1);
+  });
+
+  it("gives a request that uploads a file more time, by the file's size", async () => {
+    await startWithin(300);
+    telegram.script("sendDocument", async (response) => {
+      await wait(800);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, result: true }));
+    });
+    writeFileSync(join(dir, "big.pdf"), Buffer.alloc(200_000));
+    expect(await channel.call("sendDocument", { chat_id: 111, document: join(dir, "big.pdf") })).toBe(true);
   });
 });
 

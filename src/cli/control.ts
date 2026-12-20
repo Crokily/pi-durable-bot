@@ -63,6 +63,7 @@ export const controlAnswer = (bot: string, method: "GET" | "POST", path: string,
   Effect.promise(async (): Promise<{ ok: true; result: unknown } | { ok: false; error: string; code?: string }> => {
     const answer = await rawCall(botPaths(botDir(bot)).socket, method, path, body).catch((error: unknown) => error as Error);
     if (answer instanceof Error) return { ok: false, code: "unreachable", error: `the bot is not running (${answer.message}); start it with pots service install or pots start` };
+    if (answer.status === 404) return { ok: false, code: "old", error: answer.body.error ?? "failed" };
     if (!answer.body.ok) return { ok: false, error: answer.body.error ?? "failed", ...(answer.body.code ? { code: answer.body.code } : {}) };
     return { ok: true, result: answer.body.result };
   });

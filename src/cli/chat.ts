@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
@@ -8,6 +9,7 @@ import { type RawStatus, type StatusFacts, statusFacts } from "../bot/status-fac
 import { type DmLine as Line, TerminalDm } from "../channels/terminal/dm.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import { SECRETS_DIR } from "../core/home.ts";
+import type { Handover } from "../gateway/log.ts";
 import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } from "./control.ts";
 import { openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
@@ -21,7 +23,7 @@ const terminalOf = (id: string) =>
     const channel = terminalChannel(botDir(id), definition.channels);
     if (!channel) return Effect.fail(userError(`${id} has no terminal channel; add {"id": "terminal", "type": "terminal"} to "channels" in its bot.json`));
     const dm = new TerminalDm(channel.dir);
-    return Effect.succeed({ name: definition.name, dm, address: `${channel.id}:@${dm.person}` });
+    return Effect.succeed({ name: definition.name, dm, channel: channel.id });
   });
 
 type Terminal = Effect.Success<ReturnType<typeof terminalOf>>;
@@ -206,6 +208,10 @@ export const chatInteractive = (id: string) =>
 const chatOnce = (id: string, text: string, timeoutMs: number) =>
   Effect.gen(function* () {
     const terminal = yield* terminalOf(id);
+    const sent = `m-${randomUUID()}`;
+    const status = controlAnswer(id, "POST", "/status", { message: terminal.dm.messageAddress(terminal.channel, sent) });
+    const before = yield* status;
+    if (!before.ok && before.code === "old") return yield* Effect.fail(userError(`the Pots service that runs is older than this pots command and cannot tell when ${terminal.name} has a message, so nothing was sent: run pots service restart, then send it again`));
     const earlier = terminal.dm.read(terminal.dm.shownUntil());
     for (const line of earlier.lines.filter((item) => item.from === "bot")) {
       const shown = render(terminal, line);
@@ -214,7 +220,7 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
     let cursor = earlier.cursor;
     terminal.dm.markShown(cursor);
     const since = Date.now();
-    terminal.dm.say(text);
+    terminal.dm.say(text, { id: sent });
     const deadline = Date.now() + timeoutMs;
     let answered = false;
     let quietSince = 0;
@@ -228,11 +234,13 @@ const chatOnce = (id: string, text: string, timeoutMs: number) =>
         if (shown) console.log(shown);
         if (line.type === "message") answered = true;
       }
-      const status = yield* Effect.promise(() => statusOf(id));
-      if (status === undefined) return yield* Effect.fail(userError(`${terminal.name} is not running; the message waits in its terminal channel`));
-      const failed = statusFacts(status).lastError;
+      const answer = yield* status;
+      if (!answer.ok) return yield* Effect.fail(userError(answer.code === "unreachable" ? `${terminal.name} is not running; the message waits in its terminal channel` : answer.error));
+      const { handover, ...facts } = answer.result as RawStatus & { handover: Handover };
+      if (handover === "unlisted") return yield* Effect.fail(userError(`${terminal.name} does not wake for this message: wakeFrom of its terminal channel ${terminal.channel} in bot.json does not list ${terminal.dm.personAddress(terminal.channel)}, so the message is only logged`));
+      const failed = statusFacts(facts).lastError;
       if (failed && failed.at > since) return yield* Effect.fail(userError(`${terminal.name} could not work: ${failed.error}`));
-      quietSince = status.busy ? 0 : quietSince || Date.now();
+      quietSince = handover !== "handed over" || facts.busy ? 0 : quietSince || Date.now();
       if (answered && quietSince && Date.now() - quietSince > 2_000) return;
     }
     return yield* Effect.fail(userError(answered ? `${terminal.name} is still working` : `no answer within ${timeoutMs / 1000} seconds`));

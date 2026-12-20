@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join, posix } from "node:path";
 import { defaultEmojiResolver } from "chat";
-import type { FileInfo } from "../../core/channel.ts";
+import type { Address, FileInfo } from "../../core/channel.ts";
 import { CLAIM_LINE, removeClaim, writeSecrets } from "../../core/env-file.ts";
 import { appendRecordSync, platformFile } from "../test/index.ts";
 import { type SecretRequest, secretRequest, TERMINAL_BOT, terminalChannel, terminalPerson } from "./index.ts";
@@ -80,6 +80,14 @@ export class TerminalDm {
   static of(botDir: string, channels: readonly { id: string; type: string; dir?: unknown }[], person?: string): TerminalDm | undefined {
     const channel = terminalChannel(botDir, channels);
     return channel && new TerminalDm(channel.dir, person);
+  }
+
+  personAddress(channel: string): Address {
+    return `${channel}:@${this.person}`;
+  }
+
+  messageAddress(channel: string, id: string): Address {
+    return `${channel}:#${this.place}/${id}`;
   }
 
   say(text: string, options: { answers?: string; saved?: string[]; skipped?: string[]; files?: FileInfo[]; id?: string } = {}): DmLine {

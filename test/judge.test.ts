@@ -76,6 +76,41 @@ function noisyPng(width: number, height: number): Buffer {
   return Buffer.concat([header.subarray(0, end), length, body, crc, header.subarray(header.indexOf("IEND") - 4)]);
 }
 
+function animatedGif(...colors: number[]): { file: Buffer; frames: Buffer[] } {
+  const side = 4;
+  const screen = Buffer.alloc(7);
+  screen.writeUInt16LE(side, 0);
+  screen.writeUInt16LE(side, 2);
+  screen[4] = 0x81;
+  const palette = Buffer.from([0, 0, 0, 255, 0, 0, 0, 0, 255, 255, 255, 255]);
+  const loop = Buffer.concat([Buffer.from([0x21, 0xff, 11]), Buffer.from("NETSCAPE2.0"), Buffer.from([3, 1, 0, 0, 0])]);
+  const frames = colors.map((color) => {
+    const descriptor = Buffer.alloc(10);
+    descriptor[0] = 0x2c;
+    descriptor.writeUInt16LE(side, 5);
+    descriptor.writeUInt16LE(side, 7);
+    const data = lzw(color, side * side);
+    return Buffer.concat([Buffer.from([0x21, 0xf9, 4, 0, 20, 0, 0, 0]), descriptor, Buffer.from([2, data.length]), data, Buffer.from([0])]);
+  });
+  return { file: Buffer.concat([Buffer.from("GIF89a"), screen, palette, loop, ...frames, Buffer.from([0x3b])]), frames };
+}
+
+function lzw(color: number, pixels: number): Buffer {
+  const clear = 4;
+  const end = 5;
+  const codes: number[] = [];
+  for (let pixel = 0; pixel < pixels; pixel += 2) codes.push(clear, color, ...(pixel + 1 < pixels ? [color] : []));
+  codes.push(end);
+  const bytes = Buffer.alloc(Math.ceil((codes.length * 3) / 8));
+  codes.forEach((code, index) => {
+    for (let bit = 0; bit < 3; bit++) {
+      const at = index * 3 + bit;
+      bytes[at >> 3]! |= ((code >> bit) & 1) << (at & 7);
+    }
+  });
+  return bytes;
+}
+
 function crc32(bytes: Buffer): number {
   let crc = ~0;
   for (const byte of bytes) {
@@ -297,6 +332,36 @@ describe("the images the judge is given", () => {
     expect(images).toHaveLength(2);
     for (const image of images) expect(image.data!.length).toBeLessThanOrEqual(claude.inputLimits.images.resize.maxBytes);
     expect(size(images[1]!.data!)).toEqual([100, 100]);
+  });
+
+  it("gives the chat judge's model an animated GIF as a still image of its first frame, as OpenAI takes no animated GIF", async () => {
+    const path = join(dir, "loop.gif");
+    const { file, frames } = animatedGif(1, 2);
+    await writeFile(path, file);
+    const gpt = { id: "gpt", provider: "openai", api: "openai-responses", input: ["text", "image"], reasoning: false, contextWindow: 400_000 };
+    let sent: Context | undefined;
+    const chat = createJudge(
+      "main",
+      {
+        getModel: () => gpt,
+        refresh: async () => {},
+        completeSimple: async (_model: unknown, context: Context) => {
+          sent = context;
+          return { role: "assistant", content: [{ type: "text", text: '{"related": 0.1, "respond": 0.1}' }], stopReason: "stop" };
+        },
+      } as unknown as Models,
+      () => "openai/gpt",
+    )!;
+    await chat.judge({
+      ...INPUT,
+      placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "lunch", files: [{ name: "loop.gif", image: 0 }] }],
+      images: [{ path, type: "image/gif" }],
+    });
+    const images = (sent!.messages[0]!.content as { type: string; data?: string }[]).filter((part) => part.type === "image");
+    expect(images).toHaveLength(1);
+    const still = Buffer.from(images[0]!.data!, "base64");
+    expect(still.includes(frames[0]!)).toBe(true);
+    expect(still.includes(frames[1]!)).toBe(false);
   });
 
   it("gives the classifier the images it takes, and the chat judge too, with each file saying which image it is", async () => {

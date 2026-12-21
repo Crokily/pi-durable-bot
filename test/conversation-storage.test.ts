@@ -36,7 +36,7 @@ describe("the conversation storage the prompt names", { timeout: 90_000 }, () =>
     await waitFor(() => gateway.sent().length === 3, { what: "the reply on the new page" });
 
     const prompt = agentRequests(model).at(-1)!.system;
-    for (const name of ["pi_entries(id, conversation_id, record)", "conversation 1", "pi_conversations", "owner_conversation_id 1", "$.kind", "bot.wake", "pi.assistant", "pi.tool-result", "pi.reset", "$.model", "timestamp"]) {
+    for (const name of ["pi_entries(id, conversation_id, record)", "conversation_id 1", "pi_conversations", "owner_conversation_id 1", "$.kind", "bot.wake", "pi.assistant", "pi.tool-result", "pi.reset", "$.model", "timestamp"]) {
       expect(prompt).toContain(name);
     }
     expect(prompt).not.toContain("the-bug-42");

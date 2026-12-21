@@ -922,8 +922,8 @@ class SlackChannel implements ChannelAdapter {
       markdown.replace(new RegExp(`<@?${prefix}:@([A-Z0-9]+)>`, "g"), "<@$1>").replace(new RegExp(`<@?${prefix}:#([A-Z0-9]+)>`, "g"), "<#$1>");
     const plain = mentions(text);
     const touches = (touch: UrlTouch) => touch.before || touch.after || /[^\x00-\x7f]/.test(touch.next);
-    const linked = keepEmphasis(mentions(linkBareUrls(text, (url, touch) => (touches(touch) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}>` : undefined))));
-    return refusal(linked) && !refusal(plain) ? plain : linked;
+    const linked = mentions(linkBareUrls(text, (url, touch) => (touches(touch) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}>` : undefined)));
+    return [keepEmphasis(linked), linked, plain].find((markdown) => !refusal(markdown)) ?? linked;
   }
 
   react(message: Address, emoji: string, remove: boolean): Promise<void> {

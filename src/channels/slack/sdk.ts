@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { FLOW, type MarkdownNode } from "../markdown.ts";
 
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
 
@@ -18,10 +19,11 @@ export function markdownOfAst(ast: Message<unknown>["formatted"]): string {
   return markdownWriter.stringify(ast);
 }
 
-interface MarkdownNode {
-  type: string;
-  position?: { start: { offset?: number }; end: { offset?: number } };
-  children?: MarkdownNode[];
+interface RunSide {
+  marker: string;
+  opens: boolean;
+  inner: number;
+  outer: number;
 }
 
 /**
@@ -31,36 +33,73 @@ interface MarkdownNode {
  */
 export function keepEmphasis(markdown: string): string {
   if (!/[*_]/.test(markdown) || !/[^\x00-\x7f]/.test(markdown)) return markdown;
-  const encode = new Set<number>();
+  // micromark reads the text after a leading byte order mark: https://github.com/micromark/micromark/blob/4.0.3/packages/micromark/dev/lib/preprocess.js#L50-L54
+  const bom = markdown.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const source = markdown.slice(bom.length);
+  const written = markdownReader.parse(source) as MarkdownNode;
+  const sides: RunSide[] = [];
+  const codePointAt = (at: number) => (/[\udc00-\udfff]/.test(source[at] ?? "") ? at - 1 : at);
   const past = (from: number, step: 1 | -1) => {
     let at = from;
-    while (markdown[at] === markdown[from]) at += step;
+    while (source[at] === source[from]) at += step;
     return at;
-  };
-  const look = (outer: number, inner: number, marker: string) => {
-    if (/[\udc00-\udfff]/.test(markdown[outer] ?? "")) outer--;
-    const character = String.fromCodePoint(markdown.codePointAt(outer) ?? 0x20);
-    const letter = character > "\x7f" && !/\s/u.test(character);
-    if (letter && (marker === "_" || /[!-/:-@[-`{-~]/.test(markdown[inner] ?? ""))) encode.add(outer);
   };
   const visit = (node: MarkdownNode) => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if ((node.type === "emphasis" || node.type === "strong") && start !== undefined && end !== undefined) {
-      look(past(start, -1), past(start, 1), markdown[start]!);
-      look(past(end - 1, 1), past(end - 1, -1), markdown[start]!);
+      sides.push({ marker: source[start]!, opens: true, inner: past(start, 1), outer: codePointAt(past(start, -1)) });
+      sides.push({ marker: source[start]!, opens: false, inner: codePointAt(past(end - 1, -1)), outer: past(end - 1, 1) });
     }
     node.children?.forEach(visit);
   };
-  visit(markdownReader.parse(markdown) as MarkdownNode);
-  let out = "";
-  let at = 0;
-  for (const offset of [...encode].sort((a, b) => a - b)) {
-    const code = markdown.codePointAt(offset)!;
-    out += `${markdown.slice(at, offset)}&#x${code.toString(16).toUpperCase()};`;
-    at = offset + String.fromCodePoint(code).length;
+  visit(written);
+  const encoded = new Set<number>();
+  const slackClass = (at: number): "space" | "punctuation" | "other" => {
+    if (encoded.has(at)) return "punctuation";
+    const code = source.codePointAt(at);
+    if (code === undefined || /\s/u.test(String.fromCodePoint(code))) return "space";
+    return /[!-/:-@[-`{-~]/.test(String.fromCodePoint(code)) ? "punctuation" : "other";
+  };
+  const slackForms = ({ marker, opens, inner, outer }: RunSide) => {
+    const [before, after] = opens ? [slackClass(outer), slackClass(inner)] : [slackClass(inner), slackClass(outer)];
+    const left = after !== "space" && (after !== "punctuation" || before !== "other");
+    const right = before !== "space" && (before !== "punctuation" || after !== "other");
+    if (marker === "*") return opens ? left : right;
+    return opens ? left && (!right || before === "punctuation") : right && (!left || after === "punctuation");
+  };
+  for (let added = true; added; ) {
+    added = false;
+    for (const side of sides) {
+      if (slackForms(side) || slackClass(side.outer) !== "other") continue;
+      encoded.add(side.outer);
+      added = true;
+    }
   }
-  return out + markdown.slice(at);
+  if (!encoded.size) return markdown;
+  const withReferences = (offsets: number[]) => {
+    let out = "";
+    let at = 0;
+    for (const offset of offsets.sort((a, b) => a - b)) {
+      const code = source.codePointAt(offset)!;
+      out += `${source.slice(at, offset)}&#x${code.toString(16).toUpperCase()};`;
+      at = offset + String.fromCodePoint(code).length;
+    }
+    return out + source.slice(at);
+  };
+  const reading = (node: MarkdownNode) => JSON.stringify(node, (key, value) => (key === "position" ? undefined : value));
+  const misread: [number, number][] = [];
+  const compare = (writtenNode: MarkdownNode, sentNode: MarkdownNode) => {
+    if (reading(writtenNode) === reading(sentNode)) return;
+    if (FLOW.has(writtenNode.type) && writtenNode.children?.length === sentNode.children?.length) {
+      writtenNode.children!.forEach((child, i) => compare(child, sentNode.children![i]!));
+    } else misread.push([writtenNode.position?.start.offset ?? 0, writtenNode.position?.end.offset ?? source.length]);
+  };
+  const all = withReferences([...encoded]);
+  compare(written, markdownReader.parse(all) as MarkdownNode);
+  if (!misread.length) return bom + all;
+  const sent = withReferences([...encoded].filter((offset) => !misread.some(([from, to]) => offset >= from && offset < to)));
+  return reading(markdownReader.parse(sent) as MarkdownNode) === reading(written) ? bom + sent : markdown;
 }
 
 const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payload: { send_id: string } }>();

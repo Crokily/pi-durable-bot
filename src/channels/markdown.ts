@@ -1,6 +1,6 @@
 import { parseMarkdown } from "chat";
 
-interface MarkdownNode {
+export interface MarkdownNode {
   type: string;
   url?: string;
   position?: { start: { offset?: number }; end: { offset?: number } };
@@ -93,7 +93,7 @@ function bareUrls(markdown: string, each: (from: number, to: number, parent: Mar
   visit(parseMarkdown(markdown) as MarkdownNode);
 }
 
-const FLOW = new Set(["root", "blockquote", "list", "listItem", "footnoteDefinition", "table", "tableRow"]);
+export const FLOW = new Set(["root", "blockquote", "list", "listItem", "footnoteDefinition", "table", "tableRow"]);
 
 function endsUrl(text: string, i: number): boolean {
   const c = text.codePointAt(i)!;

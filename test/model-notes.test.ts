@@ -33,12 +33,12 @@ describe("Pots' notes on models", () => {
     const models = fakeModels(
       [
         { provider: "openai-codex", id: "gpt-6.2-sol" },
-        { provider: "anthropic", id: "claude-opus-5-5" },
+        { provider: "anthropic", id: "claude-opus-5-6" },
         { provider: "anthropic", id: "claude-fable-5-2" },
         { provider: "anthropic", id: "claude-opus-4-8" },
         { provider: "google", id: "gemini-4-neon", cost: 3 },
-        { provider: "agy", id: "claude-opus-5-5" },
-        { provider: "openrouter", id: "anthropic/claude-opus-5-5", cost: 4 },
+        { provider: "agy", id: "claude-opus-5-6" },
+        { provider: "openrouter", id: "anthropic/claude-opus-5-6", cost: 4 },
         { provider: "ollama", id: "qwen3:8b" },
         { provider: "my-endpoint", id: "gemini-4-neon" },
         { provider: "google-ai-ultra", id: "gemini-4-neon" },
@@ -56,9 +56,9 @@ describe("Pots' notes on models", () => {
     expect(noted.map(({ models }) => models)).toEqual([
       [{ ref: "anthropic/claude-fable-5-2", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } }],
       [
-        { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } },
-        { ref: "agy/claude-opus-5-5", provider: "agy", paid: { subscription: "Google AI subscription (Antigravity)" } },
-        { ref: "openrouter/anthropic/claude-opus-5-5", provider: "openrouter", paid: { input: 4, output: 20 } },
+        { ref: "anthropic/claude-opus-5-6", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } },
+        { ref: "agy/claude-opus-5-6", provider: "agy", paid: { subscription: "Google AI subscription (Antigravity)" } },
+        { ref: "openrouter/anthropic/claude-opus-5-6", provider: "openrouter", paid: { input: 4, output: 20 } },
       ],
       [{ ref: "openai-codex/gpt-6.2-sol", provider: "openai-codex", paid: { subscription: "OpenAI (ChatGPT Plus/Pro)" } }],
       [{ ref: "my-endpoint/gemini-4-neon", provider: "my-endpoint", paid: undefined }],
@@ -69,33 +69,12 @@ describe("Pots' notes on models", () => {
       "Subscriptions, by provider: anthropic = Anthropic (Claude Pro/Max), agy = Google AI subscription (Antigravity), openai-codex = OpenAI (ChatGPT Plus/Pro); each has usage limits of its own, which every bot here shares.",
     );
     expect(text).toContain("A price after a model is per million tokens in / out, paid with an API key.");
-    expect(text).toContain("  - anthropic/claude-opus-5-5, agy/claude-opus-5-5, openrouter/anthropic/claude-opus-5-5 ($4 / $20): Anthropic's everyday model");
+    expect(text).toContain("  - anthropic/claude-opus-5-6, agy/claude-opus-5-6, openrouter/anthropic/claude-opus-5-6 ($4 / $20): Anthropic's everyday model");
     expect(text).toContain("  - my-endpoint/gemini-4-neon: Google's model");
     expect(text.match(/anthropic = /g)).toHaveLength(1);
     expect(text).not.toContain("google/gemini-4-neon");
     expect(text).not.toContain("claude-opus-4-8");
     expect(text).not.toContain("qwen3");
-  });
-
-  it("gives Opus 5.6 and Opus 5.5 a note each, under every provider that names them", async () => {
-    const models = fakeModels(
-      [
-        { provider: "anthropic", id: "claude-opus-5-5" },
-        { provider: "anthropic", id: "claude-opus-5-6" },
-        { provider: "anthropic-work", id: "claude-opus-5-6" },
-        { provider: "anthropic-work", id: "claude-sonnet-5-6" },
-        { provider: "agy", id: "claude-opus-5-5" },
-      ],
-      {
-        anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
-        "anthropic-work": { type: "oauth", subscription: "Claude Team (Pots)" },
-        agy: { type: "oauth", subscription: "Google AI subscription (Antigravity)" },
-      },
-    );
-    const text = modelNotes(await notedModels(models));
-    expect(text).toContain("  - anthropic/claude-opus-5-6, anthropic-work/claude-opus-5-6: Anthropic's everyday model for coding and knowledge work, in place of Opus 5.5");
-    expect(text).toContain("  - anthropic/claude-opus-5-5, agy/claude-opus-5-5: Anthropic's everyday model before Opus 5.6.");
-    expect(text).toContain("  - anthropic-work/claude-sonnet-5-6: Anthropic's faster model");
   });
 
   it("says nothing of subscriptions or prices that none of the listed models has", async () => {
@@ -107,7 +86,7 @@ describe("Pots' notes on models", () => {
 
   it("leaves out only the models of a provider whose check fails or never answers, and names no payment it cannot tell", async () => {
     const catalog = [
-      { provider: "anthropic", id: "claude-opus-5-5", cost: 4 },
+      { provider: "anthropic", id: "claude-opus-5-6", cost: 4 },
       { provider: "openai-codex", id: "gpt-6.2-sol", cost: 2 },
       { provider: "agy", id: "gemini-4-neon" },
       { provider: "openrouter", id: "openai/gpt-6.3-astra", cost: 8 },
@@ -124,7 +103,7 @@ describe("Pots' notes on models", () => {
       50,
     );
     expect(noted.flatMap(({ models }) => models)).toEqual([
-      { ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: undefined },
+      { ref: "anthropic/claude-opus-5-6", provider: "anthropic", paid: undefined },
       { ref: "openrouter/openai/gpt-6.3-astra", provider: "openrouter", paid: { input: 8, output: 40 } },
     ]);
   });
@@ -136,24 +115,18 @@ describe("Pots' notes on models", () => {
 
   it("matches a model's ID as other providers write it, and not its neighbours", () => {
     const note = (id: string) => MODEL_NOTES.filter(({ match }) => match.test(id)).map(({ note }) => note.split(".")[0]);
-    expect(note("claude-opus-5.5")).toEqual(["Anthropic's everyday model before Opus 5"]);
-    expect(note("us.anthropic.claude-opus-5-5-v1:0")).toHaveLength(1);
-    expect(note("claude-opus-5-5-20260922")).toHaveLength(1);
-    expect(note("claude-opus-5-6")).toEqual(["Anthropic's everyday model for coding and knowledge work, in place of Opus 5"]);
-    expect(note("claude-opus-5.6")).toHaveLength(1);
-    expect(note("anthropic/claude-opus-5.6")).toHaveLength(1);
+    expect(note("claude-opus-5.6")).toEqual(["Anthropic's everyday model for coding and knowledge work"]);
     expect(note("us.anthropic.claude-opus-5-6-v1:0")).toHaveLength(1);
-    expect(note("claude-opus-5-60")).toEqual([]);
-    expect(note("claude-sonnet-5-6")).toEqual(["Anthropic's faster model, in place of Sonnet 5"]);
-    expect(note("anthropic/claude-sonnet-5.6")).toHaveLength(1);
-    expect(note("claude-haiku-5-6")).toEqual([]);
+    expect(note("claude-opus-5-6-20260922")).toHaveLength(1);
+    expect(note("claude-opus-5-5")).toEqual([]);
+    expect(note("claude-sonnet-5-5")).toEqual([]);
     expect(note("claude-opus-5")).toEqual([]);
     expect(note("claude-opus-4-5")).toEqual([]);
     expect(note("gpt-6.1-sol")).toEqual([]);
     expect(note("gpt-5.6-luna")).toEqual([]);
     expect(note("openai/gpt-6.3-astra")).toHaveLength(1);
     expect(note("gpt-6.2-astra")).toEqual([]);
-    expect(note("claude-sonnet-5-5")).toEqual(["Anthropic's faster, cheaper models"]);
+    expect(note("claude-sonnet-5-6")).toEqual(["Anthropic's faster, cheaper models"]);
     expect(note("anthropic/claude-haiku-5.5:batch")).toEqual(["Anthropic's faster, cheaper models"]);
     expect(note("gpt-6.2-sol")).toEqual(["OpenAI's everyday model"]);
     expect(note("openai/gpt-6.2-sol-fast")).toEqual(["OpenAI's everyday model"]);
@@ -185,8 +158,8 @@ describe("Pots' notes on models", () => {
       secretsDir: join(work, "secrets"),
       sharedMemory: join(work, "memory"),
     };
-    const noted = [{ note: "A note.", models: [{ ref: "anthropic/claude-opus-5-5", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } }] }];
-    for (const section of [workSection(facts, noted), childSection(facts, noted)]) expect(section).toContain("  - anthropic/claude-opus-5-5: A note.\n");
+    const noted = [{ note: "A note.", models: [{ ref: "anthropic/claude-opus-5-6", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } }] }];
+    for (const section of [workSection(facts, noted), childSection(facts, noted)]) expect(section).toContain("  - anthropic/claude-opus-5-6: A note.\n");
     for (const section of [workSection(facts), childSection(facts)]) expect(section).not.toContain("Pots' notes on the models");
     expect(workSection(facts)).toContain("Keep what a person says about which model or command line does which work in your AGENTS.md.");
   });

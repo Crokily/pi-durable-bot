@@ -77,6 +77,27 @@ describe("Pots' notes on models", () => {
     expect(text).not.toContain("qwen3");
   });
 
+  it("gives Opus 5.6 and Opus 5.5 a note each, under every provider that names them", async () => {
+    const models = fakeModels(
+      [
+        { provider: "anthropic", id: "claude-opus-5-5" },
+        { provider: "anthropic", id: "claude-opus-5-6" },
+        { provider: "anthropic-work", id: "claude-opus-5-6" },
+        { provider: "anthropic-work", id: "claude-sonnet-5-6" },
+        { provider: "agy", id: "claude-opus-5-5" },
+      ],
+      {
+        anthropic: { type: "oauth", subscription: "Anthropic (Claude Pro/Max)" },
+        "anthropic-work": { type: "oauth", subscription: "Claude Team (Pots)" },
+        agy: { type: "oauth", subscription: "Google AI subscription (Antigravity)" },
+      },
+    );
+    const text = modelNotes(await notedModels(models));
+    expect(text).toContain("  - anthropic/claude-opus-5-6, anthropic-work/claude-opus-5-6: Anthropic's everyday model for coding and knowledge work, in place of Opus 5.5");
+    expect(text).toContain("  - anthropic/claude-opus-5-5, agy/claude-opus-5-5: Anthropic's everyday model before Opus 5.6.");
+    expect(text).toContain("  - anthropic-work/claude-sonnet-5-6: Anthropic's faster model");
+  });
+
   it("says nothing of subscriptions or prices that none of the listed models has", async () => {
     const text = modelNotes(await notedModels(fakeModels([{ provider: "my-endpoint", id: "gpt-6.2-sol" }], { "my-endpoint": { type: "api_key" } })));
     expect(text).toContain("  - my-endpoint/gpt-6.2-sol: OpenAI's everyday model");
@@ -115,9 +136,17 @@ describe("Pots' notes on models", () => {
 
   it("matches a model's ID as other providers write it, and not its neighbours", () => {
     const note = (id: string) => MODEL_NOTES.filter(({ match }) => match.test(id)).map(({ note }) => note.split(".")[0]);
-    expect(note("claude-opus-5.5")).toEqual(["Anthropic's everyday model for coding and knowledge work"]);
+    expect(note("claude-opus-5.5")).toEqual(["Anthropic's everyday model before Opus 5"]);
     expect(note("us.anthropic.claude-opus-5-5-v1:0")).toHaveLength(1);
     expect(note("claude-opus-5-5-20260922")).toHaveLength(1);
+    expect(note("claude-opus-5-6")).toEqual(["Anthropic's everyday model for coding and knowledge work, in place of Opus 5"]);
+    expect(note("claude-opus-5.6")).toHaveLength(1);
+    expect(note("anthropic/claude-opus-5.6")).toHaveLength(1);
+    expect(note("us.anthropic.claude-opus-5-6-v1:0")).toHaveLength(1);
+    expect(note("claude-opus-5-60")).toEqual([]);
+    expect(note("claude-sonnet-5-6")).toEqual(["Anthropic's faster model, in place of Sonnet 5"]);
+    expect(note("anthropic/claude-sonnet-5.6")).toHaveLength(1);
+    expect(note("claude-haiku-5-6")).toEqual([]);
     expect(note("claude-opus-5")).toEqual([]);
     expect(note("claude-opus-4-5")).toEqual([]);
     expect(note("gpt-6.1-sol")).toEqual([]);

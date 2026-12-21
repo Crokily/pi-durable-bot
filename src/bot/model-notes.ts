@@ -11,11 +11,19 @@ export interface ModelNote {
 export const MODEL_NOTES: readonly ModelNote[] = [
   {
     match: /claude-fable-5[.-]2(?![.\d])/,
-    note: "Anthropic's strongest model, for the most ambitious open-ended work; slower than Opus 5.5, at twice its price per token. On Claude Pro it is paid from extra credits that the person buys.",
+    note: "Anthropic's model for the most ambitious open-ended work; slower than Opus 5.5 and 5.6, at twice their price per token, and in independent tests below Opus 5.6. On Claude Pro it is paid from extra credits that the person buys.",
+  },
+  {
+    match: /claude-opus-5[.-]6(?![.\d])/,
+    note: "Anthropic's everyday model for coding and knowledge work, in place of Opus 5.5 at the same price per token. In independent tests the strongest model, above Fable 5.2 and GPT-6.3 Astra, with fewer made-up answers than Opus 5.5.",
   },
   {
     match: /claude-opus-5[.-]5(?![.\d])/,
-    note: "Anthropic's everyday model for coding and knowledge work. In Pots it did every kind of work well, as a main agent and as a child: research, plans, code, judgment and screen work.",
+    note: "Anthropic's everyday model before Opus 5.6. In Pots it did every kind of work well, as a main agent and as a child: research, plans, code, judgment and screen work.",
+  },
+  {
+    match: /claude-sonnet-5[.-]6(?![.\d])/,
+    note: "Anthropic's faster model, in place of Sonnet 5.5 at the same price per token, half of Opus 5.6's. In independent tests above Opus 5.5 and about level with Gemini 4 Neon; it uses more tokens, so a task costs only a sixth to a third less than on Opus 5.6.",
   },
   {
     match: /claude-(?:sonnet|haiku)-5[.-]5(?![.\d])/,
@@ -23,7 +31,7 @@ export const MODEL_NOTES: readonly ModelNote[] = [
   },
   {
     match: /gpt-6[.-]3-astra(?:-fast|-batch)?(?![\w.-])/,
-    note: "OpenAI's model for the hardest work, in place of GPT-6.2 Astra at the same price per token, twice Opus 5.5's. In independent tests about level with Fable 5.2 and above Gemini 4 Neon and Opus 5.5, at about a quarter of Fable's cost per task. In Pots it made the best-looking pages, interfaces and art of these models. In OpenAI's own tests it went on past warnings or did more than it was asked more often than 6.2 Astra, mostly in low-severity cases.",
+    note: "OpenAI's model for the hardest work, in place of GPT-6.2 Astra at the same price per token, twice Opus's. In independent tests about level with Fable 5.2, below Opus 5.6 and above Gemini 4 Neon and Opus 5.5, at about a quarter of Fable's cost per task. In Pots it made the best-looking pages, interfaces and art of these models. In OpenAI's own tests it went on past warnings or did more than it was asked more often than 6.2 Astra, mostly in low-severity cases.",
   },
   {
     match: /gpt-6[.-]2-sol(?:-fast|-batch)?(?![\w.-])/,

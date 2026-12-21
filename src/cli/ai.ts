@@ -139,7 +139,7 @@ export const usable = (models: Models) =>
 export const checkModel = (models: Models, model: string) =>
   Effect.gen(function* () {
     const slash = model.indexOf("/");
-    if (slash <= 0) return yield* Effect.fail(userError(`--model must be "provider/modelId", for example anthropic/claude-opus-5-5`));
+    if (slash <= 0) return yield* Effect.fail(userError(`--model must be "provider/modelId", for example anthropic/claude-opus-5-6`));
     const provider = model.slice(0, slash);
     const id = model.slice(slash + 1);
     const available = yield* Effect.promise(() => models.getAvailable(provider));

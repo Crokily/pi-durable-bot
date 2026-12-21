@@ -29,7 +29,7 @@ import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
 import { carriesOn, endedBy, endedLine, type OutageLines, outageLines, stopOf, waitingLine } from "../core/outage.ts";
-import { isNewer } from "../core/release.ts";
+import type { ReleaseNote } from "../core/release.ts";
 import { KnownSecrets } from "../core/secrets.ts";
 import { addMissingColumns } from "../core/sql.ts";
 import { VERSION } from "../core/version.ts";
@@ -82,6 +82,7 @@ import {
   renderModelReturn,
   type StoppedChild,
   renderPlaceWake,
+  renderReleaseNote,
   renderReleaseNotice,
   renderTimerWake,
   renderVersionChange,
@@ -144,8 +145,7 @@ export interface BotEnvironment {
   windows?: { vnc: OwnVnc; lock: WindowsLock };
   mac?: MacLock;
   availability?: Availability;
-  newestRelease?: () => string | undefined;
-  botIds?: () => readonly string[];
+  releaseNote?: (dm: Address, render: (latest: string, bots: readonly string[]) => string) => ReleaseNote | undefined;
 }
 
 const MACHINE = describeMachine();
@@ -808,7 +808,8 @@ export class Bot implements WakeTarget {
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
-    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true });
+    const dm = wake.place.kind === "dm" && wake.events.some((e) => e.kind === "message" && !e.deleted);
+    const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
     if (event) {
       await this.#sql
         .run("UPDATE bot_wakes SET waited = 1 WHERE id = ?", wake.id)
@@ -873,7 +874,7 @@ export class Bot implements WakeTarget {
     steer: boolean,
     caller?: TelemetrySpan,
     at?: Address,
-    more: { person?: boolean; command?: string } = {},
+    more: { person?: boolean; command?: string; dm?: boolean } = {},
   ): Promise<Delivered> {
     const again = await this.#agent.submitted(id);
     const notes = again ? [] : this.#notes.splice(0);
@@ -896,7 +897,7 @@ export class Bot implements WakeTarget {
         data: { reason, ...(place ? { place } : {}), ...(more.person ? { person: true } : {}) },
         caller,
         ...(more.command === undefined ? {} : { command: more.command }),
-        tell: (told) => this.#news(told),
+        tell: (told) => this.#news(told, more.dm ? place : undefined),
       });
     } catch (error) {
       this.#notes.unshift(...notes);
@@ -920,17 +921,17 @@ export class Bot implements WakeTarget {
     return { submission, run: trace };
   }
 
-  #news(told: Told): string | undefined {
+  #news(told: Told, dm?: Address): string | undefined {
     const news: string[] = [];
     const change = this.#versionChange;
     if (change && told.ran !== change.key) {
       news.push(renderVersionChange(change.from, VERSION));
       told.ran = change.key;
     }
-    const latest = this.#env.newestRelease?.();
-    if (latest !== undefined && isNewer(latest, VERSION) && told.release !== latest) {
-      news.push(renderReleaseNotice(latest, VERSION, this.id, this.#env.botIds?.() ?? [this.id]));
-      told.release = latest;
+    const note = dm && this.#env.releaseNote?.(dm, (latest, bots) => renderReleaseNotice(latest, VERSION, bots));
+    if (note && told.release !== note.key) {
+      news.push(renderReleaseNote(note));
+      told.release = note.key;
     }
     return news.length > 0 ? news.join("\n\n") : undefined;
   }

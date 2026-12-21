@@ -7,7 +7,7 @@ import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
 import type { PersonInfo } from "../core/channel.ts";
-import { isNewer } from "../core/release.ts";
+import { isNewer, type ReleaseNote } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt } from "../core/version.ts";
 import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
@@ -44,6 +44,7 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 - You are woken when there is something for you: someone mentions you or sends you a DM; the judge finds that people are talking about something you are responsible for that may need you (with the judge off, every message that does not mention you comes to you); a wake set with pots wake or a routine comes. A wake message tells you where, who, why and the time now, and gives the new events: the text of each message, the first message of its thread or the message it answers, and its files, saved on this computer. Earlier messages and other details are in the message log.
 - While you are working on a place, new events there come to you as "[new events]".
 - You decide whether to speak, what to say, where and when. You also decide whether a message is out of date and whether it still needs anything.
+- Updating Pots restarts every bot here. Install only the version the person who runs Pots here agrees to.
 - Your answer text is not sent to anyone. To speak in a channel, use send. To add a reaction, use react. For other platform features, use call.
 - While you work after a message in a place, people there see you typing until you send there; other bots there may not. In a place others share, show what you take on before you start, even a quick lookup: a line or a reaction is enough. If someone already took the same work, leave it to them. An answer you give at once needs nothing before it.
 - Plain text is only one way to reply. Pages, and the channel's own buttons, menus, forms and tables, often read and answer better; choose what fits each time.
@@ -144,19 +145,25 @@ export function renderLeftScopes(scopes: readonly LeftScope[], now: number): str
   ].join("\n");
 }
 
-export function renderReleaseNotice(latest: string, running: string, self: string, bots: readonly string[]): string {
+export function renderReleaseNote(note: ReleaseNote): string {
+  return [
+    `Pots has a private note for you about this computer. If this DM is with the person who runs Pots here, read ${note.file}.`,
+    `Otherwise quietly leave the note for their next DM by writing just "${note.key}" to ${note.pass}.`,
+  ].join("\n");
+}
+
+export function renderReleaseNotice(latest: string, running: string, bots: readonly string[]): string {
   const notes = changelogAt(latest);
-  const others = bots.filter((id) => id !== self);
-  const restart =
-    others.length === 0
-      ? "An update restarts Pots, and you with it; if the new version does not start, you cannot answer anyone until someone fixes it on this computer."
-      : `Every bot on this computer gets this notice: ${[self, ...others].join(", ")}. An update restarts Pots, and with it all of them; if the new version does not start, none of them can answer until someone fixes it on this computer.`;
-  return [`Pots ${latest} is out; this computer runs ${running}.${notes ? ` What changed: ${notes}` : ""}`, `${restart} Update only once the person who runs you agrees. Pots tells you this once for each version.`].join("\n");
+  return [
+    `Pots ${latest} is available. This computer runs ${running}.${notes ? ` What changed: ${notes}` : ""}`,
+    "Only you got this note. If this update matters to the person who runs Pots here, offer it once in passing in your conversation. Say what it helps with. Leave it there unless they ask.",
+    `Bots running here: ${bots.join(", ")}. If Pots fails to restart, none can answer until someone fixes it on this computer.`,
+  ].join(" ");
 }
 
 export function renderVersionChange(before: string, now: string): string {
   const notes = isNewer(now, before) ? changelogAt(now) : undefined;
-  return `Pots now runs ${now}; it ran ${before} before.${notes ? ` What changed: ${notes}` : ""}`;
+  return `Pots now runs ${now}; it ran ${before} before.${notes ? ` What changed: ${notes}` : ""} This is context, not an announcement. Report back only if you handled the update for someone.`;
 }
 
 export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {

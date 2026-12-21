@@ -250,7 +250,7 @@ irm https://pots.sh/install.ps1 | iex
 | `pots login` | 登录模型和 judge，或者添加 API key、本地服务，可以一个接一个地加，本机所有 bot 共用；`--list` 列出能用的；`--link` 改为打印一个登录页链接，让人在任何设备上登录 |
 | `pots mcp add \| remove \| list \| login \| logout` | 本机所有 bot 的 [MCP 服务器](docs/computer.md#mcp-servers)，以及登录它们 |
 | `pots chat` | 在这个终端里跟 bot 聊；`--browser` 在这台电脑的浏览器里打开同一个聊天，`--link` 给出带二维码的链接，在别的设备上打开 |
-| `pots status` | 网关、服务和每个 bot 的状态 |
+| `pots status` | 网关、服务和每个 bot 的状态，以及可用的更新 |
 | `pots service install \| uninstall \| restart \| logs` | 把网关作为后台服务：macOS 上用 launchd，Linux 上用 systemd（服务器上加 `--system`），Windows 上用任务计划程序。`install` 和 `restart` 会等新的网关跑起来，再报告它的版本和正在运行哪些 bot |
 | `pots start` | 改为在这个终端里运行网关 |
 | `pots bot new \| list` | 新建 bot、列出 bot |
@@ -258,7 +258,11 @@ irm https://pots.sh/install.ps1 | iex
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。Pots 每天向 npm 查一次最新版本，请求里只有包名。有新版时，bot 下次被唤醒时就会知道，并来问你；你同意后，它自己更新、自己重启。卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。
+升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。
+
+Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周。
+
+卸载：运行 `pots service uninstall`；如果是用 npm 装的，再运行 `npm uninstall -g pi-durable-bot`。bot 会一直留在 `~/.pots/` 里，直到你删掉这个文件夹；安装命令装的 Node.js 也在那里。
 
 <a id="choose-the-models"></a>
 

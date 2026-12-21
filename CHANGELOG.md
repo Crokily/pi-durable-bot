@@ -2,10 +2,44 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## Unreleased
+## 0.9.10 (2026-12-21)
+
+One bot can now mention a useful Pots update in your chat. With your OK, it updates and restarts Pots, also on macOS and Windows. An email reaches the bot with every line the sender wrote, and bold next to Chinese punctuation shows as bold on Slack. And fixes from a week of code checks and from @yakumo-hx's reports: Telegram sends that never ended, links that said "This link does not work" while the bot restarted, the Windows service stop, file names Windows refuses, and more.
+
+### Added
+- **One update offer for all your bots.** Once a day, Pots asks npm for the newest version of `pi-durable-bot`. The request carries only the package name. `pots status` shows an available update. If it would help you, the first bot you DM can mention it in passing. With your OK, it updates Pots and restarts all the bots on this computer. Only the bot that handled the update reports back. Say "not now" or leave it unanswered and you won't get another offer until you upgrade, even if more versions come out. Offers are at least a week apart. The check itself wakes no bot. The first version with this notice is 0.9.10, so update from 0.9.9 as before.
+- **A bot can restart its own Pots on macOS and Windows.** When a bot ran `pots service restart` or `pots service install` (on macOS also the install line), the gateway it stopped ended that command before the service came back, and the bot stayed down until the next login. Now the command hands this work to a process outside the gateway, with its output in `logs/service.log`. Linux already worked.
 
 ### Changed
-- The prompt now states that notes.md stays as the bot leaves it (it wrongly said it is replaced at each page turn), that turning the page also ends the current run (unanswered messages of that run are not given again; a wake set before comes in the new page), and that what must outlast a page goes into memory or AGENTS.md before the turn.
+- **An email reaches the bot with every line the sender wrote, quotes too.** When the bot had the earlier email, Pots left out the reply's last quote, and with it a line the person wrote above it, such as "New requirement:", then added a note. A narrower rule, to leave out only a quote that is the whole earlier email, held in 0 of 8 real replies, because mail services add footers and clients reformat text. A long email conversation now costs more tokens. Thanks to @yakumo-hx (#261), who found it.
+- **The login page says "replaced" only when the login changed**, and it passes on what the provider said during the sign-in, on the page and to the bot. A provider whose sign-in lives outside pi, such as Google through pi-agy, can keep its account; the page said "The new login replaced the previous one." all the same. The same key typed again is not a replacement either. Thanks to @willhaveconsequences (#285).
+- **Login, setup and desktop links wait while the bot restarts.** While the gateway started, such a link said "This link does not work", and an open login page kept saying it after the bot came back. Now the page says that the bot isn't running and goes on by itself once it runs. A chat link told you to open it again; it now goes on by itself too.
+- **`pots init` and `pots login` ask a local server's API key hidden.** Leave it empty when the server needs no key. The key showed on the screen, and a typed key became `nonesk-…` unless you deleted `none` first.
+- **Turning the page.** The prompt now states that notes.md stays as the bot leaves it (it wrongly said it is replaced at each page turn), that turning the page also ends the current run (unanswered messages of that run are not given again; a wake set before comes in the new page), and that what must outlast a page goes into memory or AGENTS.md before the turn.
+- **A classifier judge keeps to the limits its model states.** When a classifier states in pi how large a request, and how many and how large images, it takes, the judge prepares the images and sizes the request by those limits. A judge model with smaller limits than TypeSafe's was refused until it had neither the place's history nor its images. Jev and pi's other built-in classifiers state none, and nothing changes for them. A `main` judge also keeps its model's stated request size, such as Google's 20 MiB.
+- **At the upgrade**, nothing in the database changes, and you can go back to 0.9.9. Run `pots service restart` after `npm install -g` (the install line does it): a new `pots chat -m` does not talk to an older running gateway and says so. The update permission reminder changes the bot's system prompt on all systems. On Windows two paths get quotes too. After the upgrade, each bot's next wake says once which version Pots ran before, as context. Pots keeps the update note in `~/.pots/release-notice.json`. A bot can return a note that came in a colleague's DM by writing its receipt to `~/.pots/release-pass`.
+
+### Fixed
+- **Slack shows bold and italics next to Chinese punctuation.** Slack counts only ASCII characters as punctuation when it reads `**` and `_`, so text such as `**第 7 题…**。`, `**Where are you based?**：Sydney` or `：**$21.99**` showed its asterisks. Pots now writes the neighbouring character so that Slack forms the bold or italic run.
+- **Telegram:** each Bot API request ends within 30 seconds; an upload gets more by its size. A send that may have gone through now says so, so the bot does not send it twice. A send that Telegram never answered held that chat's messages for 5 minutes.
+- **Catching up after a restart:** on Slack, Discord and Feishu/Lark, a place whose last catch-up found nothing could miss the messages of the next outage. On Teams, a crash between start and catch-up lost what came while the gateway was down.
+- **Discord:** one edit of a message with a link preview was logged as two edits.
+- **Email:** an empty Message-ID or In-Reply-To (`<>`) dropped a second email or joined unrelated emails into one conversation. `call("email", "send")` now refuses an `inReplyTo` that is not a message address or a Message-ID. A delivery report whose type is written in capitals counts as automatic.
+- **`pots chat -m`** waits for the bot's answer only once the bot has the message. A line printed earlier, such as another bot's "build done", could pass for the answer. Thanks to @yakumo-hx (#262).
+- **A new bot gets the terminal messages left for it before its first start**, after its first wake. They were skipped. Thanks to @yakumo-hx (#269).
+- **On Windows, the two commands with a path in the bot's system prompt work in its shell.** Git Bash dropped the backslashes and a space split the path. Thanks to @yakumo-hx (#270).
+- **Windows service:** `pots service install`, `restart` and `uninstall` say the gateway stopped only once it stopped, and fail with the reason when it did not. Pots no longer takes another process that got the gateway's old process ID for the gateway: that blocked `pots start` and could end that process. Thanks to @yakumo-hx (#263).
+- **macOS service:** a first `pots service install` that launchd refused no longer leaves its file, which made Pots think the service was installed.
+- **While a model is held for a usage limit:** a timer no longer runs about 1,000 times a second (about 5% of a core); the "I stopped checking" line is no longer lost when the model's six hours end during its account's hold; and an API key typed on the login or setup page is tried with the provider before it is saved, so a wrong key no longer replaces a working one.
+- **Desktop links on a Mac** send the Mac login only to Apple Screen Sharing that the Mac confirms. Any program listening on the VNC port got it. **On Windows**, Pots stops typing the PIN as soon as the screen command loses the screen.
+- **The setup page's chat** stays ended after **Done** or `pots page unlink`; the browser that made the bot could get a new one for up to an hour.
+- **Files whose names Windows refuses** (`? : " < > | *`, a trailing dot or space, CON, NUL, COM1, …), from the chat page or any chat app, are saved under a name every system takes. The bot still gets the person's name for the file. A file named `.` or `..` failed everywhere and left the chat page's Send button stuck.
+- **A main-model judge** (`judge: "main"`) gets images within its model's limits. They were prepared for Jev, so Claude refused a large one and the bot was woken for a message that was not for it. An animated GIF reaches the model as its first frame, also in the bot's own reads, since OpenAI takes only still GIFs.
+- **The WeChat binding** says why its background process stopped, and a file Windows held for a moment is written again.
+
+### For contributors
+- CI jobs get 30 minutes. The Spec and fails-on-base checks compare a pull request with the main it was merged onto. Teams packages are 2.2.2 and move together. Windows tests wait for what they observe.
+- The TLA+ models and docs say what the code does with cancelled wakes, send order (per address), wakes that wait for the next start, the missed-run count (it stops at 1,000), and a stop line a crash left unclear.
 
 ## 0.9.9 (2026-12-19)
 

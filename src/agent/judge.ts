@@ -158,8 +158,9 @@ async function withImages(input: JudgeInput, limits: RequestLimits): Promise<{ r
   return { request: judgeRequest(input, imageNumbers), images };
 }
 
+// A chat request, and pi's Decisions client, carry the text as a JSON string: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/openai-decisions.ts#L74
 const fitsRequest = (text: string, images: readonly PreparedImage[], limits: RequestLimits) =>
-  Buffer.byteLength(text) + images.reduce((sum, each) => sum + each.image.data.length, 0) <= limits.maxBytes * INPUT_SHARE_OF_REQUEST;
+  Buffer.byteLength(JSON.stringify(text)) + images.reduce((sum, each) => sum + each.image.data.length, 0) <= limits.maxBytes * INPUT_SHARE_OF_REQUEST;
 
 export function fitsModel(text: string, images: readonly PreparedImage[], contextWindow: number, answerTokens = ANSWER_TOKENS): boolean {
   if (!(contextWindow > 0)) return true;

@@ -57,7 +57,8 @@ export async function runGateway(): Promise<void> {
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();
-  const models = availability.wrap(await openModels(log));
+  const opened = await openModels(log);
+  const models = availability.wrap(opened);
   void refreshExtensionModels(models).then(
     (errors) => {
       for (const [provider, error] of errors) log("a pi extension's provider could not list its models", { provider, error: error.message });
@@ -204,6 +205,7 @@ export async function runGateway(): Promise<void> {
     await scanning;
     await Promise.allSettled([...running.values()].map((entry) => entry.bot.stop()));
     availability.close();
+    await opened.dispose().catch((error: unknown) => log("pi's credential writes did not finish", { error: String(error) }));
     if (support && (await onPurpose)) {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });
       await stopAllScopes(support);

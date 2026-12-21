@@ -500,13 +500,26 @@ describe("the images the judge is given", () => {
     const long: JudgeInput = { ...INPUT, placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: "a".repeat(4 * MiB) }] };
     expect(await statedClassifier(undefined, () => {}, 10_000_000).fits!(long)).toBe(true);
     expect(await statedClassifier({ maxRequestBytes: 4 * MiB }, () => {}, 10_000_000).fits!(long)).toBe(false);
+    let sent: Context | undefined;
     const chat = (inputLimits: object) =>
       createJudge(
         "main",
-        { getModel: () => ({ id: "g", provider: "google", api: "google-generative-ai", input: ["text", "image"], reasoning: false, contextWindow: 10_000_000, inputLimits }), refresh: async () => {} } as unknown as Models,
+        {
+          getModel: () => ({ id: "g", provider: "google", api: "google-generative-ai", input: ["text", "image"], reasoning: false, contextWindow: 10_000_000, inputLimits }),
+          refresh: async () => {},
+          completeSimple: async (_model: unknown, context: Context) => {
+            sent = context;
+            return { role: "assistant", content: [{ type: "text", text: '{"related": 0.1, "respond": 0.1}' }], stopReason: "stop" };
+          },
+        } as unknown as Models,
         () => "google/g",
       )!;
     expect(await chat({}).fits!(long)).toBe(true);
     expect(await chat({ maxRequestBytes: 4 * MiB }).fits!(long)).toBe(false);
+
+    const quoted: JudgeInput = { ...INPUT, placeView: [{ id: "m1", new: true, time: "2026-12-02 10:14", author: "Ann", text: '"'.repeat(300_000) }] };
+    await chat({ maxRequestBytes: MiB }).judge(quoted);
+    expect(Buffer.byteLength(JSON.stringify(sent))).toBeGreaterThan(MiB);
+    expect(await chat({ maxRequestBytes: MiB }).fits!(quoted)).toBe(false);
   });
 });

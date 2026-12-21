@@ -1000,6 +1000,64 @@ describe("sending", () => {
     expect(await sent(full)).toBe(full);
   });
 
+  it("keeps bold and italics inside each other, as a reference's & and ; are punctuation to the run around it", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    let sends = 0;
+    const sent = async (text: string) => {
+      await channel.send("slack:#C0GENERAL", text, `tool:${++sends}`);
+      return posted();
+    };
+    expect(await sent("当前：**已完成 *95%*。**继续。")).toBe("当前：**已完成 *95%*&#x3002;**&#x7EE7;续。");
+    expect(await sent("这是**《_书名_》**。")).toBe("这&#x662F;**&#x300A;_书名_&#x300B;**&#x3002;");
+    expect(await sent("v1**（_beta_）**")).toBe("v&#x31;**&#xFF08;_beta_&#xFF09;**");
+    expect(await sent('这是*（**"$21.99"**）*的')).toBe('这&#x662F;*&#xFF08;**"$21.99"**&#xFF09;*&#x7684;');
+  });
+
+  it("sends a paragraph as written when a reference in it would change what Pots reads there", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    let sends = 0;
+    const sent = async (text: string) => {
+      await channel.send("slack:#C0GENERAL", text, `tool:${++sends}`);
+      return posted();
+    };
+    for (const kept of [
+      '调用 __init__的**"参数"**',
+      '用 _id_的**"值"**',
+      "把 D:\\表**(旧)**.xlsx 改名",
+      "[价格：**$9**]\n\n[价格：**$9**]: https://example.org/",
+      "[。_a_][]\n\n[。_a_]: https://example.org/",
+      "https://example.com/中**<https://b.example>**",
+      "www.example.com/a。_<https://b.example>_",
+    ]) {
+      expect(await sent(kept)).toBe(kept);
+    }
+    expect(await sent('用 _id_的**"值"**\n\n这是**"$21.99"**。')).toBe('用 _id_的**"值"**\n\n这&#x662F;**"$21.99"**&#x3002;');
+  });
+
+  it("keeps bold and italics after a leading byte order mark", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text;
+    await channel.send("slack:#C0GENERAL", "\uFEFF`中文`**粗体**。", "tool:1");
+    expect(posted()).toBe("\uFEFF`中文`**粗体**。");
+    await channel.send("slack:#C0GENERAL", '\uFEFF**"x"**。', "tool:2");
+    expect(posted()).toBe('\uFEFF**"x"**&#x3002;');
+  });
+
+  it("keeps a bare URL's angle brackets when they fit and the references do not", async () => {
+    const { fake, channel } = await connect();
+    const posted = () => fake.called("chat.postMessage").at(-1)!.params.markdown_text.replace(/x{100,}/, "…");
+    const head = "见：https://example.com/a，";
+    const tail = ' **"a"**。';
+    const near = `${head}${"x".repeat(11995 - head.length - tail.length)}${tail}`;
+    expect(near).toHaveLength(11995);
+    await channel.send("slack:#C0GENERAL", near, "tool:1");
+    expect(posted()).toBe('见：<https://example.com/a>，… **"a"**。');
+    const over = `${head}${"x".repeat(12001 - head.length - tail.length)}${tail}`;
+    expect(channel.checkText!("slack:#C0GENERAL", over)).toBe("Slack allows at most 12000 characters in one message; this one has 12003. Send it in parts.");
+  });
+
   it("writes to a person in a DM", async () => {
     const { fake, channel } = await connect();
     const sent = await channel.send("slack:@U0ALICE", "psst", "tool:1");

@@ -30,7 +30,7 @@ export interface FakeModel {
 
 export async function startFakeModel(
   script: (request: FakeRequest, key?: string) => FakeReply | Promise<FakeReply> = coworker,
-  options: { delayMs?: number; memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; promptTokens?: number | (() => number) } = {},
+  options: { delayMs?: number; memory?: (request: FakeRequest, key?: string) => FakeReply | Promise<FakeReply>; promptTokens?: number | (() => number) } = {},
 ): Promise<FakeModel> {
   const requests: FakeRequest[] = [];
   let calls = 0;
@@ -52,7 +52,7 @@ export async function startFakeModel(
       const request = { ...toRequest(body), ...(typeof session === "string" ? { session } : {}), ...app };
       requests.push(request);
       if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
-      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request) : await script(request, key);
+      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request, key) : await script(request, key);
       if (res.destroyed) return;
       if ("fail" in reply) {
         res.writeHead(reply.fail.status, { "content-type": "application/json", ...reply.fail.headers });

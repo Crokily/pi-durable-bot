@@ -89,7 +89,7 @@ export function botOf(run: Run, flags: Flags): string {
 
 /** The folder of a bot's test platform, as its bot.json names it. */
 export function platformDir(run: Run, bot = BOT): string {
-  if (bot === BOT) return join(run.dir, "platform");
+  if (!bots(run).includes(bot)) fail(`this run has no bot ${bot}`);
   const { channels } = JSON.parse(readFileSync(join(botDir(run, bot), "bot.json"), "utf8")) as { channels?: { type: string; dir?: string }[] };
   return channels?.find((channel) => channel.type === "test")?.dir ?? fail(`${bot} has no test channel: make it with bot-add, or add one to its bot.json`);
 }

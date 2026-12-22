@@ -77,7 +77,7 @@ export const home = (run: Run) => join(run.dir, "home");
 export const botDir = (run: Run, bot = BOT) => join(home(run), "bots", bot);
 
 /** The run's bots, however they were made: up, bot-add, pots bot new, the setup page. */
-export const bots = (run: Run) => (existsSync(join(home(run), "bots")) ? readdirSync(join(home(run), "bots")).filter((bot) => existsSync(join(botDir(run, bot), "bot.json"))) : []);
+export const bots = (run: Run) => (existsSync(join(home(run), "bots")) ? readdirSync(join(home(run), "bots")).filter((bot) => statSync(botDir(run, bot)).isDirectory()) : []);
 
 /** The bot a command serves: --bot, else coworker. */
 export function botOf(run: Run, flags: Flags): string {
@@ -87,10 +87,20 @@ export function botOf(run: Run, flags: Flags): string {
   return bot;
 }
 
+/** Where a bot's test platform is, unless its bot.json names another folder. */
+export const ownPlatform = (run: Run, bot: string) => join(run.dir, bot === BOT ? "platform" : `platform-${bot}`);
+
 /** The folder of a bot's test platform, as its bot.json names it. */
 export function platformDir(run: Run, bot = BOT): string {
   if (!bots(run).includes(bot)) fail(`this run has no bot ${bot}`);
-  const { channels } = JSON.parse(readFileSync(join(botDir(run, bot), "bot.json"), "utf8")) as { channels?: { type: string; dir?: string }[] };
+  let channels: { type: string; dir?: string }[] | undefined;
+  try {
+    ({ channels } = JSON.parse(readFileSync(join(botDir(run, bot), "bot.json"), "utf8")) as { channels?: typeof channels });
+  } catch (error) {
+    // The gateway goes on with the definition from before.
+    console.error(`verify: bot.json of ${bot} cannot be read (${error instanceof Error ? error.message : String(error)}); using ${ownPlatform(run, bot)}`);
+    return ownPlatform(run, bot);
+  }
   return channels?.find((channel) => channel.type === "test")?.dir ?? fail(`${bot} has no test channel: make it with bot-add, or add one to its bot.json`);
 }
 

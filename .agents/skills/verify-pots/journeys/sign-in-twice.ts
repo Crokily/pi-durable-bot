@@ -1,6 +1,6 @@
 // The login page with the providers of fixtures/sign-ins.ts: signs in to each twice, and notes what the page says each
 // time (signed in, or asks before it replaces the sign-in). Run: LINK=<url of pots page login> verify.ts browser <id>
-// journeys/sign-in-twice.ts --engines chrome. A link belongs to one browser: one link for each engine.
+// journeys/sign-in-twice.ts --engines chrome. The run keeps the sign-ins: one run for each engine.
 import type { Journey } from "../browser.ts";
 
 export default async function ({ page, shot, note }: Journey): Promise<void> {

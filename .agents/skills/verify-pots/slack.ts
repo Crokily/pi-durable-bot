@@ -42,7 +42,7 @@ function manage(method: "apps.manifest.create" | "apps.managedInstall" | "apps.m
 /** Everything else is done by an app of the run, as its bot user. */
 function as(tokenFile: string, method: string, params: Record<string, unknown>): Promise<Record<string, any>> {
   const token = existsSync(tokenFile) ? /^SLACK_BOT_TOKEN=(xoxb-.+)$/m.exec(readFileSync(tokenFile, "utf8"))?.[1] : undefined;
-  if (!token) fail(`no bot token in ${tokenFile}: slack <id> app-create`);
+  if (!token) fail(`no bot token in ${tokenFile}: the app's install failed. slack <id> app-delete, then app-create`);
   return call(token, method, params);
 }
 

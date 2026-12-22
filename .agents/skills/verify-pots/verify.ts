@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MASK } from "../../../src/core/secrets.ts";
-import { BOT, botDir, botOf, bots, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, mask, maskOutput, platformDir, REPO, ROOT, type Run, runFile, runId, save, secretForms, textOf } from "./lib.ts";
+import { BOT, botDir, botOf, bots, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, mask, maskOutput, ownPlatform, platformDir, REPO, ROOT, type Run, runFile, runId, save, secretForms, textOf } from "./lib.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const PROC = existsSync("/proc/self/environ");
@@ -200,18 +200,23 @@ async function up(id: string | undefined, flags: Flags): Promise<void> {
 
   const extensions = flags.all("extension").map((path) => resolve(path));
   if (extensions.length) writeFileSync(join(home(run), "settings.json"), JSON.stringify({ extensions }, null, 2));
-  if (run.bot) makeBot(run, BOT, join(dir, "platform"), flags);
+  if (run.bot) makeBot(run, BOT, flags);
   await startGateway(run);
   console.log(JSON.stringify({ id, repo, commit: run.commit, home: home(run), evidence, model: run.model!.url, gateway: run.gateway!.pid }, null, 2));
 }
 
 /** A bot of the run, on a test platform; --bot-json merges into its bot.json. The gateway starts it once bot.json is there. */
-function makeBot(run: Run, bot: string, dir: string, flags: Flags): void {
+function makeBot(run: Run, bot: string, flags: Flags): void {
+  let extra: { channels?: { id: string }[] };
+  try {
+    extra = JSON.parse(flags.one("bot-json") || "{}") as typeof extra;
+  } catch (error) {
+    fail(`--bot-json: ${error instanceof Error ? error.message : String(error)}`);
+  }
   mkdirSync(botDir(run, bot), { recursive: true });
-  const extra = flags.one("bot-json") ? (JSON.parse(flags.one("bot-json")!) as { channels?: { id: string }[] }) : {};
   const more = extra.channels ?? [];
   // A channel "test" of your own replaces it: two bots on one platform folder hear each other.
-  const channels = [...(more.some((channel) => channel.id === "test") ? [] : [{ id: "test", type: "test", dir, me: "bot" }]), ...more];
+  const channels = [...(more.some((channel) => channel.id === "test") ? [] : [{ id: "test", type: "test", dir: ownPlatform(run, bot), me: "bot" }]), ...more];
   if (!flags.has("look")) {
     // Pots adds its look routine at a bot's first start; without --look the bot starts as one that has it already.
     const db = new DatabaseSync(join(botDir(run, bot), "bot.sqlite"));
@@ -225,7 +230,7 @@ async function addBot(run: Run, bot: string | undefined, flags: Flags): Promise<
   if (!bot || !/^[a-z0-9][a-z0-9_-]*$/.test(bot)) fail("bot-add <id> <bot ID, as a-z0-9_-> [--bot-json '<json>'] [--look]");
   if (existsSync(botDir(run, bot))) fail(`this run has a bot ${bot} already`);
   const from = existsSync(gatewayLog(run)) ? statSync(gatewayLog(run)).size : 0;
-  makeBot(run, bot, join(run.dir, `platform-${bot}`), flags);
+  makeBot(run, bot, flags);
   if (ours(run.gateway?.pid, run)) {
     await waitUntil(`${bot} to start`, () => {
       const lines = logLines(run, from).filter((line) => line.bot === bot);
@@ -415,6 +420,8 @@ function say(run: Run, args: string[], flags: Flags): void {
   const [place, person, text] = args;
   if (!place || !person || text === undefined) fail("say <id> <place> <person> <text, or - for stdin> [--bot <bot>] [--thread <message id>] [--file <path>]");
   const dir = platformDir(run, botOf(run, flags));
+  // The gateway makes it when the bot starts.
+  mkdirSync(dir, { recursive: true });
   const message = `m-${randomUUID()}`;
   // Each file in a folder of its own, as a platform keeps each upload apart: two files may have one name.
   const files = flags.all("file").map((file, i) => {

@@ -1,6 +1,6 @@
 // Loaded into every Node process of a run (NODE_OPTIONS --import, lib.ts): the Slack calls that Pots makes with Slack's
 // SDK (https, through axios) change only the run's test channel. Reads go through, and the few calls without a channel
-// that Pots needs. Any other call, one that reaches a person (a DM, an invitation) and any with a person's token becomes
+// that a bot needs. Any other call, one that reaches a person (a DM, an invitation) and any with a person's token becomes
 // Slack's own api.test, which answers with the error it is given: the text and the token never leave this computer.
 import { readFileSync } from "node:fs";
 import type { ClientRequest } from "node:http";
@@ -9,8 +9,8 @@ import { join } from "node:path";
 
 const run = process.env.POTS_VERIFY_RUN;
 const READS = /\.(history|replies|info|list|members|test|get\w*)$/;
-/** What Pots calls without a channel: its socket, the places it is in, and the form that a click in the channel opens. */
-const WITHOUT_CHANNEL = ["apps.connections.open", "users.conversations", "views.open"];
+/** What a bot calls without a channel: its socket, the places it is in, the form that a click opens, a file of its own. */
+const WITHOUT_CHANNEL = ["apps.connections.open", "users.conversations", "views.open", "files.delete"];
 const REACHES_PEOPLE = /\.(open|invite\w*)$/;
 
 /** The test channel of the run, written by slack app-create; none: every channel is refused. */

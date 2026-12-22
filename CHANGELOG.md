@@ -10,6 +10,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 - **The login page says that the bot may see which account signed in.** It promised that your account stays private, but the bot is told what the provider says at the sign-in, and a provider such as pi-agy names the account there. Your codes and keys still stay private.
 
 ### Fixed
+- **When memory runs out, a bot's command now goes before the gateway**, with Pots as a user service, the default on Linux. The gateway had the same priority as the commands it runs, so the system stopped it, with every bot in it, whenever it was the biggest process. Now a command goes first, unless the gateway uses much more memory than any command: more by about a fifth of the computer's memory and swap. The service's unit also asks systemd-oomd to spare the gateway. The restart at the upgrade adds that to a unit you already have.
 - **Page and password links wait while the bot restarts**, as login links do since 0.9.10. Such a link said "Not found" until the bot was back. Now it says that the bot isn't running, and it goes on by itself once the bot runs. Answers sent from an open page in that time are sent again until the bot takes them. What you type on a password page in that time is not saved: the page comes back empty, and you type it again.
 
 ## 0.9.11 (2026-12-22)

@@ -9,6 +9,7 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 const execFileAsync = promisify(execFile);
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
 const COMMAND_CHARS = 120;
+const OOM_SCORE_ABOVE_GATEWAY = 200;
 const SCOPE_OPTIONS = ["--user", "--scope", "--quiet", "--collect"];
 
 export interface ScopeSupport {
@@ -109,10 +110,12 @@ export class CommandScopes {
     // systemd-run --scope expands ${NAME} in the command it runs by default since systemd 258: https://github.com/systemd/systemd/blob/v258/NEWS#L34-L37
     // systemd stops a unit with SIGTERM to every process in its cgroup: https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html#KillMode=
     // A command gets the shell's ignored signals, not its traps: https://man7.org/linux/man-pages/man1/bash.1.html#COMMAND_EXECUTION_ENVIRONMENT
+    // A process can always raise its own oom_score_adj, up to 1000, and a new process inherits its parent's: https://man7.org/linux/man-pages/man5/proc_pid_oom_score_adj.5.html
     this.#script = [
       "exec 3>&2 2>/dev/null",
       "trap 's=1' USR1",
       "trap : TERM",
+      `echo "$(($(</proc/self/oom_score_adj) + ${OOM_SCORE_ABOVE_GATEWAY}))" > /proc/self/oom_score_adj`,
       `(export ${COMMAND}="$1"; exec ${quote(systemdRun)} ${SCOPE_OPTIONS.join(" ")} --slice=${quote(slice)} --unit="${this.prefix}-$BASHPID-$2" --description=${quote(`Command of Pots bot ${bot}`)} -- ${quote(bash)} -c ${quote(inner)} pots)`,
       "c=$?",
       `[ "$s" = 1 ] && exit "$c"`,

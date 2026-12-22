@@ -6,6 +6,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 
 ### Changed
 - **Pots' notes on models compare Claude Fable 5.2 and GPT-6.3 Astra with Claude Opus 5.6.** Independent tests now put both a little below Opus 5.6. The notes still called Fable 5.2 Anthropic's strongest model and compared both with Opus 5.5.
+- **The update notice comes with your message.** The first bot you DM now gets the notice in the message itself. Before, it had to open a file, or write a code to another file when the DM was with someone else. Now it waits until it next talks with the person who runs Pots. As before, only one bot on the computer gets the notice, once, and offers are at least a week apart. The bot can now forget to mention it; `pots status` still shows an available update.
 
 ## 0.9.11 (2026-12-22)
 

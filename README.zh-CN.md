@@ -227,7 +227,7 @@ curl -fsSL https://pots.sh/install.sh | sh
 irm https://pots.sh/install.ps1 | iex
 ```
 
-没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`，在浏览器里打开设置页；在服务器上，它给出一个带二维码的链接，用手机打开。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，再运行一次这行命令就行。
+没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`，在浏览器里打开设置页；在服务器上，它给出一个带二维码的链接，用手机打开。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，运行 `pots update`。
 
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
@@ -252,13 +252,14 @@ irm https://pots.sh/install.ps1 | iex
 | `pots chat` | 在这个终端里跟 bot 聊；`--browser` 在这台电脑的浏览器里打开同一个聊天，`--link` 给出带二维码的链接，在别的设备上打开 |
 | `pots status` | 网关、服务和每个 bot 的状态，以及可用的更新 |
 | `pots service install \| uninstall \| restart \| logs` | 把网关作为后台服务：macOS 上用 launchd，Linux 上用 systemd（服务器上加 `--system`），Windows 上用任务计划程序。`install` 和 `restart` 会等新的网关跑起来，再报告它的版本和正在运行哪些 bot |
+| `pots update [<version>]` | 把 Pots 更新到 npm 上的最新版，或你指定的版本，并重启它的服务 |
 | `pots start` | 改为在这个终端里运行网关 |
 | `pots bot new \| list` | 新建 bot、列出 bot |
 | `pots trace` | bot 做了什么：最近几次唤醒，或者某一次唤醒从事件到运行的全过程、它启动的子 agent 的运行、它发出的消息，以及每次模型请求有多少由服务商的 prompt cache 提供 |
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：再运行一次安装命令。如果你是用 npm 装的，运行 `npm install -g pi-durable-bot@latest`，再运行 `pots service restart`。
+升级：运行 `pots update`。如果 `pots` 跑不起来，或者版本太旧、还没有这个命令，就再运行一次安装命令。
 
 Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周。
 

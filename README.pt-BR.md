@@ -223,7 +223,7 @@ No Windows, no PowerShell:
 irm https://pots.sh/install.ps1 | iex
 ```
 
-Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`, que abre a página de configuração no seu navegador; num servidor, ele mostra um link com QR code para o seu celular. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode a mesma linha de novo.
+Se você não tem o Node.js 24 ou mais recente, o script instala o Node.js 24 só para o Pots (o seu Node.js continua como está). No Windows, ele também instala o Git for Windows. Depois, ele inicia o `pots init`, que abre a página de configuração no seu navegador; num servidor, ele mostra um link com QR code para o seu celular. Se quiser, leia os scripts antes: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). Para atualizar o Pots depois, rode `pots update`.
 
 Dúvidas ou travou? Pergunte no [nosso Discord](https://discord.gg/xuEDHaRts3). Um bot Pots também responde lá.
 
@@ -248,13 +248,14 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots chat` | Conversa com um bot neste terminal; `--browser` abre a mesma conversa no navegador deste computador, `--link` mostra um link com QR code para outro dispositivo |
 | `pots status` | Mostra o estado do gateway, do serviço e de cada bot, e se há uma atualização disponível |
 | `pots service install \| uninstall \| restart \| logs` | Gerencia o gateway como serviço em segundo plano: launchd no macOS, systemd no Linux (`--system` para servidor) e Agendador de Tarefas no Windows. `install` e `restart` esperam o novo gateway iniciar e mostram a versão e os bots em execução |
+| `pots update [<version>]` | Atualiza o Pots para a versão mais recente no npm, ou para a que você indicar, e reinicia o serviço |
 | `pots start` | Executa o gateway neste terminal em vez de usar o serviço |
 | `pots bot new \| list` | Cria e lista bots |
 | `pots trace` | Mostra o que um bot fez: os últimos acionamentos ou um acionamento específico, desde os eventos que o dispararam até a execução, os agentes filhos que ele iniciou e as mensagens que enviou. Mostra também que parte de cada requisição ao modelo foi atendida pelo cache de prompts do provedor |
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode a linha de instalação de novo. Se você instalou com o npm, rode `npm install -g pi-durable-bot@latest` e depois `pots service restart`.
+Para atualizar, rode `pots update`. Se o `pots` não rodar, ou for antigo demais para ter esse comando, rode a linha de instalação de novo.
 
 Uma vez por dia, o Pots consulta o npm. O pedido leva só o nome do pacote. Se o Pots encontrar uma atualização, ela aparece em `pots status`. O primeiro bot com quem você conversar em particular pode mencionar a novidade se ela for útil para você. Com a sua aprovação, ele atualiza o Pots e reinicia todos os bots neste computador. Se você disser "agora não" ou não responder, ele não insiste, mesmo que saiam outras versões. O Pots só volta a sugerir uma atualização depois que você atualizar e passar pelo menos uma semana desde a última sugestão.
 

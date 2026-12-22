@@ -9,7 +9,7 @@ const CHECK_EVERY_MS = 24 * 3_600_000 * TIME_SCALE;
 const ANSWER_WAIT_MS = 30_000;
 const NOTICE_GAP_MS = 7 * 24 * 3_600_000 * TIME_SCALE;
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+export const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 // Precedence of prerelease identifiers: https://semver.org/#spec-item-11
 function comparePrerelease(a: string | undefined, b: string | undefined): number {

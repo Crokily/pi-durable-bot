@@ -1,17 +1,25 @@
 # Changelog
 
-What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
+What changed in each version of pi-durable-bot (Pots). To upgrade, run `pots update`. From a version before 0.9.12, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
-## Unreleased
+## 0.9.12 (2026-12-23)
+
+`pots update` updates Pots in one command. And a bot is harder to silence and to repeat itself: a message is not posted twice when the chat app's answer is lost, a Feishu bot notices a dead connection, and when memory runs out the system prefers to stop a command, not Pots.
+
+### Added
+- **`pots update`.** It installs the newest version with npm, restarts the service, and checks that the running gateway has the new version. `pots update 0.9.12` installs exactly that version. If a restart failed, run it again: it does what is left. When npm did not install your Pots, it changes nothing and says what to do. Thanks to @qb2014 (#320, #325).
 
 ### Changed
 - **Pots' notes on models compare Claude Fable 5.2 and GPT-6.3 Astra with Claude Opus 5.6.** Independent tests now put both a little below Opus 5.6. The notes still called Fable 5.2 Anthropic's strongest model and compared both with Opus 5.5.
 - **The update notice comes with your message.** The first bot you DM now gets the notice in the message itself. Before, it had to open a file, or write a code to another file when the DM was with someone else. Now it waits until it next talks with the person who runs Pots. As before, only one bot on the computer gets the notice, once, and offers are at least a week apart. The bot can now forget to mention it; `pots status` still shows an available update.
 - **The login page says that the bot may see which account signed in.** It promised that your account stays private, but the bot is told what the provider says at the sign-in, and a provider such as pi-agy names the account there. Your codes and keys still stay private.
+- **At the upgrade**, nothing in the database changes, and you can go back to 0.9.11. Each bot gets its changed system prompt at its next wake.
 
 ### Fixed
 - **Page and password links wait while the bot restarts**, as login links do since 0.9.10. Such a link said "Not found" until the bot was back. Now it says that the bot isn't running, and it goes on by itself once the bot runs. Answers sent from an open page in that time are sent again until the bot takes them. What you type on a password page in that time is not saved: the page comes back empty, and you type it again.
 - **A message is no longer posted twice when a chat app takes it and its answer is lost**, or when Pots stops in the middle of a send. A second try with the same send ID posted it again on Telegram, Teams, WhatsApp and WeChat, on Discord, Feishu and Lark after some time, and on email when Sent had no copy. Now Pots looks for the message where it can (Slack, email). Elsewhere the bot hears that it may have been sent, and decides whether to say it again. A send that surely did not go out, for example without a network, is still posted by a second try.
+- **Feishu and Lark: the bot notices a connection that died without a close.** The bot looked connected and heard nothing, for 17 minutes in one test and without end in another. Now Pots notices within about 3 minutes, connects again and reads the messages it missed. Before, it lost them when no event had come since the start. Pots also tries again when Feishu never answers a new connection. The bot's Feishu guide now says whom the bot cannot reach, and to run an app in one place only. Thanks to @Urie96 (#200).
+- **When memory runs out, the system now prefers to stop a bot's command and not the gateway**, with Pots as a user service, the default on Linux. The gateway had the same priority as the commands it runs, so the system could stop it first, with every bot in it, when it used the most memory. A gateway that uses much more memory than any command can still go first. The service's unit also asks systemd-oomd to spare the gateway; the restart at the upgrade adds that to a unit you already have.
 
 ## 0.9.11 (2026-12-22)
 

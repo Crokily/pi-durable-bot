@@ -2,6 +2,22 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.11 (2026-12-22)
+
+Pots runs on pi 1.11.0, so a bot can use Claude Opus 5.6 and Sonnet 5.6. And a bot now knows that its earlier pages, with every command it ran and what came back, stay in its database.
+
+### Added
+- **Claude Opus 5.6 and Sonnet 5.6**, which Anthropic released on 2026-12-21 at the price of 5.5, through pi 1.11.0. Set a bot's `model` to `anthropic/claude-opus-5-6`. Pots' notes on models give them the notes Opus 5.5 and Sonnet 5.5 had.
+
+### Changed
+- **A bot knows its old pages are kept.** The prompt said that after a page turn the bot cannot see the old conversation. It stays in `pi_entries` in the bot's `bot.sqlite`: every wake, the bot's words and tool calls, each tool's result, and each child's. The prompt now says what `pi_entries` holds, so a bot can look up, for example, the command it ran a week ago (#321).
+- **pi 1.11.0** ([its release notes](https://github.com/earendil-works/pi/releases/tag/v1.11.0)). Its built-in model list no longer has some older models, such as `openai/gpt-5`, `openai/o3` and `zai/glm-4.7`. A bot whose `model` or `judge` names one of them does not start: choose another model (`pots login --list`), or declare the model in pi's `models.json`.
+- **At the upgrade**, nothing in the database changes, and you can go back to 0.9.10. Run `pots service restart` after `npm install -g` (the install line does it).
+
+### Fixed
+- **A login refreshed while Pots stops is kept.** The gateway now waits, for a limited time, until pi has saved credentials it is refreshing; a new refresh token could be lost when the stop came during a refresh.
+- **Memory paths follow pi's file tools.** pi 1.11.0 takes a path as written (a leading `@`, Unicode spaces); Pots' memory checks now look at the same file.
+
 ## 0.9.10 (2026-12-21)
 
 One bot can now mention a useful Pots update in your chat. With your OK, it updates and restarts Pots, also on macOS and Windows. An email reaches the bot with every line the sender wrote, and bold next to Chinese punctuation shows as bold on Slack. And fixes from a week of code checks and from @yakumo-hx's reports: Telegram sends that never ended, links that said "This link does not work" while the bot restarted, the Windows service stop, file names Windows refuses, and more.

@@ -11,7 +11,7 @@ export interface ModelNote {
 export const MODEL_NOTES: readonly ModelNote[] = [
   {
     match: /claude-fable-5[.-]2(?![.\d])/,
-    note: "Anthropic's strongest model, for the most ambitious open-ended work; slower than Opus 5.5, at twice its price per token. On Claude Pro it is paid from extra credits that the person buys.",
+    note: "Anthropic's model for the most ambitious open-ended work; in independent tests a little below Opus 5.6, slower, and at about three times its cost per task. On Claude Pro it is paid from extra credits that the person buys.",
   },
   {
     match: /claude-opus-5[.-]6(?![.\d])/,
@@ -23,7 +23,7 @@ export const MODEL_NOTES: readonly ModelNote[] = [
   },
   {
     match: /gpt-6[.-]3-astra(?:-fast|-batch)?(?![\w.-])/,
-    note: "OpenAI's model for the hardest work, in place of GPT-6.2 Astra at the same price per token, twice Opus 5.5's. In independent tests about level with Fable 5.2 and above Gemini 4 Neon and Opus 5.5, at about a quarter of Fable's cost per task. In Pots it made the best-looking pages, interfaces and art of these models. In OpenAI's own tests it went on past warnings or did more than it was asked more often than 6.2 Astra, mostly in low-severity cases.",
+    note: "OpenAI's strongest model, at twice Opus 5.6's price per token. In independent tests a little below Opus 5.6 and about level with Fable 5.2. In Pots it made the best-looking pages, interfaces and art of these models. In OpenAI's own tests it went on past warnings or did more than it was asked more often than 6.2 Astra, mostly in low-severity cases.",
   },
   {
     match: /gpt-6[.-]2-sol(?:-fast|-batch)?(?![\w.-])/,

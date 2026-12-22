@@ -42,7 +42,7 @@ interface Received {
 }
 
 export async function mailServer(
-  options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined; refuse?: string[]; hold?: (raw: Buffer) => Promise<void> | undefined } = {},
+  options: { keepSent?: boolean; reply?: (raw: Buffer) => string | undefined; refuse?: string[]; hold?: (raw: Buffer) => Promise<void> | undefined; loseAnswer?: (raw: Buffer) => boolean } = {},
 ) {
   const imap = imapkit({
     plugins: ["IDLE", "SPECIAL-USE", "UIDPLUS", "ENABLE", "ID", "NAMESPACE", "LITERALPLUS"],
@@ -68,6 +68,10 @@ export async function mailServer(
         await options.hold?.(raw);
         received.push({ from: session.envelope.mailFrom ? session.envelope.mailFrom.address : "", to: session.envelope.rcptTo.map((each) => each.address), raw });
         if (options.keepSent) control.addMessage("Sent", { raw, flags: ["\\Seen"] });
+        if (options.loseAnswer?.(raw)) {
+          for (const connection of smtp.connections as unknown as Set<{ _socket: { destroy(): void } }>) connection._socket.destroy();
+          return;
+        }
         const reply = options.reply?.(raw);
         callback(null, reply);
       });
@@ -93,6 +97,7 @@ export async function mailServer(
       secrets,
       ...extra,
     }),
+    closeSmtp: () => new Promise<void>((resolve) => smtp.close(() => resolve())),
     close: async () => {
       await new Promise<void>((resolve) => smtp.close(() => resolve()));
       await imap.stop();

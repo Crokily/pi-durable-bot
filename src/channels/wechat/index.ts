@@ -5,7 +5,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { pipeline, Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage, WorkingSign } from "../../core/channel.ts";
+import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
 import { VERSION } from "../../core/version.ts";
 
@@ -105,7 +105,7 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv, cdn = DEFA
   return new WeChatChannel(config.id, secretsFile(config), cdn, env, waitScale);
 }
 
-class WeChatError extends Error {
+class WeChatError extends NotSent {
   readonly code: number | undefined;
 
   constructor(what: string, code: number | undefined, errmsg: string | undefined, extra = "") {
@@ -370,7 +370,7 @@ class WeChatChannel implements ChannelAdapter {
 
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const refused = this.checkText(to, text);
-    if (refused) throw new Error(refused);
+    if (refused) throw new NotSent(refused);
     const user = this.#userOf(to);
     const client = `pots-${createHash("sha256").update(sendId).digest("hex").slice(0, 32)}`;
     const message = await this.#sendMessage({ to_user_id: user, client_id: client, item_list: [{ type: ITEM.text, text_item: { text } }] });
@@ -424,10 +424,6 @@ class WeChatChannel implements ChannelAdapter {
     }
     const { context_token: _kept, ...sent } = full;
     return { ...sent, message_id: String(answer.message_id), create_time_ms: Date.now() };
-  }
-
-  async findSent(): Promise<SentMessage | undefined> {
-    return undefined;
   }
 
   async react(): Promise<void> {
@@ -553,7 +549,7 @@ class WeChatChannel implements ChannelAdapter {
 
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     if (!this.#token || !this.#base) throw new Error(`channel ${this.id} is not started`);
-    if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new Error(loginEndedText(this.#secrets));
+    if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new NotSent(loginEndedText(this.#secrets));
     const signals = [AbortSignal.timeout(options.timeoutMs ?? API_MS), ...(options.signal ? [options.signal] : [])];
     let response: Response;
     try {
@@ -572,10 +568,10 @@ class WeChatChannel implements ChannelAdapter {
       });
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      throw new Error(`WeChat ${path}: ${String((error as { cause?: unknown }).cause ?? error)}`);
+      throw new Error(`WeChat ${path}: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
     }
     const text = await response.text();
-    if (!response.ok) throw new Error(`WeChat ${path}: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`);
+    if (!response.ok) throw new (response.status >= 400 && response.status < 500 ? NotSent : Error)(`WeChat ${path}: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`);
     if (!text.trim()) throw new Error(`WeChat ${path}: an empty answer`);
     return JSON.parse(text.replace(/"(message_id|msg_id|svr_id)"(\s*:\s*)(-?\d+)/g, '"$1"$2"$3"'));
   }

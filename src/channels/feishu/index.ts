@@ -5,11 +5,12 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
-import type { Address, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, PlaceInfo, SentMessage } from "../../core/channel.ts";
+import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { keepLineBreaks } from "../markdown.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
@@ -137,7 +138,7 @@ function baseUrl(config: ChannelConfig): string {
   return url.origin;
 }
 
-class FeishuError extends Error {
+class FeishuError extends NotSent {
   readonly status: number;
   readonly code: number | undefined;
   readonly feishuMessage: string;
@@ -911,12 +912,12 @@ export class FeishuChannel implements ChannelAdapter {
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const body = this.#postBody(text);
     const refused = tooLarge(body);
-    if (refused) throw new Error(refused);
+    if (refused) throw new NotSent(refused);
     const uuid = createHash("sha256").update(sendId).digest("base64url").slice(0, 40);
     const parsed = this.#parse(to);
     let message: ApiMessage;
     if ("user" in parsed) {
-      if (!parsed.user.startsWith("ou_")) throw new Error(`${to} is an app: a message goes to a person (an open ID, ou_…) or a chat`);
+      if (!parsed.user.startsWith("ou_")) throw new NotSent(`${to} is an app: a message goes to a person (an open ID, ou_…) or a chat`);
       const dm = this.#state.dms[parsed.user];
       if (dm) await this.#sink?.sending(this.place(dm));
       message = (await this.#api("POST", "/im/v1/messages", { receive_id_type: "open_id" }, { body: { receive_id: parsed.user, ...body, uuid } })) as ApiMessage;
@@ -946,9 +947,8 @@ export class FeishuChannel implements ChannelAdapter {
     return { msg_type: "post", content: JSON.stringify(content) };
   }
 
-  async findSent(): Promise<SentMessage | undefined> {
-    return undefined;
-  }
+  /** Feishu drops a repeat of a uuid for an hour (https://open.feishu.cn/document/server-docs/im-v1/message/create), less the time a request may take. */
+  readonly repeatsDroppedFor = 55 * 60_000;
 
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
@@ -1108,9 +1108,9 @@ export class FeishuChannel implements ChannelAdapter {
     try {
       return await read(await this.#tries(method, url, what, options, signal, (out) => (sent = out)));
     } catch (error) {
-      if (error instanceof FeishuError || options.signal?.aborted || !(timeout.signal.aborted || stopping.aborted)) throw error;
-      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : `channel ${this.id} stopped`;
-      throw new Error(method === "POST" && sent ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
+      if ((error instanceof FeishuError && !sent) || options.signal?.aborted) throw error;
+      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : stopping.aborted ? `channel ${this.id} stopped` : error instanceof Error ? error.message : String(error);
+      throw method === "POST" && sent ? new Unclear(why, { cause: error }) : error instanceof FeishuError ? error : new NotSent(why, { cause: error });
     } finally {
       clearTimeout(timer);
     }
@@ -1138,6 +1138,7 @@ export class FeishuChannel implements ChannelAdapter {
         });
       } catch (error) {
         if (signal.aborted) throw error;
+        sending(!notConnected(error));
         throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
       }
       const type = response.headers.get("content-type") ?? "";
@@ -1158,7 +1159,7 @@ export class FeishuChannel implements ChannelAdapter {
         if (response.ok) throw new Error(`Feishu ${what}: the answer is not whole JSON (${text.length} bytes)`);
       }
       if (response.ok && (data.code === 0 || data.code === undefined)) return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
-      sending(false);
+      sending(response.status >= 500);
       const hints = [
         ...(data.error?.field_violations ?? []).map((each) => `${each.field ?? "?"}: ${each.description ?? ""}`),
         ...(data.error?.helps ?? []).flatMap((each) => (each.url ? [`help: ${each.url}`] : [])),
@@ -1172,6 +1173,7 @@ export class FeishuChannel implements ChannelAdapter {
       }
       const limited = data.code === RATE_CODE || data.code === SEND_RATE_CODE || (response.status === 429 && data.code !== QUOTA_CODE);
       if (attempt === 1 && limited && error.retryAfter !== undefined && error.retryAfter <= 5) {
+        sending(false);
         await sleep(Math.max(error.retryAfter, 0.2) * 1000, undefined, { signal });
         continue;
       }

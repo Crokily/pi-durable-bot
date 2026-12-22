@@ -15,18 +15,24 @@
 (* Outage.tla for that decision.                                           *)
 (*                                                                         *)
 (* Assumptions:                                                            *)
-(* - findSent is exact: a message the platform accepted is found by its    *)
-(*   send ID. (Slack: the adapter reads the channel history.) Only Slack   *)
-(*   has that. On Discord a post again carries the same nonce, which       *)
-(*   Discord matches for a few minutes, and Feishu a uuid, for an hour;    *)
-(*   Telegram, Teams, WeChat and WhatsApp cannot look. There a crash       *)
-(*   between PlatformSend and Record can post twice, which this model does *)
-(*   not show.                                                             *)
+(* - With CanLook, findSent is exact, or it fails: a message the platform  *)
+(*   accepted is found by its send ID. (Slack: the channel history. Email: *)
+(*   the Sent folder, which proves an email went out, never that it did    *)
+(*   not, so without a copy there findSent fails.) Without CanLook         *)
+(*   (Telegram, Teams, WeChat, WhatsApp), a send whose outcome is not      *)
+(*   known is not posted again: the call fails and says so.                *)
+(* - Pots' own automatic line is posted again when its outcome is not      *)
+(*   known, also on email and without CanLook. This model does not show    *)
+(*   that repeat.                                                          *)
+(* - Discord (a nonce) and Feishu (a uuid) drop a repeat of a send ID for  *)
+(*   some time. In that time the outbox posts again there, and after it    *)
+(*   does as without CanLook. This model does not show the repeat.         *)
 (* - One call at a time per send ID (one tool call). A second concurrent   *)
 (*   call fails on the primary key of gw_outbox and sends nothing.         *)
 (* - A send ID has one address. A call again with a send ID that gw_outbox *)
 (*   has, also from a script with another text and destination, sends the *)
-(*   first call's text to its destination, in that address's line.         *)
+(*   first call's text to its destination, in that address's line, unless  *)
+(*   the first surely did not go out: then it is a new send.               *)
 (* - The sends come in the order of the calls, also when pi-durable runs   *)
 (*   the unfinished ones again after a crash: it starts the tool calls of  *)
 (*   an answer in call order, and resumes unfinished tasks in that order.  *)
@@ -50,6 +56,7 @@ CONSTANTS
     Calls,      \* the destination address of each send, in the order of the calls
     Notices,    \* the calls that may be skipped when their turn comes
     Failures,   \* TRUE: the platform may refuse a post, or take it and lose its answer
+    CanLook,    \* TRUE: the channel has findSent
     MaxCrashes
 
 \* A person and their existing DM can reach the same chat. Either address can go first,
@@ -64,7 +71,7 @@ Addresses == {Calls[s] : s \in SendIds}
 Address(s) == Calls[s]
 
 VARIABLES
-    outbox,    \* durable: gw_outbox state per send ID, "none", "sending" or "sent"
+    outbox,    \* durable: gw_outbox state per send ID, "none", "sending", "unsent" or "sent"
     posted,    \* the platform: its messages, as send IDs, in the order it took them
     done,      \* pi-durable has the tool's result, or an automatic line's call ended (also when skipped)
     pc,        \* in memory: where the running send call is
@@ -125,15 +132,15 @@ Skip(s) ==
     /\ asked' = [asked EXCEPT ![s] = "none"]
     /\ UNCHANGED <<outbox, posted, crashes, retried, kept, given, mismatched>>
 
-\* log.outbox(sendId): sent -> return it; sending -> a crash left it unclear; nothing -> record "sending" first. The send
-\* gives the adapter what the record keeps, when there is one, else what this call says.
+\* log.outbox(sendId): sent -> return it; sending -> its outcome is not known; unsent or nothing -> record "sending" first. The send
+\* gives the adapter what the record keeps, when it may have gone out, else what this call says.
 Read(s) ==
     /\ pc[s] = "read"
     /\ pc' = [pc EXCEPT ![s] = CASE outbox[s] = "sent" -> "finish"
                                  [] outbox[s] = "sending" -> "check"
                                  [] OTHER -> "begin"]
     /\ IF outbox[s] = "sent" THEN Leave(s) ELSE UNCHANGED line
-    /\ given' = [given EXCEPT ![s] = IF outbox[s] = "none" THEN asked[s] ELSE kept[s]]
+    /\ given' = [given EXCEPT ![s] = IF outbox[s] \in {"none", "unsent"} THEN asked[s] ELSE kept[s]]
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, mismatched>>
 
 \* log.outboxStart: the intent to send is on disk before the platform hears of it, with what the send carries (text,
@@ -156,9 +163,18 @@ Rejected(s) ==
 
 \* adapter.findSent: check, then send.
 Check(s) ==
+    /\ CanLook
     /\ pc[s] = "check"
     /\ pc' = [pc EXCEPT ![s] = IF Copies(s) > 0 THEN "record" ELSE "send"]
     /\ UNCHANGED <<outbox, posted, done, line, crashes, retried, asked, kept, given, mismatched>>
+
+\* The channel cannot look: the call fails and says that the message may have been sent.
+Untold(s) ==
+    /\ ~CanLook
+    /\ pc[s] = "check"
+    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ Leave(s)
+    /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
 
 \* adapter.send: the platform takes the message.
 PlatformSend(s) ==
@@ -168,10 +184,21 @@ PlatformSend(s) ==
     /\ pc' = [pc EXCEPT ![s] = "record"]
     /\ UNCHANGED <<outbox, done, line, crashes, retried, asked, kept, given>>
 
-\* The platform refuses the post, or findSent fails: nothing is posted, the call fails, gw_outbox stays "sending".
+\* Nothing is posted, and the call fails: the platform refuses the post, or no request reached it. The outbox knows that
+\* (NotSent or a connection that did not open, "unsent"), or cannot tell it from a lost answer ("sending").
 Refused(s) ==
     /\ Failures
-    /\ pc[s] \in {"check", "send"}
+    /\ pc[s] = "send"
+    /\ \E state \in {"unsent", "sending"} : outbox' = [outbox EXCEPT ![s] = state]
+    /\ pc' = [pc EXCEPT ![s] = "failed"]
+    /\ Leave(s)
+    /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
+
+\* findSent fails, or finds no copy of an email: the call fails, gw_outbox stays "sending".
+LookFailed(s) ==
+    /\ Failures
+    /\ CanLook
+    /\ pc[s] = "check"
     /\ pc' = [pc EXCEPT ![s] = "failed"]
     /\ Leave(s)
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
@@ -214,14 +241,14 @@ CrashAndRestart ==
     /\ given' = [s \in SendIds |-> "none"]
     /\ UNCHANGED <<outbox, posted, done, kept, mismatched>>
 
-Step(s) == Call(s) \/ Turn(s) \/ Skip(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ PlatformSend(s) \/ Refused(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
+Step(s) == Call(s) \/ Turn(s) \/ Skip(s) \/ Read(s) \/ Begin(s) \/ Rejected(s) \/ Check(s) \/ Untold(s) \/ PlatformSend(s) \/ Refused(s) \/ LookFailed(s) \/ Lost(s) \/ Record(s) \/ Finish(s)
 
 Next == (\E s \in SendIds : Step(s)) \/ CrashAndRestart
 
 Spec == Init /\ [][Next]_vars /\ \A s \in SendIds : WF_vars(Step(s))
 
 TypeOK ==
-    /\ outbox \in [SendIds -> {"none", "sending", "sent"}]
+    /\ outbox \in [SendIds -> {"none", "sending", "unsent", "sent"}]
     /\ posted \in Seq(SendIds)
     /\ done \in [SendIds -> {"no", "sent", "failed", "skipped"}]
     /\ \A s \in SendIds \ Notices : done[s] # "skipped"
@@ -239,6 +266,9 @@ NoDuplicateSend == \A s \in SendIds : Copies(s) <= 1
 
 \* Nothing is posted that is not recorded first: a send refused before its record posts nothing.
 RecordedFirst == \A s \in SendIds : Copies(s) > 0 => outbox[s] # "none"
+
+\* A send recorded as not gone out is not on the platform.
+UnsentIsNotPosted == \A s \in SendIds : outbox[s] = "unsent" => Copies(s) = 0
 
 \* Every post of a send answers what its record keeps, also when a call again after a crash said another message.
 SameAnswer == ~mismatched

@@ -144,7 +144,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group or forum (a list of threads, such as a Discord forum or a Telegram group with topics). description: what the place is for, as the platform shows it.
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
-- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers).
+- gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers). state: sent, unsent (it did not go out), or sending (on its way, or it is not known whether it went out).
 - gw_inbox(channel, event_id, received_at, raw, state, error, once_message, later_press): the raw events as received. For single-use buttons, once_message is the message they are on. later_press is 1 after the first press.
 - gw_forms(name, form, updated_at): the forms stored with pots form add; form is the platform's JSON.
 - gw_spans(span_id, trace_id, parent_id, name, start_at, end_at, status, error, attributes, links): what the gateway did, the last 7 days. One trace per wake: name wake (attributes reason, place, events, submission), its sends (name send, attributes send, to, result). pots trace shows them.
@@ -292,6 +292,7 @@ export class MessageLog extends Context.Service<
     lineId(notice: OutageNotice, lineOf: (address: Address) => Address): Effect.Effect<string | undefined, LogError>;
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
     outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
+    outboxUnsent(sendId: string): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
     getState(key: string): Effect.Effect<string | undefined, LogError>;
     setState(key: string, value: string): Effect.Effect<void, LogError>;
@@ -620,9 +621,12 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering FROM gw_outbox WHERE send_id = ?", sendId)),
 
     outboxStart: (sendId, to, text, line) =>
-      dbAt((now) =>
-        sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null),
-      ),
+      dbAt(async (now) => {
+        await sql.run("DELETE FROM gw_outbox WHERE send_id = ? AND state = 'unsent'", sendId);
+        await sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null);
+      }),
+
+    outboxUnsent: (sendId) => db(() => sql.run("UPDATE gw_outbox SET state = 'unsent' WHERE send_id = ?", sendId)),
 
     outboxDone: (sendId, message) =>
       dbAt((now) => sql.run("UPDATE gw_outbox SET state = 'sent', message = ?, sent_at = ? WHERE send_id = ?", message, now, sendId)),

@@ -1,0 +1,10 @@
+import { subscribe } from "node:diagnostics_channel";
+
+const failedToOpen = new WeakSet<object>();
+
+/** Node's fetch and undici give the error of a connection that did not open (DNS, connect, TLS) here, and the same error to its request: https://github.com/nodejs/undici/blob/v8.12.4/docs/docs/api/DiagnosticsChannel.md#undiciclientconnecterror */
+subscribe("undici:client:connectError", (event) => void failedToOpen.add((event as { error: Error }).error));
+
+export function notConnected(error: unknown): boolean {
+  return error instanceof Error && (failedToOpen.has(error) || notConnected(error.cause));
+}

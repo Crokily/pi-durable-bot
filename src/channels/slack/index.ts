@@ -24,7 +24,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { nestedOf } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
@@ -808,8 +808,9 @@ class SlackChannel implements ChannelAdapter {
   async #send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const markdown = this.#outgoing(text);
     const refused = refusal(markdown);
-    if (refused) throw new Error(refused);
-    const { channel, threadTs } = await this.#target(to);
+    if (refused) throw new NotSent(refused);
+    if (!this.#sdk) throw new NotSent(`channel ${this.id} is not connected yet`);
+    const { channel, threadTs } = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(channel));
     const posted = await this.#post(channel, threadTs, markdown, sendId);
     if ("place" in posted) return posted;
@@ -839,7 +840,7 @@ class SlackChannel implements ChannelAdapter {
       } catch (error) {
         if (!unclear) {
           const code = (error as { code?: string } | undefined)?.code;
-          if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw error;
+          if (code !== ErrorCode.RequestError && code !== ErrorCode.HTTPError) throw refusedBySlack(error) ? NotSent.from(slackError(error)) : error;
           unclear = true;
         }
         const left = maxRetryTime - (Date.now() - started);
@@ -986,6 +987,12 @@ function slackError(error: unknown): Error {
   // The Slack SDK adds an empty response_metadata when Slack sent none: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts#L930-L932
   if (answer.response_metadata && typeof answer.response_metadata === "object" && Object.keys(answer.response_metadata).length === 0) delete answer.response_metadata;
   return new Error(`${error.message}. Slack's answer: ${JSON.stringify(answer)}`, { cause: error });
+}
+
+/** With internal_error and fatal_error, "It's possible some aspect of the operation succeeded": https://docs.slack.dev/reference/methods/chat.postMessage#errors */
+function refusedBySlack(error: unknown): boolean {
+  const { code, data } = error as { code?: string; data?: { error?: string } };
+  return code === ErrorCode.RateLimitedError || (code === ErrorCode.PlatformError && /^[a-z_]+$/.test(data?.error ?? "") && data?.error !== "internal_error" && data?.error !== "fatal_error");
 }
 
 async function explained<T>(work: Promise<T>): Promise<T> {

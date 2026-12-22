@@ -1,6 +1,8 @@
+import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
+import { NotSent } from "../../core/channel.ts";
 
 export interface Server {
   readonly host: string;
@@ -184,12 +186,21 @@ export class Imap {
    */
   async send(smtp: Server, raw: Buffer, envelope: { from: string; to: string[] }): Promise<{ serverId?: string; refused: string[] }> {
     const transport = transportOf(smtp);
+    let loggedIn = false;
+    // nodemailer reads the message only once it is connected and logged in: https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/smtp-transport/index.ts
+    const message = Readable.from((function* () {
+      loggedIn = true;
+      yield raw;
+    })());
     try {
-      const info = (await transport.sendMail({ envelope, raw })) as { response?: string; serverMessageId?: string; rejected?: (string | { address?: string })[] };
+      const info = (await transport.sendMail({ envelope, raw: message })) as { response?: string; serverMessageId?: string; rejected?: (string | { address?: string })[] };
       const named = /<([^<>\s@]+@[^<>\s]+)>/.exec(String(info.response ?? ""))?.[0];
       const serverId = info.serverMessageId ?? named;
       const refused = (info.rejected ?? []).map((each) => (typeof each === "string" ? each : (each.address ?? ""))).filter(Boolean);
       return { ...(serverId ? { serverId } : {}), refused };
+    } catch (error) {
+      const { responseCode = 0 } = error as { responseCode?: number };
+      throw !loggedIn || responseCode >= 400 ? NotSent.from(error) : error;
     } finally {
       transport.close();
     }

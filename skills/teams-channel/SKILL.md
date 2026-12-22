@@ -125,7 +125,7 @@ In a channel, a reply in a thread is `/v3/conversations/<channel ID>;messageid=<
 ## Limits
 
 - A message can have about 28 KB (as UTF-8 bytes). A longer text is refused, not cut: send it in parts, or as a page.
-- Teams keeps nothing of Pots' on a message, so if the computer stops between Teams taking a message you sent and Pots recording it, the message can go out twice.
+- Teams keeps nothing of Pots' on a message, so if the computer stops between Teams taking a message you sent and Pots recording it, Pots cannot know that it went out. It does not send it again; you decide.
 - Reactions: Teams tells you only about reactions on your own messages. You can react with 👍 ❤️ 😆 😮 😢 😠 👀 ✅ 🚀 📌; other emoji are refused.
 - You never get the messages of other bots, also with the permissions of step 5.
 - When an organisation does not let owners grant the permissions of step 5, you get only messages that @mention you in channels and group chats. If people say you missed messages there, that is the likely reason: tell the person to ask their admin.

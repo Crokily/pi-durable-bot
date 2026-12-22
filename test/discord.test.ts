@@ -2,9 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordChannel } from "../src/channels/discord/index.ts";
-import type { ChannelSink, Happening } from "../src/core/channel.ts";
+import { type ChannelSink, type Happening, NotSent } from "../src/core/channel.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
 import { trackPresses } from "./support/buttons.ts";
 
@@ -756,6 +756,22 @@ describe("Discord channel", () => {
     expect(content()).toBe(full);
   });
 
+  it("says that a send surely did not go out when Discord refused it or was not there, and not when an earlier try may have gone through", async () => {
+    const { fake, channel } = await connect();
+    const answers: Reply[] = [];
+    fake.route("POST", "/channels/(\\d+)/messages", () => answers.shift());
+    const failure = () => channel.send("discord:#20", "hi", "s1").then(() => undefined, (error: unknown) => error);
+    const refused = () => new Reply(403, { message: "Missing Access", code: 50001 });
+    answers.push(refused());
+    expect(await failure()).toBeInstanceOf(NotSent);
+    answers.push(new Reply(503, { message: "unavailable" }), refused());
+    const unclear = await failure();
+    expect(String(unclear)).toContain("Missing Access");
+    expect(unclear).not.toBeInstanceOf(NotSent);
+    await fake.close();
+    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent), { timeout: 10_000 });
+  });
+
   it("sends with a nonce from the send ID, and replies as Discord replies", async () => {
     const { fake, channel, gateway, translate } = await connect();
     await gateway([["THREAD_CREATE", { ...thread("600", "20", "Release plan"), newly_created: true }], ["THREAD_CREATE", thread("800", "21", "New idea")]], 2);
@@ -793,7 +809,6 @@ describe("Discord channel", () => {
     expect(fake.requested("POST", "/users/@me/channels").map((request) => request.body)).toEqual([{ recipient_id: "200" }]);
     expect(body().path).toBe("/channels/700/messages");
     expect(dm).toMatchObject({ place: "discord:#700", message: "discord:#700/907" });
-    expect(await channel.findSent("discord:#20", "tool:abc", 0)).toBeUndefined();
 
     await channel.send("discord:#20", "<@discord:@200> in <@discord:#20>", "tool:at");
     expect(body().body).toMatchObject({ content: "<@200> in <#20>" });

@@ -116,6 +116,32 @@ export interface SentMessage {
   readonly raw: unknown;
 }
 
+export const MAY_HAVE_BEEN_SENT = "it may have gone through (a message may have been sent)";
+
+export class NotSent extends Error {
+  static from(error: unknown): NotSent {
+    return error instanceof NotSent ? error : new NotSent(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+export class Unclear extends Error {
+  constructor(why: string, options?: ErrorOptions) {
+    super(`${why.replace(/\.$/, "")}; ${MAY_HAVE_BEEN_SENT}, so it was not sent again`, options);
+  }
+
+  static from(error: unknown): Unclear {
+    return error instanceof Unclear ? error : new Unclear(error instanceof Error ? error.message : String(error), { cause: error });
+  }
+}
+
+export async function beforePost<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw NotSent.from(error);
+  }
+}
+
 export interface AutomaticLine {
   readonly answering: Address;
 }
@@ -131,7 +157,8 @@ export interface ChannelAdapter {
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage>;
   checkText?(to: Address, text: string, line?: AutomaticLine): string | undefined | Promise<string | undefined>;
-  findSent(to: Address, sendId: string, since: number): Promise<SentMessage | undefined>;
+  findSent?(to: Address, sendId: string, since: number): Promise<SentMessage | undefined>;
+  readonly repeatsDroppedFor?: number;
   react(message: Address, emoji: string, remove: boolean): Promise<void>;
   call(method: string, params: Record<string, unknown>): Promise<unknown>;
   fetchFile?(file: FileInfo, signal: AbortSignal): Promise<Uint8Array | AsyncIterable<Uint8Array>>;

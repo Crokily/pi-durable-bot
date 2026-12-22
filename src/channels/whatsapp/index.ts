@@ -17,7 +17,9 @@ import type {
   PlaceInfo,
   SentMessage,
 } from "../../core/channel.ts";
+import { NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 const MAX_TEXT = 4096;
 const REQUEST_MS = 30_000;
@@ -415,10 +417,6 @@ class WhatsAppChannel implements ChannelAdapter {
     return numbers.size === 1 && only ? only : this.#phoneNumberId!;
   }
 
-  async findSent(_to: Address, _sendId: string, _since: number): Promise<SentMessage | undefined> {
-    return undefined;
-  }
-
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
     if (parsed.kind !== "message") throw new Error(`not a message address: ${message}`);
@@ -564,8 +562,10 @@ class WhatsAppChannel implements ChannelAdapter {
 
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
     if (!this.#token) throw new Error(`channel ${this.id} is not started`);
+    const failed = (why: string, reached: boolean, cause?: unknown) => (method === "POST" && reached ? new Unclear(why, { cause }) : new NotSent(why, { cause }));
     const timeout = AbortSignal.timeout(this.#requestMs);
     const stopping = this.#stopping.signal;
+    if (stopping.aborted) throw new NotSent(`channel ${this.id} stopped`);
     let response: Response;
     let text: string;
     try {
@@ -577,24 +577,29 @@ class WhatsAppChannel implements ChannelAdapter {
       });
       text = await response.text();
     } catch (error) {
-      if (signal?.aborted || !(timeout.aborted || stopping.aborted)) throw error;
-      const why = timeout.aborted ? `WhatsApp did not answer within ${Math.ceil(this.#requestMs / 1000)} s` : `channel ${this.id} stopped`;
-      throw new Error(method === "POST" ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
+      if (signal?.aborted) throw error;
+      const why = timeout.aborted
+        ? `WhatsApp did not answer within ${Math.ceil(this.#requestMs / 1000)} s`
+        : stopping.aborted
+          ? `channel ${this.id} stopped`
+          : `WhatsApp did not answer: ${String((error as { cause?: unknown }).cause ?? error)}`;
+      throw failed(why, !notConnected(error), error);
     }
+    const refused = response.status >= 400 && response.status < 500;
     let json: unknown;
     try {
       json = text ? JSON.parse(text) : undefined;
     } catch {
-      throw new Error(`WhatsApp answered ${response.status} with something that is not JSON`);
+      throw failed(`WhatsApp answered ${response.status} with something that is not JSON`, !refused);
     }
     const error = (json as { error?: WaError } | undefined)?.error;
-    if (error) throw new WhatsAppError(describe(error), error.code);
-    if (!response.ok) throw new Error(`WhatsApp answered ${response.status} ${response.statusText}`);
+    if (error) throw method === "POST" && response.status >= 500 ? new Unclear(describe(error)) : new WhatsAppError(describe(error), error.code);
+    if (!response.ok) throw failed(`WhatsApp answered ${response.status} ${response.statusText}`, !refused);
     return json as T;
   }
 }
 
-class WhatsAppError extends Error {
+class WhatsAppError extends NotSent {
   readonly code: number | undefined;
   constructor(message: string, code: number | undefined) {
     super(message);

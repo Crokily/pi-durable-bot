@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel } from "../src/channels/feishu/index.ts";
-import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type Happening, NotSent } from "../src/core/channel.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
 import { trackPresses } from "./support/buttons.ts";
 
@@ -528,6 +528,17 @@ describe("Feishu channel: sending", () => {
     const { channel } = await connect({ fake, requestMs: 300 });
     fake.route("POST", "/im/v1/messages", () => new Reply(429, { code: 230020, msg: "send rate limit" }, { "x-ogw-ratelimit-reset": "5" }));
     await expect(channel.send(`feishu:#${GROUP}`, "on it", "send-r")).rejects.toThrow(/^Feishu POST \/im\/v1\/messages: no answer within 1 s$/);
+  });
+
+  it("says that a send surely did not go out when Feishu refused it or was not there, and not after a server error", async () => {
+    const { fake, channel } = await connect();
+    const failure = () => channel.send(`feishu:#${GROUP}`, "on it", "send-1").then(() => undefined, (error: unknown) => error);
+    fake.route("POST", "/im/v1/messages", () => new Reply(400, { code: 230002, msg: "Bot is not in the chat" }));
+    expect(await failure()).toBeInstanceOf(NotSent);
+    fake.route("POST", "/im/v1/messages", () => new Reply(500, { code: 2200, msg: "Internal Error" }));
+    expect(String(await failure())).toMatch(/Internal Error.*; it may have gone through/);
+    await fake.close();
+    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent), { timeout: 10_000 });
   });
 
   it("gives a request that sends a file more time, by the file's size", async () => {

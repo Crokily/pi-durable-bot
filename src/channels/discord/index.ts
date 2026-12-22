@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -8,7 +9,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DiscordFormatConverter } from "@chat-adapter/discord";
 import { convertEmojiPlaceholders, defaultEmojiResolver } from "chat";
-import { ChannelType, Client, ComponentType, DiscordAPIError, Events, GatewayIntentBits, HTTPError, InteractionResponseType, InteractionType, MessageReferenceType, MessageType, REST, type RequestMethod } from "discord.js";
+import { ChannelType, Client, ComponentType, DefaultRestOptions, DiscordAPIError, Events, GatewayIntentBits, HTTPError, InteractionResponseType, InteractionType, MessageReferenceType, MessageType, REST, type RequestMethod } from "discord.js";
 import type {
   Address,
   ButtonPress,
@@ -24,10 +25,12 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { beforePost, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { linkBareUrls } from "../markdown.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
   | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
@@ -231,7 +234,7 @@ export class DiscordChannel implements ChannelAdapter {
         GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.DirectMessageReactions,
       ],
-      rest: { api: this.#api },
+      rest: { api: this.#api, makeRequest: watchedRequest },
     });
     (client as unknown as EventEmitter).on(Events.Raw, (packet: { t: string | null; s: number | null; d: any }) => this.#receive(sink, packet));
     client.on(Events.Error, (error) => sink.log("discord.js error", { error: String(error) }));
@@ -1005,16 +1008,21 @@ export class DiscordChannel implements ChannelAdapter {
   async #send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const content = outgoing(this.id, text);
     const refused = refusal(content);
-    if (refused) throw new Error(refused);
-    const target = await this.#target(to);
+    if (refused) throw new NotSent(refused);
+    const target = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(target.place));
-    const message = (await this.#rest.post(`/channels/${target.thread ?? target.place}/messages`, {
-      body: {
-        content,
-        nonce: createHash("sha256").update(sendId).digest("base64url").slice(0, 25),
-        enforce_nonce: true,
-        ...(target.reply ? { message_reference: { message_id: target.reply } } : {}),
-      },
+    const tries = { mayHaveGone: false };
+    const post = () =>
+      this.#rest.post(`/channels/${target.thread ?? target.place}/messages`, {
+        body: {
+          content,
+          nonce: createHash("sha256").update(sendId).digest("base64url").slice(0, 25),
+          enforce_nonce: true,
+          ...(target.reply ? { message_reference: { message_id: target.reply } } : {}),
+        },
+      });
+    const message = (await posting.run(tries, () => explained(post())).catch((error: unknown) => {
+      throw (tries.mayHaveGone ? Unclear : NotSent).from(error);
     })) as ApiMessage;
     const raw: Raw = { source: "sent", sendId, message, ...(target.thread ? { parent: target.place } : {}) };
     return { message: this.#messageAt(target, message.id), place: this.place(target.place), raw };
@@ -1039,10 +1047,8 @@ export class DiscordChannel implements ChannelAdapter {
     await rest.post(`/channels/${channel}/typing`);
   }
 
-  /** A message's nonce comes only in its MESSAGE_CREATE event, not when it is fetched: https://github.com/discordjs/discord-api-types/blob/0.38.57/payloads/v10/message.ts#L125-L130 */
-  async findSent(_to: Address, _sendId: string, _since: number): Promise<SentMessage | undefined> {
-    return undefined;
-  }
+  /** Discord checks a nonce against "the past few minutes": https://docs.discord.com/developers/resources/message#create-message-json/form-params */
+  readonly repeatsDroppedFor = 2 * 60_000;
 
   async #target(to: Address, rest = this.#rest): Promise<{ place: string; thread?: string; reply?: string }> {
     const parsed = this.#parse(to);
@@ -1168,6 +1174,21 @@ function discordError(error: unknown): Error {
   }
   return error instanceof Error ? error : new Error(String(error));
 }
+
+const posting = new AsyncLocalStorage<{ mayHaveGone: boolean }>();
+
+/** @discordjs/rest tries again after a timeout, a reset connection or a 5xx, and throws only the last failure: https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/handlers/Shared.ts */
+const watchedRequest: typeof DefaultRestOptions.makeRequest = async (url, init) => {
+  const tries = posting.getStore();
+  try {
+    const response = await DefaultRestOptions.makeRequest(url, init);
+    if (tries && (response.status < 400 || response.status >= 500)) tries.mayHaveGone = true;
+    return response;
+  } catch (error) {
+    if (tries && !notConnected(error)) tries.mayHaveGone = true;
+    throw error;
+  }
+};
 
 async function explained<T>(work: Promise<T>): Promise<T> {
   try {

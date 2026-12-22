@@ -109,7 +109,7 @@ EOF
 ## Limits
 
 - A message can have at most 2000 characters. A longer text is refused, not cut: send it in parts.
-- A send carries a nonce, so Discord does not post it twice when it is sent again after a crash. Discord checks this only for a few minutes; a resend after that posts a second copy.
+- A send carries a nonce, so Discord does not post it twice when Pots sends it again within 2 minutes. After that, Pots does not send it again when it cannot know whether it went out; you decide.
 - You get no events when people leave a server, and a join only from the server's welcome message, when the server posts one: Discord sends these events only with the Server Members intent, which this channel does not use.
 - Discord's system messages, such as a pin, a new channel name or a boost, and thread starts and changes, are `system` events in the log, not messages; their text says what happened, and a pin is about the pinned message. One that came while you were not running is not read again.
 - File URLs stop working after about a day. To download an old file again, get a new URL with `call`: method `POST /attachments/refresh-urls`, params `{"attachment_urls": ["<old URL>"]}`.

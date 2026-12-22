@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
-import type { ChannelAdapter, ChannelSink, FileInfo } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type FileInfo, NotSent } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
 import { waitFor } from "./support/gateway.ts";
 import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
@@ -376,6 +376,15 @@ describe("WeChat channel: sending", () => {
     expect(wechat.calls("sendmessage")).toHaveLength(1);
   });
 
+  it("says that a send surely did not go out when WeChat refused it, and not when WeChat gave no message ID", async () => {
+    await channel.start(sink());
+    const failure = () => channel.send(`wechat:#${ALICE}`, "hi", "s-1").then(() => undefined, (error: unknown) => error);
+    wechat.script("sendmessage", { ret: -2, errmsg: "prepare failed" });
+    expect(await failure()).toBeInstanceOf(NotSent);
+    wechat.script("sendmessage", { ret: 0 });
+    expect(await failure()).not.toBeInstanceOf(NotSent);
+  });
+
   it("shows typing with a ticket from getconfig, asked for once, and cancels it", async () => {
     wechat.push(textMessage("52", "hi"));
     await channel.start(sink());
@@ -405,7 +414,6 @@ describe("WeChat channel: sending", () => {
   it("has no reactions, and finds no sent message", async () => {
     await channel.start(sink());
     await expect(channel.react(`wechat:#${ALICE}/52`, "👍", false)).rejects.toThrow("WeChat's ClawBot chat has no reactions");
-    expect(await channel.findSent(`wechat:#${ALICE}`, "s-1", 0)).toBeUndefined();
   });
 });
 

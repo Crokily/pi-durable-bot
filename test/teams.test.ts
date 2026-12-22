@@ -10,6 +10,7 @@ import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { type Unreachable, unreachable } from "./support/unreachable.ts";
 
 const CLIENT_ID = "11111111-2222-3333-4444-555555555555";
 const BOT = { id: `28:${CLIENT_ID}`, name: "Pots" };
@@ -690,22 +691,17 @@ describe("Teams: sending", () => {
     expect(Date.now() - started).toBeGreaterThan(1_000);
   });
 
-  it("posts a message again when the connection failed with no route to Teams, also on every address Node tried", async () => {
-    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 3000 } } });
+  it.each<Unreachable>(["it refuses the connection", "it refuses the connection on every address", "it resets the TLS handshake"])("posts a message again when no connection to Teams was made: %s", async (how) => {
+    const { channel, fake } = await connect({ endpoints: { timeouts: { request: 2000, retry: 3000 } } });
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
-    const connectError = (code: string) => Object.assign(new Error(`connect ${code} 10.0.0.1:443`), { code });
+    const { url, close } = await unreachable(how);
+    cleanup.push(close);
     const realFetch = globalThis.fetch;
-    const failing = vi.spyOn(globalThis, "fetch");
+    const failing = vi.spyOn(globalThis, "fetch").mockImplementationOnce((_input, init) => realFetch(url, init));
     cleanup.push(async () => failing.mockRestore());
-    failing.mockImplementation(realFetch);
-    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: connectError("ENETUNREACH") }));
     expect((await channel.send(`teams:#${CHAT}`, "hi", "s1")).message).toBe(`teams:#${CHAT}/1731800000200`);
-    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), connectError("EHOSTUNREACH")]) }));
-    expect((await channel.send(`teams:#${CHAT}`, "hi", "s2")).message).toBe(`teams:#${CHAT}/1731800000200`);
-    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
-    failing.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new AggregateError([connectError("ECONNREFUSED"), Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })]) }));
-    await expect(channel.send(`teams:#${CHAT}`, "hi", "s3")).rejects.toThrow(/may have been sent/);
-    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(2);
+    expect(failing).toHaveBeenCalledTimes(2);
+    expect(fake.requested("POST", "/teams/v3/conversations/.*/activities")).toHaveLength(1);
   });
 
   it("says a message may have been sent when the channel stops while its post is out", async () => {

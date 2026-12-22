@@ -772,7 +772,7 @@ describe("the note the agent reads when its model answers again", () => {
     const note = renderModelBack(failing([]), [line("sent"), line("unsent"), line("sending")], at + MINUTE, status);
     expect(note).toMatch(/"a sent line"\n/);
     expect(note).toMatch(/"a unsent line" \(not delivered: the chat app did not take it\)\n/);
-    expect(note).toMatch(/"a sending line"; it may have gone through \(a message may have been sent\), so it was not sent again\n/);
+    expect(note).toMatch(/"a sending line"; it may have gone through \(a message may have been sent\)\n/);
   });
 
   it("names several runs that ended", () => {

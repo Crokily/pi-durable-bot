@@ -91,6 +91,8 @@ const peeks = () =>
 const one = async (raw: unknown): Promise<Happening> => (await channel!.translate(raw))[0]!;
 const state = () => JSON.parse(readFileSync(join(dir, "channels", "email.json"), "utf8"));
 
+const MISSING = /^the Sent folder does not have the email; it may have gone through/;
+
 describe("email channel: receiving", () => {
   it("starts after the email the mailbox has, stores each new one as IDLE tells, and changes no message", async () => {
     server.deliver(await email({ from: COLIN, to: BOT, subject: "old", text: "from before" }, signed));
@@ -117,7 +119,7 @@ describe("email channel: receiving", () => {
     expect(channel!.placeOf(h.message!)).toBe(h.place!.address);
     expect(channel!.placeOf("email:@colin@example.com")).toBeUndefined();
     await channel!.send("email:@colin@example.com", "Done\nDone.", "read-only-1");
-    await channel!.findSent!(h.place!.address, "read-only-2", Date.now() - 60_000);
+    await expect(channel!.findSent!(h.place!.address, "read-only-2", Date.now() - 60_000)).rejects.toThrow(MISSING);
     for (const message of server.control.listMessages("INBOX")) expect(message.flags).toEqual([]);
     const commands = server.imap.control.journal({ type: "imap" }).map((entry) => ("command" in entry ? entry.command : ""));
     expect(commands).toContain("EXAMINE");
@@ -831,7 +833,7 @@ describe("email channel: sending", () => {
     const found = await channel!.findSent!(colin, "send-copy", Date.now() - 60_000);
     expect(found).toMatchObject({ message: expect.stringMatching(/^email:#[0-9a-f]{16}\//), place });
     expect((await one(found!.raw)).text).toBe("Subject: Hi\nTo: colin@example.com\n\nhello\n\n-- \nJuno, Colin's AI assistant");
-    expect(await channel!.findSent!(colin, "never-sent", Date.now() - 60_000)).toBeUndefined();
+    await expect(channel!.findSent!(colin, "never-sent", Date.now() - 60_000)).rejects.toThrow(MISSING);
     server.imap.script.add({ on: "command", command: "UID SEARCH", mailbox: "Sent", send: "$TAG NO [UNAVAILABLE] Try again later\r\n", times: 1 });
     await expect(channel!.findSent!(colin, "send-copy", Date.now() - 60_000)).rejects.toThrow("refused to search");
     server.deliver(await email({ from: COLIN, to: BOT, subject: "Re: Hi", text: "ok", inReplyTo: "<0100019b-server-id@email.amazonses.com>", references: ["<0100019b-server-id@email.amazonses.com>"], messageId: "<ok@x>" }, signed));
@@ -865,7 +867,7 @@ describe("email channel: sending", () => {
     expect(await channel!.findSent!(colin, "old-2", since)).toMatchObject({ place: "email:#fedcba9876543210" });
     expect(state().ids["<ses-2@amazonses.com>"]).toEqual(["fedcba9876543210"]);
     await copy({ "Message-ID": "<ses-3@amazonses.com>", "X-Pots-Send-Id": "old-3" });
-    expect(await channel!.findSent!(colin, "old-3", Date.now())).toBeUndefined();
+    await expect(channel!.findSent!(colin, "old-3", Date.now())).rejects.toThrow(MISSING);
     await channel!.send(colin, "Hi\nhello", "shared");
     await copy({ "Message-ID": (await simpleParser(server.received[0]!.raw)).messageId!, "X-Pots-Send": mark("shared"), "X-Pots-Send-Id": "shared" });
     await channel!.stop();
@@ -873,7 +875,7 @@ describe("email channel: sending", () => {
     try {
       channel = createChannel(server.config(secrets, {}) as ChannelConfig, { botDir: other, botName: "Rex", log: () => {} }, dns);
       await channel.start(sink());
-      expect(await channel.findSent!(colin, "shared", Date.now())).toBeUndefined();
+      await expect(channel.findSent!(colin, "shared", Date.now())).rejects.toThrow(MISSING);
     } finally {
       await channel?.stop();
       channel = undefined;

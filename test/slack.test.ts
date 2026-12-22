@@ -1244,7 +1244,7 @@ describe("sending", () => {
       return channel.send("slack:#C0GENERAL", "hello", "tool:1").then(() => undefined, (thrown: unknown) => thrown);
     };
     expect(await failure("not_in_channel")).toBeInstanceOf(NotSent);
-    expect(await failure("internal_error")).not.toBeInstanceOf(NotSent);
+    for (const answer of ["internal_error", "", "<html>proxy error</html>"]) expect(await failure(answer)).not.toBeInstanceOf(NotSent);
     fake.route("conversations.open", () => ({ ok: false, error: "user_not_found" }));
     await expect(channel.send("slack:@U0ALICE", "hello", "tool:2")).rejects.toBeInstanceOf(NotSent);
   });

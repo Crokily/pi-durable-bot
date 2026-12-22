@@ -1,16 +1,20 @@
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
+import { createChannel as emailChannel } from "../src/channels/email/index.ts";
 import { TeamsChannel } from "../src/channels/teams/index.ts";
 import { createChannel as telegram } from "../src/channels/telegram/index.ts";
 import { createChannel as whatsapp } from "../src/channels/whatsapp/index.ts";
 import { type Address, type ChannelAdapter, NotSent, type SentMessage } from "../src/core/channel.ts";
+import type { Sql } from "../src/core/sql.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
 import { FILES_DIR, MemoryChannel, SETTINGS } from "./support/core.ts";
+import { mailServer, PASSWORD, resolver } from "./support/email.ts";
+import { type Unreachable, unreachable } from "./support/unreachable.ts";
 
 const MAY = /it may have gone through \(a message may have been sent\), so it was not sent again$/;
 
@@ -26,7 +30,7 @@ function folder(): string {
   return dir;
 }
 
-async function openGateway(dir: string, channel: ChannelAdapter) {
+async function openGateway(dir: string, ...channels: ChannelAdapter[]) {
   const sql = await openDatabase(join(dir, "bot.sqlite"));
   const gateway = await Gateway.open(sql, {
     bot: "coworker",
@@ -36,13 +40,15 @@ async function openGateway(dir: string, channel: ChannelAdapter) {
     filesDir: FILES_DIR,
     print: () => {},
   });
-  await gateway.start({ name: "Coworker", isWorkingOn: () => false, deliver: async () => ({ submission: "s" }), responsibilities: async () => "" }, [channel]);
+  await gateway.start({ name: "Coworker", isWorkingOn: () => false, deliver: async () => ({ submission: "s" }), responsibilities: async () => "" }, channels);
   cleanup.push(async () => {
     await gateway.stop();
     await sql.close();
   });
   return { gateway, sql };
 }
+
+const stateOf = async (sql: Sql, sendId: string) => (await sql.get<{ state: string }>("SELECT state FROM gw_outbox WHERE send_id = ?", sendId))?.state;
 
 type Next = "take" | "lose the answer" | "never answer" | "refuse" | "fail";
 
@@ -192,21 +198,46 @@ describe.each(Object.entries(APPS))("a send on %s, which cannot look a message u
     expect(platform.took).toEqual(["Dinner at 7"]);
   });
 
-  it("posts with the same send ID after there was no connection to the app", async () => {
+  it.each<Unreachable>(["it refuses the connection", "it resets the TLS handshake"])("posts with the same send ID after there was no connection to the app: %s", async (how) => {
     const { platform, channel } = await app.open();
-    const { gateway } = await openGateway(folder(), channel());
+    const { gateway, sql } = await openGateway(folder(), channel());
+    const { url, close } = await unreachable(how);
+    cleanup.push(close);
     const realFetch = globalThis.fetch;
     let online = false;
-    const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      if (online || !String(init?.body).includes("Dinner")) return realFetch(input, init);
-      throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND app.example"), { code: "ENOTFOUND" }) });
-    });
+    const fetching = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => realFetch(online || !String(init?.body).includes("Dinner") ? input : url, init));
     cleanup.push(() => fetching.mockRestore());
     await expect(gateway.send("reminder-1", app.to, "Dinner at 7")).rejects.not.toThrow(MAY);
+    expect(await stateOf(sql, "reminder-1")).toBe("unsent");
     online = true;
     platform.next.push("lose the answer");
     await expect(gateway.send("reminder-1", app.to, "Dinner at 7")).rejects.toThrow(MAY);
     await expect(gateway.send("reminder-1", app.to, "Dinner at 7")).rejects.toThrow(MAY);
+    expect(platform.took).toEqual(["Dinner at 7"]);
+  });
+
+  it("posts with the same send ID after a wrong address", async () => {
+    const { platform, channel } = await app.open();
+    const { gateway, sql } = await openGateway(folder(), channel());
+    const wrong = `${app.to.split(":")[0]}:Alice`;
+    await expect(gateway.send("reminder-1", wrong, "Dinner at 7")).rejects.toThrow(new RegExp(`^(not a|bad) \\w+ address: ${wrong}$`));
+    expect(await stateOf(sql, "reminder-1")).toBe("unsent");
+    await gateway.send("reminder-1", app.to, "Dinner at 7");
+    await gateway.send("reminder-1", app.to, "Dinner at 7");
+    expect(platform.took).toEqual(["Dinner at 7"]);
+  });
+
+  it("posts with the same send ID after the channel stopped before the request", async () => {
+    const { platform, channel } = await app.open();
+    const dir = folder();
+    const stopped = channel();
+    const { gateway, sql } = await openGateway(dir, stopped);
+    await stopped.stop();
+    await expect(gateway.send("reminder-1", app.to, "Dinner at 7")).rejects.toThrow(/^channel \w+ stopped$/);
+    expect(await stateOf(sql, "reminder-1")).toBe("unsent");
+    await gateway.stop();
+    const restarted = await openGateway(dir, channel());
+    await restarted.gateway.send("reminder-1", app.to, "Dinner at 7");
     expect(platform.took).toEqual(["Dinner at 7"]);
   });
 });
@@ -241,14 +272,50 @@ describe("a channel that says nothing about how a send ended", () => {
     expect(channel.platform).toHaveLength(2);
   });
 
-  it("posts one of Pots' own lines once when its outcome is not known", async () => {
+  it("does not post again after the clock went back", async () => {
+    const channel = new NewChannel();
+    channel.lose = true;
+    const { gateway, sql } = await openGateway(folder(), channel);
+    await expect(gateway.send("s1", "mem:#general", "hi")).rejects.toThrow(MAY);
+    await sql.run("UPDATE gw_outbox SET created_at = created_at + 3600000");
+    await expect(gateway.send("s1", "mem:#general", "hi")).rejects.toThrow(MAY);
+    Object.assign(channel, { repeatsDroppedFor: 60_000 });
+    await expect(gateway.send("s1", "mem:#general", "hi")).rejects.toThrow(MAY);
+    expect(channel.platform).toHaveLength(1);
+  });
+
+  it("takes a send while it connects for the first time, and one between two tries goes out later with the same send ID", async () => {
+    const channel = new NewChannel();
+    const connecting = Promise.withResolvers<void>();
+    const start = vi.spyOn(channel, "start").mockReturnValueOnce(connecting.promise);
+    const stop = vi.spyOn(channel, "stop");
+    const { gateway, sql } = await openGateway(folder());
+    const added = gateway.addChannel(channel);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    await gateway.send("s1", "mem:#general", "early");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanup.push(() => void vi.useRealTimers());
+    connecting.reject(new Error("no network yet"));
+    await added;
+    expect(stop).toHaveBeenCalledTimes(1);
+    await expect(gateway.send("s2", "mem:#general", "hi")).rejects.toThrow(/^channel mem is stopped, not connected$/);
+    expect(await stateOf(sql, "s2")).toBe("unsent");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(start).toHaveBeenCalledTimes(2);
+    await gateway.send("s2", "mem:#general", "hi");
+    expect(channel.platform.map(({ text }) => text)).toEqual(["early", "hi"]);
+  });
+
+  it("posts one of Pots' own lines again when its outcome is not known, until it knows that it went out", async () => {
     const channel = new NewChannel();
     channel.lose = true;
     const { gateway } = await openGateway(folder(), channel);
     const line = { sendId: "stuck:1:mem:#general", place: "mem:#general", text: "I am stuck", since: Date.now() };
     await expect(gateway.postLine(line)).rejects.toThrow(MAY);
-    await expect(gateway.postLine(line)).rejects.toThrow(MAY);
-    expect(channel.platform).toHaveLength(1);
+    channel.lose = false;
+    await gateway.postLine(line);
+    await gateway.postLine(line);
+    expect(channel.platform).toHaveLength(2);
   });
 
   it("does not post again after a crash in a second try of a send that did not go out the first time", async () => {
@@ -309,4 +376,58 @@ describe("a channel that can look a message up", () => {
     expect(await gateway.send("s2", "mem:#general", "ho")).toMatchObject({ message: "mem:#general/s2" });
     expect(channel.platform.map((each) => each.text)).toEqual(["hi", "ho"]);
   });
+});
+
+describe("a send by email", () => {
+  const to = "email:@colin@example.com";
+
+  async function open(options: Parameters<typeof mailServer>[0], change?: (server: Awaited<ReturnType<typeof mailServer>>) => void, smtpPort?: number) {
+    const server = await mailServer(options);
+    cleanup.push(() => server.close());
+    change?.(server);
+    const dir = folder();
+    writeFileSync(join(dir, "email.env"), `EMAIL_PASSWORD=${PASSWORD}\n`);
+    const config = server.config(join(dir, "email.env"));
+    const channel = emailChannel({ ...config, smtp: { ...config.smtp, port: smtpPort ?? server.smtpPort } }, env(dir), resolver({}));
+    return { server, channel, ...(await openGateway(dir, channel)) };
+  }
+
+  it("is not sent again when the answer was lost and Sent does not have it, but one of Pots' own lines is", async () => {
+    const { server, gateway, channel } = await open({ loseAnswer: () => true });
+    await expect(gateway.send("s1", to, "Hi")).rejects.toThrow(MAY);
+    await expect(gateway.send("s1", to, "Hi")).rejects.toThrow(/^the Sent folder does not have the email; it may have gone through/);
+    expect(server.received).toHaveLength(1);
+    vi.spyOn(channel, "checkText").mockResolvedValue(undefined);
+    const line = { sendId: "stuck:1:email", place: to, text: "I am stuck", since: Date.now() };
+    await expect(gateway.postLine(line)).rejects.toThrow(MAY);
+    await expect(gateway.postLine(line)).rejects.toThrow(MAY);
+    expect(server.received).toHaveLength(3);
+  }, 30_000);
+
+  it("is found in Sent when the answer was lost", async () => {
+    const { server, gateway } = await open({ keepSent: true, loseAnswer: () => true });
+    await expect(gateway.send("s1", to, "Hi")).rejects.toThrow(MAY);
+    expect(await gateway.send("s1", to, "Hi")).toMatchObject({ recovered: true });
+    expect(server.received).toHaveLength(1);
+  }, 30_000);
+
+  it("is sent with the same send ID after the SMTP server closed the connection before its greeting, also when there is no Sent folder", async () => {
+    let connections = 0;
+    let smtpPort = 0;
+    const flaky = createTcpServer((socket) => {
+      if (++connections === 2) return void socket.end();
+      const upstream = connect(smtpPort, "127.0.0.1");
+      socket.on("error", () => upstream.destroy()).pipe(upstream).on("error", () => socket.destroy()).pipe(socket);
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => new Promise<void>((resolve) => flaky.close(() => resolve())));
+    const { server, gateway, sql } = await open({}, (opened) => {
+      smtpPort = opened.smtpPort;
+      opened.control.deleteMailbox("Sent");
+    }, (flaky.address() as AddressInfo).port);
+    await expect(gateway.send("s1", to, "Hi")).rejects.toThrow(/^Connection closed unexpectedly$/);
+    expect(await stateOf(sql, "s1")).toBe("unsent");
+    await gateway.send("s1", to, "Hi");
+    expect(server.received).toHaveLength(1);
+  }, 30_000);
 });

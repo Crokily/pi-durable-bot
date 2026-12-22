@@ -282,6 +282,17 @@ bot 通过 pi 自带的 MCP 支持使用 [MCP](https://modelcontextprotocol.io) 
 
 详见 [docs/computer.md](docs/computer.md#mcp-servers)（英文）：`pots mcp` 命令和登录。
 
+<a id="community-projects"></a>
+
+## 大家用 Pots 做的东西
+
+这些是别人做的，不属于 Pots。能管理 bot 的 app 也能读到 bot 的聊天、用到你的 SSH 密钥，运行前请先看看它的代码。
+
+- [Herbotz](https://github.com/hertz-hwang/herbotz)，作者 hertz-hwang：原生 Mac app，管理这台 Mac 和 SSH 服务器上的 bot。可以跟 bot 聊天，看它们在其他聊天软件里的对话，改它们的设置和记忆。
+- [pots-ui](https://github.com/ninehills/pots-ui)，作者 ninehills：多台电脑上的 bot 的看板，有桌面版和网页版（网页版请设置访问令牌）。可以看每个 bot 和它的子 agent 在做什么、历史记录和 token 用量。作者说后续不会维护。
+
+你也给 Pots 做了东西？提一个 pull request，加到这里。
+
 <a id="how-it-decides-to-act"></a>
 
 ## 它怎么决定要不要行动

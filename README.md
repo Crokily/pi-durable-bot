@@ -268,6 +268,15 @@ The bot uses [MCP](https://modelcontextprotocol.io) servers through pi's own MCP
 
 More in [docs/computer.md](docs/computer.md#mcp-servers): the `pots mcp` commands and sign-ins.
 
+## Community projects
+
+Made by other people, not part of Pots. An app that manages your bots can read their chats and use your SSH keys, so look at its code before you run it.
+
+- [Herbotz](https://github.com/hertz-hwang/herbotz) by hertz-hwang: a native Mac app for the bots on your Mac and your SSH servers. Talk to them, read their chats in other apps, and edit their settings and memory.
+- [pots-ui](https://github.com/ninehills/pots-ui) by ninehills: a dashboard for bots on several computers, as a desktop app or a web page (give the web page an access token). See what each bot and its helpers are doing, their history, and the tokens they use. Its author does not plan to maintain it.
+
+Made something for Pots? Open a pull request that adds it here.
+
 ## How it decides to act
 
 ```mermaid

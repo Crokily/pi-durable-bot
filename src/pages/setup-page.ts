@@ -11,6 +11,7 @@ export interface PageOptions {
   quickTunnel?: boolean;
   lan?: boolean;
   local?: boolean;
+  kit?: string;
 }
 
 type NotePage = "init" | "login" | "chat";
@@ -39,7 +40,7 @@ export function setupHeaders(): Record<string, string> {
   return headers;
 }
 
-const kit = "../../__pots/kit/";
+const KIT = "../../__pots/kit/";
 
 function connectionNote(options: PageOptions, page: NotePage): string | undefined {
   const words = SETUP_WORDS[options.lang];
@@ -48,7 +49,7 @@ function connectionNote(options: PageOptions, page: NotePage): string | undefine
 }
 
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {
-  const { lang, quickTunnel, lan, local } = options;
+  const { lang, quickTunnel, lan, local, kit = KIT } = options;
   const words = SETUP_WORDS[lang];
   const page: NotePage | undefined = script === "init/init" ? "init" : script === "login/login" ? "login" : script === "init/chat" ? "chat" : undefined;
   const note = page ? connectionNote(options, page) : undefined;
@@ -82,9 +83,9 @@ ${
 </html>`;
 }
 
-export function endedPage(lang: Language, title: string, note: string, done = false, facts = {}): string {
+export function endedPage(lang: Language, title: string, note: string, done = false, facts = {}, kit = KIT): string {
   return shell(
-    { lang },
+    { lang, kit },
     title,
     `<section class="scene center"><div class="welcome" aria-hidden="true"${done ? ' data-pose="logo"' : ""}></div>
 <h1>${escape(title)}</h1><p>${escape(note)}</p></section>`,
@@ -93,9 +94,9 @@ export function endedPage(lang: Language, title: string, note: string, done = fa
   );
 }
 
-export function renderNotRunning(name: string, lang: Language): string {
+export function renderNotRunning(name: string, lang: Language, kit = KIT): string {
   const w = SETUP_WORDS[lang];
-  return endedPage(lang, fill(w.notRunningTitle, { name }), fill(w.queued, { name }), false, { wait: true });
+  return endedPage(lang, fill(w.notRunningTitle, { name }), fill(w.queued, { name }), false, { wait: true }, kit);
 }
 
 export function renderSetupPage(view: { person: string; local: boolean }, options: PageOptions & { others: readonly string[] }): string {

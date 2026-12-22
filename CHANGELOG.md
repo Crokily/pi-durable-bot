@@ -7,6 +7,9 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 ### Changed
 - **Pots' notes on models compare Claude Fable 5.2 and GPT-6.3 Astra with Claude Opus 5.6.** Independent tests now put both a little below Opus 5.6. The notes still called Fable 5.2 Anthropic's strongest model and compared both with Opus 5.5.
 
+### Fixed
+- **Page and password links wait while the bot restarts**, as login links do since 0.9.10. Such a link said "Not found" until the bot was back. Now it says that the bot isn't running, and it goes on by itself once the bot runs. Answers sent from an open page in that time are sent again until the bot takes them. What you type on a password page in that time is not saved: the page comes back empty, and you type it again.
+
 ## 0.9.11 (2026-12-22)
 
 Pots runs on pi 1.11.0, so a bot can use Claude Opus 5.6 and Sonnet 5.6. And a bot now knows that its earlier pages, with every command it ran and what came back, stay in its database.

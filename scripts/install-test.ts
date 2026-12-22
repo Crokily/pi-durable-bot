@@ -1,5 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,38 +158,77 @@ async function repack(version: string): Promise<string> {
   return join(dir, `pi-durable-bot-${version}.tgz`);
 }
 
-async function updatesItself(version: string, then: "restart" | "install"): Promise<void> {
-  const path = (file: string) => (/\s/.test(file) ? `'${file.replaceAll("\\", "/")}'` : file.replaceAll("\\", "/"));
-  const tgz = await repack(version);
-  const service = `pots service ${then}${then === "install" && mode === "system" ? " --system" : ""}`;
-  const command = `npm install --global --prefix ${path(prefix)} --no-audit --no-fund ${path(tgz)} && ${service}`;
+const published = new Map<string, Buffer>();
+const registry = createServer((request, response) => {
+  const url = request.url ?? "/";
+  const base = `http://${request.headers.host}`;
+  const file = /^\/tarballs\/(.+)\.tgz$/.exec(url)?.[1];
+  if (file) return void response.end(published.get(file));
+  if (url !== "/pi-durable-bot") return void response.writeHead(302, { location: `https://registry.npmjs.org${url}` }).end();
+  const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as object;
+  const versions = Object.fromEntries(
+    [...published].map(([version, tgz]) => [version, { ...manifest, version, dist: { tarball: `${base}/tarballs/${version}.tgz`, integrity: `sha512-${createHash("sha512").update(tgz).digest("base64")}` } }]),
+  );
+  response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ name: "pi-durable-bot", "dist-tags": { latest: [...published.keys()].at(-1) }, versions }));
+});
+
+async function publish(version: string): Promise<{ npm_config_registry: string; npm_config_prefix: string }> {
+  published.set(version, readFileSync(await repack(version)));
+  if (!registry.listening) await new Promise<void>((resolve) => registry.listen(0, "127.0.0.1", resolve));
+  return { npm_config_registry: `http://127.0.0.1:${(registry.address() as AddressInfo).port}/`, npm_config_prefix: prefix };
+}
+
+const inBash = (file: string) => (/\s/.test(file) ? `'${file.replaceAll("\\", "/")}'` : file.replaceAll("\\", "/"));
+
+async function personUpdates(version: string): Promise<void> {
+  Object.assign(env, await publish(version));
+  const said = await must(pots, ["update", version]);
+  delete env.npm_config_registry;
+  delete env.npm_config_prefix;
+  if (!said.includes(`The gateway runs Pots ${version}.`)) await failWithLogs(`pots update ${version} did not say that the gateway runs it`);
+  await waitForBot();
+}
+
+async function potsUpdate(version: string): Promise<string> {
+  const settings = Object.entries(await publish(version)).map(([name, value]) => `${name}=${inBash(value)}`);
+  return `${settings.join(" ")} pots update ${version}`;
+}
+
+async function npmAndServiceInstall(version: string): Promise<string> {
+  return `npm install --global --prefix ${inBash(prefix)} --no-audit --no-fund ${inBash(await repack(version))} && pots service install${mode === "system" ? " --system" : ""}`;
+}
+
+async function updatesItself(version: string, command: string): Promise<void> {
   const asked = model.requests.length;
   const starts = (await startedVersions()).length;
   await run(pots, ["chat", "--bot", bot, "-m", `please run: ${command}`, "--timeout", "20"]);
   const deadline = Date.now() + 240_000;
   while (!(await startedVersions()).slice(starts).includes(version)) {
-    if (Date.now() > deadline) await failWithLogs(`after the bot ran ${service}, no gateway of Pots ${version} started`);
+    if (Date.now() > deadline) await failWithLogs(`after the bot ran ${command}, no gateway of Pots ${version} started`);
     await pause(1_000);
   }
   await waitForBot();
   const status = await must(pots, ["status"]);
-  if (!/^service: installed/m.test(status)) await failWithLogs(`the service is not installed after the bot ran ${service}`);
+  if (!/^service: installed/m.test(status)) await failWithLogs(`the service is not installed after the bot ran ${command}`);
   const told = () => model.requests.slice(asked).some((request) => request.messages.some((message) => message.role === "tool" && message.content.includes("was interrupted")));
   const toldBy = Date.now() + 60_000;
   while (!told()) {
-    if (Date.now() > toldBy) await failWithLogs(`the bot was not told that the restart cut its command ${service}`);
+    if (Date.now() > toldBy) await failWithLogs(`the bot was not told that the restart cut its command ${command}`);
     await pause(500);
   }
   if (process.platform !== "linux" && !readFileSync(join(potsHome, "logs", "service.log"), "utf8").includes(`Pots ${version} runs as process`))
     await failWithLogs(`logs/service.log does not say that Pots ${version} runs`);
   const again = await must(pots, ["chat", "--bot", bot, "-m", "hello again", "--timeout", "120"]);
-  if (!again.includes("CI: ack: [wake] DM")) await failWithLogs(`the bot did not answer after it ran ${service}`);
+  if (!again.includes("CI: ack: [wake] DM")) await failWithLogs(`the bot did not answer after it ran ${command}`);
 }
 
 if (!foregroundGateway) {
   const [major, minor, patch] = (JSON.parse(readFileSync(join(repo, "package.json"), "utf8")) as { version: string }).version.split(/[.-]/).map(Number);
-  await updatesItself(`${major}.${minor}.${patch! + 1}`, "restart");
-  await updatesItself(`${major}.${minor}.${patch! + 2}`, "install");
+  const next = (step: number) => `${major}.${minor}.${patch! + step}`;
+  await personUpdates(next(1));
+  await updatesItself(next(2), await potsUpdate(next(2)));
+  await updatesItself(next(3), await npmAndServiceInstall(next(3)));
+  registry.close();
 }
 
 if (foregroundGateway) {

@@ -19,7 +19,7 @@ import type {
 } from "../../core/channel.ts";
 import { NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
-import { notConnected } from "../not-connected.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 const MAX_TEXT = 4096;
 const REQUEST_MS = 30_000;
@@ -561,10 +561,11 @@ class WhatsAppChannel implements ChannelAdapter {
   }
 
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
-    if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
+    if (!this.#token) throw new Error(`channel ${this.id} is not started`);
     const failed = (why: string, reached: boolean, cause?: unknown) => (method === "POST" && reached ? new Unclear(why, { cause }) : new NotSent(why, { cause }));
     const timeout = AbortSignal.timeout(this.#requestMs);
     const stopping = this.#stopping.signal;
+    if (stopping.aborted) throw new NotSent(`channel ${this.id} stopped`);
     let response: Response;
     let text: string;
     try {

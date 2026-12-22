@@ -10,9 +10,7 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 
 ### Fixed
 - **Page and password links wait while the bot restarts**, as login links do since 0.9.10. Such a link said "Not found" until the bot was back. Now it says that the bot isn't running, and it goes on by itself once the bot runs. Answers sent from an open page in that time are sent again until the bot takes them. What you type on a password page in that time is not saved: the page comes back empty, and you type it again.
-
-### Fixed
-- **A message is no longer posted twice when a chat app takes it and its answer is lost**, or when Pots stops in the middle of a send. On Telegram, Teams, WhatsApp and WeChat, a second try with the same send ID posted it again. Now Pots tells the bot that the message may have been sent, and the bot decides whether to say it again. On Slack and email, Pots looks for the message first, as before. Discord, Feishu and Lark drop a repeat themselves for some time; after it, Pots does not post again there either. A send that surely did not go out, for example without a network, is still posted by a second try.
+- **A message is no longer posted twice when a chat app takes it and its answer is lost**, or when Pots stops in the middle of a send. A second try with the same send ID posted it again on Telegram, Teams, WhatsApp and WeChat, on Discord, Feishu and Lark after some time, and on email when Sent had no copy. Now Pots looks for the message where it can (Slack, email). Elsewhere the bot hears that it may have been sent, and decides whether to say it again. A send that surely did not go out, for example without a network, is still posted by a second try.
 
 ## 0.9.11 (2026-12-22)
 

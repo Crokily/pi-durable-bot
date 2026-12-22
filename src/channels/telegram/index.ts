@@ -23,7 +23,7 @@ import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
-import { notConnected } from "../not-connected.ts";
+import { notConnected } from "../../core/not-connected.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 type TgMessage = TelegramMessage & {
@@ -579,7 +579,7 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
-    const target = await beforePost(this.#target(to));
+    const target = await beforePost(() => this.#target(to));
     await this.#lookUp(text, target.chat);
     const markdown = this.#outgoing(text);
     const refused = tooLong(richLength(markdown), MAX_RICH);
@@ -643,7 +643,6 @@ class TelegramChannel implements ChannelAdapter {
     },
   };
 
-  /** The Bot API has no method to get a message by its chat and message ID (https://github.com/tdlib/telegram-bot-api/issues/62). */
   /**
    * allow_sending_without_reply sends even when the message replied to is not found, and is always False for a reply in
    * another chat or forum topic (https://core.telegram.org/bots/api#replyparameters).
@@ -770,7 +769,7 @@ class TelegramChannel implements ChannelAdapter {
     params: Record<string, unknown> | FormData = {},
     { signal: caller, retry = true, ms = this.#requestMs }: { signal?: AbortSignal; retry?: boolean; ms?: number } = {},
   ): Promise<T> {
-    if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
+    if (!this.#token) throw new Error(`channel ${this.id} is not started`);
     const json = !(params instanceof FormData);
     const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
     const deadline = Date.now() + total;
@@ -780,6 +779,7 @@ class TelegramChannel implements ChannelAdapter {
     let reached = false;
     try {
       for (let attempt = 1; ; attempt++) {
+        signal.throwIfAborted();
         reached = true;
         const response = await fetch(`${this.#apiUrl}/bot${this.#token}/${method}`, {
           method: "POST",

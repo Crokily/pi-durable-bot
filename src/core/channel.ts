@@ -116,7 +116,7 @@ export interface SentMessage {
   readonly raw: unknown;
 }
 
-export const MAY_HAVE_BEEN_SENT = "it may have gone through (a message may have been sent), so it was not sent again";
+export const MAY_HAVE_BEEN_SENT = "it may have gone through (a message may have been sent)";
 
 export class NotSent extends Error {
   static from(error: unknown): NotSent {
@@ -126,7 +126,7 @@ export class NotSent extends Error {
 
 export class Unclear extends Error {
   constructor(why: string, options?: ErrorOptions) {
-    super(`${why.replace(/\.$/, "")}; ${MAY_HAVE_BEEN_SENT}`, options);
+    super(`${why.replace(/\.$/, "")}; ${MAY_HAVE_BEEN_SENT}, so it was not sent again`, options);
   }
 
   static from(error: unknown): Unclear {
@@ -134,9 +134,9 @@ export class Unclear extends Error {
   }
 }
 
-export async function beforePost<T>(work: Promise<T>): Promise<T> {
+export async function beforePost<T>(work: () => Promise<T>): Promise<T> {
   try {
-    return await work;
+    return await work();
   } catch (error) {
     throw NotSent.from(error);
   }

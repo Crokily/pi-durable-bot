@@ -30,7 +30,7 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
-import { notConnected } from "../not-connected.ts";
+import { notConnected } from "../../core/not-connected.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 type Raw =
@@ -1022,7 +1022,7 @@ export class TeamsChannel implements ChannelAdapter {
     const { text: content, entities } = this.#outgoing(text);
     const refused = refusal(content);
     if (refused) throw new NotSent(refused);
-    const target = await beforePost(this.#target(to));
+    const target = await beforePost(() => this.#target(to));
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
     // An in-thread reply goes to /replyChains/<root> of the containing chat (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads#send-an-in-thread-reply).

@@ -292,7 +292,7 @@ export class MessageLog extends Context.Service<
     lineId(notice: OutageNotice, lineOf: (address: Address) => Address): Effect.Effect<string | undefined, LogError>;
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
     outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
-    outboxState(sendId: string, state: "sending" | "unsent"): Effect.Effect<void, LogError>;
+    outboxUnsent(sendId: string): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
     getState(key: string): Effect.Effect<string | undefined, LogError>;
     setState(key: string, value: string): Effect.Effect<void, LogError>;
@@ -621,11 +621,12 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     outbox: (sendId) => db(() => sql.get<OutboxRecord>("SELECT send_id, to_address, text, state, message, created_at, answering FROM gw_outbox WHERE send_id = ?", sendId)),
 
     outboxStart: (sendId, to, text, line) =>
-      dbAt((now) =>
-        sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null),
-      ),
+      dbAt(async (now) => {
+        await sql.run("DELETE FROM gw_outbox WHERE send_id = ? AND state = 'unsent'", sendId);
+        await sql.run("INSERT INTO gw_outbox (send_id, to_address, text, state, created_at, answering) VALUES (?, ?, ?, 'sending', ?, ?)", sendId, to, text, now, line?.answering ?? null);
+      }),
 
-    outboxState: (sendId, state) => db(() => sql.run("UPDATE gw_outbox SET state = ? WHERE send_id = ?", state, sendId)),
+    outboxUnsent: (sendId) => db(() => sql.run("UPDATE gw_outbox SET state = 'unsent' WHERE send_id = ?", sendId)),
 
     outboxDone: (sendId, message) =>
       dbAt((now) => sql.run("UPDATE gw_outbox SET state = 'sent', message = ?, sent_at = ? WHERE send_id = ?", message, now, sendId)),

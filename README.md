@@ -112,7 +112,7 @@ Most AI bots are a command line with a chat bubble. You @ them, they answer, the
 | **What it remembers** | This thread, maybe | One long memory across every channel, kept on disk |
 | **How it works** | Calls the tools someone wired in | Writes and runs its own code on its own computer |
 | **What happens later** | Nothing | It sets its own reminders and comes back |
-| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Pots never posts the same message twice, except on email with a mail server that keeps no copy in Sent. When the app cannot say whether a message went out, the bot decides whether to say it again ([see why](docs/status.md)) |
+| **After a crash** | Starts over, or sends twice | Picks up where it stopped. A bot's message never goes out twice. When the app cannot say whether one went out, the bot decides whether to say it again ([see why](docs/status.md)) |
 
 ## What it does
 
@@ -180,7 +180,7 @@ More in [docs/memory.md](docs/memory.md): what a memory file holds, the tidy, an
 
 ### 🛟 Durable by design
 
-Built on [pi-durable](https://github.com/earendil-works/pi), every step is journaled. Kill the process in the middle of a task and it continues after restart. Every incoming event is written to disk before it is acknowledged. Every outgoing message carries a send ID, and after a crash the bot checks whether the message already went out before it sends again, where the platform lets it (Slack; Discord, Feishu and Lark for a while; email where the server keeps a copy in Sent; see [Status](docs/status.md)). Messages to one place go out in the order the bot sent them, each once the one before it is posted or has failed, so a reply in several messages reads in order; sends to other places do not wait. A message sent to a person, not to a place, has a line of its own: on Telegram, one to a person (`telegram:@123`) and one to their chat (`telegram:#123`) can arrive in either order.
+Built on [pi-durable](https://github.com/earendil-works/pi), every step is journaled. Kill the process in the middle of a task and it continues after restart. Every incoming event is written to disk before it is acknowledged. Every message the bot sends carries a send ID and goes out at most once: when a crash hides whether it went out, Pots looks for it where the platform lets it (Slack, email), and else the bot decides (see [Status](docs/status.md)). Messages to one place go out in the order the bot sent them, each once the one before it is posted or has failed, so a reply in several messages reads in order; sends to other places do not wait. A message sent to a person, not to a place, has a line of its own: on Telegram, one to a person (`telegram:@123`) and one to their chat (`telegram:#123`) can arrive in either order.
 
 ### When the model cannot answer
 

@@ -114,7 +114,7 @@ A maioria dos bots de IA é um terminal dentro de uma janela de chat. Você dá 
 | **O que lembra** | Talvez esta thread | Uma única memória de longo prazo, compartilhada entre todos os canais e salva no disco |
 | **Como trabalha** | Usa as ferramentas que alguém conectou | Escreve e executa o próprio código no próprio computador |
 | **O que faz depois** | Nada | Agenda os próprios lembretes e volta na hora marcada |
-| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. O Pots nunca publica a mesma mensagem duas vezes, exceto no e-mail, com um servidor que não guarda cópia em Enviados. Quando o aplicativo não consegue dizer se a mensagem saiu, o bot decide se a envia de novo ([veja por quê](docs/status.md)) |
+| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. A mensagem de um bot nunca sai duas vezes. Quando o aplicativo não consegue dizer se ela saiu, o bot decide se a envia de novo ([veja por quê](docs/status.md)) |
 
 ## O que ele faz
 
@@ -182,7 +182,7 @@ Mais em [docs/memory.md](docs/memory.md): o conteúdo de cada arquivo de memóri
 
 ### 🛟 Feito para retomar de onde parou
 
-Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele registra cada etapa num diário de execução. Encerre o processo no meio de uma tarefa e ele continua depois de reiniciar. Todo evento de entrada é gravado no disco antes que o recebimento seja confirmado. Toda mensagem que sai leva um identificador de envio. Depois de uma falha, o bot confere se a mensagem já saiu antes de reenviá-la, nas plataformas que permitem isso (Slack; Discord, Feishu e Lark por um tempo; e-mail, quando o servidor guarda uma cópia em Enviados; veja o [Status](docs/status.md)). As mensagens para um mesmo local saem na ordem em que o bot as enviou, uma após a anterior ser publicada ou falhar. Assim, dá para ler uma resposta dividida em várias mensagens na ordem certa, sem atrasar o envio a outros lugares. Uma mensagem enviada a uma pessoa, e não a um local, tem uma fila própria: no Telegram, uma mensagem para uma pessoa (`telegram:@123`) e outra para o chat dela (`telegram:#123`) podem chegar em qualquer ordem.
+Construído sobre o [pi-durable](https://github.com/earendil-works/pi), ele registra cada etapa num diário de execução. Encerre o processo no meio de uma tarefa e ele continua depois de reiniciar. Todo evento de entrada é gravado no disco antes que o recebimento seja confirmado. Toda mensagem do bot leva um identificador de envio e sai no máximo uma vez: quando uma falha não deixa saber se ela saiu, o Pots a procura onde a plataforma permite (Slack, e-mail); nas outras, o bot decide (veja o [Status](docs/status.md)). As mensagens para um mesmo local saem na ordem em que o bot as enviou, uma após a anterior ser publicada ou falhar. Assim, dá para ler uma resposta dividida em várias mensagens na ordem certa, sem atrasar o envio a outros lugares. Uma mensagem enviada a uma pessoa, e não a um local, tem uma fila própria: no Telegram, uma mensagem para uma pessoa (`telegram:@123`) e outra para o chat dela (`telegram:#123`) podem chegar em qualquer ordem.
 
 ### Quando o modelo não consegue responder
 

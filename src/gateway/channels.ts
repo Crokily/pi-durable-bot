@@ -15,6 +15,7 @@ export class Channels extends Context.Service<
   {
     list(): ChannelAdapter[];
     running(id: string): ChannelAdapter | undefined;
+    started(id: string): boolean;
     connected(id: string): boolean;
     onConnected(listener: (id: string) => Effect.Effect<void>): void;
     adapterFor(address: Address): Effect.Effect<ChannelAdapter, NoChannelForAddress>;
@@ -33,18 +34,25 @@ export class Channels extends Context.Service<
       const adapters = new Map<string, ChannelAdapter>();
       const tasks = yield* FiberMap.make<string>();
       const connecting = yield* FiberMap.make<string, ChannelError | null>();
+      const startedIds = new Set<string>();
       const connectedIds = new Set<string>();
       const listeners: ((id: string) => Effect.Effect<void>)[] = [];
 
       const connectOne = (adapter: ChannelAdapter, sink: ChannelSink, stopOnError = true) => {
         let starting: Promise<void> | undefined;
-        return platform(adapter.id, () => (starting = adapter.start(sink))).pipe(
+        return platform(adapter.id, () => {
+          startedIds.add(adapter.id);
+          return (starting = adapter.start(sink));
+        }).pipe(
           Effect.tap(() => Effect.sync(() => print("channel connected", { channel: adapter.id, me: adapter.me?.address }))),
           Effect.tap(() => Effect.sync(() => connectedIds.add(adapter.id))),
           Effect.tap(() => Effect.forEach(listeners, (listener) => listener(adapter.id), { discard: true })),
           Effect.as(null),
           Effect.catch((error) =>
-            Effect.sync(() => print("channel connect failed", { channel: adapter.id, error: error.message })).pipe(
+            Effect.sync(() => {
+              startedIds.delete(adapter.id);
+              print("channel connect failed", { channel: adapter.id, error: error.message });
+            }).pipe(
               Effect.andThen(stopOnError ? Effect.promise(() => adapter.stop().catch(() => {})) : Effect.void),
               Effect.as(error),
             ),
@@ -93,6 +101,7 @@ export class Channels extends Context.Service<
           const adapter = adapters.get(id);
           if (!adapter) return;
           adapters.delete(id);
+          startedIds.delete(id);
           connectedIds.delete(id);
           yield* FiberMap.remove(tasks, id);
           yield* FiberMap.remove(connecting, id);
@@ -102,6 +111,7 @@ export class Channels extends Context.Service<
       return Channels.of({
         list: () => [...adapters.values()],
         running: (id) => adapters.get(id),
+        started: (id) => startedIds.has(id),
         connected: (id) => adapters.has(id) && connectedIds.has(id),
         onConnected: (listener) => void listeners.push(listener),
         adapterFor: (address) =>
@@ -141,6 +151,7 @@ export class Channels extends Context.Service<
         stop: Effect.gen(function* () {
           yield* FiberMap.clear(tasks);
           yield* FiberMap.clear(connecting);
+          startedIds.clear();
           yield* Effect.forEach(
             [...adapters.values()],
             (adapter) => Effect.promise(() => adapter.stop().catch((error) => print("channel stop failed", { channel: adapter.id, error: message(error) }))),

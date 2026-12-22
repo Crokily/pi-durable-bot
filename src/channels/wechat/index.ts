@@ -8,7 +8,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
 import { VERSION } from "../../core/version.ts";
-import { notConnected } from "../not-connected.ts";
 
 /*
  * Personal WeChat (微信), through Tencent's WeChat ClawBot (微信ClawBot) plugin: the iLink bot API at
@@ -549,7 +548,7 @@ class WeChatChannel implements ChannelAdapter {
   }
 
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
-    if (!this.#token || !this.#base) throw new NotSent(`channel ${this.id} is not started`);
+    if (!this.#token || !this.#base) throw new Error(`channel ${this.id} is not started`);
     if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new NotSent(loginEndedText(this.#secrets));
     const signals = [AbortSignal.timeout(options.timeoutMs ?? API_MS), ...(options.signal ? [options.signal] : [])];
     let response: Response;
@@ -569,7 +568,7 @@ class WeChatChannel implements ChannelAdapter {
       });
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      throw new (notConnected(error) ? NotSent : Error)(`WeChat ${path}: ${String((error as { cause?: unknown }).cause ?? error)}`);
+      throw new Error(`WeChat ${path}: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
     }
     const text = await response.text();
     if (!response.ok) throw new (response.status >= 400 && response.status < 500 ? NotSent : Error)(`WeChat ${path}: HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ""}`);

@@ -809,7 +809,7 @@ class SlackChannel implements ChannelAdapter {
     const markdown = this.#outgoing(text);
     const refused = refusal(markdown);
     if (refused) throw new NotSent(refused);
-    const { channel, threadTs } = await beforePost(explained(this.#target(to)));
+    const { channel, threadTs } = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(channel));
     const posted = await this.#post(channel, threadTs, markdown, sendId);
     if ("place" in posted) return posted;
@@ -991,7 +991,7 @@ function slackError(error: unknown): Error {
 /** With internal_error and fatal_error, "It's possible some aspect of the operation succeeded": https://docs.slack.dev/reference/methods/chat.postMessage#errors */
 function refusedBySlack(error: unknown): boolean {
   const { code, data } = error as { code?: string; data?: { error?: string } };
-  return code === ErrorCode.RateLimitedError || (code === ErrorCode.PlatformError && data?.error !== "internal_error" && data?.error !== "fatal_error");
+  return code === ErrorCode.RateLimitedError || (code === ErrorCode.PlatformError && /^[a-z_]+$/.test(data?.error ?? "") && data?.error !== "internal_error" && data?.error !== "fatal_error");
 }
 
 async function explained<T>(work: Promise<T>): Promise<T> {

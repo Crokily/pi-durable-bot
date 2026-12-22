@@ -10,7 +10,7 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { keepLineBreaks } from "../markdown.ts";
-import { notConnected } from "../not-connected.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }

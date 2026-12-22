@@ -15,11 +15,15 @@
 (* Outage.tla for that decision.                                           *)
 (*                                                                         *)
 (* Assumptions:                                                            *)
-(* - With CanLook, findSent is exact: a message the platform accepted is   *)
-(*   found by its send ID. (Slack: the adapter reads the channel history.  *)
-(*   Email: the Sent folder, where the server keeps a copy.) Without it    *)
+(* - With CanLook, findSent is exact, or it fails: a message the platform  *)
+(*   accepted is found by its send ID. (Slack: the channel history. Email: *)
+(*   the Sent folder, which proves an email went out, never that it did    *)
+(*   not, so without a copy there findSent fails.) Without CanLook         *)
 (*   (Telegram, Teams, WeChat, WhatsApp), a send whose outcome is not      *)
 (*   known is not posted again: the call fails and says so.                *)
+(* - Pots' own automatic line is posted again when its outcome is not      *)
+(*   known, also on email and without CanLook. This model does not show    *)
+(*   that repeat.                                                          *)
 (* - Discord (a nonce) and Feishu (a uuid) drop a repeat of a send ID for  *)
 (*   some time. In that time the outbox posts again there, and after it    *)
 (*   does as without CanLook. This model does not show the repeat.         *)
@@ -27,7 +31,8 @@
 (*   call fails on the primary key of gw_outbox and sends nothing.         *)
 (* - A send ID has one address. A call again with a send ID that gw_outbox *)
 (*   has, also from a script with another text and destination, sends the *)
-(*   first call's text to its destination, in that address's line.         *)
+(*   first call's text to its destination, in that address's line, unless  *)
+(*   the first surely did not go out: then it is a new send.               *)
 (* - The sends come in the order of the calls, also when pi-durable runs   *)
 (*   the unfinished ones again after a crash: it starts the tool calls of  *)
 (*   an answer in call order, and resumes unfinished tasks in that order.  *)
@@ -128,14 +133,14 @@ Skip(s) ==
     /\ UNCHANGED <<outbox, posted, crashes, retried, kept, given, mismatched>>
 
 \* log.outbox(sendId): sent -> return it; sending -> its outcome is not known; unsent or nothing -> record "sending" first. The send
-\* gives the adapter what the record keeps, when there is one, else what this call says.
+\* gives the adapter what the record keeps, when it may have gone out, else what this call says.
 Read(s) ==
     /\ pc[s] = "read"
     /\ pc' = [pc EXCEPT ![s] = CASE outbox[s] = "sent" -> "finish"
                                  [] outbox[s] = "sending" -> "check"
                                  [] OTHER -> "begin"]
     /\ IF outbox[s] = "sent" THEN Leave(s) ELSE UNCHANGED line
-    /\ given' = [given EXCEPT ![s] = IF outbox[s] = "none" THEN asked[s] ELSE kept[s]]
+    /\ given' = [given EXCEPT ![s] = IF outbox[s] \in {"none", "unsent"} THEN asked[s] ELSE kept[s]]
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, mismatched>>
 
 \* log.outboxStart: the intent to send is on disk before the platform hears of it, with what the send carries (text,
@@ -143,7 +148,7 @@ Read(s) ==
 Begin(s) ==
     /\ pc[s] = "begin"
     /\ outbox' = [outbox EXCEPT ![s] = "sending"]
-    /\ kept' = [kept EXCEPT ![s] = given[s]]
+    /\ kept' = [kept EXCEPT ![s] = asked[s]]
     /\ pc' = [pc EXCEPT ![s] = "send"]
     /\ UNCHANGED <<posted, done, line, crashes, retried, asked, given, mismatched>>
 
@@ -152,7 +157,6 @@ Begin(s) ==
 Rejected(s) ==
     /\ Failures
     /\ pc[s] = "begin"
-    /\ outbox[s] = "none"
     /\ pc' = [pc EXCEPT ![s] = "failed"]
     /\ Leave(s)
     /\ UNCHANGED <<outbox, posted, done, crashes, retried, asked, kept, given, mismatched>>
@@ -180,8 +184,8 @@ PlatformSend(s) ==
     /\ pc' = [pc EXCEPT ![s] = "record"]
     /\ UNCHANGED <<outbox, done, line, crashes, retried, asked, kept, given>>
 
-\* The platform refuses the post: nothing is posted, and the call fails. The channel says so (NotSent, "unsent"), or
-\* cannot tell it from a lost answer ("sending").
+\* Nothing is posted, and the call fails: the platform refuses the post, or no request reached it. The outbox knows that
+\* (NotSent or a connection that did not open, "unsent"), or cannot tell it from a lost answer ("sending").
 Refused(s) ==
     /\ Failures
     /\ pc[s] = "send"
@@ -190,7 +194,7 @@ Refused(s) ==
     /\ Leave(s)
     /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
 
-\* findSent fails: the call fails, gw_outbox stays "sending".
+\* findSent fails, or finds no copy of an email: the call fails, gw_outbox stays "sending".
 LookFailed(s) ==
     /\ Failures
     /\ CanLook

@@ -25,12 +25,12 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { beforePost, NotSent } from "../../core/channel.ts";
+import { beforePost, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { linkBareUrls } from "../markdown.ts";
-import { notConnected } from "../not-connected.ts";
+import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
   | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
@@ -1009,7 +1009,7 @@ export class DiscordChannel implements ChannelAdapter {
     const content = outgoing(this.id, text);
     const refused = refusal(content);
     if (refused) throw new NotSent(refused);
-    const target = await beforePost(explained(this.#target(to)));
+    const target = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(target.place));
     const tries = { mayHaveGone: false };
     const post = () =>
@@ -1022,7 +1022,7 @@ export class DiscordChannel implements ChannelAdapter {
         },
       });
     const message = (await posting.run(tries, () => explained(post())).catch((error: unknown) => {
-      throw tries.mayHaveGone ? error : NotSent.from(error);
+      throw (tries.mayHaveGone ? Unclear : NotSent).from(error);
     })) as ApiMessage;
     const raw: Raw = { source: "sent", sendId, message, ...(target.thread ? { parent: target.place } : {}) };
     return { message: this.#messageAt(target, message.id), place: this.place(target.place), raw };

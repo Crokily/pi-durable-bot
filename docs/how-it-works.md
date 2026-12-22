@@ -26,6 +26,15 @@ flowchart LR
 - While it works after a DM, a mention, a click on its button, a child of that place or a message the judge finds it very likely needs to respond to or act on (0.8 or more), people there see it typing, as they see a person type: on Slack its status line in the thread, on Discord, Telegram, Teams and WeChat the platform's typing, on WhatsApp the typing sign that also marks the person's message read; Feishu, Lark and email have none. It stops when the bot sends there (also through `call`), when its work ends, or after 10 minutes.
 - The wake message says where, who, why and when, and gives each new message's text, the first message of its thread or the message it answers where the platform marks a reply, and its files. The gateway downloads files as soon as a message comes, into the bot's `files/tmp/`, so the wake gives their paths on the machine; it deletes them 30 days later, and the log keeps each file's name, type, size and URL, so the bot can download it again. A file over 10 MB is not downloaded, and a download that passes 10 MB, when the channel gave no size, stops and is deleted; the wake waits for the other downloads at most 10 seconds past the moment it would go out without them; for a file that is not saved, it gives the URL, and the bot downloads it itself if it needs it. Earlier messages and other details are in the log.
 
+## When a channel loses its connection
+
+Slack, Discord, Feishu, Lark, Teams' socket, Telegram, WeChat and email hold a connection or ask their platform all the time. When it breaks, it comes back by itself, and the bot knows that it was gone.
+
+- **It connects again.** A channel tells the gateway when its connection dropped, when it is back, and when it gave up. The gateway starts a channel again when it gave up, when a start fails or takes more than 2 minutes, and when the channel has been connecting again for 5 minutes. The first new start is after 5 seconds, and each wait is twice the last one: at most 30 minutes, or 1 minute while the platform cannot be reached. Each start reads the tokens from their file again. Telegram, WeChat and email keep trying by themselves, so the gateway does not start them again after a loss.
+- **It reads what came meanwhile.** On Slack, Discord, Feishu, Lark and Teams, the gateway has the channel read the history of each place. It reads from before the last event that came over the connection, not from when the loss was noticed: a connection can be dead for minutes before anyone knows. Where to read from is in `bot.sqlite`, so a loss, a stop or a crash in the middle does not lose a message, and each message reaches the bot once. The other platforms keep what came and give it when the channel is back.
+- **The bot knows.** When a channel has been disconnected for 5 minutes, the gateway wakes the bot once, and the wake says which channel, since when and the platform's reason. It wakes the bot once more when the channel is connected again and has read what it missed. Meanwhile each other wake has a line that names the disconnected channels. Time the computer slept does not count. While the bot's model cannot answer either, the first of the two wakes is left out, and the second one tells of both.
+- **Where it shows.** The message log has each change, as an event of the kind `connection`, and `pots status` shows a disconnected channel, since when and why.
+
 ## The layers and the bot's folder
 
 ```mermaid
@@ -76,8 +85,8 @@ flowchart LR
 
 | Layer | Job |
 |---|---|
-| Channel adapter | One per channel account. Translates events in and actions out, backfills what it missed. Platform concepts never leave this layer. |
-| Gateway core | Inbox, message log, waker and outbox. The same for every platform. |
+| Channel adapter | One per channel account. Translates events in and actions out, reports when its connection is lost and back, and reads what it missed. Platform concepts never leave this layer. |
+| Gateway core | Inbox, message log, waker, outbox and the channels' connections. The same for every platform. |
 | Bot | Identity, persona, responsibilities, notes, timers, workspace and one long conversation. |
 | Agent | [pi-durable](https://github.com/earendil-works/pi): runs the model, journals every step, owns the tools. |
 

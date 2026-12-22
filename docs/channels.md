@@ -15,6 +15,8 @@ One bot can be in several chat apps at once, with one memory. Tell it which app 
 | **WhatsApp** (preview) | ❌ One DM per person with its business number | ✅ Anyone who writes to the number | ❌ | ⚠️ Reply buttons (up to 3) and lists; forms as WhatsApp Flows | ⚠️ What Meta sends again, for up to 7 days |
 | **Email** | ✅ A conversation with several people, when they copy the bot | ✅ The people on its `wakeFrom` list | ⚠️ When they write to it | ❌ | ✅ |
 
+When a channel loses its connection, it connects again by itself, and the bot is told when that takes more than 5 minutes: see [When a channel loses its connection](how-it-works.md#when-a-channel-loses-its-connection).
+
 The bot also talks with you in the terminal of its computer (`pots chat`). QQ is next. Want another app? [Open an issue](https://github.com/Crokily/pi-durable-bot/issues/new). Each app is one adapter in [`src/channels/`](../src/channels); the core stays the same.
 
 | Channel | What it does there | What it cannot do | How it connects |

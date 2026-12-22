@@ -350,8 +350,8 @@ flowchart LR
 
 | Layer | Job |
 |---|---|
-| Channel adapter | One per channel account. Translates events in and actions out, backfills what it missed. Platform concepts never leave this layer. |
-| Gateway core | Inbox, message log, waker and outbox. The same for every platform. |
+| Channel adapter | One per channel account. Translates events in and actions out, reports when its connection is lost and back, and reads what it missed. Platform concepts never leave this layer. |
+| Gateway core | Inbox, message log, waker, outbox and the channels' connections. The same for every platform. |
 | Bot | Identity, persona, responsibilities, notes, timers, workspace and one long conversation. |
 | Agent | [pi-durable](https://github.com/earendil-works/pi): runs the model, journals every step, owns the tools. |
 

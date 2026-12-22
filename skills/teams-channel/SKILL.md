@@ -129,5 +129,5 @@ In a channel, a reply in a thread is `/v3/conversations/<channel ID>;messageid=<
 - Reactions: Teams tells you only about reactions on your own messages. You can react with 👍 ❤️ 😆 😮 😢 😠 👀 ✅ 🚀 📌; other emoji are refused.
 - You never get the messages of other bots, also with the permissions of step 5.
 - When an organisation does not let owners grant the permissions of step 5, you get only messages that @mention you in channels and group chats. If people say you missed messages there, that is the likely reason: tell the person to ask their admin.
-- After Pots was stopped, or the socket was down, Pots reads what it missed in channels and group chats from Microsoft Graph. DMs are not read again: that needs a permission for every chat of the organisation. Messages someone sent you in a DM while Pots was down are lost; Teams is not known to send events again.
+- After Pots was stopped or disconnected, it reads what it missed in channels and group chats from Microsoft Graph. DMs are not read again: that needs a permission for every chat of the organisation. Messages someone sent you in a DM while Pots was down are lost; Teams is not known to send events again.
 - Teams takes about 7 messages a second, 60 in 30 seconds and 1800 an hour in one conversation. Pots waits and tries again when Teams says to slow down, for up to a minute.

@@ -115,8 +115,12 @@ export class PageRequests {
       const [, token, rest] = page;
       if (rest === undefined) return redirectToFolder(response, method, token, query);
       const found = await this.#openLink(token!);
-      if (!found) return text(response, 404, "Not found.");
       const sub = rest.slice(1);
+      if (!found) {
+        const stopped = await this.#host.stoppedLinks?.()?.livePage(token!);
+        if (!stopped) return text(response, 404, "Not found.");
+        return sub.startsWith("__pots/") ? text(response, 503, notRunning(stopped).error) : notRunningPage(request, response, stopped, path);
+      }
       if (sub === "__pots/info") return method === "GET" ? this.#info(response, found.bot, found.link) : text(response, 405, "Use GET.");
       if (sub === "__pots/submit") return method === "POST" ? this.#submit(request, response, found.bot, found.link) : text(response, 405, "Use POST.");
       if (sub.startsWith("__pots/kit/")) return this.#kit(request, response, sub.slice("__pots/kit/".length));
@@ -125,7 +129,7 @@ export class PageRequests {
       return this.#file(request, response, found.bot, found.link, sub, query);
     }
     const secret = SECRET_PATH.exec(path);
-    if (secret) return this.#secret(request, response, secret[1]!);
+    if (secret) return this.#secret(request, response, secret[1]!, path);
     const desktop = DESKTOP_PATH.exec(path);
     if (desktop) return this.#desktop(request, response, desktop[1]!, desktop[2], query);
     const login = LOGIN_PATH.exec(path);
@@ -590,7 +594,7 @@ export class PageRequests {
     json(response, 200, { ok: true });
   }
 
-  async #secret(request: IncomingMessage, response: ServerResponse, token: string): Promise<void> {
+  async #secret(request: IncomingMessage, response: ServerResponse, token: string, path: string): Promise<void> {
     for (const [name, value] of Object.entries(SECRET_PAGE_HEADERS)) response.setHeader(name, value);
     const method = request.method ?? "GET";
     let found: { bot: BotPages; view: NonNullable<Awaited<ReturnType<BotPages["secretLink"]>>> } | undefined;
@@ -601,7 +605,12 @@ export class PageRequests {
         break;
       }
     }
-    if (!found) return html(response, 404, renderNotFound());
+    if (!found) {
+      const stopped = this.#notRunning("bot_secret_links", token);
+      if (!stopped) return html(response, 404, renderNotFound());
+      if (method === "POST") return redirect(response, path.endsWith("/") ? "./" : token, 303);
+      return notRunningPage(request, response, stopped, path);
+    }
     const { bot, view } = found;
     if (method === "GET" || method === "HEAD") {
       if (view.state === "used") return html(response, 410, renderSecretUsed());
@@ -630,8 +639,13 @@ function pageLanguage(request: IncomingMessage, fallback: Language): Language {
   return pickLanguage(request.headers["accept-language"], fallback, cookie(request, LANGUAGE_COOKIE));
 }
 
-function notRunning(stopped: StoppedLink) {
+function notRunning(stopped: { name: string }) {
   return { ok: false, code: "not-running", error: `${stopped.name} is not running now; try again once it runs.` };
+}
+
+function notRunningPage(request: IncomingMessage, response: ServerResponse, stopped: { name: string }, path: string): void {
+  for (const [name, value] of Object.entries(setupHeaders())) response.setHeader(name, value);
+  html(response, 503, renderNotRunning(stopped.name, pageLanguage(request, language()), `${"../".repeat(path.split("/").length - 2)}__pots/kit/`));
 }
 
 function originError(lang: Language) {
@@ -731,8 +745,8 @@ function redirectToFolder(response: ServerResponse, method: string, token: strin
   return method === "GET" || method === "HEAD" ? redirect(response, `${token}/${query}`) : text(response, 404, "Not found.");
 }
 
-function redirect(response: ServerResponse, location: string): void {
-  response.writeHead(301, { location, "cache-control": "no-store" });
+function redirect(response: ServerResponse, location: string, status = 301): void {
+  response.writeHead(status, { location, "cache-control": "no-store" });
   response.end();
 }
 

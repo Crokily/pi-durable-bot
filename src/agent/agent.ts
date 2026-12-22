@@ -382,7 +382,7 @@ export class Agent {
         description:
           "Say something in a channel. to: a place, thread, message or person address, copied from a wake message or the log. " +
           "A place gets a new message; a thread or message gets a reply in that thread; a person gets a DM. text: Markdown; " +
-          "write <person address> to mention someone. Sent once, also across restarts; on some channels, a crash or a lost connection at the moment of the send can post it twice. Returns the new message's address.",
+          "write <person address> to mention someone. Sent once, also across restarts; when the outcome is not known, the error says so. Returns the new message's address.",
         parameters: obj({ to: str(), text: str() }, { open: true }),
         replay: "safe",
         execute: async (args, api, call) => {

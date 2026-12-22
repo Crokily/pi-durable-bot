@@ -767,6 +767,14 @@ describe("the note the agent reads when its model answers again", () => {
     expect(wake).toMatch(/^\[wake\] ollama\/glm-4\.6 answers again\nNow: .+\nYour children that stopped for ollama\/glm-4\.6, and wait for a message:\n- c1 "prices"/);
   });
 
+  it("says of each line Pots posted whether it went out", () => {
+    const line = (state: string) => ({ place: "test:#general", name: null, text: `a ${state} line`, state, at });
+    const note = renderModelBack(failing([]), [line("sent"), line("unsent"), line("sending")], at + MINUTE, status);
+    expect(note).toMatch(/"a sent line"\n/);
+    expect(note).toMatch(/"a unsent line" \(not delivered: the chat app did not take it\)\n/);
+    expect(note).toMatch(/"a sending line"; it may have gone through \(a message may have been sent\), so it was not sent again\n/);
+  });
+
   it("names several runs that ended", () => {
     const note = renderModelBack(failing([{ at: at - MINUTE, error: "401: the login expired" }, { at, error: TOO_SLOW }]), [], at + MINUTE, status);
     expect(note).toMatch(/\n2 runs ended without an answer: .+ \(401: the login expired\); .+ \(Pots stopped trying: 3 requests .+ may have cost money\)\. The wakes of those runs are earlier in this conversation, with no answer\.\n/);

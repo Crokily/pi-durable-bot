@@ -114,7 +114,7 @@ A maioria dos bots de IA é um terminal dentro de uma janela de chat. Você dá 
 | **O que lembra** | Talvez esta thread | Uma única memória de longo prazo, compartilhada entre todos os canais e salva no disco |
 | **Como trabalha** | Usa as ferramentas que alguém conectou | Escreve e executa o próprio código no próprio computador |
 | **O que faz depois** | Nada | Agenda os próprios lembretes e volta na hora marcada |
-| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. No Slack, nunca envia a mesma mensagem duas vezes. Se a falha acontecer no instante do envio, pode duplicá-lo no Telegram, Teams, WeChat e WhatsApp; no Discord, se voltar mais de alguns minutos depois; no Feishu e no Lark, se voltar mais de uma hora depois; e no e-mail, com um servidor que não guarda cópia em Enviados ([veja por quê](docs/status.md)) |
+| **Depois de uma falha** | Recomeça ou envia duas vezes | Retoma de onde parou. O Pots nunca publica a mesma mensagem duas vezes, exceto no e-mail, com um servidor que não guarda cópia em Enviados. Quando o aplicativo não consegue dizer se a mensagem saiu, o bot decide se a envia de novo ([veja por quê](docs/status.md)) |
 
 ## O que ele faz
 

@@ -7,6 +7,9 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 ### Changed
 - **Pots' notes on models compare Claude Fable 5.2 and GPT-6.3 Astra with Claude Opus 5.6.** Independent tests now put both a little below Opus 5.6. The notes still called Fable 5.2 Anthropic's strongest model and compared both with Opus 5.5.
 
+### Fixed
+- **A message is no longer posted twice when a chat app takes it and its answer is lost**, or when Pots stops in the middle of a send. On Telegram, Teams, WhatsApp and WeChat, a second try with the same send ID posted it again. Now Pots tells the bot that the message may have been sent, and the bot decides whether to say it again. On Slack and email, Pots looks for the message first, as before. Discord, Feishu and Lark drop a repeat themselves for some time; after it, Pots does not post again there either. A send that surely did not go out, for example without a network, is still posted by a second try.
+
 ## 0.9.11 (2026-12-22)
 
 Pots runs on pi 1.11.0, so a bot can use Claude Opus 5.6 and Sonnet 5.6. And a bot now knows that its earlier pages, with every command it ran and what came back, stay in its database.

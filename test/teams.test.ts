@@ -644,7 +644,6 @@ describe("Teams: sending", () => {
     expect(channel.checkText(`teams:#${CHAT}`, long)).toMatch(/about 28000 bytes/);
     await expect(channel.send(`teams:#${CHAT}`, long, "s1")).rejects.toThrow(/about 28000 bytes/);
     expect(fake.requests).toEqual([]);
-    expect(await channel.findSent(`teams:#${CHAT}`, "s1", 0)).toBeUndefined();
   });
 
   it("tries a request again when Teams is busy, and says what Teams answered, never the token", async () => {
@@ -663,9 +662,9 @@ describe("Teams: sending", () => {
     const { channel, fake } = await connect({ endpoints: { timeouts: { request: 200, retry: 2000 } } });
     const posts = () => fake.requested("POST", "/teams/v3/conversations/.*/activities").length;
     for (const [answer, said] of [
-      [NO_ANSWER, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
-      [DROPPED, /^Error: Teams did not answer: .*; the message may have been sent, so it was not sent again$/],
-      [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; the message may have been sent, so it was not sent again$/],
+      [NO_ANSWER, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
+      [DROPPED, /^Error: Teams did not answer: .*; it may have gone through \(a message may have been sent\), so it was not sent again$/],
+      [new Reply(503, { error: { code: "ServiceUnavailable", message: "busy" } }), /^Error: Teams answered 503: ServiceUnavailable: busy; it may have gone through \(a message may have been sent\), so it was not sent again$/],
     ] as const) {
       const before = posts();
       fake.route("POST", "/teams/v3/conversations/.*/activities", () => answer);
@@ -715,7 +714,7 @@ describe("Teams: sending", () => {
     const sending = channel.send(`teams:#${CHAT}`, "hi", "s1").catch((failure: Error) => failure);
     await until(() => fake.requested("POST", "/teams/v3/conversations/.*/activities").length === 1);
     await channel.stop();
-    expect(String(await sending)).toBe("Error: channel teams stopped; the message may have been sent");
+    expect(String(await sending)).toBe("Error: channel teams stopped; it may have gone through (a message may have been sent), so it was not sent again");
     expect(String(await channel.send(`teams:#${CHAT}`, "hi", "s2").catch((failure: Error) => failure))).not.toContain("may have been sent");
   });
 

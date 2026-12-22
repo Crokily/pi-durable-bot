@@ -90,5 +90,5 @@ To send a file, give its local path to `call`: `call <channel id> sendDocument {
 - The Bot API cannot read history. Messages that came while you were not running arrive when you connect again, but only from the last 24 hours.
 - Telegram does not say when a message is deleted.
 - Service messages, such as a pin, a new group name or a closed topic, are `system` events in the log, not messages; their text says what happened, and a pin is about the pinned message.
-- If the computer stops between Telegram taking a message you sent and Pots recording it, the message can go out twice.
+- If the computer stops between Telegram taking a message you sent and Pots recording it, Pots cannot know that it went out. It does not send it again; you decide.
 - You have at most one reaction on a message. A new one takes the place of the old one.

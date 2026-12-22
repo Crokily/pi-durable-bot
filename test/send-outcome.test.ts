@@ -8,7 +8,7 @@ import { openDatabase } from "../src/agent/agent.ts";
 import { TeamsChannel } from "../src/channels/teams/index.ts";
 import { createChannel as telegram } from "../src/channels/telegram/index.ts";
 import { createChannel as whatsapp } from "../src/channels/whatsapp/index.ts";
-import { type Address, type ChannelAdapter, type SentMessage } from "../src/core/channel.ts";
+import { type Address, type ChannelAdapter, NotSent, type SentMessage } from "../src/core/channel.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
 import { FILES_DIR, MemoryChannel, SETTINGS } from "./support/core.ts";
 
@@ -212,9 +212,13 @@ describe.each(Object.entries(APPS))("a send on %s, which cannot look a message u
 });
 
 class NewChannel extends MemoryChannel {
-  override findSent: undefined;
   lose = false;
   posting: Promise<void> | undefined;
+
+  constructor() {
+    super();
+    Object.assign(this, { findSent: undefined });
+  }
 
   override async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const sent = await super.send(to, text, sendId);
@@ -250,7 +254,7 @@ describe("a channel that says nothing about how a send ended", () => {
   it("does not post again after a crash in a second try of a send that did not go out the first time", async () => {
     const before = folder();
     const channel = new NewChannel();
-    const refuse = vi.spyOn(channel, "send").mockRejectedValueOnce(new Error("not in the room"));
+    const refuse = vi.spyOn(channel, "send").mockRejectedValueOnce(new NotSent("not in the room"));
     const { gateway } = await openGateway(before, channel);
     await expect(gateway.send("s1", "mem:#general", "hi")).rejects.toThrow(/^not in the room$/);
     refuse.mockRestore();
@@ -276,6 +280,8 @@ describe("a channel whose app drops a repeat of a send ID for some time", () => 
     expect(message).toBe("mem:#general/s2");
     channel.lose = true;
     await expect(gateway.send("s2", "mem:#general", "hi")).rejects.toThrow(MAY);
+    vi.spyOn(channel, "send").mockRejectedValueOnce(new NotSent("offline"));
+    await expect(gateway.send("s2", "mem:#general", "hi")).rejects.toThrow(/^offline; it may have gone through/);
     await sql.run("UPDATE gw_outbox SET created_at = created_at - 60000 WHERE send_id = 's2'");
     channel.lose = false;
     await expect(gateway.send("s2", "mem:#general", "hi")).rejects.toThrow(MAY);

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import MailComposer from "nodemailer/lib/mail-composer";
 import type { ParsedMail } from "mailparser";
-import type { Address, AutomaticLine, ChannelAdapter, ChannelConfig, ChannelEnv, ChannelSink, FileInfo, Happening, PersonInfo, SentMessage } from "../../core/channel.ts";
+import { type Address, type AutomaticLine, beforePost, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type SentMessage } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
 import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
@@ -459,7 +459,7 @@ class EmailChannel implements ChannelAdapter {
     const ownId = this.#ownId(sendId);
     if ("email" in target) {
       const address = plainAddress(target.email);
-      if (!address) throw new Error(`${to} is not one email address.`);
+      if (!address) throw new NotSent(`${to} is not one email address.`);
       const lines = text.trim().split("\n");
       const subject = lines[0]!.replace(/^#+\s*|^subject\s*[:：]\s*/i, "").trim();
       const rest = lines.slice(1).join("\n").trim();
@@ -468,10 +468,10 @@ class EmailChannel implements ChannelAdapter {
         this.#deliver({ to: [{ address }], cc: [], subject, text: rest || text.trim(), messageId: ownId, sendId, conversation }),
       );
     }
-    if (!line) throw new Error((await this.checkText(to, text))!);
+    if (!line) throw new NotSent((await this.checkText(to, text))!);
     return this.#inTurn(target.conversation, async () => {
-      const answer = await this.#autoReplyTo(line.answering);
-      if ("why" in answer) throw new Error(`No automatic reply to ${line.answering}: ${answer.why}.`);
+      const answer = await beforePost(this.#autoReplyTo(line.answering));
+      if ("why" in answer) throw new NotSent(`No automatic reply to ${line.answering}: ${answer.why}.`);
       return this.#autoReply(answer, text, ownId, sendId);
     });
   }
@@ -576,8 +576,8 @@ class EmailChannel implements ChannelAdapter {
       ...(out.attachments?.length ? { attachments: out.attachments } : {}),
       date: new Date(),
     } as ConstructorParameters<typeof MailComposer>[0]);
-    const source = await composer.compile().build();
-    if (!this.#imap || !this.#smtp) throw new Error(`channel ${this.id} is not started`);
+    const source = await beforePost(composer.compile().build());
+    if (!this.#imap || !this.#smtp) throw new NotSent(`channel ${this.id} is not started`);
     await this.#sink?.sending(this.place(out.conversation));
     const recipients = [...out.to, ...out.cc, ...(out.bcc ?? [])].map((each) => each.address);
     const { serverId, refused } = await this.#imap.send(this.#smtp, source, { from: settings.address, to: recipients });

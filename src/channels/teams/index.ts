@@ -25,11 +25,12 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { nestedOf } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
+import { notConnected } from "../not-connected.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 type Raw =
@@ -1020,8 +1021,8 @@ export class TeamsChannel implements ChannelAdapter {
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const { text: content, entities } = this.#outgoing(text);
     const refused = refusal(content);
-    if (refused) throw new Error(refused);
-    const target = await this.#target(to);
+    if (refused) throw new NotSent(refused);
+    const target = await beforePost(this.#target(to));
     const activity: Activity = { type: "message", text: content, textFormat: "markdown", ...(entities.length ? { entities } : {}) };
     const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;
     // An in-thread reply goes to /replyChains/<root> of the containing chat (https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/agent-chat-threads#send-an-in-thread-reply).
@@ -1050,10 +1051,6 @@ export class TeamsChannel implements ChannelAdapter {
       await this.#fetch("bot", "POST", `${this.#serviceUrl(target.conversation)}/v3/conversations/${conversationId}/activities`, { type: "typing" }, { once: true });
     },
   };
-
-  async findSent(_to: Address, _sendId: string, _since: number): Promise<SentMessage | undefined> {
-    return undefined;
-  }
 
   /**
    * The converter parses GitHub's Markdown (https://github.com/vercel/chat/blob/chat%404.47.0/packages/chat/src/markdown.ts#L480-L481),
@@ -1247,14 +1244,14 @@ export class TeamsChannel implements ChannelAdapter {
         const data = text ? parseJson(text) : null;
         if (response.ok) return data;
         failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} answered ${response.status}${answerText(data, text)}`;
-        if (posts && response.status >= 500) throw new TeamsError(`${failure}; the message may have been sent, so it was not sent again`);
+        if (posts && response.status >= 500) throw new Unclear(failure);
         if (!RETRY_STATUS.has(response.status)) throw new TeamsError(failure);
         wait = retryAfter(response.headers.get("retry-after")) ?? backoff(attempt);
       } catch (error) {
-        if (error instanceof TeamsError) throw error;
-        if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped${posts && sent ? "; the message may have been sent" : ""}`);
+        if (error instanceof TeamsError || error instanceof Unclear) throw error;
+        if (stopping.aborted) throw new (posts && sent ? Unclear : TeamsError)(`channel ${this.id} stopped`);
         failure = `${kind === "graph" ? "Microsoft Graph" : "Teams"} did not answer: ${errorText(error)}`;
-        if (posts && sent && !notConnected(error)) throw new TeamsError(`${failure}; the message may have been sent, so it was not sent again`);
+        if (posts && sent && !notConnected(error)) throw new Unclear(failure, { cause: error });
         wait = backoff(attempt);
       }
       if (once || Date.now() - started >= retryMs) throw new TeamsError(`${failure}; tried for ${Math.round((Date.now() - started) / 1000)} s, then gave up`);
@@ -1263,7 +1260,7 @@ export class TeamsChannel implements ChannelAdapter {
   }
 }
 
-class TeamsError extends Error {}
+class TeamsError extends NotSent {}
 
 /**
  * The conversation of an activity, without ";messageid=", and the root of its thread: the ";messageid=" of the
@@ -1558,19 +1555,6 @@ function retryAfter(header: string | null): number | undefined {
 function backoff(attempt: number): number {
   const base = Math.min(1000 * 2 ** (attempt - 1), 15_000);
   return base + Math.floor(Math.random() * base * 0.5);
-}
-
-const CONNECT_FAILURES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
-
-function notConnected(error: unknown): boolean {
-  return connectFailure((error as { cause?: unknown } | undefined)?.cause);
-}
-
-/** When every address it tried fails, Node emits one AggregateError (https://nodejs.org/docs/latest-v24.x/api/net.html#socketconnectoptions-connectlistener). */
-function connectFailure(error: unknown): boolean {
-  if (error instanceof AggregateError) return error.errors.length > 0 && error.errors.every(connectFailure);
-  const code = (error as { code?: unknown } | undefined)?.code;
-  return typeof code === "string" && CONNECT_FAILURES.has(code);
 }
 
 function errorText(error: unknown): string {

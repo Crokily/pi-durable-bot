@@ -112,7 +112,7 @@ Most AI bots are a command line with a chat bubble. You @ them, they answer, the
 | **What it remembers** | This thread, maybe | One long memory across every channel, kept on disk |
 | **How it works** | Calls the tools someone wired in | Writes and runs its own code on its own computer |
 | **What happens later** | Nothing | It sets its own reminders and comes back |
-| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Never sends the same message twice on Slack. A crash at the moment of a send can send it twice on Telegram, Teams, WeChat and WhatsApp, on Discord when the bot is back more than a few minutes later, on Feishu and Lark more than an hour later, and on email with a mail server that keeps no copy in Sent ([see why](docs/status.md)) |
+| **After a crash** | Starts over, or sends twice | Picks up where it stopped. Pots never posts the same message twice, except on email with a mail server that keeps no copy in Sent. When the app cannot say whether a message went out, the bot decides whether to say it again ([see why](docs/status.md)) |
 
 ## What it does
 

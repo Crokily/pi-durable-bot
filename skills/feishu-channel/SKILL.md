@@ -100,4 +100,4 @@ To send a file, upload it with `call`, then post its key:
 - On Feishu's free plan, a tenant has a monthly number of OpenAPI calls (10,000, as Feishu last said), reset on the 1st. Each send, reaction, download, history page and other `call` counts; the long connection and contact lookups do not. When they are used up, Feishu answers with code 99991403 until the 1st: say so to the person, and do not try again.
 - Lark's free plan has at most 20 people, Feishu's 100.
 - After a downtime, Pots reads the history of each group and DM, and of at most the 20 most recent topics it knows in each that were active in the week before; replies in other topics are missed.
-- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within an hour does not post twice. After an hour it can.
+- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within 55 minutes does not post twice. After that, Pots does not send it again; you decide.

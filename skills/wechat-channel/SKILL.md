@@ -86,4 +86,4 @@ The `call` tool, with the channel's `id` (`wechat`), calls any method of the iLi
 - About 16 KB of text in one message: 16,000 bytes in UTF-8, about 5,300 Chinese characters. A longer text is refused, not cut: send it in parts.
 - No reactions, edits, deletes, history or read receipts.
 - Messages sent to you while you were not running come when you start again (tested after 2 minutes; how long WeChat keeps them is not known).
-- If the computer stops between WeChat taking a message you sent and Pots recording it, the message goes again with the same client ID. WeChat for Windows showed such a repeat once (2026-12-04); other WeChat apps were not checked.
+- If the computer stops between WeChat taking a message you sent and Pots recording it, Pots cannot know that it went out. It does not send it again; you decide.

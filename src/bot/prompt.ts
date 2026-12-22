@@ -6,7 +6,7 @@ import type { CommandRecord, RunningCommand } from "../agent/background.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
-import type { PersonInfo } from "../core/channel.ts";
+import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer, type ReleaseNote } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt } from "../core/version.ts";
@@ -715,7 +715,7 @@ export function renderModelBack(failing: Failing, posted: readonly PostedLine[],
   if (posted.length === 0) lines.push("Pots posted nothing for you.");
   for (const line of posted) {
     const place = line.name ? `${line.name} (${line.place})` : line.place;
-    lines.push(`Pots posted for you in ${place} at ${formatTime(line.at)}: "${line.text}"${line.state === "sent" ? "" : " (not delivered: the chat app did not take it)"}`);
+    lines.push(`Pots posted for you in ${place} at ${formatTime(line.at)}: "${line.text}"${line.state === "sent" ? "" : line.state === "unsent" ? " (not delivered: the chat app did not take it)" : `; ${MAY_HAVE_BEEN_SENT}`}`);
   }
   lines.push(renderContext(status));
   return lines.join("\n");

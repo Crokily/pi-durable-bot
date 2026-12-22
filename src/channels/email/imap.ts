@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
+import { NotSent } from "../../core/channel.ts";
+import { notConnected } from "../not-connected.ts";
 
 export interface Server {
   readonly host: string;
@@ -144,7 +146,7 @@ export class Imap {
   async findSent(since: number, wanted: { messageId: string; field: [name: string, value: string] }): Promise<Buffer | undefined> {
     return this.session(async (client) => {
       const sent = await this.#sent(client);
-      if (!sent) return undefined;
+      if (!sent) throw new Error("the mailbox has no Sent folder to look for the email in");
       await client.mailboxOpen(sent, { readOnly: true });
       const day = new Date(since - 24 * 60 * 60_000);
       const uids = await client.search({ since: day }, { uid: true });
@@ -190,10 +192,18 @@ export class Imap {
       const serverId = info.serverMessageId ?? named;
       const refused = (info.rejected ?? []).map((each) => (typeof each === "string" ? each : (each.address ?? ""))).filter(Boolean);
       return { ...(serverId ? { serverId } : {}), refused };
+    } catch (error) {
+      throw refusedBySmtp(error) ? NotSent.from(error) : error;
     } finally {
       transport.close();
     }
   }
+}
+
+/** The server's reply in responseCode, and a socket error's own code in originalCode: https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/smtp-connection/index.ts */
+function refusedBySmtp(error: unknown): boolean {
+  const { responseCode, originalCode } = error as { responseCode?: number; originalCode?: string };
+  return (responseCode !== undefined && responseCode >= 400) || notConnected({ code: originalCode });
 }
 
 function transportOf(smtp: Server) {

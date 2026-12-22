@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel, type SlackRequests } from "../src/channels/slack/index.ts";
 import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.ts";
-import type { ChannelAdapter, ChannelSink, FormOpening, Happening } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type FormOpening, type Happening, NotSent } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 import { trackPresses } from "./support/buttons.ts";
 
@@ -1074,14 +1074,14 @@ describe("sending", () => {
     const inThread = await channel.send(`slack:#C0GENERAL/${TS}`, "two", "tool:2");
     const inDm = await channel.send("slack:@U0ALICE", "three", "tool:3");
 
-    const found = await channel.findSent("slack:#C0GENERAL", "tool:1", since);
+    const found = await channel.findSent!("slack:#C0GENERAL", "tool:1", since);
     expect(found).toMatchObject({ message: inPlace.message, place: "slack:#C0GENERAL" });
     expect(await channel.translate(JSON.parse(JSON.stringify(found!.raw)))).toMatchObject([{ message: inPlace.message, fromMe: true, sendId: "tool:1" }]);
-    expect(await channel.findSent(`slack:#C0GENERAL/${TS}`, "tool:2", since)).toMatchObject({ message: inThread.message });
-    expect(await channel.findSent("slack:@U0ALICE", "tool:3", since)).toMatchObject({ message: inDm.message, place: "slack:#D0ALICE" });
+    expect(await channel.findSent!(`slack:#C0GENERAL/${TS}`, "tool:2", since)).toMatchObject({ message: inThread.message });
+    expect(await channel.findSent!("slack:@U0ALICE", "tool:3", since)).toMatchObject({ message: inDm.message, place: "slack:#D0ALICE" });
     expect(fake.called("conversations.history")[0]!.params).toMatchObject({ channel: GENERAL.id, oldest: ((since - 60_000) / 1000).toFixed(6), include_all_metadata: "true" });
-    expect(await channel.findSent("slack:#C0GENERAL", "tool:2", since)).toBeUndefined();
-    expect(await channel.findSent("slack:#C0GENERAL", "tool:9", since)).toBeUndefined();
+    expect(await channel.findSent!("slack:#C0GENERAL", "tool:2", since)).toBeUndefined();
+    expect(await channel.findSent!("slack:#C0GENERAL", "tool:9", since)).toBeUndefined();
   });
 
   it("does not take another bot's message with the same send ID for its own", async () => {
@@ -1089,9 +1089,9 @@ describe("sending", () => {
     const since = Date.now();
     const metadata = { event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } };
     fake.post(GENERAL.id, { user: "U0OTHERBOT", bot_id: "B0OTHER", bot_profile: { id: "B0OTHER", user_id: "U0OTHERBOT", name: "other" }, text: "not mine", ts: (since / 1000).toFixed(6), metadata } as never);
-    expect(await channel.findSent("slack:#C0GENERAL", "tool:1", since)).toBeUndefined();
+    expect(await channel.findSent!("slack:#C0GENERAL", "tool:1", since)).toBeUndefined();
     const mine = await channel.send("slack:#C0GENERAL", "mine", "tool:1");
-    expect(await channel.findSent("slack:#C0GENERAL", "tool:1", since)).toMatchObject({ message: mine.message });
+    expect(await channel.findSent!("slack:#C0GENERAL", "tool:1", since)).toMatchObject({ message: mine.message });
   });
 
   it("fails to look for a send while it does not know who the bot is, so the send is not posted again", async () => {
@@ -1102,7 +1102,7 @@ describe("sending", () => {
     const since = Date.now();
     const metadata = { event_type: SEND_EVENT_TYPE, event_payload: { send_id: "tool:1" } };
     fake.post(GENERAL.id, { user: BOT.user_id, bot_id: BOT.bot_id, text: "mine", ts: (since / 1000).toFixed(6), metadata } as never);
-    await expect(channel.findSent("slack:#C0GENERAL", "tool:1", since)).rejects.toThrow();
+    await expect(channel.findSent!("slack:#C0GENERAL", "tool:1", since)).rejects.toThrow();
     await expect(channel.send("slack:#C0GENERAL", "again", "tool:1")).rejects.toThrow();
     expect(fake.called("chat.postMessage")).toEqual([]);
   });
@@ -1235,6 +1235,25 @@ describe("sending", () => {
     await once.channel.send("slack:#C0GENERAL", "the last look", "tool:3");
     expect(once.fake.called("chat.postMessage")).toHaveLength(1);
     expect(once.fake.called("conversations.history")).toHaveLength(1);
+  });
+
+  it("says that a send surely did not go out only when Slack refused it, or it never left", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 0 } });
+    const failure = (error: string) => {
+      fake.route("chat.postMessage", () => ({ ok: false, error }));
+      return channel.send("slack:#C0GENERAL", "hello", "tool:1").then(() => undefined, (thrown: unknown) => thrown);
+    };
+    expect(await failure("not_in_channel")).toBeInstanceOf(NotSent);
+    expect(await failure("internal_error")).not.toBeInstanceOf(NotSent);
+    fake.route("conversations.open", () => ({ ok: false, error: "user_not_found" }));
+    await expect(channel.send("slack:@U0ALICE", "hello", "tool:2")).rejects.toBeInstanceOf(NotSent);
+  });
+
+  it("says that a send's outcome is not known when the look after a lost answer is refused", async () => {
+    const { fake, channel } = await connect({}, { timeout: 300, retryConfig: { retries: 0 } });
+    fake.fail("chat.postMessage", "silent", 1);
+    fake.route("conversations.history", () => ({ ok: false, error: "missing_scope" }));
+    await expect(channel.send("slack:#C0GENERAL", "hello", "tool:1")).rejects.not.toBeInstanceOf(NotSent);
   });
 
   it("waits between a send's posts as the Slack SDK does, up to twice as long at random", async () => {

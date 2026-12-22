@@ -1,8 +1,8 @@
-import { Context, Effect, Layer, type Tracer } from "effect";
-import type { Address, AutomaticLine, ChannelAdapter } from "../core/channel.ts";
+import { Clock, Context, Effect, Layer, type Tracer } from "effect";
+import { type Address, type AutomaticLine, type ChannelAdapter, NotSent, Unclear } from "../core/channel.ts";
 import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
-import { BadSend, type ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
+import { BadSend, ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
 import { Inbox } from "./inbox.ts";
 import { MessageLog, type OutageNotice } from "./log.ts";
 
@@ -72,8 +72,13 @@ export class Outbox extends Context.Service<
           }
           if (record && lineOf(record.to_address) !== lineOf(to)) return { elsewhere: record.to_address };
           const adapter = yield* channels.adapterFor(record?.to_address ?? to);
-          if (record) {
-            const found = yield* platform(adapter.id, () => adapter.findSent(record.to_address, sendId, record.created_at)).pipe(
+          let earlierMayHaveGone = false;
+          const unclear = (cause: unknown) => ChannelError.from(adapter.id, Unclear.from(cause));
+          if (record?.state === "unsent") {
+            yield* log.outboxState(sendId, "sending");
+          } else if (record && adapter.findSent) {
+            const found = yield* platform(adapter.id, () => adapter.findSent!(record.to_address, sendId, record.created_at)).pipe(
+              Effect.mapError((error) => unclear(error.cause)),
               Effect.withSpan("channel.findSent", { attributes: { channel: adapter.id } }),
             );
             if (found) {
@@ -83,6 +88,10 @@ export class Outbox extends Context.Service<
               yield* Effect.annotateCurrentSpan({ result: "recovered", message: found.message });
               return { message: found.message, place: found.place, recovered: true };
             }
+          } else if (record) {
+            const age = (yield* Clock.currentTimeMillis) - record.created_at;
+            if (age >= (adapter.repeatsDroppedFor ?? 0)) return yield* Effect.fail(unclear(`the outcome of the send with ID ${JSON.stringify(sendId)} is not known`));
+            earlierMayHaveGone = true;
           } else {
             const refused = yield* platform(adapter.id, async () => adapter.checkText?.(to, text, line));
             if (refused) return yield* Effect.fail(new BadSend({ message: refused }));
@@ -90,6 +99,9 @@ export class Outbox extends Context.Service<
           }
           const kept = record ? (record.answering ? { answering: record.answering } : undefined) : line;
           const sent = yield* platform(adapter.id, () => adapter.send(record?.to_address ?? to, record?.text ?? text, sendId, kept)).pipe(
+            Effect.catch((error) =>
+              error.cause instanceof NotSent && !earlierMayHaveGone ? Effect.andThen(log.outboxState(sendId, "unsent"), Effect.fail(error)) : Effect.fail(unclear(error.cause)),
+            ),
             Effect.withSpan("channel.send", { attributes: { channel: adapter.id } }),
           );
           hooks.afterPlatformSend?.(sendId);

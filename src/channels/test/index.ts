@@ -15,6 +15,7 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
+import { beforePost } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
 
 function platformDir(config: ChannelConfig): string {
@@ -204,7 +205,7 @@ class TestChannel implements ChannelAdapter {
   }
 
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
-    const { place, thread } = await this.#target(to);
+    const { place, thread } = await beforePost(this.#target(to));
     await this.#sink?.sending(this.#place(place).address);
     const slow = this.#slow[text];
     if (slow) await new Promise((resolve) => setTimeout(resolve, slow));

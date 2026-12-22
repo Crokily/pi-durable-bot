@@ -19,10 +19,11 @@ import type {
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
-import { nestedOf } from "../../core/channel.ts";
+import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
+import { notConnected } from "../not-connected.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 type TgMessage = TelegramMessage & {
@@ -578,11 +579,11 @@ class TelegramChannel implements ChannelAdapter {
   }
 
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
-    const target = await this.#target(to);
+    const target = await beforePost(this.#target(to));
     await this.#lookUp(text, target.chat);
     const markdown = this.#outgoing(text);
     const refused = tooLong(richLength(markdown), MAX_RICH);
-    if (refused) throw new Error(refused);
+    if (refused) throw new NotSent(refused);
     const params = {
       chat_id: target.chat,
       ...inTopic(target.topic),
@@ -599,10 +600,10 @@ class TelegramChannel implements ChannelAdapter {
       }
     } catch (error) {
       if (error instanceof TelegramError && "user" in this.#parse(to) && (error.code === 403 || /chat not found/i.test(error.description))) {
-        throw new Error(`${error.message}. A bot can write to a person only after they started a chat with it: they open the bot in Telegram and press Start.`);
+        throw new NotSent(`${error.message}. A bot can write to a person only after they started a chat with it: they open the bot in Telegram and press Start.`);
       }
       if (error instanceof TelegramError && target.reply && /repl(y|ied)\b.*not found/i.test(error.description)) {
-        throw new Error(`${error.message}. The message ${to} is gone; send to its place (${this.place(target.chat)}) or to its topic instead.`);
+        throw new NotSent(`${error.message}. The message ${to} is gone; send to its place (${this.place(target.chat)}) or to its topic instead.`);
       }
       throw error;
     }
@@ -613,7 +614,7 @@ class TelegramChannel implements ChannelAdapter {
   async #sendPlain(params: Record<string, unknown>, markdown: string, why: TelegramError): Promise<TgMessage> {
     const check = (length: number) => {
       if (length <= MAX_TEXT) return;
-      throw new Error(
+      throw new NotSent(
         `This chat does not take rich messages (${why.message}), so the text goes as a plain message, and Telegram allows at most ${MAX_TEXT} characters in one of those; this one has ${length}. Send it in parts.`,
       );
     };
@@ -643,10 +644,6 @@ class TelegramChannel implements ChannelAdapter {
   };
 
   /** The Bot API has no method to get a message by its chat and message ID (https://github.com/tdlib/telegram-bot-api/issues/62). */
-  async findSent(): Promise<SentMessage | undefined> {
-    return undefined;
-  }
-
   /**
    * allow_sending_without_reply sends even when the message replied to is not found, and is always False for a reply in
    * another chat or forum topic (https://core.telegram.org/bots/api#replyparameters).
@@ -773,7 +770,7 @@ class TelegramChannel implements ChannelAdapter {
     params: Record<string, unknown> | FormData = {},
     { signal: caller, retry = true, ms = this.#requestMs }: { signal?: AbortSignal; retry?: boolean; ms?: number } = {},
   ): Promise<T> {
-    if (!this.#token) throw new Error(`channel ${this.id} is not started`);
+    if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
     const json = !(params instanceof FormData);
     const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
     const deadline = Date.now() + total;
@@ -810,16 +807,21 @@ class TelegramChannel implements ChannelAdapter {
         await wait(error.retryAfter * 1000, undefined, { signal });
       }
     } catch (error) {
-      if (error instanceof TelegramError || caller?.aborted) throw error;
-      // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
-      if (!timeout.aborted && !stopping.aborted) throw new Error(`Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`);
-      const why = timeout.aborted ? `Telegram ${method}: no answer within ${Math.ceil(total / 1000)} s` : `channel ${this.id} stopped`;
-      throw new Error(reached && !method.startsWith("get") ? `${why}; it may have gone through (a message may have been sent), so it was not sent again` : why, { cause: error });
+      if (caller?.aborted) throw error;
+      const read = method.startsWith("get");
+      if (error instanceof TelegramError) throw read || (error.code >= 400 && error.code < 500) ? error : Unclear.from(error);
+      const why = timeout.aborted
+        ? `Telegram ${method}: no answer within ${Math.ceil(total / 1000)} s`
+        : stopping.aborted
+          ? `channel ${this.id} stopped`
+          : // fetch rejects with TypeError "fetch failed" and the network error as its cause (https://github.com/nodejs/undici/blob/v7.30.1/lib/web/fetch/index.js#L237).
+            `Telegram ${method}: ${String((error as { cause?: unknown }).cause ?? error)}`;
+      throw reached && !read && !notConnected(error) ? new Unclear(why, { cause: error }) : new NotSent(why, { cause: error });
     }
   }
 }
 
-class TelegramError extends Error {
+class TelegramError extends NotSent {
   readonly code: number;
   readonly description: string;
   readonly retryAfter: number | undefined;

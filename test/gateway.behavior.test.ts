@@ -298,6 +298,21 @@ describe("crashes and restarts", { timeout: 90_000 }, () => {
     expect(messages).not.toContain("started");
   });
 
+  for (const [refresh, stored] of [["slow", "new"], ["stuck", "old"]] as const) {
+    it(`stops cleanly during a ${refresh} login refresh${refresh === "slow" ? ", and keeps the new login" : " that ignores its abort signal"}`, async () => {
+      model = await startFakeModel();
+      gateway = new TestGateway({ model });
+      const login = gateway.refreshLoginAtStart(refresh);
+      await gateway.start();
+      await waitFor(login.started, { what: "the login refresh" });
+      const exited = gateway.exited();
+      await gateway.stop();
+      expect(await exited).toBe(0);
+      expect(login.stored()).toBe(stored);
+      expect(existsSync(join(gateway.home, "gateway.pid"))).toBe(false);
+    });
+  }
+
   it("sends a message once when the gateway dies after the platform took it", async () => {
     await setUp();
     gateway.crashAfterNextSend();

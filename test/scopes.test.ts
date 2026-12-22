@@ -104,6 +104,43 @@ async function leaveAndWait(): Promise<void> {
   await waitFor(() => pids("waited.pid").length === 1 && pids("outside.pid").length === 1, { what: "the command that runs on" });
 }
 
+interface Service {
+  readonly unit: string;
+  readonly systemctl: (...args: string[]) => string;
+  readonly potsOk: (...args: string[]) => Promise<void>;
+}
+
+async function asService(use: (service: Service) => Promise<void>): Promise<void> {
+  const unit = `pots-test-${randomUUID().slice(0, 8)}.service`;
+  const systemctl = (...args: string[]) => execFileSync("systemctl", ["--user", ...args], { encoding: "utf8", timeout: 60_000 });
+  const env = Object.entries({ ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), NO_COLOR: "1" }).flatMap(([name, value]) =>
+    value === undefined || /^(DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|_)$/.test(name) || /\n/.test(value) ? [] : [`--setenv=${name}=${value}`],
+  );
+  execFileSync("systemd-run", ["--user", "--quiet", "--collect", `--unit=${unit}`, "-p", "UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS", ...env, process.execPath, POTS, "start"], { timeout: 10_000 });
+  try {
+    const potsOk = async (...args: string[]) => {
+      const result = await gateway.run(args);
+      if (result.status !== 0) throw new Error(result.stderr);
+    };
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      try {
+        await potsOk("routine", "add", "leave", "--every", "1s", "--run", `[ -e left ] || { : > left; ${LEAVE}; }`);
+        break;
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+        await pause(200);
+      }
+    }
+    await use({ unit, systemctl, potsOk });
+  } finally {
+    try {
+      execFileSync("systemctl", ["--user", "stop", unit], { stdio: "ignore", timeout: 60_000 });
+    } catch {
+    }
+  }
+}
+
 describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => {
   it("runs each command in a scope of its own, a routine's too, and tells the bot", async () => {
     await setUp();
@@ -183,27 +220,7 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
   it("as a systemd service: a restart keeps what commands left running, a stop on purpose ends it", async () => {
     model = await startFakeModel(script);
     gateway = new TestGateway({ model });
-    const unit = `pots-test-${randomUUID().slice(0, 8)}.service`;
-    const systemctl = (...args: string[]) => execFileSync("systemctl", ["--user", ...args], { encoding: "utf8", timeout: 60_000 });
-    const env = Object.entries({ ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), NO_COLOR: "1" }).flatMap(([name, value]) =>
-      value === undefined || /^(DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|_)$/.test(name) || /\n/.test(value) ? [] : [`--setenv=${name}=${value}`],
-    );
-    execFileSync("systemd-run", ["--user", "--quiet", "--collect", `--unit=${unit}`, "-p", "UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS", ...env, process.execPath, POTS, "start"], { timeout: 10_000 });
-    try {
-      const potsOk = async (...args: string[]) => {
-        const result = await gateway.run(args);
-        if (result.status !== 0) throw new Error(result.stderr);
-      };
-      const deadline = Date.now() + 20_000;
-      for (;;) {
-        try {
-          await potsOk("routine", "add", "leave", "--every", "1s", "--run", `[ -e left ] || { : > left; ${LEAVE}; }`);
-          break;
-        } catch (error) {
-          if (Date.now() > deadline) throw error;
-          await pause(200);
-        }
-      }
+    await asService(async ({ unit, systemctl, potsOk }) => {
       await potsOk("routine", "add", "wait", "--every", "1s", "--run", `[ -e waited ] || { : > waited; ${WAIT}; }`);
       await waitFor(() => pids("left.pid").length === 1 && pids("waited.pid").length === 1 && pids("outside.pid").length === 1, { what: "the commands" });
 
@@ -218,12 +235,19 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
 
       systemctl("stop", unit);
       await waitFor(() => !alive(pid("left.pid")), { what: "what the command left to stop with the service" });
-    } finally {
-      try {
-        execFileSync("systemctl", ["--user", "stop", unit], { stdio: "ignore", timeout: 60_000 });
-      } catch {
-      }
-    }
+    });
+  });
+
+  it("as a systemd service: a stop on purpose ends what commands left running also while a login refresh is stuck", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    const login = gateway.refreshLoginAtStart("stuck");
+    await asService(async ({ unit, systemctl }) => {
+      await waitFor(() => login.started() && pids("left.pid").length === 1, { what: "the refresh and the command" });
+      systemctl("stop", unit);
+      await waitFor(() => !alive(pid("left.pid")), { what: "what the command left to stop with the service" });
+      expect(existsSync(join(gateway.home, "gateway.pid"))).toBe(false);
+    });
   });
 });
 

@@ -104,6 +104,8 @@ const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-re
 
 const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
 const REQUEST_MS = 30_000;
+const PONG_TIMEOUT_S = 30;
+const HANDSHAKE_TIMEOUT_MS = 15_000;
 const UPLOAD_MS_PER_BYTE = 60_000 / 5_000_000;
 
 function secretsFile(config: ChannelConfig): string {
@@ -180,8 +182,7 @@ export class FeishuChannel implements ChannelAdapter {
   #storing: Promise<unknown> = Promise.resolve();
   #refilling: Promise<void> = Promise.resolve();
   #stopping = new AbortController();
-  #lastEventAt = 0;
-  #droppedAt?: number;
+  #lastHeardAt = 0;
   #pendingSince?: number;
   readonly #lookups = new Map<string, Promise<void>>();
 
@@ -252,18 +253,20 @@ export class FeishuChannel implements ChannelAdapter {
       loggerLevel: LoggerLevel.warn,
       httpInstance: fetchInstance(),
       source: "pots",
-      onReady: () => opened.resolve(),
+      wsConfig: { pingTimeout: PONG_TIMEOUT_S },
+      handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
+      onReady: () => {
+        this.#lastHeardAt = Date.now();
+        opened.resolve();
+      },
       onError: (error) => {
         opened.reject(new Error(`Feishu's long connection failed: ${error.message}. In the developer console, under Events & Callbacks, the subscription mode must be "long connection".`));
         sink.log("Feishu's long connection failed, and it will not reconnect", { error: error.message });
       },
-      onReconnecting: () => {
-        this.#droppedAt ??= this.#lastEventAt || Date.now();
-        sink.log("long connection dropped; connecting again");
-      },
+      onReconnecting: () => sink.log("long connection dropped; connecting again"),
       onReconnected: () => {
-        const since = (this.#droppedAt ?? Date.now()) - 60_000;
-        this.#droppedAt = undefined;
+        const since = this.#lastHeardAt - 60_000;
+        this.#lastHeardAt = Date.now();
         sink.log("long connection reconnected");
         if (this.#pendingSince !== undefined) {
           this.#pendingSince = Math.min(this.#pendingSince, since);
@@ -296,7 +299,7 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   #take(sink: ChannelSink, pushed: PushedEvent): Promise<unknown> {
-    this.#lastEventAt = Date.now();
+    this.#lastHeardAt = Date.now();
     const work = this.#storing.then(async () => {
       const stored = await this.#toStore(pushed);
       if (!stored) return undefined;
@@ -890,10 +893,11 @@ export class FeishuChannel implements ChannelAdapter {
 
   async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<number> {
     const full = { ...message, chat_id: message.chat_id ?? chat };
+    const known = full.message_id in this.#state.messages;
     this.#rememberMessage(full.message_id, full.chat_id);
     const id = full.deleted ? `recalled:${full.message_id}` : full.updated ? editId(full) : `message:${full.message_id}`;
     await sink.receive(id, { source: "history", message: full } satisfies Raw);
-    return 1;
+    return known ? 0 : 1;
   }
 
   checkText(_to: Address, text: string): string | undefined {

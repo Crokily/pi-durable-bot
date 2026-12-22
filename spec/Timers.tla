@@ -22,8 +22,9 @@
 (*   fireDue).                                                             *)
 (* - Standalone timed wakes (pots wake): future due_at, --id (request_id)  *)
 (*   dedupe, and cancellation (timers.ts add, cancel); and the wakes of    *)
-(*   one-time links, written in the page's own transaction without the     *)
-(*   timers' lock (PageAddWake).                                           *)
+(*   one-time links and of a channel's connection                          *)
+(*   (src/gateway/connections.ts), written in their own transaction        *)
+(*   without the timers' lock (PageAddWake).                               *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 

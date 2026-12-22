@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannel } from "../src/channels/feishu/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
@@ -1005,6 +1005,61 @@ describe("Feishu channel: backfill and state", () => {
     expect(reaction).toMatchObject({ place: { name: "Lab" }, person: { name: "Alice" }, message: `feishu:#${GROUP}/om_kept` });
     expect(fake.requests.slice(before).map((request) => request.path)).toEqual(["/auth/v3/tenant_access_token/internal", "/bot/v3/info", "/callback/ws/endpoint"]);
   });
+});
+
+describe("Feishu channel: a lost long connection", () => {
+  async function group(missed: () => ReturnType<typeof apiMessage>[]): Promise<FakeFeishu> {
+    const fake = await fakeFeishu();
+    fake.route("GET", "/im/v1/chats", () => ({ items: [{ chat_id: GROUP, name: "Lab" }], has_more: false }));
+    fake.route("GET", "/im/v1/messages", (request) => ({
+      items: missed().filter((message) => Number(message.create_time) >= Number(request.query.get("start_time")) * 1000),
+      has_more: false,
+    }));
+    return fake;
+  }
+
+  function fakeClock(): void {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+    cleanup.push(async () => void vi.useRealTimers());
+  }
+
+  it("connects again when the path dies without a close, and reads what came since it connected, also when no event had come", async () => {
+    fakeClock();
+    const history: ReturnType<typeof apiMessage>[] = [];
+    const fake = await group(() => history);
+    const { events } = await connect({ fake });
+    fake.goSilent();
+    history.push(apiMessage({ message_id: "om_missed", create_time: String(Date.now()) }));
+    await vi.advanceTimersByTimeAsync(150_000);
+    await until(() => events.some((event) => event.id === "message:om_missed"));
+  });
+
+  it("tries again when the handshake at the start is never answered", async () => {
+    fakeClock();
+    const fake = await group(() => []);
+    fake.holdHandshakes = true;
+    const connecting = connect({ fake });
+    await until(() => fake.heldHandshakes.length === 1);
+    fake.holdHandshakes = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await connecting;
+    expect(fake.connected).toBe(true);
+  });
+
+  it("tries again when the handshake of a reconnect is never answered, and reads what came meanwhile", async () => {
+    fakeClock();
+    const history: ReturnType<typeof apiMessage>[] = [];
+    const fake = await group(() => history);
+    const { events } = await connect({ fake });
+    fake.holdHandshakes = true;
+    fake.drop();
+    await until(() => fake.heldHandshakes.length === 1);
+    fake.holdHandshakes = false;
+    history.push(apiMessage({ message_id: "om_missed", create_time: String(Date.now()) }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await until(() => events.some((event) => event.id === "message:om_missed"));
+  });
+
 });
 
 describe("Feishu channel: addresses", () => {

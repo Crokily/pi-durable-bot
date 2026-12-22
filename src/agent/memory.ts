@@ -1,8 +1,6 @@
 import { lstat, readdir, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
@@ -23,6 +21,8 @@ import {
   type ToolPark,
   ToolTask,
 } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { Sql } from "../core/sql.ts";
 
 export interface MemoryFolders {
@@ -75,18 +75,23 @@ export function tidyDue(progress: MemoryProgress, now = Date.now()): boolean {
   return progress.changes >= TIDY_CHANGES && (progress.tidiedAt === undefined || now - progress.tidiedAt >= TIDY_HOURS * 3_600_000);
 }
 
-// A path as pi's file tools take it: https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/utils/paths.ts#L120-L145
-function toolPath(cwd: string, path: string): string {
-  let normalized = path.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-  if (normalized.startsWith("@")) normalized = normalized.slice(1);
-  if (normalized === "~") normalized = homedir();
-  else if (normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))) normalized = join(homedir(), normalized.slice(2));
-  else if (normalized.startsWith("file://")) {
-    try {
-      normalized = fileURLToPath(normalized);
-    } catch {}
-  }
-  return resolve(cwd, normalized);
+type ToolPaths = {
+  resolveWriteToolPath(env: ExecutionEnv, path: string, context: Context): Promise<string>;
+  resolveReadToolPath(env: ExecutionEnv, path: string, context: Context): Promise<{ absolutePath: string }>;
+};
+
+// The path rules of pi's file tools, a module that pi-durable's package does not export: https://github.com/earendil-works/pi/blob/v1.11.0/packages/durable/src/tools/path-utils.ts
+const toolPaths = () => import(new URL("./path-utils.js", import.meta.resolve("@earendil-works/pi-durable/tools")).href) as Promise<ToolPaths>;
+
+async function toolPath(tool: "read" | "write" | "edit", cwd: string, path: string): Promise<string> {
+  const { resolveWriteToolPath, resolveReadToolPath } = await toolPaths();
+  const env = new NodeExecutionEnv({ cwd });
+  const written = await resolveWriteToolPath(env, path, BACKGROUND_CONTEXT);
+  if (tool === "write") return written;
+  return resolveReadToolPath(env, path, BACKGROUND_CONTEXT).then(
+    (found) => found.absolutePath,
+    () => written,
+  );
 }
 
 function within(path: string, folder: string): boolean {
@@ -193,8 +198,8 @@ function shellConstraints(why: string, where: string): string {
   );
 }
 
-function targets(name: string, args: Record<string, unknown>, cwd: string): string[] {
-  if ((name === "write" || name === "edit") && typeof args.path === "string") return [toolPath(cwd, args.path)];
+async function targets(name: string, args: Record<string, unknown>, cwd: string): Promise<string[]> {
+  if ((name === "write" || name === "edit") && typeof args.path === "string") return [await toolPath(name, cwd, args.path)];
   if (name !== "bash" || typeof args.command !== "string") return [];
   const pipeline = parseShell(args.command);
   return (typeof pipeline !== "string" && rmTargets(pipeline)) || [];
@@ -203,7 +208,7 @@ function targets(name: string, args: Record<string, unknown>, cwd: string): stri
 export async function forkRefusal(name: string, args: Record<string, unknown>, folders: MemoryFolders, cwd: string): Promise<string | undefined> {
   const where = `${folders.own} or ${folders.shared}`;
   if (name === "read") return undefined;
-  if ((name === "write" || name === "edit") && typeof args.path === "string" && (await linkFreeMemoryFile(toolPath(cwd, args.path), folders))) return undefined;
+  if ((name === "write" || name === "edit") && typeof args.path === "string" && (await linkFreeMemoryFile(await toolPath(name, cwd, args.path), folders))) return undefined;
   if (name === "bash") {
     const pipeline = typeof args.command === "string" ? parseShell(args.command) : "there is no command";
     if (typeof pipeline === "string") return shellConstraints(pipeline, where);
@@ -218,15 +223,15 @@ export async function forkRefusal(name: string, args: Record<string, unknown>, f
   return `only read, read-only bash, and write/edit of .md files within ${where} are allowed in this context`;
 }
 
-function writesMemory(name: string, args: Record<string, unknown>, folders: MemoryFolders, cwd: string): boolean {
-  if ((name === "write" || name === "edit") && typeof args.path === "string") return folderOf(toolPath(cwd, args.path), folders) !== undefined;
+async function writesMemory(name: string, args: Record<string, unknown>, folders: MemoryFolders, cwd: string): Promise<boolean> {
+  if ((name === "write" || name === "edit") && typeof args.path === "string") return folderOf(await toolPath(name, cwd, args.path), folders) !== undefined;
   if ((name !== "bash" && name !== "screen") || typeof args.command !== "string") return false;
   const pipeline = parseShell(args.command);
   if (typeof pipeline === "string") return false;
   const removed = rmTargets(pipeline);
   if (removed) return removed.some((path) => path.endsWith(".md") && folderOf(path, folders) !== undefined);
-  const names = pipeline.some((words) => words.some((word) => folderOf(toolPath(cwd, word), folders) !== undefined));
-  return names && pipeline.some((words) => notReadOnly(words) !== undefined);
+  const paths = await Promise.all(pipeline.flat().map((word) => toolPath("write", cwd, word)));
+  return paths.some((path) => folderOf(path, folders) !== undefined) && pipeline.some((words) => notReadOnly(words) !== undefined);
 }
 
 function ageNote(days: number): string {
@@ -239,9 +244,10 @@ export async function withAgeNote<Result extends ToolExecutionResult | ToolPark>
   folders: MemoryFolders | undefined,
   cwd: string,
 ): Promise<Result> {
-  const file = toolPath(cwd, path);
   const [first, ...rest] = result.output ?? [];
-  if (!folders || !folderOf(file, folders) || first?.type !== "text") return result;
+  if (!folders || first?.type !== "text") return result;
+  const file = await toolPath("read", cwd, path);
+  if (!folderOf(file, folders)) return result;
   const changed = (await stat(file).catch(() => undefined))?.mtimeMs;
   const days = changed === undefined ? 0 : Math.floor((Date.now() - changed) / DAY);
   return days < 2 ? result : { ...result, output: [{ ...first, text: ageNote(days) + first.text }, ...rest] };
@@ -330,7 +336,7 @@ export class MemoryPasses {
         if (!counts(id)) return undefined;
         const changed =
           call.name === "write" || call.name === "edit"
-            ? !result.isError && typeof call.arguments.path === "string" && folderOf(toolPath(this.#cwd, call.arguments.path), this.#host.folders) !== undefined
+            ? !result.isError && typeof call.arguments.path === "string" && folderOf(await toolPath(call.name, this.#cwd, call.arguments.path), this.#host.folders) !== undefined
             : before !== undefined && !same(before, await snapshotOf(this.#host.folders));
         if (!changed) return undefined;
         this.#counted.add(id);
@@ -346,7 +352,7 @@ export class MemoryPasses {
             const refusal = await forkRefusal(call.name, call.arguments, this.#host.folders, this.#cwd);
             if (refusal !== undefined) return { block: refusal };
             const state = fork(api.conversationId);
-            for (const path of state ? targets(call.name, call.arguments, this.#cwd) : []) {
+            for (const path of state ? await targets(call.name, call.arguments, this.#cwd) : []) {
               if ((await stateOf(path)) !== expected(state!, path)) {
                 return { block: `${path} changed after this memory pass began, so this pass may not change it: another writer has a newer copy.` };
               }
@@ -358,7 +364,7 @@ export class MemoryPasses {
             const state = fork(api.conversationId);
             // pi-durable runs afterTool also on the error results it writes itself: https://github.com/earendil-works/pi/blob/v1.10.0/packages/durable/src/harness/types.ts#L1234-L1238
             if (!state || result.diagnostics?.some((each) => each.code !== undefined && PI_DURABLE_NOT_RUN_CODES.has(each.code))) return undefined;
-            for (const path of targets(call.name, call.arguments, this.#cwd)) {
+            for (const path of await targets(call.name, call.arguments, this.#cwd)) {
               const now = await stateOf(path);
               const before = expected(state, path);
               if (now === before) continue;
@@ -454,12 +460,9 @@ export class MemoryPasses {
     const messages = since(await this.#root!.context(this.#context, { at: at as EntryId }), progress.cursor);
     const folders = this.#host.folders;
     const worked = new Set(messages.flatMap((message) => (message.role === "toolResult" && !message.isError ? [message.toolCallId] : [])));
-    const wrote = messages.some(
-      (message) =>
-        message.role === "assistant" &&
-        message.content.some((part) => part.type === "toolCall" && worked.has(part.id) && writesMemory(part.name, part.arguments, folders, this.#cwd)),
-    );
-    if (wrote) {
+    const calls = messages.flatMap((message) => (message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall") : [])).filter((call) => worked.has(call.id));
+    const wrote = await Promise.all(calls.map((call) => writesMemory(call.name, call.arguments, folders, this.#cwd)));
+    if (wrote.includes(true)) {
       this.#log("memory pass skipped: the main agent wrote memory itself", { messages: messages.length });
       return this.#host.settle({ cursor: at });
     }
@@ -589,11 +592,9 @@ export async function lastAnswer(root: Conversation, context: Context): Promise<
   return undefined;
 }
 
-export function readPaths(messages: readonly Message[], cwd: string): Set<string> {
-  const paths = new Set<string>();
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const part of message.content) if (part.type === "toolCall" && part.name === "read" && typeof part.arguments.path === "string") paths.add(toolPath(cwd, part.arguments.path));
-  }
-  return paths;
+export async function readPaths(messages: readonly Message[], cwd: string): Promise<Set<string>> {
+  const paths = messages.flatMap((message) =>
+    message.role === "assistant" ? message.content.flatMap((part) => (part.type === "toolCall" && part.name === "read" && typeof part.arguments.path === "string" ? [part.arguments.path] : [])) : [],
+  );
+  return new Set(await Promise.all(paths.map((path) => toolPath("read", cwd, path))));
 }

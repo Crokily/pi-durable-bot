@@ -51,6 +51,7 @@ const WAIT = `setsid ${stay("outside.pid")} > /dev/null 2>&1 & ${stay("waited.pi
  * and drops an argument that starts with $ when the rest is not a variable name (https://github.com/systemd/systemd/blob/v258/src/basic/env-util.c#L915-L951).
  */
 const DOLLARS = `f=report.txt; echo "\${f%.txt} \${#f} $$ $(cat /proc/self/cgroup)" > dollars.txt`;
+const OWN_AND_CHILD_OOM_SCORE = `echo "$(cat /proc/$$/oom_score_adj) $(cat /proc/self/oom_score_adj)"`;
 const LEADING_DOLLAR = `$BASH -c 'echo "\${0##*/} $$ $(cat /proc/self/cgroup)"' > leading.txt`;
 
 function script(request: FakeRequest): FakeReply {
@@ -59,6 +60,9 @@ function script(request: FakeRequest): FakeReply {
   if (last.content.includes("leave one running")) return { call: { name: "bash", arguments: { command: LEAVE } } };
   if (last.content.includes("wait long")) return { call: { name: "bash", arguments: { command: WAIT } } };
   if (last.content.includes("where are you")) return { call: { name: "bash", arguments: { command: "cat /proc/self/cgroup > where.txt" } } };
+  if (last.content.includes("score in bash")) return { call: { name: "bash", arguments: { command: `${OWN_AND_CHILD_OOM_SCORE} > bash.txt` } } };
+  if (last.content.includes("score on screen")) return { call: { name: "screen", arguments: { command: `${OWN_AND_CHILD_OOM_SCORE} > screen.txt` } } };
+  if (last.content.includes("say your score")) return { call: { name: "bash", arguments: { command: OWN_AND_CHILD_OOM_SCORE } } };
   if (last.content.includes("dollars")) return { call: { name: "bash", arguments: { command: DOLLARS } } };
   return { text: "done" };
 }
@@ -74,6 +78,7 @@ const alive = (pid: number) => {
 const pids = (file: string) =>
   existsSync(join(gateway.botDir, "workspace", file)) ? readFileSync(join(gateway.botDir, "workspace", file), "utf8").split("\n").filter(Boolean).map(Number) : [];
 const pid = (file: string) => pids(file)[0]!;
+const oomScoreFile = () => `/proc/${readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim()}/oom_score_adj`;
 const key = () => gateway.slice.slice("app-pots-".length, -".slice".length);
 
 /** The shell empties a file it opens with `>` before the command writes (https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_07_02). */
@@ -178,6 +183,30 @@ describe.runIf(SCOPES)("commands in systemd scopes", { timeout: 60_000 }, () => 
     } finally {
       rmSync(bin, { recursive: true, force: true });
     }
+  });
+
+  it("has the kernel stop each command, and what it starts, before the gateway when memory runs out", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    const file = join(gateway.botDir, "bot.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), screen: { DISPLAY: ":4243" } }));
+    await gateway.start();
+    const score = Number(readFileSync(oomScoreFile(), "utf8")) + 200;
+    gateway.say("dm-alice", "alice", "score in bash");
+    expect(await written("bash.txt", "the bash command")).toBe(`${score} ${score}\n`);
+    gateway.say("dm-alice", "alice", "score on screen");
+    expect(await written("screen.txt", "the screen command")).toBe(`${score} ${score}\n`);
+    expect((await gateway.run(["routine", "add", "score", "--every", "1s", "--run", `${OWN_AND_CHILD_OOM_SCORE} > routine.txt`])).status).toBe(0);
+    expect(await written("routine.txt", "the routine's command")).toBe(`${score} ${score}\n`);
+    expect((await gateway.run(["routine", "remove", "score"])).status).toBe(0);
+  });
+
+  it("runs a command as before, and says nothing, where its oom_score_adj cannot be raised", async () => {
+    await setUp();
+    writeFileSync(oomScoreFile(), "1000");
+    gateway.say("dm-alice", "alice", "say your score");
+    await waitFor(() => agentRequests(model).at(-1)?.messages.at(-1)?.role === "tool", { what: "the command to return" });
+    expect(agentRequests(model).at(-1)!.messages.at(-1)!.content).toBe("1000 1000\n");
   });
 
   it("after a crash, stops the commands it waited on, and the next wake tells what commands left running", async () => {

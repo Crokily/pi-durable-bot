@@ -78,12 +78,15 @@ describe("the systemd service", () => {
     expect(readFileSync(files.system, "utf8")).toContain("User=someone-else");
   });
 
-  it("brings a unit that an older version wrote up to date when it restarts", async () => {
+  it.each([
+    { version: "0.7.2", missing: ["ManagedOOMPreference=avoid\n", "OOMPolicy=continue\n"] },
+    { version: "0.9.11", missing: ["ManagedOOMPreference=avoid\n"] },
+  ])("brings a unit that Pots $version wrote up to date when it restarts", async ({ missing }) => {
     const { files, commands, manager } = setUp();
     await Effect.runPromise(manager.install({ system: false }));
     const current = readFileSync(files.user, "utf8");
-    const old = current.replace("OOMPolicy=continue\n", "");
-    writeFileSync(files.user, old);
+    for (const line of missing) expect(current).toContain(`\n${line}`);
+    writeFileSync(files.user, missing.reduce((text, line) => text.replace(line, ""), current));
     commands.length = 0;
     await Effect.runPromise(manager.restart());
     expect(readFileSync(files.user, "utf8")).toBe(current);

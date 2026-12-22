@@ -16,7 +16,7 @@ import { WebSocketServer } from "ws";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
 import { conversationName, replySubject } from "../src/channels/email/mail.ts";
-import { type ChannelAdapter, type ChannelConfig, type ChannelSink, type Happening, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelConfig, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
 
@@ -53,10 +53,11 @@ interface Stored {
   raw: unknown;
 }
 
-function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[] } = {}): ChannelSink {
+function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[]; changes?: ConnectionChange[] } = {}): ChannelSink {
   return {
     receive: options.receive ?? (async (id, raw) => void stored.push({ id, raw })),
-    newestMessage: async () => undefined,
+    connection: (change) => void options.changes?.push(change),
+    firstStart: true,
     logged: async (message) => {
       if (options.logged?.has(message)) return [options.logged.get(message)];
       if (!options.keep) return [];
@@ -66,7 +67,6 @@ function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: Chann
     sending: async (place) => void options.sending?.push(place),
     threads: async () => [],
     places: async () => [],
-    lastAlive: () => undefined,
     form: async () => undefined,
     formOpened: async () => {},
     formOpening: async () => undefined,

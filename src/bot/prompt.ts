@@ -183,7 +183,7 @@ export function logSection(facts: PromptFacts): string {
 - Tables:
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.
-- bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, with its run run_id, or its failed run run_id); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
+- bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, with its run run_id, or its failed run run_id), connection (Pots set it when a channel, its source, was disconnected for more than 5 minutes, and when that one was connected again); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
 - bot_routines(name, every_ms, cron, note, run, child, model, thinking, timeout_ms, created_at, next_at, failing): your routines. failing = 1: a failed run woke you, and the next failures do not until a run succeeds.
 - bot_routine_runs(id, routine, started_at, ended_at, result, exit_code, output, due_at, due_times): the runs of the last 7 days. result: running, exit (with exit_code), timeout, error (the command or the child could not start), stopped (the gateway stopped it), woke (a --note routine woke you), child (a --child routine started the child whose ID is the output) or skipped (the last run still ran; output: its child, if it worked again). output: the last lines of the command's output. due_at: the time the run is for, the first one when several passed; due_times: how many of its times passed until the run, more than 1 when it made up missed ones.
 - pi_entries(id, conversation_id, record): every entry since the bot started, also what compaction or a page turn took out of the context, of its main conversation (conversation_id 1) and of each child's (pi_conversations rows with owner_conversation_id 1). record is JSON: $.kind is what the entry is, such as bot.wake (a wake), pi.assistant (the model's words and tool calls), pi.tool-result (a tool's result as the model saw it) or pi.reset (a page turn); $.model holds its messages, each with a timestamp (ms).
@@ -564,6 +564,7 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
     let why: string;
     if (timer.set_by === "routine")
       why = `routine ${timer.source ?? "?"}${timer.routine ? `, ${describeSchedule(timer.routine)}` : " (removed since)"}: its time came. Its note was given with pots routine add`;
+    else if (timer.set_by === "connection") why = `the connection of your channel ${timer.source} changed: Pots set this wake when it happened. The note says how`;
     else if (child) why = `wake from your child ${child.id} "${child.title}"${child.place ? `, which works for ${child.place}` : ""}: it set it with pots wake at ${formatTime(timer.created_at)}. Its note is what it wrote`;
     else if (timer.source === "pages") why = "one of your page links was used or ended: Pots set this wake when it happened. The note says which link and what happened";
     else if (isIdleCacheWake(timer)) why = renderIdleCacheWhy(timer, now);
@@ -583,6 +584,9 @@ export function renderTimerWake(timer: DueTimer, status: ContextStatus, children
   lines.push(renderContext(status));
   return lines.join("\n");
 }
+
+export const renderDisconnected = (channels: readonly { id: string; since: number }[]) =>
+  `Disconnected now: ${channels.map(({ id, since }) => `${id}, since ${formatTime(since)}`).join("; ")}`;
 
 export const IDLE_CACHE_SOURCE = "prompt-cache";
 

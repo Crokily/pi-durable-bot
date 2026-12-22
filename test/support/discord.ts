@@ -28,13 +28,17 @@ type Answer = (request: FakeRequest, match: RegExpExecArray) => unknown;
 export class FakeDiscord {
   readonly requests: FakeRequest[] = [];
   identifies = 0;
+  port?: number;
+  heartbeat = 41_250;
   guilds: string[] = [];
   onReady?: () => void;
+  resumes = 0;
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
   readonly #server: Server;
   readonly #gateway: WebSocketServer;
   #socket?: WebSocket;
   #sequence = 0;
+  readonly #sent: { op: 0; t: string; s: number; d: unknown }[] = [];
 
   private constructor(server: Server) {
     this.#server = server;
@@ -51,7 +55,7 @@ export class FakeDiscord {
   }
 
   get #origin(): string {
-    return `127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
+    return `127.0.0.1:${this.port ?? (this.#server.address() as AddressInfo).port}`;
   }
 
   get api(): string {
@@ -68,11 +72,21 @@ export class FakeDiscord {
   }
 
   dispatch(t: string, d: unknown): void {
-    this.#send({ op: 0, t, s: ++this.#sequence, d });
+    const packet = { op: 0, t, s: ++this.#sequence, d } as const;
+    this.#sent.push(packet);
+    this.#send(packet);
   }
 
   invalidSession(): void {
     this.#send({ op: 9, d: false });
+  }
+
+  cut(code?: number): void {
+    for (const client of this.#gateway.clients) code === undefined ? client.terminate() : client.close(code);
+  }
+
+  get open(): number {
+    return this.#gateway.clients.size;
   }
 
   async close(): Promise<void> {
@@ -89,13 +103,19 @@ export class FakeDiscord {
 
   #connected(socket: WebSocket): void {
     this.#socket = socket;
-    socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 41_250 } }));
+    socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: this.heartbeat } }));
     socket.on("message", (data) => {
       const payload = JSON.parse(String(data)) as { op: number; d: any };
       if (payload.op === 1) socket.send(JSON.stringify({ op: 11 }));
+      if (payload.op === 6) {
+        this.resumes++;
+        for (const packet of this.#sent.filter(({ s }) => s > payload.d.seq)) this.#send(packet);
+        this.dispatch("RESUMED", {});
+      }
       if (payload.op !== 2) return;
       this.identifies++;
       this.#sequence = 0;
+      this.#sent.length = 0;
       this.dispatch("READY", {
         v: 10,
         user: { id: "100", username: "pots", global_name: "Pots", discriminator: "0", avatar: null, bot: true },

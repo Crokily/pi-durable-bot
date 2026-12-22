@@ -35,6 +35,7 @@ export class FakeSlack {
   readonly users = new Map<string, Record<string, any>>();
   readonly reactions = new Set<string>();
   connections = 0;
+  port?: number;
   uploadDelay = 0;
   readonly #messages = new Map<string, SlackMessage[]>();
   readonly #routes: { method: string; answer: Answer }[] = [];
@@ -62,7 +63,7 @@ export class FakeSlack {
   }
 
   get origin(): string {
-    return `http://127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
+    return `http://127.0.0.1:${this.port ?? (this.#server.address() as AddressInfo).port}`;
   }
 
   get api(): string {
@@ -109,6 +110,19 @@ export class FakeSlack {
 
   send(type: "slash_commands" | "interactive", payload: Record<string, unknown>): string {
     return this.#send(type, { token: VERIFICATION_TOKEN, ...payload }, {});
+  }
+
+  get open(): number {
+    return this.#socketServer.clients.size;
+  }
+
+  /** Slack says so before it closes a connection, so that the app opens another: https://docs.slack.dev/apis/events-api/using-socket-mode#disconnect */
+  recycle(reason: string): void {
+    this.#socket!.send(JSON.stringify({ type: "disconnect", reason, debug_info: { host: "applink-test" } }));
+  }
+
+  cut(): void {
+    for (const client of this.#socketServer.clients) client.terminate();
   }
 
   acked(envelopeId: string): boolean {
@@ -224,7 +238,7 @@ export class FakeSlack {
   #own(method: string, params: Record<string, string>): Record<string, unknown> {
     switch (method) {
       case "apps.connections.open":
-        return { ok: true, url: `ws://127.0.0.1:${(this.#server.address() as AddressInfo).port}/link/?ticket=ticket-${this.connections + 1}` };
+        return { ok: true, url: `${this.origin.replace("http", "ws")}/link/?ticket=ticket-${this.connections + 1}` };
       case "auth.test":
         return { ok: true, url: "https://lab.slack.com/", team: "Lab", user: BOT.user, team_id: BOT.team_id, user_id: BOT.user_id, bot_id: BOT.bot_id, is_enterprise_install: false };
       case "users.info": {

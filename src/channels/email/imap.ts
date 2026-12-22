@@ -62,6 +62,7 @@ export class Imap {
       const client = this.#client();
       let dirty = true;
       let closed = false;
+      let cause: unknown;
       let wake = () => {};
       client.on("exists", () => {
         dirty = true;
@@ -72,7 +73,7 @@ export class Imap {
         wake();
       });
       // imapflow closes the connection after it emits 'error': https://github.com/postalsys/imapflow/blob/v2.12.2/src/imap-flow.ts#L1102-L1104
-      client.on("error", () => {});
+      client.on("error", (error) => (cause ??= error));
       const stop = () => {
         wake();
         client.close();
@@ -105,7 +106,7 @@ export class Imap {
       } catch (error) {
         if (signal.aborted) break;
         failures++;
-        onError(error);
+        onError(cause ?? error);
       } finally {
         signal.removeEventListener("abort", stop);
         await logout(client);

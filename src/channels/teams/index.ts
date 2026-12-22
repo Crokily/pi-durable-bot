@@ -19,17 +19,19 @@ import type {
   ChannelSink,
   FileInfo,
   Happening,
+  MissedMessages,
   PersonInfo,
   PlaceInfo,
   PlaceKind,
+  SavedStarts,
   SentMessage,
   WorkingSign,
 } from "../../core/channel.ts";
 import { beforePost, nestedOf, NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
-import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
+import { savedStarts } from "../saved-starts.ts";
 import { notConnected } from "../../core/not-connected.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
@@ -92,7 +94,7 @@ interface Conversation {
   chat?: string;
 }
 
-interface State extends CatchUpRecord<number> {
+interface State {
   conversations: Record<string, Conversation>;
   people: Record<string, { id?: string; name?: string }>;
   dms: Record<string, string>;
@@ -202,7 +204,6 @@ export class TeamsChannel implements ChannelAdapter {
   readonly #graph: string;
   readonly #stateFile: string;
   readonly #state: State;
-  readonly #catchUp: CatchUp<number>;
   #app?: TeamsApp;
   #sink?: ChannelSink;
   #route?: { path: string; close(): void };
@@ -211,10 +212,7 @@ export class TeamsChannel implements ChannelAdapter {
   #tenantId?: string;
   #botId?: string;
   #storing: Promise<unknown> = Promise.resolve();
-  #refilling: Promise<void> = Promise.resolve();
-  readonly #backfills = new Set<Promise<unknown>>();
   #stopping = new AbortController();
-  readonly #droppedAt = new Map<string, number>();
   readonly #tokens = new Map<"bot" | "graph", { work: Promise<string | undefined>; started: number }>();
 
   constructor(id: string, options: TeamsOptions, env: ChannelEnv, endpoints: TeamsEndpoints = {}) {
@@ -225,7 +223,6 @@ export class TeamsChannel implements ChannelAdapter {
     this.#graph = endpoints.graph ?? GRAPH;
     this.#stateFile = join(env.botDir, "channels", options.playground ? `${id}.playground.json` : `${id}.json`);
     this.#state = readState(this.#stateFile);
-    this.#catchUp = new CatchUp(this.#state, (a, b) => a < b);
   }
 
   get me(): PersonInfo | undefined {
@@ -243,27 +240,12 @@ export class TeamsChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     const { mode, playground } = this.#options;
     if (playground && this.#options.secrets) throw new Error(`channel ${this.id}: playground mode takes no secrets`);
-    this.#stopping = new AbortController();
-    this.#droppedAt.clear();
+    const stopping = (this.#stopping = new AbortController()).signal;
     const secrets = this.#options.secrets ? readSecrets(this.#options.secrets, SECRET_KEYS) : undefined;
     this.#clientId = secrets?.CLIENT_ID;
     this.#tenantId = secrets?.TENANT_ID;
     if (this.#clientId) this.#botId = `28:${this.#clientId}`;
     this.#sink = sink;
-    const lastAlive = sink.lastAlive();
-    if (lastAlive !== undefined && !playground) {
-      const newest: [string, number][] = [];
-      for (const place of await sink.places()) {
-        const parsed = this.#tryParse(place);
-        if (!parsed || !("conversation" in parsed) || placeKind(parsed.conversation, this.#state.conversations[parsed.conversation]?.type) === "dm") continue;
-        const last = await sink.newestMessage(place);
-        const message = last ? this.#tryParse(last) : undefined;
-        const at = message && "message" in message ? messageTime(message.message) : undefined;
-        if (at !== undefined) newest.push([parsed.conversation, at]);
-      }
-      this.#catchUp.missed(lastAlive, newest);
-      writeState(this.#stateFile, this.#state, 2);
-    }
     const app = new TeamsApp((activity) => this.#receive(sink, activity), {
       // Given a client secret, the SDK uses it and not the token (https://github.com/microsoft/teams.ts/blob/v2.2.2/packages/apps/src/token-manager.ts#L268-L275).
       ...(secrets ? { clientId: secrets.CLIENT_ID, tenantId: secrets.TENANT_ID, ...(this.#endpoints.token ? { token: this.#endpoints.token } : { clientSecret: secrets.CLIENT_SECRET }) } : {}),
@@ -274,15 +256,16 @@ export class TeamsChannel implements ChannelAdapter {
     this.#app = app;
     if (mode === "socket") {
       if (this.#endpoints.socket) useSocketConnections(app, this.#endpoints.socket);
+      const down = new Set<string>();
       app.socketMode?.events.on("disconnected", ({ geo, error, terminal }) => {
-        if (!this.#droppedAt.has(geo)) this.#droppedAt.set(geo, Date.now());
-        sink.log(terminal ? "Teams refused the socket, and it will not reconnect" : "socket dropped", { region: geo, ...(error ? { error: error.message } : {}) });
+        const reason = error?.message ?? "the connection closed";
+        if (terminal) sink.connection({ state: "gave up", reason });
+        else if (down.size === 0) sink.connection({ state: "dropped", reason });
+        down.add(geo);
       });
       app.socketMode?.events.on("reconnected", ({ geo }) => {
-        const since = (this.#droppedAt.get(geo) ?? Date.now()) - 60_000;
-        this.#droppedAt.delete(geo);
-        sink.log("socket reconnected", { region: geo });
-        this.#recover(sink, since).catch((error) => sink.log("backfill failed", { error: String(error) }));
+        down.delete(geo);
+        if (down.size === 0) sink.connection({ state: "back", replayed: false });
       });
       try {
         await app.start();
@@ -292,6 +275,7 @@ export class TeamsChannel implements ChannelAdapter {
       return;
     }
     await app.initialize();
+    stopping.throwIfAborted();
     const adapter = app.server.adapter as RouteAdapter;
     if (playground) {
       this.#playground = await this.#servePlayground(adapter);
@@ -322,14 +306,11 @@ export class TeamsChannel implements ChannelAdapter {
     this.#app = undefined;
     this.#tokens.clear();
     await app?.stop().catch(() => {});
-    await Promise.allSettled([...this.#backfills]);
     await this.#storing.catch(() => {});
   }
 
-  #track<T>(work: Promise<T>): Promise<T> {
-    this.#backfills.add(work);
-    void work.finally(() => this.#backfills.delete(work)).catch(() => {});
-    return work;
+  savedStarts(): SavedStarts | undefined {
+    return savedStarts<number>(this.#stateFile, (conversation) => this.place(conversation), (at) => at);
   }
 
   async #servePlayground(adapter: RouteAdapter): Promise<{ server: Server; url: string }> {
@@ -900,58 +881,24 @@ export class TeamsChannel implements ChannelAdapter {
     return { address: this.place(conversation), kind, ...(name ? { name } : {}) };
   }
 
-  async backfill(sink: ChannelSink): Promise<void> {
-    const lastAlive = sink.lastAlive();
-    if (lastAlive === undefined || this.#options.playground) return;
-    await this.#recover(sink, lastAlive);
-  }
-
-  #recover(sink: ChannelSink, since: number): Promise<void> {
-    const run = this.#refilling.then(() => this.#backfill(sink, since));
-    this.#refilling = run.catch(() => {});
-    return this.#track(run);
-  }
-
-  async #backfill(sink: ChannelSink, from: number): Promise<void> {
-    const stopping = this.#stopping.signal;
-    const catchUp = this.#catchUp;
-    catchUp.missed(from);
-    const round = catchUp.round;
-    const places: { place: string; conversation: string; kind: string; since: number }[] = [];
+  async backfill(sink: ChannelSink, missed: MissedMessages): Promise<void> {
+    if (this.#options.playground) return;
     for (const place of await sink.places()) {
       const parsed = this.#tryParse(place);
       if (!parsed || !("conversation" in parsed)) continue;
-      const conversation = parsed.conversation;
+      const { conversation } = parsed;
       const kind = placeKind(conversation, this.#state.conversations[conversation]?.type);
       if (kind === "dm") continue;
-      const since = catchUp.claim(conversation);
-      if (since !== undefined) places.push({ place, conversation, kind, since });
-    }
-    if (places.length) this.#save();
-    let added = 0;
-    for (const { place, conversation, kind, since } of places) {
-      if (stopping.aborted) return;
-      try {
+      await missed.read(place, async (since) => {
         const messages = kind === "channel" ? await this.#channelHistory(conversation, since) : await this.#chatHistory(conversation, since);
         messages.sort((a, b) => (Date.parse(a.createdDateTime ?? "") || 0) - (Date.parse(b.createdDateTime ?? "") || 0));
         for (const message of messages) {
-          if (stopping.aborted) return;
+          missed.signal.throwIfAborted();
           const where = this.#graphWhere(conversation, message);
           await sink.receive(`history:${messageKey(where, message.id)}:${message.lastModifiedDateTime ?? ""}`, { source: "history", conversation, message, since } satisfies Raw);
-          added++;
         }
-        if (stopping.aborted) return;
-        catchUp.done(conversation, round);
-        this.#save();
-      } catch (error) {
-        if (stopping.aborted) return;
-        sink.log("backfill skipped a place; it is read again from the same start next time", { place, error: errorText(error) });
-      }
+      });
     }
-    if (stopping.aborted) return;
-    catchUp.finished(round);
-    this.#save();
-    sink.log("backfill done", { messages: added });
   }
 
   /**
@@ -1299,10 +1246,6 @@ function messageKey(where: Where, id: string): string {
   return where.root && where.root !== id ? `${where.conversation}/${where.root}/${id}` : `${where.conversation}/${id}`;
 }
 
-function messageTime(id: string | undefined): number | undefined {
-  return id && /^\d{12,14}$/.test(id) ? Number(id) : undefined;
-}
-
 function changedAfter(message: GraphMessage, since: number): boolean {
   const changed = Date.parse(message.lastModifiedDateTime ?? message.createdDateTime ?? "");
   return !Number.isFinite(changed) || changed > since;
@@ -1564,9 +1507,9 @@ function errorText(error: unknown): string {
 function readState(file: string): State {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
-    return { conversations: value.conversations ?? {}, people: value.people ?? {}, dms: value.dms ?? {}, ...readCatchUp(value) };
+    return { conversations: value.conversations ?? {}, people: value.people ?? {}, dms: value.dms ?? {} };
   } catch {
-    return { conversations: {}, people: {}, dms: {}, recovering: {} };
+    return { conversations: {}, people: {}, dms: {} };
   }
 }
 

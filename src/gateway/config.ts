@@ -25,6 +25,7 @@ export interface GatewayOptions {
   readonly runCommand?: RunCommand;
   readonly startChild?: (routine: string, brief: string, choice: { model: string | null; thinking: string | null }, due: RoutineDue) => Promise<{ child: string } | { error: string } | { working: string }>;
   readonly childWorks?: (routine: string) => boolean;
+  readonly modelFails?: () => Promise<boolean>;
   readonly filesDir: string;
   readonly mask?: (text: string) => string;
   readonly print: Print;

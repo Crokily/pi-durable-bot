@@ -5,11 +5,11 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
-import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, Unclear } from "../../core/channel.ts";
+import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, type MissedMessages, NotSent, type PersonInfo, type PlaceInfo, type SavedStarts, type SentMessage, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
-import { CatchUp, type CatchUpRecord, readCatchUp } from "../catch-up.ts";
 import { keepLineBreaks } from "../markdown.ts";
+import { savedStarts } from "../saved-starts.ts";
 import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
@@ -78,7 +78,7 @@ interface Message {
   mentions: { key: string; id?: string; name?: string; bot: boolean }[];
 }
 
-interface State extends CatchUpRecord<number> {
+interface State {
   chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
   dms: Record<string, string>;
@@ -99,6 +99,8 @@ const TOKEN_CODES = new Set([99991661, 99991663, 99991668]);
 const QUOTA_CODE = 99991403;
 const RATE_CODE = 99991400;
 const SEND_RATE_CODE = 230020;
+/** The bot is not in the chat, and the thread is not visible to it: https://open.feishu.cn/document/server-docs/im-v1/message/list */
+const NOT_FOR_BOT_CODES = new Set([230002, 230073]);
 const UNKNOWN_EMOJI_CODE = 231001;
 const NO_REACTION_CODE = 231011;
 const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce";
@@ -161,6 +163,7 @@ function explain(code: number | undefined): string {
   return "";
 }
 
+const notForBot = (error: unknown) => error instanceof FeishuError && error.code !== undefined && NOT_FOR_BOT_CODES.has(error.code);
 const isQuota = (error: unknown) => error instanceof FeishuError && error.code === QUOTA_CODE;
 
 export class FeishuChannel implements ChannelAdapter {
@@ -171,7 +174,6 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #requestMs: number;
   readonly #stateFile: string;
   readonly #state: State;
-  readonly #catchUp: CatchUp<number>;
   #saveTimer?: NodeJS.Timeout;
   #appId?: string;
   #appSecret?: string;
@@ -181,10 +183,7 @@ export class FeishuChannel implements ChannelAdapter {
   #ws?: WSClient;
   #sink?: ChannelSink;
   #storing: Promise<unknown> = Promise.resolve();
-  #refilling: Promise<void> = Promise.resolve();
   #stopping = new AbortController();
-  #lastHeardAt = 0;
-  #pendingSince?: number;
   readonly #lookups = new Map<string, Promise<void>>();
 
   constructor(id: string, secrets: string, base: string, env: ChannelEnv, requestMs = REQUEST_MS) {
@@ -195,7 +194,6 @@ export class FeishuChannel implements ChannelAdapter {
     this.#requestMs = requestMs;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
-    this.#catchUp = new CatchUp(this.#state, (a, b) => a < b);
   }
 
   get me(): PersonInfo | undefined {
@@ -213,7 +211,7 @@ export class FeishuChannel implements ChannelAdapter {
     this.#appId = secrets.FEISHU_APP_ID!.trim();
     this.#appSecret = secrets.FEISHU_APP_SECRET!;
     if (!/^cli_[0-9a-fA-F]{16}$/.test(this.#appId)) throw new Error(`FEISHU_APP_ID in ${this.#secrets} is not an app ID (cli_ and 16 hex digits)`);
-    this.#stopping = new AbortController();
+    const stopping = (this.#stopping = new AbortController()).signal;
     this.#token = undefined;
     this.#sink = sink;
     try {
@@ -222,30 +220,20 @@ export class FeishuChannel implements ChannelAdapter {
       const host = new URL(this.#base).hostname;
       throw new Error(
         `Feishu at ${host} does not take the app ${this.#appId} (${error instanceof Error ? error.message : String(error)}); check FEISHU_APP_ID and FEISHU_APP_SECRET in ${this.#secrets}, and "domain": "lark" in bot.json for a Lark app (larksuite.com)`,
+        { cause: error },
       );
     }
     const info = (await this.#api("GET", "/bot/v3/info", {}, { whole: true })) as { bot?: { open_id?: string; app_name?: string } };
     if (!info.bot?.open_id) throw new Error("Feishu did not say who the bot is: turn on the bot ability of the app (Features → Bot) and publish a version");
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
-    const lastAlive = sink.lastAlive();
-    if (lastAlive !== undefined) {
-      const newest: [string, number][] = [];
-      for (const place of await sink.places()) {
-        const chat = this.#chatOf(place);
-        const message = chat ? await sink.newestMessage(place) : undefined;
-        if (!chat || !message) continue;
-        const at = (await sink.logged(message).catch(() => [])).map((raw) => this.#timeOfRaw(raw, message)).find((time) => time !== undefined);
-        if (at !== undefined) newest.push([chat, at]);
-      }
-      this.#catchUp.missed(lastAlive, newest);
-      writeState(this.#stateFile, this.#state);
-    }
+    stopping.throwIfAborted();
     await this.#connect(sink);
   }
 
   async #connect(sink: ChannelSink): Promise<void> {
     const logger = quietLogger(sink.log);
     const opened = Promise.withResolvers<void>();
+    let connected = false;
     const ws = new WSClient({
       appId: this.#appId!,
       appSecret: this.#appSecret!,
@@ -257,31 +245,15 @@ export class FeishuChannel implements ChannelAdapter {
       wsConfig: { pingTimeout: PONG_TIMEOUT_S },
       handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS,
       onReady: () => {
-        this.#lastHeardAt = Date.now();
+        connected = true;
         opened.resolve();
       },
       onError: (error) => {
         opened.reject(new Error(`Feishu's long connection failed: ${error.message}. In the developer console, under Events & Callbacks, the subscription mode must be "long connection".`));
-        sink.log("Feishu's long connection failed, and it will not reconnect", { error: error.message });
+        if (connected) sink.connection({ state: "gave up", reason: error.message });
       },
-      onReconnecting: () => sink.log("long connection dropped; connecting again"),
-      onReconnected: () => {
-        const since = this.#lastHeardAt - 60_000;
-        this.#lastHeardAt = Date.now();
-        sink.log("long connection reconnected");
-        if (this.#pendingSince !== undefined) {
-          this.#pendingSince = Math.min(this.#pendingSince, since);
-          return;
-        }
-        this.#pendingSince = since;
-        this.#refilling = this.#refilling
-          .then(async () => {
-            const from = this.#pendingSince ?? since;
-            this.#pendingSince = undefined;
-            await this.#backfill(sink, from);
-          })
-          .catch((error) => sink.log("backfill failed", { error: String(error) }));
-      },
+      onReconnecting: () => sink.connection({ state: "dropped", reason: "the connection closed" }),
+      onReconnected: () => sink.connection({ state: "back", replayed: false }),
     });
     this.#ws = ws;
     const dispatcher = new Dispatcher((data) => this.#take(sink, data as PushedEvent), logger);
@@ -295,12 +267,14 @@ export class FeishuChannel implements ChannelAdapter {
     ws?.close({ force: true });
     this.#stopping.abort();
     await this.#storing.catch(() => {});
-    await this.#refilling.catch(() => {});
     this.#flushState();
   }
 
+  savedStarts(): SavedStarts | undefined {
+    return savedStarts<number>(this.#stateFile, (chat) => this.place(chat), (at) => at);
+  }
+
   #take(sink: ChannelSink, pushed: PushedEvent): Promise<unknown> {
-    this.#lastHeardAt = Date.now();
     const work = this.#storing.then(async () => {
       const stored = await this.#toStore(pushed);
       if (!stored) return undefined;
@@ -422,13 +396,6 @@ export class FeishuChannel implements ChannelAdapter {
     } catch {
       return undefined;
     }
-  }
-
-  #timeOfRaw(value: unknown, address: Address): number | undefined {
-    const message = messageOfRaw(value);
-    if (!message || !address.endsWith(`/${message.message_id}`)) return undefined;
-    const at = Number(message.create_time);
-    return Number.isFinite(at) && at > 0 ? at : undefined;
   }
 
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
@@ -699,7 +666,6 @@ export class FeishuChannel implements ChannelAdapter {
     const chat = (this.#state.chats[m.chat] ??= {});
     if (m.chatType && chat.kind !== m.chatType) chat.kind = m.chatType;
     if (m.chatType === "p2p" && m.sender?.startsWith("ou_") && m.sender !== this.#bot?.openId) this.#state.dms[m.sender] = m.chat;
-    if (chat.kind === "p2p") this.#catchUp.claim(m.chat);
     for (const mention of m.mentions) if (mention.id && mention.name && mention.id !== this.#bot?.openId) this.#knowName(mention.id, mention.name);
     this.#save();
   }
@@ -750,94 +716,57 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  async backfill(sink: ChannelSink): Promise<void> {
-    const lastAlive = sink.lastAlive();
-    if (lastAlive === undefined) return;
-    const work = this.#refilling.then(() => this.#backfill(sink, lastAlive));
-    this.#refilling = work.catch(() => {});
-    await work;
-  }
-
-  async #backfill(sink: ChannelSink, since: number): Promise<void> {
-    const signal = this.#stopping.signal;
-    const catchUp = this.#catchUp;
-    catchUp.missed(since);
-    const round = catchUp.round;
-    let added = 0;
-    const chats = new Set<string>();
-    const recovering = this.#state.recovering;
-    const keep = (chat: string) => {
-      if (chats.has(chat)) return;
-      chats.add(chat);
-      catchUp.claim(chat);
-    };
-    try {
-      for (const place of await sink.places()) {
-        const chat = this.#chatOf(place);
-        if (!chat) continue;
-        catchUp.claim(chat);
-        const kind = this.#state.chats[chat]?.kind;
-        if (kind === "p2p" || kind === undefined) keep(chat);
-      }
-      const dms = () => {
-        for (const chat of Object.keys(recovering)) if (!chats.has(chat) && this.#state.chats[chat]?.kind === "p2p") keep(chat);
-      };
-      dms();
-      const known = [...Object.keys(recovering)].filter((chat) => !chats.has(chat));
-      this.#flushState();
-      for (let pageToken: string | undefined; ; ) {
-        const page = (await this.#api("GET", "/im/v1/chats", { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) }, { signal })) as {
-          items?: { chat_id: string; name?: string; description?: string; chat_mode?: string }[];
-          has_more?: boolean;
-          page_token?: string;
-        };
-        for (const chat of page.items ?? []) {
-          keep(chat.chat_id);
-          const known = (this.#state.chats[chat.chat_id] ??= {});
-          if (chat.name !== undefined) known.name = chat.name;
-          if (chat.description !== undefined) known.description = chat.description;
-          // The chat list has no p2p chats: https://open.feishu.cn/document/server-docs/group/chat/list
-          known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
-          if (chat.chat_mode === "topic") known.topics = true;
-        }
-        this.#flushState();
-        if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more chats but gave no page token");
-        if (!page.has_more) break;
-        pageToken = page.page_token;
-      }
-      for (const chat of known) if (!chats.has(chat)) catchUp.done(chat, round);
-      for (const chat of chats) {
-        if (signal.aborted) return;
-        const start = catchUp.startOf(chat);
-        if (start === undefined) continue;
+  async backfill(sink: ChannelSink, missed: MissedMessages): Promise<void> {
+    const { signal } = missed;
+    const offered = new Set<string>();
+    let quota: unknown;
+    const read = async (chat: string) => {
+      if (offered.has(chat)) return;
+      offered.add(chat);
+      await missed.read(this.place(chat), async (since) => {
         try {
-          const done = await this.#backfillChat(sink, chat, start, signal);
-          added += done.added;
-          if (done.complete) catchUp.done(chat, round);
-          this.#save();
+          await this.#backfillChat(sink, chat, since, signal);
         } catch (error) {
-          if (isQuota(error) || signal.aborted) throw error;
-          sink.log("backfill skipped a place", { chat, error: String(error) });
+          if (isQuota(error)) quota = error;
+          if (!notForBot(error)) throw error;
         }
-        dms();
-      }
-    } catch (error) {
-      if (signal.aborted) return;
-      if (isQuota(error)) {
-        sink.log("backfill stopped: the monthly API quota is used up", { messages: added, error: String(error) });
-        return;
-      }
-      throw error;
+      });
+      if (quota) throw quota;
+    };
+    const readDms = async () => {
+      for (const [chat, { kind }] of Object.entries(this.#state.chats)) if (kind === "p2p") await read(chat);
+    };
+    await readDms();
+    for (const place of await sink.places()) {
+      const chat = this.#chatOf(place);
+      if (chat && this.#state.chats[chat]?.kind === undefined) await read(chat);
     }
-    if (signal.aborted) return;
-    catchUp.finished(round);
-    this.#save();
-    sink.log("backfill done", { messages: added });
+    for (let pageToken: string | undefined; ; ) {
+      const page = (await this.#api("GET", "/im/v1/chats", { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) }, { signal })) as {
+        items?: { chat_id: string; name?: string; description?: string; chat_mode?: string }[];
+        has_more?: boolean;
+        page_token?: string;
+      };
+      for (const chat of page.items ?? []) {
+        const known = (this.#state.chats[chat.chat_id] ??= {});
+        if (chat.name !== undefined) known.name = chat.name;
+        if (chat.description !== undefined) known.description = chat.description;
+        // The chat list has no p2p chats: https://open.feishu.cn/document/server-docs/group/chat/list
+        known.kind = chat.chat_mode ?? (known.kind === "p2p" ? known.kind : "group");
+        if (chat.chat_mode === "topic") known.topics = true;
+      }
+      this.#save();
+      for (const chat of page.items ?? []) await read(chat.chat_id);
+      if (page.has_more === true && !page.page_token) throw new Error("Feishu said there are more chats but gave no page token");
+      if (!page.has_more) break;
+      pageToken = page.page_token;
+    }
+    await readDms();
   }
 
-  async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<{ added: number; complete: boolean }> {
+  async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<void> {
     const found: ApiMessage[] = [];
-    let complete = true;
+    let unread: unknown;
     const threads = new Set<string>();
     for (let pageToken: string | undefined; ; ) {
       const page = await this.#listMessages({ container_id_type: "chat", container_id: chat, start_time: Math.floor(since / 1000), sort_type: "ByCreateTimeAsc", page_token: pageToken }, signal);
@@ -871,17 +800,15 @@ export class FeishuChannel implements ChannelAdapter {
         }
       } catch (error) {
         if (isQuota(error) || signal.aborted) throw error;
-        complete = false;
-        sink.log("backfill skipped a thread", { chat, thread, error: String(error) });
+        if (!notForBot(error)) unread = error;
       }
     }
     found.sort((a, b) => Number(a.create_time) - Number(b.create_time));
-    let added = 0;
     for (const message of found) {
-      if (signal.aborted) throw new Error("the channel stopped");
-      added += await this.#storeHistory(sink, message, chat);
+      signal.throwIfAborted();
+      await this.#storeHistory(sink, message, chat);
     }
-    return { added, complete };
+    if (unread) throw unread;
   }
 
   async #listMessages(query: Record<string, string | number | undefined>, signal: AbortSignal): Promise<{ items: ApiMessage[]; hasMore: boolean; pageToken?: string }> {
@@ -892,12 +819,11 @@ export class FeishuChannel implements ChannelAdapter {
     return { items: page.items ?? [], hasMore: page.has_more === true, ...(page.page_token ? { pageToken: page.page_token } : {}) };
   }
 
-  async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<number> {
+  async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<void> {
     const full = { ...message, chat_id: message.chat_id ?? chat };
     this.#rememberMessage(full.message_id, full.chat_id);
     const id = full.deleted ? `recalled:${full.message_id}` : full.updated ? editId(full) : `message:${full.message_id}`;
     await sink.receive(id, { source: "history", message: full } satisfies Raw);
-    return 1;
   }
 
   checkText(_to: Address, text: string): string | undefined {
@@ -1652,10 +1578,9 @@ function readState(file: string): State {
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
-      ...readCatchUp(value),
     };
   } catch {
-    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {}, recovering: {} };
+    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {} };
   }
 }
 

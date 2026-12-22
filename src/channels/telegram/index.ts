@@ -151,6 +151,7 @@ export function createChannel(config: ChannelConfig, _env: ChannelEnv, apiUrl = 
 
 class TelegramChannel implements ChannelAdapter {
   readonly id: string;
+  readonly retriesItself = true;
   readonly #secrets: string;
   readonly #apiUrl: string;
   readonly #requestMs: number;
@@ -185,7 +186,7 @@ class TelegramChannel implements ChannelAdapter {
     const bot = await this.#api<TgBot>("getMe").catch((error: unknown) => {
       // The Bot API answers a bad or unknown token with 401 Unauthorized (https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/ClientManager.cpp#L73-L85, https://github.com/tdlib/telegram-bot-api/blob/5df614c91dab8662cfbb24a501ec89949fdcfebb/telegram-bot-api/Client.cpp#L18359-L18363).
       if (error instanceof TelegramError && (error.code === 401 || error.code === 404)) {
-        throw new Error(`Telegram does not know the token in ${this.#secrets} (${error.message}); copy it again from @BotFather`);
+        throw new Error(`Telegram does not know the token in ${this.#secrets} (${error.message}); copy it again from @BotFather`, { cause: error });
       }
       throw error;
     });
@@ -212,6 +213,8 @@ class TelegramChannel implements ChannelAdapter {
   async #poll(sink: ChannelSink, signal: AbortSignal): Promise<void> {
     let offset: number | undefined;
     let failures = 0;
+    let lost: string | undefined;
+    let seconds = POLL_SECONDS;
     const pause = async (message: string, error: unknown) => {
       failures++;
       const retryAfter = error instanceof TelegramError ? error.retryAfter : undefined;
@@ -222,12 +225,16 @@ class TelegramChannel implements ChannelAdapter {
     while (!signal.aborted) {
       let updates: Update[];
       try {
-        const params = { ...(offset === undefined ? {} : { offset }), timeout: POLL_SECONDS, allowed_updates: UPDATES };
+        const params = { ...(offset === undefined ? {} : { offset }), timeout: seconds, allowed_updates: UPDATES };
         updates = await this.#api<Update[]>("getUpdates", params, { ms: (POLL_SECONDS + 15) * 1000 });
       } catch (error) {
         if (signal.aborted) return;
         const conflict = error instanceof TelegramError && error.code === 409;
-        await pause(conflict ? "another process gets this bot's updates with the same token, and only one can: stop it, or give this bot its own token" : "getting updates failed", error);
+        const problem = conflict ? "another process gets this bot's updates with the same token, and only one can: stop it, or give this bot its own token" : (error as Error).message;
+        if (problem !== lost) sink.connection({ state: "dropped", reason: problem });
+        lost = problem;
+        seconds = conflict ? POLL_SECONDS : 0;
+        await pause(conflict ? problem : "getting updates failed", error);
         continue;
       }
       try {
@@ -243,6 +250,9 @@ class TelegramChannel implements ChannelAdapter {
           offset = update.update_id + 1;
         }
         failures = 0;
+        seconds = POLL_SECONDS;
+        if (lost !== undefined) sink.connection({ state: "back", replayed: true });
+        lost = undefined;
       } catch (error) {
         if (signal.aborted) return;
         await pause("update not stored; Telegram gives it again with the next poll", error);
@@ -267,9 +277,6 @@ class TelegramChannel implements ChannelAdapter {
       );
     }
   }
-
-  /** Telegram keeps an update that was not received for up to 24 hours (https://core.telegram.org/bots/api#getting-updates). */
-  async backfill(): Promise<void> {}
 
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
@@ -769,7 +776,7 @@ class TelegramChannel implements ChannelAdapter {
     params: Record<string, unknown> | FormData = {},
     { signal: caller, retry = true, ms = this.#requestMs }: { signal?: AbortSignal; retry?: boolean; ms?: number } = {},
   ): Promise<T> {
-    if (!this.#token) throw new Error(`channel ${this.id} is not started`);
+    if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
     const json = !(params instanceof FormData);
     const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
     const deadline = Date.now() + total;

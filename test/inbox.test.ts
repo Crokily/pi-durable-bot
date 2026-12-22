@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import type { ChannelSink, Happening } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
+import { newestBefore } from "../src/gateway/connections.ts";
 import { Inbox } from "../src/gateway/inbox.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { Waker } from "../src/gateway/waker.ts";
@@ -11,12 +12,12 @@ import { advance, MemoryChannel, message, withCore } from "./support/core.ts";
 
 const sink: ChannelSink = {
   receive: async () => {},
-  newestMessage: async () => undefined,
+  connection: () => {},
+  firstStart: true,
   logged: async () => [],
   sending: async () => {},
   threads: async () => [],
   places: async () => [],
-  lastAlive: () => undefined,
   form: async () => undefined,
   formOpened: async () => {},
   formOpening: async () => undefined,
@@ -115,7 +116,7 @@ describe("inbox", () => {
         yield* press("ordinary");
         yield* inbox.drain;
         yield* advance(3000);
-        const rows = yield* Effect.promise(() => sql.all<{ inbox_event: string; person: string; wake: string; text: string | null }>("SELECT inbox_event, person, wake, text FROM gw_events ORDER BY id"));
+        const rows = yield* Effect.promise(() => sql.all<{ inbox_event: string; person: string; wake: string; text: string | null }>("SELECT inbox_event, person, wake, text FROM gw_events WHERE kind <> 'connection' ORDER BY id"));
         assert.deepStrictEqual(rows.map((row) => [row.inbox_event, row.person, row.wake, row.text]), [
           ["first", "mem:@alice", "interaction", "first"],
           ["later", "mem:@bob", "log", "later"],
@@ -273,7 +274,8 @@ describe("wakeFrom", () => {
         const log = yield* MessageLog;
         yield* say("e3", { place: "general", by: "eve", text: "in a thread of her own", message: "6", thread: "mem:#general/t2" });
         yield* inbox.drain;
-        assert.strictEqual(yield* log.newestMessage("mem:#dm-eve"), "mem:#dm-eve/2");
+        assert.include(yield* log.places("mem"), "mem:#dm-eve");
+        assert.isNumber(yield* Effect.promise(() => newestBefore(sql, "mem:#dm-eve", Date.now())));
         assert.include(yield* log.threads("mem:#general"), "mem:#general/t2");
 
         lists.mem.push("mem:@eve", "mem:#general/t2");
@@ -325,7 +327,7 @@ describe("wakeFrom", () => {
         yield* advance(3_000);
 
         assert.deepStrictEqual(recorder.wakes, []);
-        const events = yield* Effect.promise(() => sql.all<{ inbox_event: string; kind: string; text: string | null; wake: string }>("SELECT inbox_event, kind, text, wake FROM gw_events ORDER BY id"));
+        const events = yield* Effect.promise(() => sql.all<{ inbox_event: string; kind: string; text: string | null; wake: string }>("SELECT inbox_event, kind, text, wake FROM gw_events WHERE kind <> 'connection' ORDER BY id"));
         assert.deepStrictEqual(events, [
           { inbox_event: "mine", kind: "message", text: "my own words", wake: "self" },
           { inbox_event: "said", kind: "message", text: null, wake: "unlisted" },
@@ -391,7 +393,7 @@ describe("wakeFrom", () => {
   const changesBy = (sql: Sql, wake: string) =>
     Effect.promise(() =>
       sql.all<{ inbox_event: string; kind: string; person: string | null; text: string | null; raw: string | null }>(
-        "SELECT inbox_event, kind, person, text, raw FROM gw_events WHERE wake = ? ORDER BY id",
+        "SELECT inbox_event, kind, person, text, raw FROM gw_events WHERE wake = ? AND kind <> 'connection' ORDER BY id",
         wake,
       ),
     );

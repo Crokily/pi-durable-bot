@@ -29,7 +29,7 @@ export async function fakeTelegram() {
         return { ok: true, result: BOT };
       case "getUpdates": {
         updates = updates.filter((update) => update.update_id >= (params.offset ?? 0));
-        if (updates.length === 0) await Promise.race([new Promise<void>((resolve) => (wake = resolve)), closed]);
+        if (updates.length === 0 && params.timeout > 0) await Promise.race([new Promise<void>((resolve) => (wake = resolve)), closed, new Promise((resolve) => setTimeout(resolve, params.timeout * 1_000).unref())]);
         return { ok: true, result: updates };
       }
       case "sendMessage":

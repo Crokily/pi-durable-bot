@@ -164,7 +164,8 @@ describe("children", { timeout: 90_000 }, () => {
     await gateway.stop();
     expect(await gateway.command("trace")).toMatch(/mention\s+test:#general\s+1 event\s+model 3×/);
     expect(await gateway.command("trace")).toMatch(/^Model requests: 5,/m);
-    expect(await gateway.command("trace", "mention:test:#general:1")).toMatch(/^child run, trace [^\n]*\nsubmission \d+ \(placed\)[\s\S]*model fake\/coworker, 100 in \(80% cached\), 10 out, stop/m);
+    const [wake] = gateway.query<{ id: string }>("SELECT id FROM bot_wakes WHERE reason = 'mention'");
+    expect(await gateway.command("trace", wake!.id)).toMatch(/^child run, trace [^\n]*\nsubmission \d+ \(placed\)[\s\S]*model fake\/coworker, 100 in \(80% cached\), 10 out, stop/m);
   });
 
   it("gives a result too long for a tool's output whole, in a file", async () => {

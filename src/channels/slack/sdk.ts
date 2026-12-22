@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import type { ConnectionChange } from "../../core/channel.ts";
 import { FLOW, type MarkdownNode } from "../markdown.ts";
 
 export const SEND_EVENT_TYPE = "pi_durable_bot_send";
@@ -106,9 +107,24 @@ const pendingMetadata = new AsyncLocalStorage<{ event_type: string; event_payloa
 
 type Ack = (response?: Record<string, unknown>) => Promise<void>;
 
+interface SocketClient {
+  start(): Promise<unknown>;
+  disconnect(): Promise<void>;
+  on(event: "connecting" | "connected" | "close", listener: () => void): void;
+  on(event: "error", listener: (error: Error) => void): void;
+  on(event: "ws_message", listener: (data: unknown) => void): void;
+}
+
+interface SocketSide {
+  socketClient: SocketClient | null;
+  socketTransportOptions(): { clientOptions?: Record<string, unknown> };
+}
+
 export class GatewaySlackAdapter extends SlackAdapter {
   onSocketEvent?: (body: Record<string, unknown>, type: string) => Promise<void>;
   onSocketError?: (error: unknown) => void;
+  onConnection?: (change: ConnectionChange) => void;
+  #stopped = false;
 
   constructor(config: ConstructorParameters<typeof SlackAdapter>[0]) {
     const retryConfig: RetryOptions = { ...(config?.webClientOptions?.retryConfig ?? retryPolicies.tenRetriesInAboutThirtyMinutes) };
@@ -125,6 +141,48 @@ export class GatewaySlackAdapter extends SlackAdapter {
     // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
     (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) =>
       markdownReader.parse(slackMrkdwnToMarkdown(mrkdwn)) as Message<unknown>["formatted"];
+    const side = this as unknown as SocketSide;
+    const transport = side.socketTransportOptions.bind(this);
+    side.socketTransportOptions = () => ({ clientOptions: { ...transport().clientOptions, timeout: config?.webClientOptions?.timeout, retryConfig: { retries: 0 } } });
+  }
+
+  protected override async startSocketMode(): Promise<void> {
+    const starting = super.startSocketMode();
+    const client = (this as unknown as SocketSide).socketClient;
+    if (!client) return starting;
+    const gaveUp = Promise.withResolvers<never>();
+    let connected = false;
+    let reason: string | undefined;
+    const start = client.start.bind(client);
+    // After a close the SDK starts again, and nothing catches that start when it fails: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/socket-mode/src/SocketModeClient.ts
+    client.start = () =>
+      start().catch((error: Error) => {
+        if (connected && !this.#stopped) this.onConnection?.({ state: "gave up", reason: error.message });
+        gaveUp.reject(error);
+        return new Promise(() => {});
+      });
+    client.on("connecting", () => {
+      if (this.#stopped) queueMicrotask(() => void client.disconnect());
+    });
+    client.on("error", (error) => void (reason = error.message));
+    client.on("ws_message", (data) => {
+      const text = String(data);
+      if (/"type":\s*"disconnect"/.test(text)) reason = `Slack said ${/"reason":\s*"([^"]+)"/.exec(text)?.[1] ?? "disconnect"}`;
+    });
+    client.on("close", () => {
+      if (!this.#stopped) this.onConnection?.({ state: "dropped", reason: reason ?? "the connection closed" });
+      reason = undefined;
+    });
+    client.on("connected", () => {
+      if (connected) this.onConnection?.({ state: "back", replayed: false });
+      connected = true;
+    });
+    await Promise.race([starting, gaveUp.promise]);
+  }
+
+  override async disconnect(): Promise<void> {
+    this.#stopped = true;
+    await super.disconnect();
   }
 
   protected override async routeSocketEvent(

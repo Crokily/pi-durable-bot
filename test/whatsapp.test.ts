@@ -62,11 +62,11 @@ function sink(receive: ChannelSink["receive"] = async () => {}): ChannelSink & {
       await receive(eventId, raw);
       stored.push({ eventId, raw });
     },
-    newestMessage: async () => undefined,
+    connection: () => {},
+    firstStart: true,
     logged: async () => [],
     threads: async () => [],
     places: async () => [],
-    lastAlive: () => undefined,
     form: async () => undefined,
     formOpened: async () => {},
     formOpening: async () => undefined,

@@ -147,6 +147,7 @@ function bare(messageId: string): string {
 
 class EmailChannel implements ChannelAdapter {
   readonly id: string;
+  readonly retriesItself = true;
   readonly #settings: Settings;
   readonly #env: ChannelEnv;
   readonly #resolver: Resolver | undefined;
@@ -204,8 +205,13 @@ class EmailChannel implements ChannelAdapter {
     }
     let first: { resolve: () => void; reject: (error: unknown) => void } | undefined;
     const connected = new Promise<void>((resolve, reject) => (first = { resolve, reject }));
+    let lost: string | undefined;
     this.#watching = imap.watch(
-      (inbox) => this.#pull(inbox),
+      async (inbox) => {
+        await this.#pull(inbox);
+        if (lost !== undefined) sink.connection({ state: "back", replayed: true });
+        lost = undefined;
+      },
       stopping.signal,
       () => {
         first?.resolve();
@@ -218,7 +224,10 @@ class EmailChannel implements ChannelAdapter {
           stopping.abort();
           return;
         }
-        sink.log("email: reading INBOX failed; trying again", { error: errorText(error) });
+        const reason = errorText(error);
+        if (reason !== lost) sink.connection({ state: "dropped", reason });
+        lost = reason;
+        sink.log("email: reading INBOX failed; trying again", { error: reason });
       },
     );
     void this.#watching.then(() => first?.reject(new Error(`channel ${this.id} stopped while it started`)));
@@ -259,8 +268,6 @@ class EmailChannel implements ChannelAdapter {
     this.#listening = undefined;
     await Promise.all(watching);
   }
-
-  async backfill(): Promise<void> {}
 
   async #pull(inbox: Inbox): Promise<void> {
     if (this.#kept.uidValidity === undefined) {
@@ -577,7 +584,7 @@ class EmailChannel implements ChannelAdapter {
       date: new Date(),
     } as ConstructorParameters<typeof MailComposer>[0]);
     const source = await beforePost(() => composer.compile().build());
-    if (!this.#imap || !this.#smtp) throw new Error(`channel ${this.id} is not started`);
+    if (!this.#imap || !this.#smtp) throw new NotSent(`channel ${this.id} is not started`);
     await this.#sink?.sending(this.place(out.conversation));
     const recipients = [...out.to, ...out.cc, ...(out.bcc ?? [])].map((each) => each.address);
     const { serverId, refused } = await this.#imap.send(this.#smtp, source, { from: settings.address, to: recipients });

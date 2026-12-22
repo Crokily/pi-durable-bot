@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/telegram/index.ts";
-import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
+import type { ChannelAdapter, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, TOKEN, fakeTelegram, updates } from "./support/telegram.ts";
 import { trackPresses } from "./support/buttons.ts";
@@ -28,15 +28,15 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void): ChannelSink {
+function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void, changes: ConnectionChange[] = []): ChannelSink {
   const channelSink: ChannelSink = {
     receive,
-    newestMessage: async () => undefined,
+    connection: (change) => void changes.push(change),
+    firstStart: true,
     logged: async () => [],
     sending: async (place) => sending?.(place),
     threads: async () => [],
     places: async () => [],
-    lastAlive: () => undefined,
     form: async () => undefined,
     formOpened: async () => {},
     formOpening: async () => undefined,
@@ -229,9 +229,31 @@ describe("receiving", () => {
 
   it("says so when another process polls with the same token", { timeout: 10_000 }, async () => {
     const logs: string[] = [];
+    const changes: ConnectionChange[] = [];
     telegram.script("getUpdates", { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running" });
-    await channel.start(sink(undefined, logs));
+    await channel.start(sink(undefined, logs, undefined, changes));
     await vi.waitFor(() => expect(logs.some((line) => line.startsWith("another process gets this bot's updates"))).toBe(true));
+    expect(changes).toEqual([{ state: "dropped", reason: "another process gets this bot's updates with the same token, and only one can: stop it, or give this bot its own token" }]);
+  });
+
+  it("reports once that Telegram is out of reach, and that it is back when the updates that waited are stored", { timeout: 15_000 }, async () => {
+    const changes: ConnectionChange[] = [];
+    const stored: string[] = [];
+    const down = { ok: false, error_code: 502, description: "Bad Gateway" } as const;
+    telegram.script("getUpdates", down, down);
+    await channel.start(sink(async (id) => void stored.push(id), [], undefined, { push: (change) => changes.push(change) && stored.push(change.state) } as ConnectionChange[]));
+    telegram.push(updates.dm);
+    await vi.waitFor(() => expect(changes).toHaveLength(2), { timeout: 10_000 });
+    expect(changes).toEqual([{ state: "dropped", reason: "Telegram getUpdates: Bad Gateway" }, { state: "back", replayed: true }]);
+    expect(stored).toEqual(["dropped", "update:1001", "back"]);
+  });
+
+  it("asks at once again after a failure, without the wait for a new update that would hide that it is back", { timeout: 15_000 }, async () => {
+    const changes: ConnectionChange[] = [];
+    telegram.script("getUpdates", { ok: false, error_code: 502, description: "Bad Gateway" });
+    await channel.start(sink(undefined, [], undefined, changes));
+    await vi.waitFor(() => expect(changes.at(-1)).toEqual({ state: "back", replayed: true }), { timeout: 10_000 });
+    await vi.waitFor(() => expect(methods("getUpdates").map((call) => call.params.timeout)).toEqual([50, 0, 50]));
   });
 });
 

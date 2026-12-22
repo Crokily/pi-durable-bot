@@ -94,20 +94,36 @@ export interface ButtonPress {
   readonly person?: Address;
 }
 
+export type ConnectionChange =
+  | { readonly state: "dropped"; readonly reason: string }
+  | { readonly state: "back"; readonly replayed: boolean }
+  | { readonly state: "gave up"; readonly reason: string };
+
 export interface ChannelSink {
   receive(eventId: string, raw: unknown, once?: ButtonPress): Promise<"first" | void>;
-  newestMessage(place: Address): Promise<Address | undefined>;
+  connection(change: ConnectionChange): void;
+  readonly firstStart: boolean;
   logged(message: Address, only?: "own"): Promise<unknown[]>;
   threadOf?(message: Address): Promise<Address | undefined>;
   threadName?(thread: Address): Promise<string | undefined>;
   threads(place: Address): Promise<Address[]>;
   places(): Promise<Address[]>;
-  lastAlive(): number | undefined;
   form(name: string): Promise<Record<string, unknown> | undefined>;
   formOpened(id: string, opening: FormOpening): Promise<void>;
   formOpening(id: string): Promise<FormOpening | undefined>;
   sending(place: Address): Promise<void>;
   log(message: string, data?: Record<string, unknown>): void;
+}
+
+export interface MissedMessages {
+  read(place: Address, read: (since: number) => Promise<void>): Promise<void>;
+  readonly signal: AbortSignal;
+}
+
+export interface SavedStarts {
+  readonly since?: number;
+  readonly starts: Readonly<Record<Address, number>>;
+  forget(): void;
 }
 
 export interface SentMessage {
@@ -150,7 +166,9 @@ export interface ChannelAdapter {
   readonly id: string;
   readonly me: PersonInfo | undefined;
   start(sink: ChannelSink): Promise<void>;
-  backfill(sink: ChannelSink): Promise<void>;
+  backfill?(sink: ChannelSink, missed: MissedMessages): Promise<void>;
+  readonly retriesItself?: true;
+  savedStarts?(): SavedStarts | undefined;
   stop(): Promise<void>;
   owns(address: Address): boolean;
   placeOf(address: Address): Address | undefined;

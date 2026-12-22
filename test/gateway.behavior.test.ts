@@ -368,12 +368,13 @@ describe("crashes and restarts", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     await pause(3_000);
     expect(gateway.sent()).toHaveLength(1);
-    expect(gateway.query<{ id: string }>("SELECT id FROM bot_wakes").map((row) => row.id)).toEqual([`mention:test:#general:1`]);
+    const wakes = gateway.query<{ id: string }>("SELECT id FROM bot_wakes").map((row) => row.id);
+    expect(wakes).toEqual([expect.stringMatching(/^mention:test:#general:\d+$/)]);
     expect(gateway.query("SELECT * FROM gw_pending_wakes")).toEqual([]);
 
     await gateway.stop();
     expect(gateway.pots("trace")).toMatch(/mention\s+test:#general\s+1 event\s+sent 1\s+model \d+×/);
-    const trace = gateway.pots("trace", "mention:test:#general:1");
+    const trace = gateway.pots("trace", wakes[0]!);
     expect(trace).toMatch(/^agent run, trace /m);
     expect(trace).toMatch(/─ model fake\/coworker, 100 in \(80% cached\), 10 out, toolUse/);
     expect(trace).toMatch(/└─ send send=tool:\d+ .*result=sent/);

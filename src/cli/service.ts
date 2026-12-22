@@ -168,6 +168,8 @@ export const launchdManager = (plist = plistPath, exec: typeof run = run): Servi
 const userUnit = join(homedir(), ".config/systemd/user/pots.service");
 const systemUnit = "/etc/systemd/system/pots.service";
 
+const OOM_LINES = ["ManagedOOMPreference=avoid", "OOMPolicy=continue"];
+
 function unitText(system: boolean): string {
   const quote = (text: string) => `"${text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
   return `# Written by pots service install.
@@ -186,7 +188,7 @@ ${gateway.home ? `Environment=${quote(`POTS_HOME=${gateway.home}`)}\n` : ""}Rest
 RestartSec=5
 KillSignal=SIGTERM
 TimeoutStopSec=${STOP_TIMEOUT_MS / 1000}
-OOMPolicy=continue
+${OOM_LINES.join("\n")}
 
 [Install]
 WantedBy=${system ? "multi-user.target" : "default.target"}
@@ -195,13 +197,15 @@ WantedBy=${system ? "multi-user.target" : "default.target"}
 
 /**
  * With OOMPolicy=continue the unit keeps running when the OOM killer kills one of its processes; the default, stop,
- * terminates the unit.
+ * terminates the unit. With ManagedOOMPreference=avoid systemd-oomd kills the unit only when there is nothing else to kill.
  * https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#OOMPolicy=
  * https://github.com/systemd/systemd/blob/v257/src/core/system.conf.in#L81
+ * https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#ManagedOOMPreference=none%7Cavoid%7Comit
  */
 function upgradeUnit(text: string): string | undefined {
-  if (!text.startsWith("# Written by pots service install.") || /^OOMPolicy=/m.test(text)) return undefined;
-  const upgraded = text.replace(/^TimeoutStopSec=.*$/m, (line) => `${line}\nOOMPolicy=continue`);
+  if (!text.startsWith("# Written by pots service install.")) return undefined;
+  const missing = OOM_LINES.filter((line) => !new RegExp(`^${line.split("=")[0]}=`, "m").test(text));
+  const upgraded = text.replace(/^TimeoutStopSec=.*$/m, (line) => [line, ...missing].join("\n"));
   return upgraded === text ? undefined : upgraded;
 }
 

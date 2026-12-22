@@ -15,7 +15,8 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 - A person writes on the test channel with `verify.ts say <id> <place> <person> <text>`. A place named `dm-...` is a DM, `group-...` a group, any other name a channel. `@bot` in the text mentions the bot.
 - A person edits, deletes, reacts or joins with `node scripts/test-platform.ts <run dir>/platform edit|delete|react|join ...` (verify.ts writes only messages).
 - `verify.ts pots <id> <args>` runs the checkout's `pots` as the bot's shell does (`send`, `wake`, `routine`, `page`, `form`, `children`, ...). Use it to test a mechanism. Use a model script when the step is that the agent reaches it.
-- The fake model's default script answers each wake with one `send` of `ack: <the wake's first line>` to the wake's first place, and as a judge says yes only to messages about pricing. For other behavior, write a script (default export `(request) => reply`, as `journeys/burst-sends.ts`) and pass `up <id> --script <file>`. A reply is `{text}`, `{call: {name, arguments}}`, `{calls: [...]}` or `{fail: {status, message, headers}}`. Helpers such as `isChild`, `isPing` and `coworker` are in `test/support/fake-model.ts`.
+- `--bot <bot>` on `say`, `platform`, `db` and `wait` serves another bot of the run (several-bots.md). A text `-` comes from stdin.
+- The fake model's default script answers each wake with one `send` of `ack: <the wake's first line>` to the wake's first place, and as a judge says yes only to messages about pricing. For other behavior, write a script (default export `(request, key) => reply`, as `journeys/burst-sends.ts`) and pass `up <id> --script <file>`. A reply is `{text}`, `{call: {name, arguments}}`, `{calls: [...]}` or `{fail: {status, message, headers}}`. Helpers such as `isChild`, `isPing` and `coworker` are in `test/support/fake-model.ts`.
 - `verify.ts pots` gives no terminal and stops a command after 120 seconds. For a question in a terminal, or a command that waits longer, use a shell of the run: `eval "$(node .agents/skills/verify-pots/verify.ts env <id>)"`, then `node <checkout>/src/cli/pots.ts <args>`, inside `tmux new-session -d -s <id>-tty` with `tmux send-keys` and `tmux capture-pane -p`. That tmux is the run's own server, which `down` stops: run every `tmux` command in a shell of the run.
 - Links to the bot's pages (page, password, login, desktop, chat for another device) use `publicUrl` in `<home>/settings.json`, else a Cloudflare Quick Tunnel. For a local link, read the port from `verify.ts pots <id> status` (`pages: port <N>`) and write `{"publicUrl": "http://127.0.0.1:<N>"}` there.
 - A browser journey is a file of yours with a default export that takes a `Journey` (see `browser.ts`). Run it with `verify.ts browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width 390 --height 844]`. Pass a link in an environment variable the journey reads, such as `LINK=<url>`. Prefer roles and visible names.
@@ -25,7 +26,7 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 ## Proof and skip reporting
 
 - Capture the person's action and the result they see, with platform records (`verify.ts platform <id> --save <name>`), `verify.ts slack <id> history --save <name>`, screenshots and the `journal.jsonl` of each journey, `screen <id> shot <name>`.
-- Capture the side effect too, with rows of `bot.sqlite` (`verify.ts db <id> "<SELECT>" --save <name>`), model requests in `<evidence>/model.jsonl` (kind `agent`, `child` or `ping`, the last user message, the reply), `<evidence>/gateway.log` lines (`wake`, `judge`, `timer fired`, `routine started`, `channel connected`), `verify.ts pots <id> trace` and `status`.
+- Capture the side effect too, with rows of `bot.sqlite` (`verify.ts db <id> "<SELECT>" --save <name>`), model requests in `<evidence>/model.jsonl` (kind `agent`, `judge`, `child`, `ping` or `memory`, the model ID, each image's type and bytes, the last user message, the reply), `<evidence>/gateway.log` lines (`wake`, `judge`, `timer fired`, `routine started`, `channel connected`), `verify.ts pots <id> trace` and `status`.
 - Wait on a state with `verify.ts wait <id> --sql "<SELECT>"` or `--log "<message>"`, never a fixed sleep.
 - Mock only the model provider (the fake model). No test-only endpoints or internal setters.
 - Never print a secret value. Check a secrets file with `grep -c '^KEY='`.
@@ -52,8 +53,8 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [web-installer.md](web-installer.md) | setup page in headless Chrome, Firefox, WebKit, desktop and phone width | real phone, subscription sign-in, the computer's own browser |
 | [init-terminal.md](init-terminal.md) | `pots init` with flags, or in tmux, with the run's gateway up | the service step, `--system`, Windows' admin prompt (CI) |
 | [chat-apps.md](chat-apps.md) | test channel, Slack, Discord, Feishu, email (AgentMail), Telegram (the bot's side) | a person on Telegram, Teams, WeChat, WhatsApp, the bot's own browser setup |
-| [messages.md](messages.md) | test channel, terminal, Slack DM, email; Telegram sends and edits; Discord and Feishu with a person by hand | a person on Telegram, Teams, WeChat, WhatsApp |
-| [buttons-forms.md](buttons-forms.md) | Slack and Discord with clicks in the shared desktop's Chrome; Telegram buttons posted | test channel (no buttons), Telegram clicks, Teams, WhatsApp, Feishu clicks |
+| [messages.md](messages.md) | test channel, terminal, a private Slack channel, email; Telegram sends and edits; Discord and Feishu with a person by hand | a person on Telegram, Teams, WeChat, WhatsApp |
+| [buttons-forms.md](buttons-forms.md) | Discord with clicks in the shared desktop's Chrome; Slack and Telegram buttons posted | test channel (no buttons), Slack and Telegram clicks, Teams, WhatsApp, Feishu clicks |
 | [files.md](files.md) | test channel in, chat page upload, Slack and Telegram out | Telegram in, Teams, WeChat, WhatsApp, phone file pickers |
 | [schedule.md](schedule.md) | Linux, any channel, real clock | a computer asleep or off (a stopped gateway stands in) |
 | [children.md](children.md) | Linux with the fake model | a real model choosing children's models |
@@ -63,12 +64,12 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
 | [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, the release notice, `pots admin` refusing on Linux | `pots service` here, the bot's own update, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |
 | [mcp.md](mcp.md) | `pots mcp add`, `list`, `remove` on the run's pi folder; a model script's `codemode` call | `pots mcp login` with a real OAuth server, a real model choosing a tool |
-| [several-bots.md](several-bots.md) | several bots in one run's gateway, terminal and test channel | a second Slack app per run |
+| [several-bots.md](several-bots.md) | several bots in one run's gateway, terminal and test channel | two bots of one run on Slack |
 | [chat.md](chat.md) | `pots chat -m`, `pots chat` in tmux, chat page in headless browsers | real phone, macOS and Windows terminals |
 
 ## Runs that proved this map
 
-Linux arm64, 2026-12-19, evidence in `.verify/<run>/` of the checkout that ran them (not committed), each with a `README.md`.
+Linux arm64, 2026-12-19 and 2026-12-22 (`up-`), evidence in `.verify/<run>/` of the checkout that ran them (not committed), each with a `README.md`.
 
 | Run | Feature | Commit | Surfaces | Result |
 |---|---|---|---|---|
@@ -80,3 +81,7 @@ Linux arm64, 2026-12-19, evidence in `.verify/<run>/` of the checkout that ran t
 | `s99-after` | the same | 7d39bbb (#99) | the same | in order |
 | `tg-connect` | Telegram connect | b3b42c7 | real Telegram | connects; messages need a person's /start |
 | `tg-bot` | Telegram: the bot's send, edit, buttons, a post by the General topic's address, a file; cleanup | c51909d + this skill's fix round | real Telegram, test group TEST | all posted as Telegram returned them; down deleted all 4; no token in the evidence |
+| `up-gaps` | a second bot on another model, a long text, an image for the judge, OAuth sign-ins, a VNC password | 2c32cc1 + the skill's upkeep | test channel, login page in headless Chrome | Helper answers on `fake/named`; 300,000 characters logged; the judge's line has the PNG's 23,249 bytes; only Rotating is replaced |
+| `up-newer` | an upgrade on one home | f31987c, then 2c32cc1 | test channel | 0.9.9, then 0.9.10; a DM answered on each |
+| `up-slack`, `up-slack2` | Slack with the test person: mention, burst, thread, file; posts elsewhere | 2c32cc1 + the skill's upkeep | real Slack, private channel | answered, in order; a DM, another channel and a person's token refused; apps deleted, channel archived |
+| `up-rest`, `up-key` | the judge on Slack, two bots in one place, a refused key | the same | real Slack, test channel, login page | judged 0.1 and 0.9; each bot hears the other; `The provider refused this key` |

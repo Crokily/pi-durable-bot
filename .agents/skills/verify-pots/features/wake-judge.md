@@ -32,7 +32,7 @@ Preconditions:
 - **Grouped.** Run three `say` lines in `general` within a second. One `judge` line comes for them, with `events` 3.
 - **Off.** Set `"judge": "off"` in `<bot>/bot.json`. After `definition applied`, `lunch at noon?` wakes the bot too.
 - **wakeFrom.** Add `"wakeFrom": ["test:@alice"]` to the test channel's entry in `<bot>/bot.json` (verify.ts makes it at `up` and has no flag for this). After `definition applied`, run `verify.ts say <id> dm-bob bob "hello"`. `gw_events` has a row of kind `unlisted` with person, place and time and no text, and nothing wakes. A DM of `alice` still wakes the bot.
-- **Slack.** With `verify.ts slack <id> app-create`, invite the app to a channel of the workspace and post there as the person. The same `judge` lines come.
+- **Slack.** Run `verify.ts slack <id> app-create`, then `verify.ts slack <id> say "..."`, with and without `@bot`. The same `judge` lines come for the messages without it.
 - **Proof.** `gateway.log` `judge` and `wake` lines, `verify.ts db <id> "SELECT kind, person, place, text FROM gw_events ORDER BY id" --save events.txt`, `verify.ts platform <id> --save platform.txt`.
 
 ## Gotchas
@@ -40,5 +40,4 @@ Preconditions:
 - `up` starts the bot with judge `off`. Without `--bot-json '{"judge": "main"}'`, every message wakes it.
 - The fake judge says yes only when a new message has the word pricing. Do not judge its taste, only that the gateway acts on its answer.
 - The `judge` line's values are the answer as Pots read it. A `wake` with reason `relevant` is the proof of a yes.
-- `verify.ts slack <id> dm` posts in the DM only. Posting in a channel as the person needs the manager token by hand (`chat.postMessage`) or the Slack client on the shared desktop.
 - A `typesafe` provider in `<run dir>/pi/models.json` pointed at the fake model, which also speaks TypeSafe's API, would let `judge` be `typesafe/jev-latest`. verify.ts does not set that up.

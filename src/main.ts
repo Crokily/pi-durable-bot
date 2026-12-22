@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Availability } from "./agent/availability.ts";
-import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels } from "./agent/models.ts";
+import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels, within } from "./agent/models.ts";
 import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/scopes.ts";
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
@@ -21,6 +21,8 @@ import type { PotsVnc } from "./windows/ultravnc.ts";
 
 const SCAN_MS = 5_000;
 const RETRY_MS = 60_000 * TIME_SCALE;
+// pi ends a login refresh after 15 seconds if the provider heeds its signal: https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/auth/resolve.ts#L103
+const CREDENTIAL_WRITES_END_MS = 20_000;
 const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
 
 function print(bot: string | undefined) {
@@ -57,7 +59,8 @@ export async function runGateway(): Promise<void> {
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
   availability.start();
-  const models = availability.wrap(await openModels(log));
+  const opened = await openModels(log);
+  const models = availability.wrap(opened);
   void refreshExtensionModels(models).then(
     (errors) => {
       for (const [provider, error] of errors) log("a pi extension's provider could not list its models", { provider, error: error.message });
@@ -198,6 +201,7 @@ export async function runGateway(): Promise<void> {
     log("shutdown", { signal });
     clearInterval(timer);
     releases.stop();
+    const credentialWritesEnd = Date.now() + CREDENTIAL_WRITES_END_MS;
     const deadline = setTimeout(() => process.exit(1), 25_000);
     const support = await foundScopeSupport();
     const onPurpose = signal === "SIGTERM" ? stoppingOnPurpose(support) : Promise.resolve(false);
@@ -214,6 +218,14 @@ export async function runGateway(): Promise<void> {
     await mac?.stop();
     await windows?.lock.stop();
     await windows?.vnc.close().catch((error: unknown) => log("could not stop Pots' VNC server", { error: String(error) }));
+    const saved = opened.dispose().then(
+      () => true,
+      (error: unknown) => {
+        log("pi's credential writes did not finish", { error: String(error) });
+        return true;
+      },
+    );
+    if (!(await within(saved, credentialWritesEnd - Date.now()))) log("stopped without waiting longer for pi's credential writes");
     clearTimeout(deadline);
     if (runningGateway() === process.pid) await unlink(PID_FILE).catch(() => {});
     process.exit(0);

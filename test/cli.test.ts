@@ -499,7 +499,7 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
       error: 'ERROR\n  nope/x cannot be used: pi has no login or key for "nope" on this computer. Run pots login in a terminal to sign in or add a key.',
     });
     expect(await init("fake/nope")).toEqual({ status: 1, error: 'ERROR\n  fake/nope cannot be used: "fake" has no model "nope". It has: coworker' });
-    expect(await init("coworker")).toEqual({ status: 1, error: 'ERROR\n  --model must be "provider/modelId", for example anthropic/claude-opus-5-5' });
+    expect(await init("coworker")).toEqual({ status: 1, error: 'ERROR\n  --model must be "provider/modelId", for example anthropic/claude-opus-5-6' });
     expect(existsSync(join(gateway.home, "bots", "third"))).toBe(false);
     const dead = join(gateway.home, "pi-dead");
     mkdirSync(dead, { recursive: true });

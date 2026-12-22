@@ -231,6 +231,41 @@ describe("memory", { timeout: 90_000 }, () => {
     expect(existsSync(old())).toBe(false);
   });
 
+  it("knows a memory file by the name pi's tools give it, also with a space or an @ that is not plain", async () => {
+    let waiting = false;
+    const meeting = () => join(own(), "会议\u3000记录.md");
+    const at = () => `@${join(own(), "at.md")}`;
+    const script = (request: FakeRequest): FakeReply => {
+      const last = request.messages.at(-1)!;
+      return last.role === "user" && last.content.includes("The meeting moved") ? write(meeting(), "Friday.\n") : coworker(request);
+    };
+    await setUp(async (request) => {
+      if (!request.messages.filter((message) => message.role === "user").at(-2)?.content.includes("The meeting is on Monday")) return { text: "Nothing to save." };
+      switch (turn(request)) {
+        case 0:
+          waiting = true;
+          await waitFor(() => readFileSync(meeting(), "utf8") === "Friday.\n", { what: "the main agent's change" });
+          return write(meeting(), "Monday.\n");
+        case 1:
+          return write(at(), "Outside.\n");
+        default:
+          return { text: "Saved." };
+      }
+    }, script);
+    writeFileSync(meeting(), "Unknown.\n");
+    gateway.say("general", "alice", `@${ME} The meeting is on Monday`);
+    await waitFor(() => waiting, { what: "the pass" });
+    gateway.say("general", "alice", `@${ME} The meeting moved`);
+    await waitFor(() => passes().length === 1, { what: "the slow pass" });
+    const last = model.requests.filter(isMemoryPass).at(-1)!.messages;
+    const results = last.slice(last.findLastIndex((message) => message.role === "user")).filter((message) => message.role === "tool").map((message) => message.content);
+    expect(results[0]).toContain(`${meeting()} changed after this memory pass began`);
+    expect(results[1]).toMatch(/write\/edit of \.md files within .* are allowed in this context/);
+    expect(readFileSync(meeting(), "utf8")).toBe("Friday.\n");
+    expect(existsSync(join(gateway.botDir, "workspace", at()))).toBe(false);
+    await waitFor(() => state("memory_changes") === "1", { what: "the main agent's change to be counted" });
+  });
+
   it("tells the next wake what a fork changed also when its model failed after, and keeps the cursor", async () => {
     await setUp((request) => {
       if (!request.messages.filter((message) => message.role === "user").at(-2)?.content.includes("I like tea")) return { text: "Nothing to save." };
@@ -514,6 +549,21 @@ describe("memory parts", () => {
     for (const name of ["screen", "send", "react", "call", "task"]) expect(await refused(name, {}), name).toBe(true);
   });
 
+  it("judges a fork's path as pi's tools place it: write as written, edit the file it finds", async () => {
+    make();
+    const cwd = join(dir, "bot", "workspace");
+    const spaced = { own: folders.own, shared: join(dir, "shared memory") };
+    mkdirSync(spaced.shared);
+    writeFileSync(join(spaced.shared, "tea.md"), "Tea.\n");
+    const permitted = async (name: string, path: string) => (await forkRefusal(name, { path }, spaced, cwd)) === undefined;
+    const typed = join(dir, "shared\u00A0memory", "tea.md");
+    expect(await permitted("write", join(spaced.shared, "tea.md"))).toBe(true);
+    expect(await permitted("write", typed)).toBe(false);
+    expect(await permitted("edit", typed)).toBe(true);
+    expect(await permitted("write", "../memory/tea.md")).toBe(true);
+    for (const name of ["write", "edit"]) expect(await permitted(name, "@../memory/tea.md")).toBe(false);
+  });
+
   it("tidies when 24 hours passed since the last tidy and 5 memory changes came since then", () => {
     const now = Date.now();
     expect(tidyDue({ changes: 4 }, now)).toBe(false);
@@ -542,6 +592,9 @@ describe("memory parts", () => {
     expect(await noted(file(folders.own, "one.md", 1))).toBe("x");
     expect(await noted(file(folders.shared, "two.md", 2))).toMatch(/^<system-reminder>This memory is 2 days old\./);
     expect(await noted(file(join(dir, "outside"), "old.md", 9))).toBe("x");
+    expect(await noted(file(folders.own, "会议\u3000记录.md", 3))).toMatch(/^<system-reminder>This memory is 3 days old\./);
+    file(folders.own, "at 9.41\u202FAM.md", 4);
+    expect(await noted(join(folders.own, "at 9.41 AM.md"))).toMatch(/^<system-reminder>This memory is 4 days old\./);
     expect(((await withAgeNote(result("x"), join(folders.own, "two.md"), undefined, dir)).output![0] as { text: string }).text).toBe("x");
   });
 

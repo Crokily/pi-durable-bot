@@ -26,7 +26,9 @@ export async function piFeatureOff(log: Log | undefined, feature: string, error:
   log(`${feature} is off: what it needs of pi was not found`, { pi, error: text });
 }
 
-export async function openModels(log?: Log): Promise<Models> {
+export type OpenModels = Models & Pick<ModelRuntime, "dispose">;
+
+export async function openModels(log?: Log): Promise<OpenModels> {
   await usePiNetwork();
   const { ModelRuntime: Runtime } = await import("@earendil-works/pi-coding-agent");
   const models = await Runtime.create();
@@ -35,7 +37,7 @@ export async function openModels(log?: Log): Promise<Models> {
   const codex = await piCodexProvider(log);
   if (codex) models.registerNativeProvider(withCodexImages(codex));
   await registerExtensionProviders(models);
-  return identify(await observeRequests(models, log));
+  return identify(await observeRequests(models, log)) as OpenModels;
 }
 
 async function registerExtensionProviders(models: ModelRuntime): Promise<void> {

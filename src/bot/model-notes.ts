@@ -14,12 +14,12 @@ export const MODEL_NOTES: readonly ModelNote[] = [
     note: "Anthropic's strongest model, for the most ambitious open-ended work; slower than Opus 5.5, at twice its price per token. On Claude Pro it is paid from extra credits that the person buys.",
   },
   {
-    match: /claude-opus-5[.-]5(?![.\d])/,
+    match: /claude-opus-5[.-]6(?![.\d])/,
     note: "Anthropic's everyday model for coding and knowledge work. In Pots it did every kind of work well, as a main agent and as a child: research, plans, code, judgment and screen work.",
   },
   {
-    match: /claude-(?:sonnet|haiku)-5[.-]5(?![.\d])/,
-    note: "Anthropic's faster, cheaper models. No clear edge over the other makers' models, and on a subscription they use the same limits as Opus 5.5: for when Anthropic is the only maker signed in.",
+    match: /claude-(?:sonnet-5[.-]6|haiku-5[.-]5)(?![.\d])/,
+    note: "Anthropic's faster, cheaper models. No clear edge over the other makers' models, and on a subscription they use the same limits as Opus 5.6: for when Anthropic is the only maker signed in.",
   },
   {
     match: /gpt-6[.-]3-astra(?:-fast|-batch)?(?![\w.-])/,

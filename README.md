@@ -217,7 +217,7 @@ On Windows, in PowerShell:
 irm https://pots.sh/install.ps1 | iex
 ```
 
-The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`, which opens the setup page in your browser; on a server, it gives a link with a QR code for your phone. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run the same line again.
+The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`, which opens the setup page in your browser; on a server, it gives a link with a QR code for your phone. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run `pots update`.
 
 Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
@@ -242,13 +242,14 @@ To add another bot, ask a bot you have to make one, or run `pots bot new <name> 
 | `pots chat` | Talk to a bot in this terminal; `--browser` opens the same chat in this computer's browser, `--link` prints a link to it with a QR code for another device |
 | `pots status` | The gateway, the service, each bot and any available update |
 | `pots service install \| uninstall \| restart \| logs` | The gateway as a background service: launchd on macOS, systemd on Linux (`--system` for a server), Task Scheduler on Windows. `install` and `restart` wait until the new gateway runs, then say its version and which bots run |
+| `pots update [<version>]` | Update Pots to the newest version on npm, or the one you name, and restart its service |
 | `pots start` | Run the gateway in this terminal instead |
 | `pots bot new \| list` | Create and list bots |
 | `pots trace` | What a bot did: its last wakes, or one wake from the events to its run, the runs of the children it started, and the messages it sent, with how much of each model request the provider's prompt cache served |
 | `pots admin <command>` | Windows: run a command as administrator without Windows' prompt; `--check` says whether it works, `--setup` asks Windows for it once |
 | `pots children [--stop <id> \| --stop-all]` | The children a bot started for longer work, with each one's thinking level, the model the bot chose for it, and what each one that works does now, or stop them |
 
-To upgrade, run the install line again. If you installed with npm, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
+To upgrade, run `pots update`. If `pots` does not run, or is too old to have that command, run the install line again.
 
 Pots checks npm once a day. It sends only the package name. `pots status` shows an update when Pots finds one. The first bot you DM can mention it in your conversation if it would help you. With your OK, it updates Pots and restarts all the bots here. If you say "not now" or don't reply, it leaves it there, even if more versions come out. Pots offers another update only after you upgrade and at least a week after the last offer.
 

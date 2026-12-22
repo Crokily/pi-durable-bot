@@ -14,6 +14,7 @@ import { mcpCommand } from "./mcp.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
+import { updateCommand } from "./update.ts";
 
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -173,7 +174,7 @@ const admin = Command.make("admin").pipe(
 
 const pots = Command.make("pots").pipe(
   Command.withDescription("Pots (pi-durable-bot): AI coworkers that live on this computer and work in your chat apps."),
-  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
+  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
 const presenter = CliOutput.layerPresenter({

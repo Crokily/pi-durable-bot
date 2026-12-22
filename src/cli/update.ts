@@ -88,7 +88,7 @@ export const update = (installed: Installed, asked?: string) =>
       const pid = runningGateway();
       return yield* Console.log(pid === undefined ? "No gateway of this user runs, so nothing was restarted." : `The gateway (process ${pid}) is not a service of this user, so it was not restarted. Restart it to run Pots ${target}.`);
     }
-    if (!pots(["service", "restart"], true).ok) return yield* Effect.fail(userError(`Pots ${target} is installed, but the service did not restart. Fix what it says above, then run pots update again.`));
+    if (!pots(["service", "restart"], true).ok) return yield* Effect.fail(userError(`Pots ${target} is installed, but the service did not restart. Fix what it says above, then run pots update${asked ? ` ${asked}` : ""} again.`));
     const running = yield* gatewayVersion;
     if (running !== target)
       return yield* Effect.fail(userError(`Pots ${target} is installed, but the gateway ${running ? `runs Pots ${running}. pots service install makes the service run this Pots.` : "does not say which version it runs. See pots status."}`));

@@ -127,6 +127,11 @@ describe("pots update", () => {
     expect(installs).toHaveLength(1);
   });
 
+  it("says to run it again with the version it was asked for", async () => {
+    restartWorks = false;
+    expect(await potsUpdate("0.9.10")).toContain("run pots update 0.9.10 again");
+  });
+
   it("starts the service when the newest version is installed and no gateway runs", async () => {
     newest = OLD;
     gateway = undefined;

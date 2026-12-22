@@ -28,14 +28,14 @@ Preconditions:
 - **File in.** Run `verify.ts say <id> dm-alice alice "see attached" --file /tmp/report.txt`. `verify.ts db <id> "SELECT files FROM gw_messages WHERE files IS NOT NULL"` shows its name, type and size. `ls <bot>/files/tmp/` has the file. The next `agent` line of `model.jsonl` names its path.
 - **Too big.** Run `head -c 12000000 /dev/urandom > /tmp/big.bin` and `verify.ts say <id> dm-alice alice "big one" --file /tmp/big.bin`. No copy comes into `<bot>/files/tmp/`, `gateway.log` has a `file not saved` line, and the wake in `model.jsonl` gives a URL for it instead of a path.
 - **Chat page.** Get a link with `verify.ts pots <id> chat --browser`. In a journey that reads it from `LINK`, press `Start`, set the file on the input behind `Attach files` with `setInputFiles`, type a line and press `Send`. The journal has `POST /c/[link]/upload` and `POST /c/[link]/send` with status 200. `verify.ts db <id> "SELECT name, type, size FROM bot_chat_files"` has the file, and the next wake names it.
-- **File out on Slack.** With `verify.ts slack <id> app-create` and a model script whose answer to `send file <tag>` is `{call: {name: "call", arguments: {channel: "slack", method: "files.uploadV2", params: {channel_id: <the DM's ID>, file: "/tmp/report.txt", filename: "report.txt"}}}}`, run `verify.ts slack <id> dm "send file f1"`. The DM gets the file. See it with `verify.ts screen <id> open <the DM's URL>` and `screen <id> shot file-out`.
+- **File out on Slack.** With `verify.ts slack <id> app-create` and a model script whose answer to `send file <tag>` is `{call: {name: "call", arguments: {channel: "slack", method: "files.uploadV2", params: {channel_id: <the channel's ID>, file: "/tmp/report.txt", filename: "report.txt"}}}}`, run `verify.ts slack <id> say "send file f1"`. `verify.ts slack <id> history --json` has the message with its `files`: name, type and size. The script reads the channel's ID from the wake's place, `slack:#<channel ID>`.
 - **Proof.** The `db` rows with `--save`, a copy of `<bot>/files/tmp/` into `<evidence>/files/`, journal lines, screenshots.
 
 ## Gotchas
 
 - `say --file` copies the file into the run's platform folder. Use a file you may copy.
 - The test channel cannot post a file of the bot's. Its methods are `post`, `edit`, `delete` and `records`. Check file out on Slack or another real app.
-- `slack <id> history` prints text only. A file message shows there only by its text; take a screenshot for the file itself.
+- `slack <id> history` prints text only; `--json` has the files. Nobody's Slack client shows the run's private channel.
 - `down` deletes `files/tmp/`. Copy what you need first.
 - The 30-day cleanup needs a real 30 days. Report it as not reached.
 - Never send a file that holds a secret.

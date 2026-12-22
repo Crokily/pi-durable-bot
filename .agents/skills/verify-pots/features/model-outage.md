@@ -2,7 +2,7 @@
 
 When the model does not answer (no network, an overloaded provider, a usage limit), the run asks again 9 times over about 8.5 minutes. It stops at once for a usage limit, a refused login or a refused request. Pots posts one line for the bot in each place where people wait ("I am stuck: …", "I stopped: …"), holds that model for the whole computer, and checks it with a tiny ping: at the time the provider named, else every 5 minutes for up to 6 hours. Once the model answers, the bot goes on where it stopped, by itself. Messages that come meanwhile are kept. `pots status` shows the wait and the hold. A bot can have the lines in its people's language (`"outage"` in `bot.json`).
 
-**Surfaces.** Verifiable here: a fake model that fails on purpose, with the lines on the test channel, in `pots chat`, in a real Slack DM, and as an automatic reply in real email. Not reachable: real providers' limits and headers (the fake model replays them), Claude's 5-hour and weekly limits as they really come.
+**Surfaces.** Verifiable here: a fake model that fails on purpose, with the lines on the test channel, in `pots chat`, in a real private Slack channel, and as an automatic reply in real email. Not reachable: real providers' limits and headers (the fake model replays them), Claude's 5-hour and weekly limits as they really come.
 
 ## Sub-features
 

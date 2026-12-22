@@ -7,6 +7,7 @@ export interface FakeRequest {
   readonly system: string;
   readonly prompt: string;
   readonly messages: readonly { role: string; content: string; images: number; toolCalls?: readonly string[] }[];
+  readonly pictures: readonly { type: string; bytes: number }[];
   readonly tools: readonly string[];
   readonly session?: string;
   readonly maxTokens?: number;
@@ -28,7 +29,7 @@ export interface FakeModel {
 }
 
 export async function startFakeModel(
-  script: (request: FakeRequest) => FakeReply | Promise<FakeReply> = coworker,
+  script: (request: FakeRequest, key?: string) => FakeReply | Promise<FakeReply> = coworker,
   options: { delayMs?: number; memory?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; promptTokens?: number | (() => number) } = {},
 ): Promise<FakeModel> {
   const requests: FakeRequest[] = [];
@@ -47,10 +48,11 @@ export async function startFakeModel(
       const session = req.headers["session_id"];
       const [title, referer] = [req.headers["x-openrouter-title"], req.headers["http-referer"]].map((value) => (typeof value === "string" ? value : undefined));
       const app = title !== undefined || referer !== undefined ? { app: { ...(title ? { title } : {}), ...(referer ? { referer } : {}) } } : {};
+      const key = req.headers.authorization?.replace(/^Bearer /, "");
       const request = { ...toRequest(body), ...(typeof session === "string" ? { session } : {}), ...app };
       requests.push(request);
       if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
-      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request) : await script(request);
+      const reply = isMemoryPass(request) || isTidy(request) ? await (options.memory ?? noMemory)(request) : await script(request, key);
       if (res.destroyed) return;
       if ("fail" in reply) {
         res.writeHead(reply.fail.status, { "content-type": "application/json", ...reply.fail.headers });
@@ -175,13 +177,13 @@ export function newTexts(request: FakeRequest): string[] {
     .map((message) => message.text ?? message.parts?.map((part) => part.text ?? "").join(" ") ?? "");
 }
 
-function isJudge(request: FakeRequest): boolean {
+export function isJudge(request: FakeRequest): boolean {
   return request.system.startsWith("You judge events");
 }
 
 interface OpenAiMessage {
   role: string;
-  content: string | { type: string; text?: string }[] | null;
+  content: string | { type: string; text?: string; image_url?: { url: string } }[] | null;
   tool_calls?: { function: { name: string } }[];
 }
 
@@ -203,6 +205,12 @@ function toRequest(body: { model: string; messages: OpenAiMessage[]; tools?: { f
         images: typeof message.content === "string" ? 0 : (message.content ?? []).filter((part) => part.type === "image_url").length,
         ...(message.tool_calls ? { toolCalls: message.tool_calls.map((call) => call.function.name) } : {}),
       })),
+    pictures: body.messages
+      .flatMap((message) => (typeof message.content === "string" ? [] : (message.content ?? [])))
+      .flatMap((part) => {
+        const [, type, data] = /^data:([^;]+);base64,(.*)$/s.exec(part.image_url?.url ?? "") ?? [];
+        return type && data ? [{ type, bytes: Buffer.byteLength(data, "base64") }] : [];
+      }),
     tools: (body.tools ?? []).map((tool) => tool.function.name),
     ...(body.max_tokens !== undefined || body.max_completion_tokens !== undefined ? { maxTokens: body.max_tokens ?? body.max_completion_tokens } : {}),
     ...(body.prompt_cache_retention !== undefined ? { cacheRetention: body.prompt_cache_retention } : {}),

@@ -9,7 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MASK } from "../../../src/core/secrets.ts";
-import { botDir, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, mask, maskOutput, REPO, ROOT, type Run, runFile, runId, save, secretForms } from "./lib.ts";
+import { BOT, botDir, botOf, bots, drive, environment, EVIDENCE, Failure, fail, Flags, gatewayLog, home, isolating, keep, leaseFile, load, LOCK, marker, mask, maskOutput, platformDir, REPO, ROOT, type Run, runFile, runId, save, secretForms, textOf } from "./lib.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const PROC = existsSync("/proc/self/environ");
@@ -187,7 +187,7 @@ async function up(id: string | undefined, flags: Flags): Promise<void> {
   for (const name of ["systemctl", "journalctl", "loginctl", "systemd-run", "launchctl", "sudo"]) {
     writeFileSync(join(dir, "bin", name), `#!/bin/sh\necho "verify-pots: ${name} is not for a run: it would reach this computer's own service manager (use verify.ts gateway <id> stop|start)" >&2\nexit 1\n`, { mode: 0o755 });
   }
-  const run: Run = { id: id!, repo, commit: git(repo, "rev-parse", "HEAD"), dir, evidence, bot: !flags.has("no-bot"), env, idle: Number(flags.one("idle") ?? 300), windows: [] };
+  const run: Run = { id: id!, repo, commit: git(repo, "rev-parse", "HEAD"), dir, evidence, bot: !flags.has("no-bot"), models: flags.all("model"), env, idle: Number(flags.one("idle") ?? 300), windows: [] };
   save(run);
   maskOutput(run);
   drive(run);
@@ -198,20 +198,54 @@ async function up(id: string | undefined, flags: Flags): Promise<void> {
   await acquire(run, flags);
   await startModel(run, flags.one("script"));
 
-  if (run.bot) {
-    mkdirSync(botDir(run), { recursive: true });
-    const extra = flags.one("bot-json") ? (JSON.parse(flags.one("bot-json")!) as Record<string, unknown>) : {};
-    const channels = [{ id: "test", type: "test", dir: join(dir, "platform"), me: "bot" }, ...((extra.channels as unknown[]) ?? [])];
-    writeFileSync(join(botDir(run), "bot.json"), JSON.stringify({ name: "Coworker", model: "fake/coworker", thinking: "off", judge: "off", ...extra, channels }, null, 2));
-    if (!flags.has("look")) {
-      // Pots adds its look routine at a bot's first start; without --look the bot starts as one that has it already.
-      const db = new DatabaseSync(join(botDir(run), "bot.sqlite"));
-      db.exec("CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO bot_state VALUES ('look_added', 'verify')");
-      db.close();
-    }
-  }
+  const extensions = flags.all("extension").map((path) => resolve(path));
+  if (extensions.length) writeFileSync(join(home(run), "settings.json"), JSON.stringify({ extensions }, null, 2));
+  if (run.bot) makeBot(run, BOT, join(dir, "platform"), flags);
   await startGateway(run);
   console.log(JSON.stringify({ id, repo, commit: run.commit, home: home(run), evidence, model: run.model!.url, gateway: run.gateway!.pid }, null, 2));
+}
+
+/** A bot of the run, on a test platform; --bot-json merges into its bot.json. The gateway starts it once bot.json is there. */
+function makeBot(run: Run, bot: string, dir: string, flags: Flags): void {
+  mkdirSync(botDir(run, bot), { recursive: true });
+  const extra = flags.one("bot-json") ? (JSON.parse(flags.one("bot-json")!) as { channels?: { id: string }[] }) : {};
+  const more = extra.channels ?? [];
+  // A channel "test" of your own replaces it: two bots on one platform folder hear each other.
+  const channels = [...(more.some((channel) => channel.id === "test") ? [] : [{ id: "test", type: "test", dir, me: "bot" }]), ...more];
+  if (!flags.has("look")) {
+    // Pots adds its look routine at a bot's first start; without --look the bot starts as one that has it already.
+    const db = new DatabaseSync(join(botDir(run, bot), "bot.sqlite"));
+    db.exec("CREATE TABLE bot_state (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO bot_state VALUES ('look_added', 'verify')");
+    db.close();
+  }
+  writeFileSync(join(botDir(run, bot), "bot.json"), JSON.stringify({ name: bot[0]!.toUpperCase() + bot.slice(1), model: "fake/coworker", thinking: "off", judge: "off", ...extra, channels }, null, 2));
+}
+
+async function addBot(run: Run, bot: string | undefined, flags: Flags): Promise<void> {
+  if (!bot || !/^[a-z0-9][a-z0-9_-]*$/.test(bot)) fail("bot-add <id> <bot ID, as a-z0-9_-> [--bot-json '<json>'] [--look]");
+  if (existsSync(botDir(run, bot))) fail(`this run has a bot ${bot} already`);
+  const from = existsSync(gatewayLog(run)) ? statSync(gatewayLog(run)).size : 0;
+  makeBot(run, bot, join(run.dir, `platform-${bot}`), flags);
+  if (ours(run.gateway?.pid, run)) {
+    await waitUntil(`${bot} to start`, () => {
+      const lines = logLines(run, from).filter((line) => line.bot === bot);
+      const failed = lines.find((line) => line.message === "bot start failed");
+      if (failed) fail(`${bot} did not start: ${String(failed.error)}`);
+      return lines.some((line) => line.message === "bot started");
+    }, 60);
+  }
+  console.log(JSON.stringify({ bot, folder: botDir(run, bot), platform: platformDir(run, bot) }));
+}
+
+/** From the next start the run is another checkout on the same home: an upgrade, or a rollback. */
+function changeCheckout(run: Run, repo: string): void {
+  if (ours(run.gateway?.pid, run)) fail(`stop the gateway first: gateway ${run.id} stop`);
+  run.repo = resolve(repo);
+  run.commit = git(run.repo, "rev-parse", "HEAD");
+  save(run);
+  const file = join(run.evidence, "run.json");
+  const kept = JSON.parse(readFileSync(file, "utf8")) as { then?: unknown[] };
+  writeFileSync(file, JSON.stringify({ ...kept, then: [...(kept.then ?? []), { repo: run.repo, commit: run.commit, at: new Date().toISOString() }] }, null, 2));
 }
 
 const locked = (run: Run) => join(run.dir, "locked");
@@ -296,7 +330,7 @@ async function startModel(run: Run, script: string | undefined = run.model?.scri
   save(run);
   writeFileSync(
     join(run.dir, "pi", "models.json"),
-    JSON.stringify({ providers: { fake: { baseUrl: run.model.url, api: "openai-completions", apiKey: "fake", compat: { supportsDeveloperRole: false, supportsReasoningEffort: false }, models: [{ id: "coworker", contextWindow: 128_000, input: ["text", "image"] }] } } }, null, 2),
+    JSON.stringify({ providers: { fake: { baseUrl: run.model.url, api: "openai-completions", apiKey: "fake", compat: { supportsDeveloperRole: false, supportsReasoningEffort: false }, models: [...new Set(["coworker", ...run.models])].map((id) => ({ id, contextWindow: 128_000, input: ["text", "image"] })) } } }, null, 2),
   );
 }
 
@@ -309,10 +343,10 @@ async function serveModel(run: Run, custom: string | undefined): Promise<void> {
   const memory: Answer = custom ? script : (req) => ({ text: support.isTidy(req) ? "Nothing changed." : "Nothing to save." });
   const logged =
     (answer: Answer): Answer =>
-    async (req) => {
-      const reply = await answer(req);
-      const kind = support.isMemoryPass(req) || support.isTidy(req) ? "memory" : support.isChild(req) ? "child" : support.isPing(req) ? "ping" : "agent";
-      appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, last: support.lastUser(req).slice(0, 4000), reply })}\n`);
+    async (req, key) => {
+      const reply = await answer(req, key);
+      const kind = support.isMemoryPass(req) || support.isTidy(req) ? "memory" : support.isChild(req) ? "child" : support.isPing(req) ? "ping" : support.isJudge(req) ? "judge" : "agent";
+      appendFileSync(log, `${JSON.stringify({ at: new Date(req.at).toISOString(), kind, model: req.model, ...(req.pictures.length ? { pictures: req.pictures } : {}), last: support.lastUser(req).slice(0, 4000), reply })}\n`);
       return reply;
     };
   const model = await support.startFakeModel(logged(script), { memory: logged(memory) });
@@ -379,23 +413,24 @@ function potsCommand(run: Run, args: string[], inherit = true): { ok: boolean; o
 /** A person on the test channel: append a record to its platform file, as scripts/test-platform.ts does. */
 function say(run: Run, args: string[], flags: Flags): void {
   const [place, person, text] = args;
-  if (!place || !person || text === undefined) fail("say <id> <place> <person> <text> [--thread <message id>] [--file <path>]");
+  if (!place || !person || text === undefined) fail("say <id> <place> <person> <text, or - for stdin> [--bot <bot>] [--thread <message id>] [--file <path>]");
+  const dir = platformDir(run, botOf(run, flags));
   const message = `m-${randomUUID()}`;
   // Each file in a folder of its own, as a platform keeps each upload apart: two files may have one name.
   const files = flags.all("file").map((file, i) => {
     const url = join("files", message, String(i), basename(file));
-    mkdirSync(dirname(join(run.dir, "platform", url)), { recursive: true });
-    copyFileSync(file, join(run.dir, "platform", url));
+    mkdirSync(dirname(join(dir, url)), { recursive: true });
+    copyFileSync(file, join(dir, url));
     const type = execFileSync("file", ["--brief", "--mime-type", file], { encoding: "utf8", timeout: 10_000 }).trim();
     return { name: basename(file), type, size: statSync(file).size, url };
   });
-  const record = { id: message, at: Date.now(), place, person, type: "message", text, ...(flags.one("thread") ? { thread: flags.one("thread") } : {}), ...(files.length ? { files } : {}) };
-  appendFileSync(join(run.dir, "platform", "platform.jsonl"), `${JSON.stringify(record)}\n`);
+  const record = { id: message, at: Date.now(), place, person, type: "message", text: textOf(text), ...(flags.one("thread") ? { thread: flags.one("thread") } : {}), ...(files.length ? { files } : {}) };
+  appendFileSync(join(dir, "platform.jsonl"), `${JSON.stringify(record)}\n`);
   console.log(record.id);
 }
 
 function platform(run: Run, count: string | undefined, flags: Flags): void {
-  const file = join(run.dir, "platform", "platform.jsonl");
+  const file = join(platformDir(run, botOf(run, flags)), "platform.jsonl");
   const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
   const shown = lines.slice(-Number(count ?? 30));
   console.log(shown.join("\n"));
@@ -403,12 +438,14 @@ function platform(run: Run, count: string | undefined, flags: Flags): void {
 }
 
 function query(run: Run, sql: string | undefined, flags: Flags): void {
-  if (!sql) fail('db <id> "<SELECT ...>" [--save <name>]');
-  const db = new DatabaseSync(join(botDir(run), "bot.sqlite"), { readOnly: true });
+  if (!sql) fail('db <id> "<SELECT ...>" [--bot <bot>] [--save <name>]');
+  const db = new DatabaseSync(join(botDir(run, botOf(run, flags)), "bot.sqlite"), { readOnly: true });
   try {
     const text = db.prepare(sql).all().map((row) => JSON.stringify(row)).join("\n");
     console.log(text);
     keep(run, flags, text);
+  } catch (error) {
+    fail(`db: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     db.close();
   }
@@ -419,13 +456,18 @@ async function wait(run: Run, flags: Flags): Promise<void> {
   const sql = flags.one("sql");
   const message = flags.one("log");
   const count = Number(flags.one("count") ?? 1);
-  if (!sql && !message) fail('wait <id> --sql "<SELECT ...>" [--count n] | --log "<message>" [--timeout s]');
-  await waitUntil(sql ?? message!, () => {
-    if (message) return logLines(run, run.gateway?.from ?? 0).filter((line) => line.message === message).length >= count;
-    const db = new DatabaseSync(join(botDir(run), "bot.sqlite"), { readOnly: true });
+  const where = flags.all("where").map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)] as const);
+  if (!sql && !message) fail('wait <id> --sql "<SELECT ...>" [--bot <bot>] | --log "<message>" [--where <field>=<value>]... [--count n] [--timeout s]');
+  const bot = botOf(run, flags);
+  if (flags.has("bot")) where.push(["bot", bot]);
+  await waitUntil([sql ?? message!, ...where.map((pair) => pair.join("="))].join(" "), () => {
+    if (message) return logLines(run, run.gateway?.from ?? 0).filter((line) => line.message === message && where.every(([field, value]) => String(line[field]) === value)).length >= count;
+    const db = new DatabaseSync(join(botDir(run, bot), "bot.sqlite"), { readOnly: true });
     try {
       return db.prepare(sql!).all().length >= count;
-    } catch {
+    } catch (error) {
+      // A table may come later, and the bot may hold the file for a moment; a wrong column never comes.
+      if (error instanceof Error && /no such column|syntax error/.test(error.message)) fail(`wait: ${error.message}`);
       return false;
     } finally {
       db.close();
@@ -537,21 +579,27 @@ async function down(run: Run, flags: Flags): Promise<void> {
     const shown = [...left].map(([line, times]) => (times > 1 ? `${line} (${times} times: it came back as it was stopped)` : line));
     if (shown.length) console.log(`stopped what the run left running:\n${shown.join("\n")}`);
   });
-  if (run.slack && !flags.has("keep-slack")) await step("delete the Slack app", async () => (await import("./slack.ts")).deleteApp(run));
+  if (run.slack && !flags.has("keep-slack")) await step("archive the Slack channel and delete the Slack apps", async () => (await import("./slack.ts")).deleteApps(run));
   if (run.telegram) await step("delete the bot's Telegram posts", async () => (await import("./telegram.ts")).cleanup(run));
   if (run.windows.length) await step("close the desktop windows", async () => (await import("./screen.ts")).closeWindows(run));
-  await step("copy bot.sqlite", () => {
-    const db = join(botDir(run), "bot.sqlite");
-    if (!existsSync(db)) return;
-    const copy = new DatabaseSync(db, { readOnly: true });
-    rmSync(join(run.evidence, "bot.sqlite"), { force: true });
-    copy.exec(`VACUUM INTO '${join(run.evidence, "bot.sqlite").replace(/'/g, "''")}'`);
-    copy.close();
-  });
-  await step("copy the platform file", () => {
-    const platformFile = join(run.dir, "platform", "platform.jsonl");
-    if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, "platform.jsonl"));
-  });
+  for (const bot of bots(run)) {
+    const suffix = bot === BOT ? "" : `-${bot}`;
+    await step(`copy bot.sqlite of ${bot}`, () => {
+      const db = join(botDir(run, bot), "bot.sqlite");
+      if (!existsSync(db)) return;
+      const copy = new DatabaseSync(db, { readOnly: true });
+      const kept = join(run.evidence, `bot${suffix}.sqlite`);
+      rmSync(kept, { force: true });
+      copy.exec(`VACUUM INTO '${kept.replace(/'/g, "''")}'`);
+      copy.close();
+    });
+  }
+  for (const folder of readdirSync(run.dir).filter((name) => /^platform(-|$)/.test(name))) {
+    await step(`copy the platform file of ${folder}`, () => {
+      const platformFile = join(run.dir, folder, "platform.jsonl");
+      if (existsSync(platformFile)) copyFileSync(platformFile, join(run.evidence, `${folder}.jsonl`));
+    });
+  }
   await step("take the secrets out of the evidence", () => redact(run));
   await step("stop the run's processes", () => sweep(run));
   await step("delete the run folder", () => rmSync(run.dir, { recursive: true, force: true }));
@@ -590,25 +638,33 @@ const HELP = `verify-pots: a real, isolated Pots, used as a person would. Eviden
 
   checkout <commit> [--deps-from <checkout>]   a worktree of <commit> with its packages; prints its path
   up <id> [--repo <checkout>] [--script <model.ts>] [--no-bot] [--look] [--idle <s>] [--driver <pid>]
-          [--bot-json '<json merged into bot.json>'] [--env KEY=VALUE]...
-                                              start a fake model and a gateway (one bot, "coworker", on the test channel)
+          [--bot-json '<json merged into bot.json>'] [--env KEY=VALUE]... [--model <ID>]... [--extension <path>]...
+                                              start a fake model and a gateway (one bot, "coworker", on the test channel);
+                                              --model: one more model of the provider fake; --extension: a pi extension in
+                                              Pots' settings.json (fixtures/sign-ins.ts: two OAuth sign-ins)
+  bot-add <id> <bot> [--bot-json '<json>'] [--look]
+                                              one more bot, on a test platform of its own; --bot <bot> on say, platform,
+                                              db and wait serves it instead of coworker
   doctor <id>                                 is this run worth driving? exit 1 if not
-  gateway <id> stop|start [--driver <pid>]|kill [--at <unix ms>]
-                                              stop (SIGTERM), start again on the same home, or kill (SIGKILL, a crash),
-                                              with --at at that millisecond
+  gateway <id> stop|start [--repo <checkout>] [--driver <pid>]|kill [--at <unix ms>]
+                                              stop (SIGTERM), start again on the same home, with --repo on another
+                                              checkout's code, or kill (SIGKILL, a crash), with --at at that millisecond
   env <id>                                    a shell of the run: eval "$(node verify.ts env <id>)", then
                                               node <checkout>/src/cli/pots.ts ... (pots chat, init in tmux)
-  say <id> <place> <person> <text> [--thread <id>] [--file <path>]...
-                                              a person writes on the test channel
-  platform <id> [count] [--save <name>]       the test platform: what people and the bot posted
+  say <id> <place> <person> <text|-> [--bot <bot>] [--thread <id>] [--file <path>]...
+                                              a person writes on the test channel; -: the text comes from stdin
+  platform <id> [count] [--bot <bot>] [--save <name>]
+                                              the test platform: what people and the bot posted
   pots <id> <args...>                         the checkout's own pots command on this run's home
-  db <id> "<SELECT ...>" [--save <name>]      read the bot's bot.sqlite
-  wait <id> --sql "<SELECT ...>" [--count n] | --log <message> [--count n] [--timeout s]
+  db <id> "<SELECT ...>" [--bot <bot>] [--save <name>]
+                                              read the bot's bot.sqlite
+  wait <id> --sql "<SELECT ...>" | --log <message> [--where <field>=<value>]... [--bot <bot>] [--count n] [--timeout s]
   setup-link <id>                             a setup page link (the web installer's page), local scope
   browser <id> <journey.ts> [--engines chrome,firefox,webkit] [--width px] [--height px]
                                               run a Playwright journey in each engine, with video, screenshots, POSTs
-  slack <id> app-create|dm <text>|history [--save <name>]|cleanup|app-delete
-                                              a throwaway Slack app for this run's bot, and a person in its DM
+  slack <id> app-create|say <text|-> [--thread <ts>]|history [--json] [--save <name>]|app-delete
+                                              a throwaway Slack app for this run's bot and one for a test person, in a
+                                              private channel of their own; say posts there as the test person
   telegram <id> connect [--chat <chat ID>]|cleanup
                                               the Telegram test bot for this run's bot, in its test group only; cleanup
                                               (and down) deletes what it posted
@@ -654,6 +710,8 @@ try {
     case "gateway": {
       const run = driven();
       if (args[0] === "start") {
+        const repo = flags.one("repo");
+        if (repo !== undefined) changeCheckout(run, repo);
         await acquire(run, flags);
         if (!ours(run.model?.pid, run)) await startModel(run);
         await startGateway(run);
@@ -671,6 +729,9 @@ try {
     }
     case "env":
       shellEnv(driven());
+      break;
+    case "bot-add":
+      await addBot(driven(), args[0], flags);
       break;
     case "say":
       say(driven(), args, flags);

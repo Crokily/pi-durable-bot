@@ -2,7 +2,7 @@
 
 The bot asks with the chat app's own controls. These are buttons, menus and forms on Slack and Discord, inline buttons on Telegram, Adaptive Cards on Teams, and cards with buttons and forms on Feishu and Lark. A click wakes the bot within a second, without the judge, and names the button and who clicked. A single-use button (`once:`) takes the first click, marks who chose what, and only logs later clicks. For a form, the bot stores it first with `pots form add`; a button `form:<name>` then opens it at once, and the submission wakes the bot with the values.
 
-**Surfaces.** Verifiable here: real Slack and real Discord, with a person's clicks in the shared desktop's signed-in Chrome. Posting Telegram's inline buttons in the test group (chat-apps.md). Not reachable: the test channel (it has no buttons), a click on Telegram (it needs a person in a Telegram app), Teams and WhatsApp (fakes in `npm test` only), Feishu clicks (no Feishu client known on this computer).
+**Surfaces.** Verifiable here: real Discord, with a person's clicks in the shared desktop's signed-in Chrome. Posting Slack's controls in the run's private channel, and Telegram's inline buttons in the test group (chat-apps.md). Not reachable: the test channel (it has no buttons), a click on Slack (it needs a person's client, and only the run's apps are in its channel), a click on Telegram (it needs a person in a Telegram app), Teams and WhatsApp (fakes in `npm test` only), Feishu clicks (no Feishu client known on this computer).
 
 ## Sub-features
 
@@ -22,22 +22,21 @@ The bot asks with the chat app's own controls. These are buttons, menus and form
 
 Preconditions:
 
-- A model script of your own (like `journeys/burst-sends.ts`), passed with `verify.ts up <id> --script <file>`. On a person's message `ask <tag>`, it answers with `{call: {name: "call", arguments: {channel: "slack", method: "chat.postMessage", params: {channel: <the DM's ID>, text: "Pick one", blocks: [<an actions block with a plain button, a once:pick:b button and a form:release-notes button>]}}}}`. Every other wake gets `{text: "done"}`.
-- `verify.ts slack <id> app-create`, and the shared desktop's Chrome signed in to that workspace as the person that `slack dm` posts as.
+- A model script of your own (like `journeys/burst-sends.ts`), passed with `verify.ts up <id> --script <file>`. On a person's message `ask <tag>`, it answers with `{call: {name: "call", arguments: {channel: "slack", method: "chat.postMessage", params: {channel: <the channel's ID>, text: "Pick one", blocks: [<an actions block with a plain button, a once:pick:b button and a form:release-notes button>]}}}}`. Every other wake gets `{text: "done"}`.
+- For what the bot posts on Slack, `verify.ts slack <id> app-create`. For the clicks, the bot on Discord (chat-apps.md) and the shared desktop's Chrome signed in there: the same steps with a Discord channel, `components` in `POST /channels/<channel ID>/messages` and a modal's `title` and `components` for `form add` (skills/discord-channel).
 
 - **Store a form.** Run `verify.ts pots <id> form add release-notes '{"type": "modal", "title": {"type": "plain_text", "text": "Release notes"}, "submit": {"type": "plain_text", "text": "Send"}, "blocks": [{"type": "input", "block_id": "notes", "label": {"type": "plain_text", "text": "Notes"}, "element": {"type": "plain_text_input", "action_id": "text"}}]}'`. `verify.ts pots <id> form list` shows it, and `verify.ts db <id> "SELECT name FROM gw_forms"` has `release-notes`.
-- **Post.** Run `verify.ts slack <id> dm "ask b1"`. `verify.ts slack <id> history` has the bot's `Pick one`.
-- **See it.** Run `verify.ts screen <id> open "https://app.slack.com/client/<team ID>/<DM ID>"` and `verify.ts screen <id> shot ask`. The DM ID is the first word that `slack dm` prints. The screenshot shows the three buttons.
+- **Post.** Run `verify.ts slack <id> say "ask b1"`. `verify.ts slack <id> history --json` has the bot's `Pick one` with its three buttons in `blocks`.
+- **See it.** On Discord, run `verify.ts screen <id> open https://discord.com/channels/<server ID>/<channel ID>` and `verify.ts screen <id> shot ask`. The screenshot shows the three buttons.
 - **Click.** verify.ts has no click command, so run `DISPLAY=:0 xdotool mousemove --window <window ID> <x> <y> click 1` at the button in the screenshot, then `screen <id> shot clicked`. `verify.ts db <id> "SELECT kind, person, at FROM gw_events WHERE kind = 'interaction'"` has one row, `gateway.log` a `wake` with reason `interaction`, and the next `agent` line of `model.jsonl` names the button's ID and value.
 - **Once.** Click the `once:` button, then click where it was again. The message now shows who chose what. A second `interaction` row is logged, and no second `wake` comes.
 - **Form.** Click the `form:release-notes` button. The form opens at once (`screen <id> shot form`) and `gw_form_opens` gets a row. Type in it and press `Send` with xdotool. A `form` event wakes the bot, and `model.jsonl` has the value typed.
 - **No form.** Run `verify.ts pots <id> form remove release-notes` and click the form button again. The bot is woken with the reason that no form of that name is stored.
-- **Proof.** Screenshots before and after each click, `slack <id> history --save buttons.txt`, the `db` rows with `--save`, `model.jsonl`.
+- **Proof.** Screenshots before and after each click, `slack <id> history --json --save buttons.jsonl`, the `db` rows with `--save`, `model.jsonl`.
 
 ## Gotchas
 
 - A click must come from a person's client. Slack and Discord let no API click a button.
 - The shared desktop is used by other agents. Work only in the window `screen open` made, and close it with `screen <id> close` or `down`.
 - Coordinates move when the window or the message moves. Take a screenshot right before each click.
-- For Discord, do the same steps with a Discord channel (chat-apps.md), `components` in `POST /channels/<channel ID>/messages` and a modal's `title` and `components` for `form add` (skills/discord-channel).
 - `npx vitest run test/telegram.test.ts test/teams.test.ts test/whatsapp.test.ts test/feishu.test.ts` covers the other apps' buttons against fakes. Report that as test coverage, not as verified.

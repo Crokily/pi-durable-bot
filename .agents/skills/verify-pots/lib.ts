@@ -12,13 +12,20 @@ export const ROOT = resolve(process.env.POTS_VERIFY_ROOT ?? join(tmpdir(), "pots
 export const EVIDENCE = resolve(process.env.POTS_VERIFY_EVIDENCE ?? join(REPO, ".verify"));
 /** On a computer shared with other heavy work, a lock file that npm installs and each run hold (flock). */
 export const LOCK = process.env.POTS_HEAVY_LOCK;
-const BOT = "coworker";
+/** The bot that up makes, and the one a command serves without --bot. */
+export const BOT = "coworker";
+
+/** One Slack app of the run and its bot user. */
+export interface SlackApp {
+  readonly app: string;
+  user?: string;
+}
 
 export interface Run {
   readonly id: string;
-  /** The Pots checkout that runs. */
-  readonly repo: string;
-  readonly commit: string;
+  /** The Pots checkout that runs; gateway start --repo changes it. */
+  repo: string;
+  commit: string;
   /** Throwaway: home/ (POTS_HOME), pi/, user/ (HOME), platform/, bin/, runtime/. Deleted by down. */
   readonly dir: string;
   /** Kept by down. */
@@ -32,9 +39,12 @@ export interface Run {
   driver?: number;
   /** The lease process that holds the lock (flock's pid). */
   lock?: number;
+  /** More model IDs of the fake provider, next to coworker. */
+  readonly models: readonly string[];
   model?: { pid: number; url: string; script?: string };
   gateway?: { pid: number; from: number };
-  slack?: { app: string; botUser?: string; dm?: string };
+  /** Two throwaway apps, a test person and coworker's, and the private channel they are in. */
+  slack?: { person?: SlackApp; channel?: string; bot?: SlackApp };
   /** The Telegram test bot is connected, for this test group only: down deletes what it posted. */
   telegram?: { chat: string };
   windows: string[];
@@ -64,7 +74,28 @@ export function save(run: Run): void {
 }
 
 export const home = (run: Run) => join(run.dir, "home");
-export const botDir = (run: Run) => join(home(run), "bots", BOT);
+export const botDir = (run: Run, bot = BOT) => join(home(run), "bots", bot);
+
+/** The run's bots, however they were made: up, bot-add, pots bot new, the setup page. */
+export const bots = (run: Run) => (existsSync(join(home(run), "bots")) ? readdirSync(join(home(run), "bots")).filter((bot) => existsSync(join(botDir(run, bot), "bot.json"))) : []);
+
+/** The bot a command serves: --bot, else coworker. */
+export function botOf(run: Run, flags: Flags): string {
+  const bot = flags.one("bot");
+  if (bot === undefined) return BOT;
+  if (!bots(run).includes(bot)) fail(`--bot ${bot}: this run has ${bots(run).join(", ") || "no bot"}`);
+  return bot;
+}
+
+/** The folder of a bot's test platform, as its bot.json names it. */
+export function platformDir(run: Run, bot = BOT): string {
+  if (bot === BOT) return join(run.dir, "platform");
+  const { channels } = JSON.parse(readFileSync(join(botDir(run, bot), "bot.json"), "utf8")) as { channels?: { type: string; dir?: string }[] };
+  return channels?.find((channel) => channel.type === "test")?.dir ?? fail(`${bot} has no test channel: make it with bot-add, or add one to its bot.json`);
+}
+
+/** A text argument; "-" reads it from stdin, as pots send does, for one too long for a command line. */
+export const textOf = (arg: string) => (arg === "-" ? readFileSync(0, "utf8").replace(/\n$/, "") : arg);
 export const leaseFile = (run: Run) => join(run.dir, "lease");
 
 /** A command that works on a run drives it: the lease sees that until the command ends. */
@@ -97,8 +128,8 @@ export function evidenceFile(run: Run, name: string): string {
  */
 export const isolating = (key: string) => /^(POTS_HOME|POTS_VERIFY_\w*|PI_CODING_AGENT_DIR|HOME|USERPROFILE|PATH|XDG_\w*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|TMUX|TMUX_PANE|TMUX_TMPDIR)$/.test(key);
 
-/** Loaded into every Node process of a run: its Telegram calls reach only its test group (telegram-guard.ts). */
-const GUARD = `--import=${pathToFileURL(join(SKILL, "telegram-guard.ts")).href}`;
+/** Loaded into every Node process of a run: its Telegram and Slack calls reach only its test group and test channel. */
+const GUARD = ["telegram-guard.ts", "slack-guard.ts"].map((file) => `--import=${pathToFileURL(join(SKILL, file)).href}`).join(" ");
 
 /** The environment entry that every process of the run starts with and passes on to what it starts. */
 export const marker = (run: Run) => `POTS_VERIFY_RUN=${run.dir}`;
@@ -239,4 +270,4 @@ export class Flags {
     return this.#named.has(name);
   }
 }
-const BOOLEAN = ["no-bot", "look", "keep-slack", "full-page"];
+const BOOLEAN = ["no-bot", "look", "keep-slack", "full-page", "json"];

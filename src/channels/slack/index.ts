@@ -809,6 +809,7 @@ class SlackChannel implements ChannelAdapter {
     const markdown = this.#outgoing(text);
     const refused = refusal(markdown);
     if (refused) throw new NotSent(refused);
+    if (!this.#sdk) throw new NotSent(`channel ${this.id} is not connected yet`);
     const { channel, threadTs } = await beforePost(() => explained(this.#target(to)));
     await this.#sink?.sending(this.place(channel));
     const posted = await this.#post(channel, threadTs, markdown, sendId);

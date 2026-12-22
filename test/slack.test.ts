@@ -1247,6 +1247,8 @@ describe("sending", () => {
     for (const answer of ["internal_error", "", "<html>proxy error</html>"]) expect(await failure(answer)).not.toBeInstanceOf(NotSent);
     fake.route("conversations.open", () => ({ ok: false, error: "user_not_found" }));
     await expect(channel.send("slack:@U0ALICE", "hello", "tool:2")).rejects.toBeInstanceOf(NotSent);
+    const { channel: connecting } = await setUp();
+    await expect(connecting.send("slack:#C0GENERAL", "hello", "tool:3")).rejects.toBeInstanceOf(NotSent);
   });
 
   it("says that a send's outcome is not known when the look after a lost answer is refused", async () => {

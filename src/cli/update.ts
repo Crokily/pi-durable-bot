@@ -289,7 +289,7 @@ export async function runUpdate(env: UpdateEnv, version?: string): Promise<void>
   if (!writable(env.root) || !writable(p.dirname(env.root))) {
     const command = [install.npm, ...installArgs].map((word) => shellQuote(word, env.platform)).join(" ");
     throw new UpdateFailure(
-      `Cannot write to ${p.dirname(env.root)}. Nothing was changed and the gateway was not restarted. Run with write permissions, or run:\n  ${command}`,
+      `Cannot write to ${p.dirname(env.root)}. Nothing was changed and the gateway was not restarted. Run as a user who can write there, or run:\n  ${command}`,
     );
   }
 
@@ -331,7 +331,7 @@ export async function runUpdate(env: UpdateEnv, version?: string): Promise<void>
   if (gateway.version !== target) {
     throw new UpdateFailure(`Pots was updated to ${target}, but the running gateway reports ${gateway.version} instead of ${target}; see pots service logs.`);
   }
-  env.say(`Service restarted; the running gateway reports Pots ${gateway.version}.`);
+  env.say(`The service restarted; the running gateway reports Pots ${gateway.version}.`);
 }
 
 export const updateCommand = Command.make(

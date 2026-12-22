@@ -280,7 +280,7 @@ Mais em [docs/computer.md](docs/computer.md#mcp-servers): os comandos `pots mcp`
 
 ## Projetos da comunidade
 
-Feitos por outras pessoas; não fazem parte do Pots. Um app que gerencia seus bots pode ler as conversas deles e usar suas chaves SSH, então veja o código antes de rodar.
+Feitos por outras pessoas; não fazem parte do Pots. Eles podem ler as conversas dos seus bots e usar suas chaves SSH, então rode só aquilo em que você confia.
 
 - [Herbotz](https://github.com/hertz-hwang/herbotz), de hertz-hwang: um app nativo de Mac para os bots do seu Mac e dos seus servidores SSH. Converse com eles, leia as conversas deles em outros apps e edite as configurações e a memória.
 - [pots-ui](https://github.com/ninehills/pots-ui), de ninehills: um painel para bots em vários computadores, como app de desktop ou página web (defina um token de acesso para a página web). Veja o que cada bot e seus agentes auxiliares estão fazendo, o histórico e os tokens que usam. O autor não pretende manter o projeto.

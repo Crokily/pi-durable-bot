@@ -7,7 +7,7 @@ import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
-import { isNewer, type ReleaseNote } from "../core/release.ts";
+import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt } from "../core/version.ts";
 import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
@@ -145,18 +145,12 @@ export function renderLeftScopes(scopes: readonly LeftScope[], now: number): str
   ].join("\n");
 }
 
-export function renderReleaseNote(note: ReleaseNote): string {
-  return [
-    `Pots has a private note for you about this computer. If this DM is with the person who runs Pots here, read ${note.file}.`,
-    `Otherwise quietly leave the note for their next DM by writing just "${note.key}" to ${note.pass}.`,
-  ].join("\n");
-}
-
 export function renderReleaseNotice(latest: string, running: string, bots: readonly string[]): string {
   const notes = changelogAt(latest);
   return [
     `Pots ${latest} is available. This computer runs ${running}.${notes ? ` What changed: ${notes}` : ""}`,
     "Only you got this note. If this update matters to the person who runs Pots here, offer it once in passing in your conversation. Say what it helps with. Leave it there unless they ask.",
+    "If you're talking with someone else now, don't mention it yet; wait until you next talk with the person who runs Pots here.",
     `Bots running here: ${bots.join(", ")}. If Pots fails to restart, none can answer until someone fixes it on this computer.`,
   ].join(" ");
 }

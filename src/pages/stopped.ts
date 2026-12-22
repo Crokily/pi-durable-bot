@@ -2,14 +2,21 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { botPaths } from "../bot/definition.ts";
+import { identity, pageFolder } from "./files.ts";
 import type { LinkRow } from "./links.ts";
 import { SETUP_OWNER } from "./setup.ts";
 
-export type LinkTable = "bot_chat_links" | "bot_login_links" | "bot_desktop_links" | "setup_links";
+export type LinkTable = "bot_chat_links" | "bot_login_links" | "bot_desktop_links" | "bot_secret_links" | "setup_links";
 
 export type StoppedRow = LinkRow & { local?: number; lan?: number };
 
-export interface StoppedLink<Row extends LinkRow = StoppedRow> {
+interface PageLinkRow {
+  page: string;
+  revoked_at: number | null;
+  folder?: string | null;
+}
+
+export interface StoppedLink<Row = StoppedRow> {
   readonly bot: string;
   readonly name: string;
   readonly row: Row;
@@ -27,7 +34,7 @@ export class StoppedLinks {
     this.#setupDb = options.setupDb;
   }
 
-  find<Row extends LinkRow = StoppedRow>(table: LinkTable, token: string): StoppedLink<Row> | undefined {
+  find<Row = StoppedRow>(table: LinkTable | "bot_page_links", token: string): StoppedLink<Row> | undefined {
     const owner = this.#owners.get(token);
     for (const bot of owner ? [owner] : [...this.#ids(), SETUP_OWNER]) {
       if (this.running(bot)) continue;
@@ -46,6 +53,14 @@ export class StoppedLinks {
     return found && (found.row.state === "open" || found.row.state === "started") && found.row.expires_at > Date.now() ? found : undefined;
   }
 
+  async livePage(token: string): Promise<StoppedLink<PageLinkRow> | undefined> {
+    const found = this.find<PageLinkRow>("bot_page_links", token);
+    if (!found || found.row.revoked_at !== null) return undefined;
+    const folder = await pageFolder(join(this.botsDir, found.bot), found.row.page);
+    const current = folder && (await identity(folder));
+    return current && (found.row.folder ?? current) === current ? found : undefined;
+  }
+
   #ids(): string[] {
     try {
       return readdirSync(this.botsDir, { withFileTypes: true })
@@ -56,7 +71,7 @@ export class StoppedLinks {
     }
   }
 
-  #row<Row>(bot: string, table: LinkTable, token: string): Row | undefined {
+  #row<Row>(bot: string, table: LinkTable | "bot_page_links", token: string): Row | undefined {
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(bot === SETUP_OWNER ? this.#setupDb : botPaths(join(this.botsDir, bot)).db, { readOnly: true, timeout: 2_000 });

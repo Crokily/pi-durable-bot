@@ -219,7 +219,7 @@ How pots.js sends: it takes the page's version that Pots sent with the HTML file
 
 ### Answers without pots.js
 
-To send answers without pots.js, post JSON to `__pots/submit` under the link's base (`/p/<token>/__pots/submit`): `{"submission": "<a random ID you make once and send again on every retry>", "version": "<the version of the page on screen: the pots-version Server-Timing entry of the page's load, in performance.getEntriesByType(\"navigation\")[0].serverTiming, or else GET __pots/info as soon as the page loads>", "answers": {…}}`, and `"partial": true` when more may follow, at most 64 KB. Pots answers `200 {"ok": true}`, also for a repeat of a submission ID, which does not wake you again; `400` for a bad body; `404` for a revoked or unknown link. Give each answer its question's text, as the kit does, so that you can judge an answer to an older version.
+To send answers without pots.js, post JSON to `__pots/submit` under the link's base (`/p/<token>/__pots/submit`): `{"submission": "<a random ID you make once and send again on every retry>", "version": "<the version of the page on screen: the pots-version Server-Timing entry of the page's load, in performance.getEntriesByType(\"navigation\")[0].serverTiming, or else GET __pots/info as soon as the page loads>", "answers": {…}}`, and `"partial": true` when more may follow, at most 64 KB. Pots answers `200 {"ok": true}`, also for a repeat of a submission ID, which does not wake you again; `400` for a bad body; `404` for a revoked or unknown link; `503` while you do not run, such as in a restart: send it again later. Give each answer its question's text, as the kit does, so that you can judge an answer to an older version.
 
 ## How answers come back
 

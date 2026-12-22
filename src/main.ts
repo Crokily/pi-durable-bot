@@ -9,6 +9,7 @@ import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/sco
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
+import { renderReleaseNotice } from "./bot/prompt.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { ReleaseWatch } from "./core/release.ts";
 import { TIME_SCALE } from "./core/time.ts";
@@ -162,7 +163,10 @@ export async function runGateway(): Promise<void> {
               availability,
               windows,
               mac,
-              releaseNote: (dm, render) => releases.note(POTS_HOME, id, dm, (latest) => render(latest, [...running.keys()])),
+              releaseNotice: () => {
+                const latest = releases.notice(POTS_HOME, id);
+                return latest && renderReleaseNotice(latest, VERSION, [...running.keys()]);
+              },
             },
             print(id),
           );

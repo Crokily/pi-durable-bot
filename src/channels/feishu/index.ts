@@ -893,11 +893,10 @@ export class FeishuChannel implements ChannelAdapter {
 
   async #storeHistory(sink: ChannelSink, message: ApiMessage, chat: string): Promise<number> {
     const full = { ...message, chat_id: message.chat_id ?? chat };
-    const known = full.message_id in this.#state.messages;
     this.#rememberMessage(full.message_id, full.chat_id);
     const id = full.deleted ? `recalled:${full.message_id}` : full.updated ? editId(full) : `message:${full.message_id}`;
     await sink.receive(id, { source: "history", message: full } satisfies Raw);
-    return known ? 0 : 1;
+    return 1;
   }
 
   checkText(_to: Address, text: string): string | undefined {

@@ -10,7 +10,6 @@ What changed in each version of pi-durable-bot (Pots). To upgrade, run `npm inst
 
 ### Fixed
 - **Page and password links wait while the bot restarts**, as login links do since 0.9.10. Such a link said "Not found" until the bot was back. Now it says that the bot isn't running, and it goes on by itself once the bot runs. Answers sent from an open page in that time are sent again until the bot takes them. What you type on a password page in that time is not saved: the page comes back empty, and you type it again.
-- **Feishu and Lark: the bot notices a connection that died without a close.** The bot looked connected and heard nothing, for 17 minutes in one test and without end in another. Now Pots notices within about 3 minutes, connects again and reads the messages it missed. Before, it lost them when no event had come since the start. Pots also tries again when Feishu never answers a new connection. The log's `backfill done` counts only new messages. The bot's Feishu guide now says whom the bot cannot reach, and to run an app in one place only. Thanks to @Urie96 (#200).
 
 ## 0.9.11 (2026-12-22)
 

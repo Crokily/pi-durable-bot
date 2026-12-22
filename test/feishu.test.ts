@@ -1060,16 +1060,6 @@ describe("Feishu channel: a lost long connection", () => {
     await until(() => events.some((event) => event.id === "message:om_missed"));
   });
 
-  it("logs how many of the messages it read after a gap are new", async () => {
-    const now = String(Date.now());
-    const fake = await group(() => ["om_live", "om_sent1", "om_missed"].map((message_id) => apiMessage({ message_id, create_time: now })));
-    const { channel, push, logs } = await connect({ fake });
-    await push([received({ message_id: "om_live" })]);
-    expect((await channel.send(`feishu:#${GROUP}`, "hi", "send-1")).message).toBe(`feishu:#${GROUP}/om_sent1`);
-    fake.drop();
-    await until(() => logs.some((line) => line.startsWith("backfill done")));
-    expect(logs).toContain('backfill done {"messages":1}');
-  });
 });
 
 describe("Feishu channel: addresses", () => {

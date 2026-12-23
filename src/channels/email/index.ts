@@ -736,7 +736,7 @@ class EmailChannel implements ChannelAdapter {
       }),
     );
     const mail = (sent.raw as Raw).mail;
-    await this.#sink?.receive(`call:${mail.id}`, sent.raw).catch((error: unknown) => this.#sink?.log("email: sent email not stored", { error: errorText(error) }));
+    await this.#sink?.store(`call:${mail.id}`, sent.raw).catch((error: unknown) => this.#sink?.log("email: sent email not stored", { error: errorText(error) }));
     return {
       message: sent.message,
       place: sent.place,

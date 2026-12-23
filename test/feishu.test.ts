@@ -78,6 +78,7 @@ function memorySink(
       if (options.fail?.(id)) throw new Error("database is locked");
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
+    store: (id, raw) => sink.receive(id, raw) as Promise<void>,
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async (message) => options.logged?.[message] ?? [],
@@ -808,6 +809,17 @@ describe("Feishu channel: backfill and state", () => {
     await again.channel.backfill!(again.sink, missedSince(TIME + 10_000).missed);
     const read = fake.requested("GET", "/im/v1/messages").slice(before).filter((request) => request.query.get("container_id_type") === "thread").map((request) => request.query.get("container_id"));
     expect(new Set(read)).toEqual(new Set(["omt_q0", "omt_q1", "omt_q2"]));
+  });
+
+  it("reads none of the threads of a group that was quiet for a week before the loss, also when its newest message is older", async () => {
+    const fake = await fakeFeishu();
+    history(fake);
+    const threads = Array.from({ length: 25 }, (_, i) => `feishu:#${GROUP}/om_root${i}`);
+    const logged = Object.fromEntries(threads.map((thread, i) => [thread, [{ message_id: `om_root${i}`, thread_id: `omt_${i}`, create_time: String(TIME - i * 1000) }]]));
+    const { channel, sink } = await connect({ fake, threads: { [`feishu:#${GROUP}`]: threads }, logged });
+    const lostAt = TIME + 8 * 24 * 60 * 60_000;
+    await channel.backfill!(sink, missedSince(undefined, { [`feishu:#${GROUP}`]: TIME + 10_000 }, undefined, lostAt).missed);
+    expect(fake.requested("GET", "/im/v1/messages").map((request) => request.query.get("container_id_type"))).toEqual(["chat"]);
   });
 
   it("stops at once on a quota error", async () => {

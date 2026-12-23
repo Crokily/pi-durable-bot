@@ -446,7 +446,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const kind = typeof params.type === "string" ? params.type : undefined;
     if (phone && to && id && kind !== "reaction" && params.status === undefined) {
       const sent = { id, to: this.message(phone, to, id), text: sentText(params), at: Date.now() };
-      await this.#sink?.receive(`call:${id}`, { sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, error: String(error) }));
+      await this.#sink?.store(`call:${id}`, { sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, error: String(error) }));
     }
     return answer;
   }

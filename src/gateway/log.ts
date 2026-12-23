@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS gw_inbox (
   error TEXT,
   once_message TEXT,
   later_press INTEGER NOT NULL DEFAULT 0,
+  heard INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel, event_id)
 );
 CREATE INDEX IF NOT EXISTS gw_inbox_state ON gw_inbox (state);
@@ -122,6 +123,7 @@ CREATE TABLE IF NOT EXISTS gw_state (
 const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
   ["gw_inbox", "once_message", "TEXT"],
   ["gw_inbox", "later_press", "INTEGER NOT NULL DEFAULT 0"],
+  ["gw_inbox", "heard", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_messages", "reply_to", "TEXT"],
   ["gw_messages", "also_in_place", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_places", "description", "TEXT"],
@@ -265,7 +267,7 @@ export interface OutboxRecord {
 export class MessageLog extends Context.Service<
   MessageLog,
   {
-    addInbox(channel: string, eventId: string, raw: unknown, once?: ButtonPress, wakeFrom?: ReadonlySet<Address>): Effect.Effect<{ receivedAt: number; first: boolean } | undefined, LogError>;
+    addInbox(channel: string, eventId: string, raw: unknown, once?: ButtonPress, wakeFrom?: ReadonlySet<Address>, heard?: boolean): Effect.Effect<{ receivedAt: number; first: boolean } | undefined, LogError>;
     readonly unfinishedInbox: Effect.Effect<InboxRow[], LogError>;
     failInbox(channel: string, eventId: string, error: string): Effect.Effect<void, LogError>;
     apply(channel: string, eventId: string, happenings: readonly Happening[], wakeFrom?: ReadonlySet<Address>): Effect.Effect<UndecidedEvent[], LogError>;
@@ -341,7 +343,7 @@ const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> =
 
 function makeLog(sql: Sql): MessageLog["Service"] {
   return {
-    addInbox: (channel, eventId, raw, once, wakeFrom) =>
+    addInbox: (channel, eventId, raw, once, wakeFrom, heard = false) =>
       dbAt(async (now) => {
         let message = once?.message;
         if (once && wakeFrom && !onList(wakeFrom, once.person, once.place, once.thread)) {
@@ -349,10 +351,10 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           if (!known || !known.thread || !wakeFrom.has(known.thread)) message = undefined;
         }
         const added = await sql.get<{ later_press: number }>(
-          `INSERT INTO gw_inbox (channel, event_id, received_at, raw, once_message, later_press)
-           VALUES (?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM gw_inbox WHERE channel = ? AND once_message = ?))
+          `INSERT INTO gw_inbox (channel, event_id, received_at, raw, heard, once_message, later_press)
+           VALUES (?, ?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM gw_inbox WHERE channel = ? AND once_message = ?))
            ON CONFLICT DO NOTHING RETURNING later_press`,
-          channel, eventId, now, JSON.stringify(raw), message ?? null, channel, message ?? null,
+          channel, eventId, now, JSON.stringify(raw), heard ? 1 : 0, message ?? null, channel, message ?? null,
         );
         return added && { receivedAt: now, first: message !== undefined && !added.later_press };
       }),
@@ -642,8 +644,8 @@ async function applyOne(
   let thread = h.thread ?? null;
   const known =
     h.message && h.kind !== "message"
-      ? await tx.get<{ place: string | null; thread: string | null; edited_at: number | null; from_me: number; person: string | null }>(
-          "SELECT place, thread, edited_at, from_me, person FROM gw_messages WHERE address = ?",
+      ? await tx.get<{ place: string | null; thread: string | null; text: string; edited_at: number | null; from_me: number; person: string | null }>(
+          "SELECT place, thread, text, edited_at, from_me, person FROM gw_messages WHERE address = ?",
           h.message,
         )
       : undefined;
@@ -702,7 +704,7 @@ async function applyOne(
   } else if (h.message) {
     if (h.kind === "edit" || h.kind === "update") await joinThread(tx, h.message, thread, h.threadRoot);
     if (h.kind === "edit") {
-      if (known?.edited_at != null && h.at < known.edited_at) return { id: undefined, dropsRaw: hidesNested };
+      if (known?.edited_at != null && (h.at < known.edited_at || (h.at === known.edited_at && (h.text ?? "") === known.text))) return { id: undefined, dropsRaw: hidesNested };
       if (known) {
         await tx.run(
           `UPDATE gw_messages SET text = ?, mentions_me = ?, mentions = ?, files = CASE WHEN ? THEN ? ELSE files END, edited_at = ?, raw = ?,

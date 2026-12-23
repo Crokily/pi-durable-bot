@@ -76,6 +76,7 @@ function memorySink(
       if (options.fail?.(id)) throw new Error("database is locked");
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
+    store: (id, raw) => sink.receive(id, raw) as Promise<void>,
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async (message) => options.logged?.(message) ?? [],

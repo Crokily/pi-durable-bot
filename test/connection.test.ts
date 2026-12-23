@@ -26,6 +26,7 @@ class Platform {
   readonly live = new Set<ConnectedChannel>();
   readonly starts: number[] = [];
   answersStart: "yes" | "never" | string = "yes";
+  lostInStart = false;
   unreadable = new Set<string>();
   readonly reads: { place: string; since: number }[] = [];
   onRead?: (place: string) => Promise<void> | void;
@@ -64,6 +65,7 @@ class ConnectedChannel extends MemoryChannel {
     if (answersStart === "never") return new Promise(() => {});
     if (answersStart !== "yes") throw Object.assign(new Error(answersStart), { code: answersStart.split(" ")[1] });
     await super.start(sink);
+    if (this.#platform.lostInStart) return sink.connection({ state: "dropped", reason: "closed while it started" });
     this.#platform.live.add(this);
   }
 
@@ -73,11 +75,12 @@ class ConnectedChannel extends MemoryChannel {
   }
 
   override async backfill(sink?: ChannelSink, missed?: MissedMessages): Promise<void> {
+    const listed = [...this.#platform.posts];
     for (const place of ["general", "random", "dm-alice"]) {
       await missed!.read(`mem:#${place}`, async (since) => {
         this.#platform.reads.push({ place, since });
         if (this.#platform.unreadable.has(place)) throw new Error("no permission");
-        for (const post of this.#platform.posts) {
+        for (const post of listed) {
           if (post.place !== place || post.at < since) continue;
           await sink!.receive(`history:${post.id}`, post);
         }
@@ -95,8 +98,10 @@ class ConnectedChannel extends MemoryChannel {
 const sinkOf = Effect.gen(function* () {
   const inbox = yield* Inbox;
   const context = yield* Effect.context<never>();
-  const receive: ChannelSink["receive"] = (id, raw, once) => Effect.runPromiseWith(context)(inbox.receive("mem", id, raw, once));
-  return () => ({ receive, log: () => {} }) as unknown as CoreSink;
+  const run = Effect.runPromiseWith(context);
+  const receive: ChannelSink["receive"] = (id, raw, once) => run(inbox.receive("mem", id, raw, once, true));
+  const store: ChannelSink["store"] = async (id, raw) => void (await run(inbox.receive("mem", id, raw)));
+  return () => ({ receive, store, log: () => {} }) as unknown as CoreSink;
 });
 
 const running = Effect.fnUntraced(function* (channel: ConnectedChannel) {
@@ -134,6 +139,7 @@ const escaped = (text: string) => text.replace(/[()+]/g, "\\$&");
 const wakes = (recorder: Recorder) => recorder.timers.filter(({ timer }) => timer.set_by === "connection").map(({ timer }) => timer.note);
 
 const MISSED = (count: string) => `read ${count} that came while it was disconnected`;
+const UNREAD = (count: string, places: string) => `${MISSED(count)}; not all could be read yet, and Pots keeps trying: ${places}`;
 
 describe("a channel's connection", () => {
   it.effect("starts a channel again that gave up, with longer and longer waits, and reads what it missed", () =>
@@ -499,26 +505,119 @@ describe("what a channel missed", () => {
     ),
   );
 
-  it.effect("says which place it cannot read, and reads it from the same start at the next connection", () =>
+  it.effect("tries a place it cannot read as long as the channel is connected, and tells the bot once which place", () =>
+    withCore({}, (recorder, sql) =>
+      Effect.gen(function* () {
+        const platform = yield* platformNow;
+        const channel = new ConnectedChannel(platform);
+        yield* running(channel);
+        yield* advance(10 * MINUTE);
+        platform.lose();
+        platform.unreadable.add("random");
+        yield* post(platform, "random", "missed");
+        channel.sink!.connection({ state: "dropped", reason: "closed" });
+        channel.sink!.connection({ state: "back", replayed: false });
+        const backAt = platform.now();
+        yield* advance(3 * 60 * MINUTE, SECOND);
+        const reads = platform.reads.filter((read) => read.place === "random");
+        const tries = [0, 5, 15, 35, 75, 155, 315, 635, 1275, 2555, 4355, 6155, 7955, 9755];
+        assert.deepStrictEqual(reads, tries.map(() => reads[0]!));
+        const unread = UNREAD("0 messages", "mem:#random");
+        const wake = `mem is connected again. It was disconnected from ${formatTime(backAt)} to ${formatTime(backAt)} (closed). Pots ${unread}.`;
+        assert.deepStrictEqual((yield* changes(sql)).slice(2), ["connected", unread]);
+        assert.deepStrictEqual(wakes(recorder), [wake]);
+
+        channel.sink!.connection({ state: "dropped", reason: "closed" });
+        channel.sink!.connection({ state: "back", replayed: false });
+        yield* advance(10 * MINUTE, SECOND);
+        assert.deepStrictEqual(wakes(recorder), [wake]);
+        platform.unreadable.clear();
+        yield* advance(30 * MINUTE, SECOND);
+        assert.deepStrictEqual(yield* texts(sql), ["missed"]);
+        assert.strictEqual((yield* changes(sql)).at(-1), MISSED("1 message"));
+        assert.deepStrictEqual(wakes(recorder), [wake]);
+      }),
+    ),
+  );
+
+  it.effect("reads a place again from the start of the read that was cut short, also when the turn of the place came late", () =>
     withCore({}, (_, sql) =>
       Effect.gen(function* () {
         const platform = yield* platformNow;
         const channel = new ConnectedChannel(platform);
         yield* running(channel);
         yield* advance(10 * MINUTE);
-        platform.unreadable.add("random");
+        const slow = new Map(["general", "dm-alice"].map((place) => [place, Promise.withResolvers<void>()]));
+        platform.onRead = (place) => slow.get(place)?.promise;
         channel.sink!.connection({ state: "dropped", reason: "closed" });
         channel.sink!.connection({ state: "back", replayed: false });
-        yield* advance(60 * MINUTE, SECOND);
-        const reads = platform.reads.filter((read) => read.place === "random");
-        assert.strictEqual(reads.length, 6);
-        assert.strictEqual((yield* changes(sql)).at(-1), `${MISSED("0 messages")}; not all could be read, and Pots tries again at its next connection: mem:#random`);
-        platform.unreadable.clear();
+        yield* advance(10 * SECOND);
+        platform.lose();
+        yield* post(platform, "random", "missed after the places were listed");
+        yield* advance(5 * MINUTE);
+        slow.get("general")!.resolve();
+        yield* settle;
+        assert.deepStrictEqual(platform.reads.map((read) => read.place), ["general", "random", "dm-alice"]);
+        assert.deepStrictEqual(yield* texts(sql), []);
         channel.sink!.connection({ state: "dropped", reason: "closed" });
         channel.sink!.connection({ state: "back", replayed: false });
+        slow.get("dm-alice")!.resolve();
         yield* advance(MINUTE, SECOND);
-        assert.deepStrictEqual(platform.reads.at(-2), reads[0]);
-        assert.strictEqual((yield* changes(sql)).at(-1), MISSED("0 messages"));
+        assert.deepStrictEqual(yield* texts(sql), ["missed after the places were listed"]);
+      }),
+    ),
+  );
+
+  it.effect.each(["the loss is reported", "the gateway is killed"])("does not take what the bot itself posted for a sign that the connection lives: %s", (end) =>
+    onDisk((life, killed) =>
+      Effect.gen(function* () {
+        const platform = yield* platformNow;
+        yield* life((_, sql) =>
+          Effect.gen(function* () {
+            const channel = new ConnectedChannel(platform);
+            yield* running(channel);
+            yield* advance(10 * MINUTE);
+            platform.lose();
+            yield* post(platform, "general", "missed");
+            yield* advance(4 * MINUTE);
+            yield* Effect.promise(() => channel.sink!.store("sent:card", { id: "card", place: "random", at: platform.now(), text: "a card" } satisfies Post));
+            yield* settle;
+            if (end === "the gateway is killed") return yield* killed;
+            channel.sink!.connection({ state: "dropped", reason: "closed" });
+            channel.sink!.connection({ state: "back", replayed: false });
+            yield* advance(MINUTE, SECOND);
+            assert.deepStrictEqual(yield* texts(sql), ["a card", "missed"]);
+          }),
+        );
+        if (end === "the loss is reported") return;
+        yield* life((_, sql) =>
+          Effect.gen(function* () {
+            yield* running(new ConnectedChannel(platform));
+            yield* advance(MINUTE, SECOND);
+            assert.deepStrictEqual(yield* texts(sql), ["a card", "missed"]);
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("reads the gap before a new start, also when the connection was lost in that start and then resumed", () =>
+    withCore({}, (_, sql) =>
+      Effect.gen(function* () {
+        const platform = yield* platformNow;
+        const channel = new ConnectedChannel(platform);
+        yield* running(channel);
+        yield* advance(10 * MINUTE);
+        platform.lose();
+        channel.sink!.connection({ state: "dropped", reason: "closed" });
+        yield* post(platform, "general", "missed");
+        platform.lostInStart = true;
+        channel.sink!.connection({ state: "gave up", reason: "only a new start can connect it" });
+        yield* advance(10 * SECOND, SECOND);
+        assert.strictEqual(platform.starts.length, 2);
+        channel.sink!.connection({ state: "back", replayed: true });
+        yield* advance(MINUTE, SECOND);
+        assert.deepStrictEqual(yield* texts(sql), ["missed"]);
       }),
     ),
   );

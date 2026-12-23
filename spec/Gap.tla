@@ -12,17 +12,22 @@
 (*                                                                         *)
 (* A connection can be dead for some time before anyone knows (GoSilent).  *)
 (* So the gap starts at the last message that came over the connection,    *)
-(* not at the loss. What the read of the gap writes to the inbox did not   *)
-(* come over the connection and does not count; after a crash the record   *)
-(* tells the two apart (done, the code's readAt).                          *)
+(* not at the loss. What Pots reads or sends itself is in the inbox too,   *)
+(* but it did not come over the connection and does not count: the row     *)
+(* says which it is (gw_inbox.heard).                                      *)
+(*                                                                         *)
+(* A read asks for the list of places once, at its start, and may leave    *)
+(* out a place whose newest message in that list is old (Discord). So a    *)
+(* place counts as read up to the start of the read, not to its own turn.  *)
 (*                                                                         *)
 (* Reading a message again is harmless: the inbox takes each event once    *)
 (* (Inbox.tla).                                                            *)
 (*                                                                         *)
-(* Not modelled: when Pots tries again (it does, with waits), what the bot *)
-(* is told, and a platform that itself sends again what the connection     *)
-(* missed and says so after it did (Discord). There the gap is dropped     *)
-(* unless an earlier one was still open.                                   *)
+(* Not modelled: how long Pots waits before it tries again, what the bot   *)
+(* is told, a list of places that does not load (the record stays as it    *)
+(* is), and a platform that itself sends again what the connection missed  *)
+(* and says so after it did (Discord). There the gap is dropped unless an  *)
+(* earlier one was still open.                                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -39,12 +44,12 @@ VARIABLES
     flight,      \* messages on their way over the connection
     \* Durable: the bot's SQLite file
     got,         \* messages in gw_inbox
-    row,         \* the time of the newest gw_inbox row since the gap was read (0: none)
-    rec,         \* gw_connections: [upAt, done, since, starts]
+    row,         \* the time of the newest gw_inbox row that came over the connection (0: none)
+    rec,         \* gw_connections: [upAt, since, starts]
     \* In memory: lost in a crash
     phase,       \* "dead" (no process), "down" or "up"
     heard,       \* while it is up: the last time something came over the connection
-    round,       \* the read of the gap: [on, todo, unread, at (the place it reads now), begun, stale]
+    round,       \* the read of the gap: [on, begun, todo, unread, at (the place it reads now), stale]
     losses, crashes, fails
 
 vars == <<sent, path, flight, got, row, rec, phase, heard, round, losses, crashes, fails>>
@@ -55,13 +60,15 @@ Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 
 NoStarts == [p \in Places |-> Never]
-NoRound == [on |-> FALSE, todo |-> {}, unread |-> NoStarts, at |-> {}, begun |-> 0, stale |-> FALSE]
+NoRound == [on |-> FALSE, begun |-> 0, todo |-> {}, unread |-> NoStarts, at |-> {}, stale |-> FALSE]
 
 \* Where to read a place from: its own start, or else the start of the gap.
 StartOf(r, p) == IF r.starts[p] # Never THEN r.starts[p] ELSE r.since
 
 \* begin: what a new process takes as the last time something came over the connection.
-HeardOnDisk == IF rec.done THEN Max(rec.upAt, row) ELSE rec.upAt
+HeardOnDisk == Max(rec.upAt, row)
+
+HasGap == rec.since # Never \/ rec.starts # NoStarts
 
 \* lost: a gap that is still open keeps its earlier start.
 Lost(r, at) == [r EXCEPT !.since = Min(@, at)]
@@ -72,7 +79,7 @@ Init ==
     /\ flight = {}
     /\ got = {}
     /\ row = 0
-    /\ rec = [upAt |-> 0, done |-> TRUE, since |-> Never, starts |-> NoStarts]
+    /\ rec = [upAt |-> 0, since |-> Never, starts |-> NoStarts]
     /\ phase = "up"
     /\ heard = 0
     /\ round = NoRound
@@ -86,7 +93,7 @@ Send(p) ==
     /\ flight' = IF path = "open" THEN flight \cup {Now + 1} ELSE flight
     /\ UNCHANGED <<path, got, row, rec, phase, heard, round, losses, crashes, fails>>
 
-\* sink.receive, in the order the messages were sent.
+\* sink.receive from the connection, in the order the messages were sent.
 Receive ==
     /\ flight # {}
     /\ LET m == CHOOSE n \in flight : \A k \in flight : n <= k IN
@@ -122,15 +129,16 @@ Connect ==
     /\ path' = "open"
     /\ phase' = "up"
     /\ heard' = Now
-    /\ rec' = [rec EXCEPT !.upAt = Now, !.done = FALSE]
+    /\ rec' = [rec EXCEPT !.upAt = Now]
     /\ round' \in {round, NoRound}
     /\ UNCHANGED <<sent, flight, got, row, losses, crashes, fails>>
 
+\* At a new connection, and again after a read that could not read all, as long as the channel is connected.
 StartRead ==
     /\ phase = "up"
     /\ ~round.on
-    /\ ~rec.done
-    /\ round' = [NoRound EXCEPT !.on = TRUE, !.todo = Places]
+    /\ HasGap
+    /\ round' = [NoRound EXCEPT !.on = TRUE, !.begun = Now, !.todo = Places]
     /\ UNCHANGED <<sent, path, flight, got, row, rec, phase, heard, losses, crashes, fails>>
 
 \* MissedMessages.read: the messages of a place are in the inbox before the record says so. A place with no start has
@@ -139,18 +147,15 @@ Read(p) ==
     /\ round.on
     /\ round.at = {}
     /\ p \in round.todo
-    /\ LET found == {m \in 1..Now : sent[m] = p /\ m > StartOf(rec, p)} \ got IN
-        /\ got' = got \cup found
-        /\ row' = IF found = {} THEN row ELSE Now
-    /\ round' = [round EXCEPT !.todo = @ \ {p}, !.at = IF StartOf(rec, p) = Never THEN {} ELSE {p},
-                               !.begun = IF StartOf(rec, p) = Never THEN 0 ELSE Now]
-    /\ UNCHANGED <<sent, path, flight, rec, phase, heard, losses, crashes, fails>>
+    /\ got' = got \cup {m \in 1..round.begun : sent[m] = p /\ m > StartOf(rec, p)}
+    /\ round' = [round EXCEPT !.todo = @ \ {p}, !.at = IF StartOf(rec, p) = Never THEN {} ELSE {p}]
+    /\ UNCHANGED <<sent, path, flight, row, rec, phase, heard, losses, crashes, fails>>
 
 \* placeRead
 PlaceRead ==
     /\ round.at # {}
     /\ rec' = [rec EXCEPT !.starts = [p \in Places |-> IF p \notin round.at THEN @[p] ELSE IF rec.since = Never THEN Never ELSE round.begun]]
-    /\ round' = [round EXCEPT !.at = {}, !.begun = 0]
+    /\ round' = [round EXCEPT !.at = {}]
     /\ UNCHANGED <<sent, path, flight, got, row, phase, heard, losses, crashes, fails>>
 
 ReadFails(p) ==
@@ -162,19 +167,15 @@ ReadFails(p) ==
     /\ round' = [round EXCEPT !.todo = @ \ {p}, !.unread[p] = StartOf(rec, p)]
     /\ UNCHANGED <<sent, path, flight, got, row, rec, phase, heard, losses, crashes>>
 
-\* allListed and caughtUp: only the places that could not be read keep a start. Pots reads those again soon (done stays
-\* FALSE), or after some tries at the next connection. A read that a loss overtook says nothing of the new gap.
+\* allListed: only the places that could not be read keep a start, and Pots reads those again. A read that a loss overtook
+\* says nothing of the new gap.
 EndRead ==
     /\ round.on
     /\ round.todo = {}
     /\ round.at = {}
     /\ round' = NoRound
-    /\ IF round.stale
-          THEN UNCHANGED <<rec, row>>
-          ELSE \E done \in IF round.unread = NoStarts THEN {TRUE} ELSE BOOLEAN :
-                 /\ rec' = [rec EXCEPT !.since = Never, !.starts = round.unread, !.done = done]
-                 /\ row' = IF done THEN 0 ELSE row
-    /\ UNCHANGED <<sent, path, flight, got, phase, heard, losses, crashes, fails>>
+    /\ rec' = IF round.stale THEN rec ELSE [rec EXCEPT !.since = Never, !.starts = round.unread]
+    /\ UNCHANGED <<sent, path, flight, got, row, phase, heard, losses, crashes, fails>>
 
 Crash ==
     /\ phase # "dead"
@@ -225,8 +226,7 @@ KeptOnDisk == \A m \in 1..Now : m \notin got => StartOf(Lost(rec, HeardOnDisk), 
 KeptInMemory ==
     phase = "up" => \A m \in 1..Now : m \notin got => m \in flight \/ StartOf(Lost(rec, heard), sent[m]) < m
 
-\* Every message reaches the inbox, or its place could not be read and waits for the next connection.
-NothingLost ==
-    \A m \in 1..MaxMessages : (m <= Now) ~> (m <= Now /\ (m \in got \/ (rec.done /\ rec.starts[sent[m]] < m)))
+\* Every message reaches the inbox.
+NothingLost == \A m \in 1..MaxMessages : (m <= Now) ~> (m <= Now /\ m \in got)
 
 =============================================================================

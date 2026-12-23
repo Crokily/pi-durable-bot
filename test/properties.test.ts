@@ -17,6 +17,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const sink: ChannelSink = {
   receive: async () => {},
+  store: async () => {},
   connection: () => {},
   firstStart: true,
   logged: async () => [],

@@ -752,7 +752,7 @@ class TelegramChannel implements ChannelAdapter {
       // edit_date is in Unix time, whole seconds, so two edits in one second have the same one (https://core.telegram.org/bots/api#message).
       const edit = m.edit_date ? `:${m.edit_date}:${createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0, 16)}` : "";
       const eventId = `call:${m.chat.id}:${m.message_id}${edit}`;
-      await this.#sink?.receive(eventId, { sent: m } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, event: eventId, error: String(error) }));
+      await this.#sink?.store(eventId, { sent: m } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, event: eventId, error: String(error) }));
     }
     return result;
   }

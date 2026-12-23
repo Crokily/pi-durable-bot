@@ -22,6 +22,8 @@ import {
   placeRead,
   readConnection,
   saveConnection,
+  tellsMore,
+  toldOfUnread,
   withoutGap,
 } from "./connections.ts";
 import { ChannelError, type LogError, message, NoChannelForAddress, UnknownChannel } from "./errors.ts";
@@ -39,7 +41,7 @@ const STOP_MS = 10 * SECOND;
 const DOWN_MS = 5 * MINUTE;
 const LOOK_MS = 10 * SECOND;
 const STEADY_MS = 5 * MINUTE;
-const READ_TRIES = 6;
+const TRIES_BEFORE_TELLING = 6;
 const retryDelay = (failures: number, most = 30 * MINUTE) => Math.min(most, 5 * SECOND * 2 ** failures);
 const NO_ANSWER = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "ETIMEDOUT"]);
 
@@ -81,6 +83,7 @@ interface Link {
   unanswered: number;
   heard: number;
   losses: number;
+  gapSince: number;
   reading: boolean;
   readFailures: number;
   awakeDown: number;
@@ -198,6 +201,8 @@ export class Channels extends Context.Service<
           Effect.gen(function* () {
             const applied = yield* Deferred.await(canRead);
             const { adapter, losses } = link;
+            const begun = yield* Clock.currentTimeMillis;
+            link.gapSince = link.record.gap?.since ?? link.gapSince;
             const unread: Record<Address, number> = {};
             const startOf = (place: Address) =>
               Effect.suspend(() => {
@@ -210,9 +215,9 @@ export class Channels extends Context.Service<
             const error = yield* platform(adapter.id, (signal) => {
               const missed: MissedMessages = {
                 signal,
+                since: link.gapSince,
                 read: async (place, read) => {
                   signal.throwIfAborted();
-                  const begun = clock.currentTimeMillisUnsafe();
                   const since = await run(startOf(place));
                   if (since === undefined) return;
                   try {
@@ -227,7 +232,7 @@ export class Channels extends Context.Service<
                   await run(Effect.suspend(() => keep(link, placeRead(link.record, place, begun))));
                 },
               };
-              return adapter.backfill!(link.sink as ChannelSink, missed);
+              return adapter.backfill!({ ...link.sink, receive: link.sink.store } as ChannelSink, missed);
             }).pipe(
               Effect.withSpan("channel.backfill", { attributes: { channel: adapter.id } }),
               Effect.match({ onFailure: (cause) => ({ error: cause.message }), onSuccess: () => ({}) }),
@@ -248,6 +253,7 @@ export class Channels extends Context.Service<
             const launch = Effect.gen(function* () {
               link.phase = "starting";
               link.generation++;
+              link.wholeBefore = false;
               delete link.lostAtStart;
               yield* FiberHandle.clear(reading);
               link.reading = false;
@@ -286,13 +292,13 @@ export class Channels extends Context.Service<
               return FiberHandle.run(later, Effect.andThen(Effect.sleep(wait), Queue.offer(link.news, { _tag: "restart", generation }))).pipe(Effect.asVoid);
             });
 
-            const settled = (caught?: { missed: number; unread?: string }) =>
+            const settled = (text?: string, unread: readonly string[] = []) =>
               Effect.gen(function* () {
-                const text = caught && caughtUpText(caught.missed, caught.unread);
                 const { record } = link;
-                yield* keep(link, caughtUp(record, yield* Clock.currentTimeMillis), {
+                const last = yield* db(() => lastEvent(sql)).pipe(Effect.orElseSucceed(() => 0));
+                yield* keep(link, unread.length === 0 ? caughtUp(record) : toldOfUnread(record, unread, last), {
                   ...(text === undefined ? {} : { event: text }),
-                  ...(record.notice === undefined ? {} : { wake: backWake(id, record, text) }),
+                  ...(record.notice !== undefined || tellsMore(record, unread) ? { wake: backWake(id, record, text) } : {}),
                 });
               });
             const up = (replayed: boolean) =>
@@ -376,18 +382,18 @@ export class Channels extends Context.Service<
                 link.reading = false;
                 if (round.losses !== link.losses) return link.phase === "up" ? yield* read : undefined;
                 if (round.error === undefined) link.record = allListed(link.record, round.unread);
-                const places = Object.keys(round.unread);
-                const unread = round.error ?? (places.length > 0 ? places.join(", ") : undefined);
-                if (unread !== undefined && ++link.readFailures < READ_TRIES) {
-                  const { losses } = link;
-                  print("backfill not complete; trying again", { channel: id, error: unread });
-                  yield* keep(link, link.record);
-                  yield* FiberHandle.run(later, Effect.andThen(Effect.sleep(retryDelay(link.readFailures - 1)), Queue.offer(link.news, { _tag: "readAgain", losses })));
-                  return;
-                }
-                const missed = yield* db(() => missedMessages(sql, id, link.record)).pipe(Effect.orElseSucceed(() => 0));
-                print("backfill done", { channel: id, messages: missed, ...(unread === undefined ? {} : { unread }) });
-                yield* settled({ missed, ...(unread === undefined ? {} : { unread }) });
+                const unread = [...Object.keys(round.unread), ...(round.error === undefined ? [] : [mask(round.error)])];
+                const complete = unread.length === 0;
+                if (complete || ++link.readFailures === TRIES_BEFORE_TELLING) {
+                  const missed = yield* db(() => missedMessages(sql, id, link.record)).pipe(Effect.orElseSucceed(() => 0));
+                  if (complete) print("backfill done", { channel: id, messages: missed });
+                  yield* settled(caughtUpText(missed, unread), unread);
+                } else yield* keep(link, link.record);
+                if (complete) return;
+                const { losses } = link;
+                const wait = retryDelay(link.readFailures - 1);
+                print("backfill not complete; trying again", { channel: id, unread, inSeconds: wait / 1_000 });
+                yield* FiberHandle.run(later, Effect.andThen(Effect.sleep(wait), Queue.offer(link.news, { _tag: "readAgain", losses })));
               });
 
             const on = (news: News): Effect.Effect<unknown> => {
@@ -430,6 +436,7 @@ export class Channels extends Context.Service<
               unanswered: 0,
               heard: 0,
               losses: 0,
+              gapSince: 0,
               reading: false,
               readFailures: 0,
               awakeDown: 0,

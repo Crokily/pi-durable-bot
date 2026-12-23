@@ -101,6 +101,7 @@ export type ConnectionChange =
 
 export interface ChannelSink {
   receive(eventId: string, raw: unknown, once?: ButtonPress): Promise<"first" | void>;
+  store(eventId: string, raw: unknown): Promise<void>;
   connection(change: ConnectionChange): void;
   readonly firstStart: boolean;
   logged(message: Address, only?: "own"): Promise<unknown[]>;
@@ -116,6 +117,7 @@ export interface ChannelSink {
 }
 
 export interface MissedMessages {
+  readonly since: number;
   read(place: Address, read: (since: number) => Promise<void>): Promise<void>;
   readonly signal: AbortSignal;
 }

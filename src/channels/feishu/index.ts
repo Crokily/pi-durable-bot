@@ -725,7 +725,7 @@ export class FeishuChannel implements ChannelAdapter {
       offered.add(chat);
       await missed.read(this.place(chat), async (since) => {
         try {
-          await this.#backfillChat(sink, chat, since, signal);
+          await this.#backfillChat(sink, chat, since, missed);
         } catch (error) {
           if (isQuota(error)) quota = error;
           if (!notForBot(error)) throw error;
@@ -764,7 +764,7 @@ export class FeishuChannel implements ChannelAdapter {
     await readDms();
   }
 
-  async #backfillChat(sink: ChannelSink, chat: string, since: number, signal: AbortSignal): Promise<void> {
+  async #backfillChat(sink: ChannelSink, chat: string, since: number, { since: lostAt, signal }: MissedMessages): Promise<void> {
     const found: ApiMessage[] = [];
     let unread: unknown;
     const threads = new Set<string>();
@@ -781,7 +781,7 @@ export class FeishuChannel implements ChannelAdapter {
     for (const thread of (await sink.threads(place)).slice(0, BACKFILL_THREADS)) {
       const logged = (await sink.logged(thread).catch(() => [])).map(messageOfRaw);
       const last = Math.max(0, ...logged.map((message) => Number(message?.create_time) || 0));
-      if (last && last < since - QUIET_THREAD_MS) break;
+      if (last && last < lostAt - QUIET_THREAD_MS) break;
       const id = logged.find((message) => message?.thread_id)?.thread_id;
       if (id) threads.add(id);
     }
@@ -979,7 +979,7 @@ export class FeishuChannel implements ChannelAdapter {
         : edited
           ? editId(message)
           : `message:${message.message_id}`;
-    await this.#sink?.receive(eventId, { source: "sent", message } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { event: eventId, error: String(error) }));
+    await this.#sink?.store(eventId, { source: "sent", message } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { event: eventId, error: String(error) }));
   }
 
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {

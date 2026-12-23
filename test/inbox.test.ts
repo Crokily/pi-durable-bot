@@ -12,6 +12,7 @@ import { advance, MemoryChannel, message, withCore } from "./support/core.ts";
 
 const sink: ChannelSink = {
   receive: async () => {},
+  store: async () => {},
   connection: () => {},
   firstStart: true,
   logged: async () => [],
@@ -397,6 +398,24 @@ describe("wakeFrom", () => {
         wake,
       ),
     );
+
+  it.effect("takes an edit once that comes live and then again from the platform's history, and a later edit in the same second too", () =>
+    withCore({}, (recorder, sql) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        yield* (yield* Channels).connect([saying()], () => sink);
+        const inbox = yield* Inbox;
+        yield* inbox.open;
+        const say = (event: string, said: Said) => Effect.andThen(inbox.receive("mem", event, { id: event, ...said }), inbox.drain);
+        yield* say("live:1", { place: "general", by: "alice", text: "hello", message: "1", at: 1 });
+        yield* say("live:1-edited", { kind: "edit", place: "general", by: "alice", text: "hello all", message: "1", at: 10 });
+        yield* say("history:1-edited", { kind: "edit", place: "general", by: "alice", text: "hello all", message: "1", at: 10 });
+        yield* say("live:1-edited-again", { kind: "edit", place: "general", by: "alice", text: "hello everyone", message: "1", at: 10 });
+        const edits = yield* Effect.promise(() => sql.all<{ text: string }>("SELECT text FROM gw_events WHERE kind = 'edit' ORDER BY id"));
+        assert.deepStrictEqual(edits.map(({ text }) => text), ["hello all", "hello everyone"]);
+      }),
+    ),
+  );
 
   it.effect("judges an edit or another change to a message the log keeps by the list as it is now, so someone taken off it cannot bring new words through an old message", () => {
     const lists: Record<string, string[]> = {};

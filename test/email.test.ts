@@ -54,8 +54,10 @@ interface Stored {
 }
 
 function sink(stored: Stored[] = [], options: { logs?: string[]; receive?: ChannelSink["receive"]; logged?: Map<string, unknown>; keep?: boolean; sending?: string[]; changes?: ConnectionChange[] } = {}): ChannelSink {
+  const receive = options.receive ?? (async (id: string, raw: unknown) => void stored.push({ id, raw }));
   return {
-    receive: options.receive ?? (async (id, raw) => void stored.push({ id, raw })),
+    receive,
+    store: receive as ChannelSink["store"],
     connection: (change) => void options.changes?.push(change),
     firstStart: true,
     logged: async (message) => {

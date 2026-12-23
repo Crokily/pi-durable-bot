@@ -486,7 +486,7 @@ class WeChatChannel implements ChannelAdapter {
     const items: WxItem[] = [];
     for (const item of msg.item_list) items.push(await this.#withUpload(item, user));
     const sent = await this.#sendMessage({ ...msg, item_list: items });
-    await this.#sink?.receive(`message:${sent.message_id}`, { source: "sent", message: sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
+    await this.#sink?.store(`message:${sent.message_id}`, { source: "sent", message: sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
     return { ret: 0, message_id: sent.message_id, msg: sent };
   }
 

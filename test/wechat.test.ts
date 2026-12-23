@@ -47,6 +47,7 @@ afterEach(async () => {
 function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void, changes: ConnectionChange[] = []): ChannelSink {
   return {
     receive,
+    store: receive as ChannelSink["store"],
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async () => [],
@@ -164,7 +165,7 @@ describe("WeChat channel: receiving", () => {
     const ended: ConnectionChange[] = [];
     await channel.start(sink(undefined, [], undefined, ended));
     expect(ended).toEqual([{ state: "dropped", reason: expect.stringContaining("WeChat ended this bot's login (ret -14, session timeout)") }]);
-    expect(JSON.stringify(ended)).toContain(`login.mjs, which writes a new login to ${env}`);
+    expect(JSON.stringify(ended)).toContain(`login.mjs, which writes a new login to ${JSON.stringify(env).slice(1, -1)}`);
     expect(JSON.stringify(ended)).not.toContain(TOKEN);
     expect(wechat.calls("getupdates")).toHaveLength(0);
     await channel.stop();

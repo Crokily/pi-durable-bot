@@ -31,6 +31,7 @@ afterEach(async () => {
 function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void, changes: ConnectionChange[] = []): ChannelSink {
   const channelSink: ChannelSink = {
     receive,
+    store: receive as ChannelSink["store"],
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async () => [],

@@ -1134,7 +1134,7 @@ export class TeamsChannel implements ChannelAdapter {
       };
       const key = messageKey(whereOf(activity)!, id);
       const eventId = edited ? `edited:${key}:${activity.timestamp}` : `sent:${key}`;
-      await this.#sink?.receive(eventId, { source: "sent", activity, ...(edited ? { edited: true } : {}) } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
+      await this.#sink?.store(eventId, { source: "sent", activity, ...(edited ? { edited: true } : {}) } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
     }
     return result;
   }

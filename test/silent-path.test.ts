@@ -252,14 +252,14 @@ describe.each(Object.keys(LINES))("%s comes back by itself", (app) => {
 
   const unanswered = ["Slack", "Discord", "Feishu", "Teams"].includes(app) ? (["nothing", "all but WebSocket handshakes"] as const) : (["nothing"] as const);
 
-  it.each(unanswered)("after a reconnect that is never answered: the server answers %s", { timeout: 60_000 }, async (answers) => {
+  it.each(unanswered)("after a reconnect that is not answered until the gateway started the channel again: the server answers %s", { timeout: 90_000 }, async (answers) => {
     const over = await connectedOver(app);
     over.relay.answers = answers;
     over.relay.cut();
     await over.line.write("meanwhile");
     await over.clock.until(async () => (await over.changes()).some((text) => text.startsWith("disconnected")), 5, "the loss");
     const hung = Date.now();
-    await over.clock.until(() => Date.now() - hung > 60_000, 2, "a minute");
+    await over.clock.until(() => Date.now() - hung > 8 * 60_000, 9, "eight minutes");
     over.relay.answers = "all";
     await comesBack(over, 15);
   });

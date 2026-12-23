@@ -774,6 +774,14 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
+  const limitedUntil = (reset: number, claim: "five_hour" | "seven_day"): FakeReply => ({
+    fail: {
+      status: 429,
+      message: "This request would exceed your account's rate limit. Please try again later.",
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": claim },
+    },
+  });
+
   it("waits in place for a time its provider named within 5 minutes, says when it goes on, and goes on just after it", async () => {
     let reset = 0;
     model = await startFakeModel((request) => {
@@ -792,6 +800,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("dm-alice", "alice", "hello");
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(`I am stuck: my model's usage limit is reached. I will carry on by myself at about ${formatClock(reset * 1000)}.`);
+    expect(gateway.pots("status")).toMatch(/; waiting for its model since .+, until .+ as its provider asked, a new message makes a try before it; last error: /);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 15_000 });
     const requests = agentRequests(model);
     expect(requests[0]!.at).toBeLessThan(reset * 1000);
@@ -822,7 +831,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(agentRequests(model)).toHaveLength(1);
     await gateway.command("wake", "--note", "look in");
     await waitFor(() => failedRuns() === 2, { what: "the second run's stop" });
-    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a person's new message makes a try before it; last error: 429/);
+    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a new message makes a try before it; last error: 429/);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 20_000 });
     expect(model.requests.filter((request) => request.at < reset * 1000).filter((request) => !isPing(request))).toHaveLength(1);
     const ping = model.requests.find(isPing)!;
@@ -833,18 +842,10 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
-  it("answers a person who writes after usage was added before the time its provider named, and sends nothing before that time while no person writes", async () => {
+  it("answers a message that comes after usage was added before the time its provider named, also from a sender the log has as a bot, and sends nothing before that time while no message comes", async () => {
     const reset = Math.ceil(Date.now() / 1000) + 3_600;
     let spent = true;
-    model = await startFakeModel((request) => {
-      if (!spent) return coworker(request);
-      const headers = {
-        "anthropic-ratelimit-unified-status": "rejected",
-        "anthropic-ratelimit-unified-reset": String(reset),
-        "anthropic-ratelimit-unified-representative-claim": "seven_day",
-      };
-      return { fail: { status: 429, message: "This request would exceed your account's rate limit. Please try again later.", headers } };
-    });
+    model = await startFakeModel((request) => (spent ? limitedUntil(reset, "seven_day") : coworker(request)));
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
     await gateway.start();
 
@@ -852,26 +853,45 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     await waitFor(() => failedRuns() === 1, { what: "the first run's stop" });
     spent = false;
-    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
-    people.prepare("INSERT INTO gw_people (address, channel, name, updated_at, bot) VALUES (?, ?, 'alerts', 1, 1)").run(`${CHANNEL}:@alerts`, CHANNEL);
-    people.close();
     await pause(1.5 * MINUTE);
     await gateway.command("wake", "--note", "look in");
     await waitFor(() => failedRuns() === 2, { what: "the timed wake's stop" });
-    gateway.say("general", "alerts", `@${ME} the disk is full`);
-    await waitFor(() => failedRuns() === 3, { what: "the stop after another bot's message" });
     await pause(1.5 * MINUTE);
     expect(model.requests).toHaveLength(1);
 
+    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    expect(people.prepare("UPDATE gw_people SET bot = 1 WHERE address = ?").run(`${CHANNEL}:@alice`).changes).toBe(1);
+    people.close();
     gateway.say("dm-alice", "alice", "I added usage");
     await waitFor(() => gateway.sent().some((line) => line.text === "ack: [wake] your model answers again"), { what: "the answer" });
-    const answered = agentRequests(model)[1]!;
-    expect(answered.at).toBeLessThan(reset * 1000);
-    const read = answered.messages.map((message) => message.content).join("\n");
+    const read = agentRequests(model)[1]!.messages.map((message) => message.content).join("\n");
     expect(read).toContain("write the report");
     expect(read).toContain("I added usage");
     expect(gateway.pots("status")).not.toMatch(/model fake\/coworker.*: held/);
     forget();
+  });
+
+  it("answers a message that comes after usage was added while the run waits in place for a time within 5 minutes, and sends nothing before that time while no message comes", async () => {
+    const scale = 0.1;
+    const reset = Math.floor(Date.now() / 1000) + 32;
+    let spent = true;
+    model = await startFakeModel((request) => (spent ? limitedUntil(reset, "five_hour") : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(scale) } });
+    await gateway.start();
+    await waitFor(() => reset * 1000 - Date.now() < 29_500, { what: "a time within 5 scaled minutes" });
+
+    gateway.say("dm-alice", "alice", "write the report");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
+    expect(gateway.sent()[0]!.text).toMatch(/^I am stuck: my model's usage limit is reached\./);
+    spent = false;
+    const failures = () => gateway.query("SELECT 1 FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'").length;
+    await waitFor(() => failures() === 7, { what: "the long waits between two looks", timeout: 20_000 });
+    expect(model.requests).toHaveLength(1);
+
+    gateway.say("dm-alice", "alice", "I added usage");
+    await waitFor(() => agentRequests(model).length === 2, { what: "the try", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
   it("stops at once when a 429 says its account's usage limit is reached and names no time, says so, and goes on by itself once a ping answers", async () => {

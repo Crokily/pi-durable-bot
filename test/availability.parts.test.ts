@@ -262,7 +262,7 @@ describe("Pots' watch on model requests", () => {
     expect(works).toEqual(["openai/gpt: ", "anthropic/opus: anthropic"]);
   });
 
-  it("lets one request out before the named time once a person wrote, and pings a minute later when that request came too soon after the last one", async () => {
+  it("lets one request out before the named time once a message came, and pings a minute later when that request came too soon after the last one", async () => {
     const reset = now / 1000 + 86_400;
     const limited = {
       status: 429,
@@ -296,7 +296,62 @@ describe("Pots' watch on model requests", () => {
     expect((await run(availability, watched, model("opus"))).stopReason).toBe("stop");
   });
 
-  it("does not spin the timer when the account's limit comes right after a person wrote for one of its models", async () => {
+  it("sends nothing within a minute of a refused ping before the named time, and pings again for the message that came then", async () => {
+    const reset = now / 1000 + 86_400;
+    const limited = {
+      status: 429,
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" },
+      message: { errorMessage: RATE_LIMIT },
+    };
+    const { models, requests } = provider(limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"));
+    now += 10_000;
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests).toEqual(["anthropic/opus", "ping anthropic/opus"]);
+
+    now += 1_000;
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    expect(requests).toHaveLength(2);
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests.slice(2)).toEqual(["ping anthropic/opus"]);
+    expect(availability.held("anthropic", "opus")).toBeUndefined();
+  });
+
+  it("lets one request out for a message while a run waits in place for a named time, a minute or more after the last one", async () => {
+    const reset = now / 1000 + 280;
+    const limited = {
+      status: 429,
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "five_hour" },
+      message: { errorMessage: RATE_LIMIT },
+    };
+    const { models, requests } = provider(limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"));
+    now += 10_000;
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    expect(requests).toHaveLength(1);
+    now += MINUTE;
+    expect(isRetryableAssistantError(await run(availability, watched, model("opus")))).toBe(true);
+    expect(requests).toHaveLength(2);
+    now += MINUTE;
+    await run(availability, watched, model("opus"));
+    expect(requests).toHaveLength(2);
+    availability.allowTry("anthropic", "opus");
+    expect((await run(availability, watched, model("opus"))).stopReason).toBe("stop");
+    expect(requests).toHaveLength(3);
+    expect(availability.waitFor("anthropic", "opus")).toBeUndefined();
+  });
+
+  it("does not spin the timer when the account's limit comes right after a message came for one of its models", async () => {
     vi.useFakeTimers({ now });
     const timer = vi.spyOn(globalThis, "setTimeout");
     const availability = new Availability();

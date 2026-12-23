@@ -271,7 +271,7 @@ class WhatsAppChannel implements ChannelAdapter {
       const at = msOf(status.timestamp) ?? receivedAt;
       const user = status.recipient_user_id || this.#userOf(status.recipient_id) || status.recipient_id;
       const dm = user && this.place(phoneNumberId, user);
-      const where = dm ? { place: { address: dm, kind: "dm" as const }, message: await this.#sentAs(status.id, dm) } : {};
+      const where = dm ? { place: { address: dm, kind: "dm" as const }, message: await this.#addressOf(status.id, dm) } : {};
       if (user && status.status === "failed") {
         const reasons = (status.errors ?? []).map(describe).join("; ");
         return [{ kind: "system", at, ...where, fromMe: false, text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`, raw: status }];
@@ -314,14 +314,14 @@ class WhatsAppChannel implements ChannelAdapter {
     if (!system) this.#learnPhone(message.from_user_id || contact?.user_id, message.from || contact?.wa_id);
     const place = this.#dmOf(phoneNumberId, user, contact);
     const person = this.#personOf(user, contact);
-    const replyTo = message.context?.id ? this.message(phoneNumberId, user, message.context.id) : undefined;
+    const replyTo = message.context?.id ? await this.#addressOf(message.context.id, place.address) : undefined;
     const base = { at, place, fromMe: false, person, ...(replyTo ? { replyTo } : {}), raw };
 
     if (message.type === "reaction" && message.reaction) {
       const emoji = message.reaction.emoji ?? "";
       const reacted = message.reaction.message_id;
       if (!reacted) return [{ ...base, kind: "other", text: "message reaction" }];
-      const address = this.message(phoneNumberId, user, reacted);
+      const address = await this.#addressOf(reacted, place.address);
       const { previous, until } = this.#reacted(address, message.id, emoji, at);
       const happenings: Happening[] = [];
       // When the person takes a reaction away, the webhook leaves out emoji: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/reaction
@@ -392,12 +392,12 @@ class WhatsAppChannel implements ChannelAdapter {
     return { previous: replaced };
   }
 
-  async #sentAs(id: string, dm: Address): Promise<Address> {
+  async #addressOf(id: string, dm: Address): Promise<Address> {
     const sent = this.#sent.get(id);
     if (sent) return sent;
     for (const place of new Set([dm, ...((await this.#sink?.places()) ?? [])])) {
       const address = `${place}/${id}`;
-      if ((await this.#sink?.logged(address, "own"))?.length) return address;
+      if ((await this.#sink?.logged(address))?.length) return address;
     }
     return `${dm}/${id}`;
   }

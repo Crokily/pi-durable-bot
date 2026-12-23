@@ -542,7 +542,7 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
   });
 });
 
-describe("receipts of a message sent to a phone number", () => {
+describe("a message whose address has a phone number, once WhatsApp gives the person's BSUID", () => {
   const dm = `whatsapp:#${PHONE_ID}/${BSUID}`;
   const contacts = [{ wa_id: WA, user_id: BSUID, profile: { name: "Alice" } }];
   const status = (id: string, value: string) => {
@@ -566,7 +566,7 @@ describe("receipts of a message sent to a phone number", () => {
     }
   }
 
-  it("shows them beside that message in the next wake, also after a restart, and when WhatsApp's ID for the person is not that number", async () => {
+  it("shows its receipts beside it in the next wake, also after a restart, and when WhatsApp's ID for the person is not that number", async () => {
     const sent: string[] = [];
     await withGateway(async (gateway, page) => {
       sent.push((await gateway.send("send-1", "whatsapp:@551199999999", "Can you ship today?")).message);
@@ -581,10 +581,55 @@ describe("receipts of a message sent to a phone number", () => {
     });
   });
 
+  it("names it in the answer that quotes it, the click under it and the reactions to it, also after a restart", async () => {
+    const from = { from: WA, from_user_id: BSUID, timestamp: "1793080400" };
+    const asked = { context: { from: "5511999999999", id: "wamid.out.1" } };
+    const react = (id: string, timestamp: string, emoji?: string) => ({ message: { id, ...from, timestamp, type: "reaction", reaction: { message_id: "wamid.out.1", ...(emoji ? { emoji } : {}) } }, contact: contacts[0]! });
+    const sent: string[] = [];
+    await withGateway(async (gateway) => {
+      sent.push((await gateway.send("send-1", "whatsapp:@551199999999", "Can you ship today?")).message);
+    });
+    await withGateway(async (_, page, wakes) => {
+      await page.post(webhook([{ message: { ...textMessage("yes", { id: "wamid.in.2" }).message, ...from, ...asked }, contact: contacts[0]! }]));
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      expect(wakes[0]!.place.address).toBe(dm);
+      expect(wakes[0]!.events[0]!.replyTo).toMatchObject({ message: sent[0], fromMe: true, text: "Can you ship today?" });
+      await page.post(webhook([{ message: { id: "wamid.in.3", ...from, ...asked, type: "button", button: { text: "Yes", payload: "yes" } }, contact: contacts[0]! }]));
+      await page.post(webhook([react("wamid.r.1", "1793080500", "👍")]));
+      await page.post(webhook([react("wamid.r.2", "1793080600", "🎉")]));
+      await page.post(webhook([react("wamid.r.3", "1793080700")]));
+      await vi.waitFor(() => expect(wakes.flatMap((wake) => wake.events)).toHaveLength(6));
+    });
+    const sql = await openDatabase(join(dir, "bot.sqlite"));
+    try {
+      const events = await sql.all<{ kind: string; text: string; message: string }>("SELECT kind, text, message FROM gw_events WHERE kind = 'interaction' OR kind LIKE 'reaction_%' ORDER BY id");
+      expect(events).toEqual([
+        { kind: "interaction", text: 'clicked button "Yes" (payload yes)', message: sent[0] },
+        { kind: "reaction_added", text: "👍", message: sent[0] },
+        { kind: "reaction_removed", text: "👍", message: sent[0] },
+        { kind: "reaction_added", text: "🎉", message: sent[0] },
+        { kind: "reaction_removed", text: "🎉", message: sent[0] },
+      ]);
+    } finally {
+      await sql.close();
+    }
+  });
+
+  it("names the person's own message from before, when they quote it", async () => {
+    await withGateway(async (_, page, wakes) => {
+      await page.post(webhook([textMessage("Is it ready?")]));
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      await page.post(webhook([{ message: { ...textMessage("Any news?", { id: "wamid.in.2", replyTo: "wamid.in.1" }).message, from_user_id: BSUID }, contact: contacts[0]! }]));
+      await vi.waitFor(() => expect(wakes).toHaveLength(2));
+      expect(wakes[1]!.place.address).toBe(dm);
+      expect(wakes[1]!.events[0]!.replyTo).toMatchObject({ message: message("wamid.in.1"), fromMe: false, text: "Is it ready?" });
+    });
+  });
+
   it.each([
     ["send", () => channel.send(person, "Can you ship today?", "send-1")],
     ["call", () => channel.call("messages", { messaging_product: "whatsapp", to: WA, type: "template", template: { name: "hello_world", language: { code: "en_US" } } })],
-  ])("names the message of a %s that WhatsApp has not answered yet", async (_, post) => {
+  ])("names it in the receipt of a %s that WhatsApp has not answered yet", async (_, post) => {
     const { page, store } = await started();
     const answered = Promise.withResolvers<void>();
     graph.script({ json: { messaging_product: "whatsapp", messages: [{ id: "wamid.out.1" }] }, after: answered.promise });

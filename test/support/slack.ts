@@ -35,6 +35,9 @@ export class FakeSlack {
   readonly users = new Map<string, Record<string, any>>();
   readonly reactions = new Set<string>();
   connections = 0;
+  closeBeforeHello = 0;
+  /** "Fewer than the requested number of items may be returned": https://docs.slack.dev/reference/methods/conversations.history */
+  historyPage = Number.POSITIVE_INFINITY;
   port?: number;
   uploadDelay = 0;
   readonly #messages = new Map<string, SlackMessage[]>();
@@ -144,6 +147,10 @@ export class FakeSlack {
   }
 
   #connected(socket: WebSocket): void {
+    if (this.closeBeforeHello > 0) {
+      this.closeBeforeHello--;
+      return socket.terminate();
+    }
     this.#socket = socket;
     this.connections++;
     socket.send(
@@ -270,7 +277,7 @@ export class FakeSlack {
           .filter((message) => inRange(message.ts, params))
           .reverse()
           .map((message) => this.#shown(params.channel!, message, params));
-        return { ok: true, ...page(shown, params, "messages"), pin_count: 0 };
+        return { ok: true, ...page(shown, { ...params, limit: String(Math.min(Number(params.limit || 100), this.historyPage)) }, "messages"), pin_count: 0 };
       }
       case "conversations.replies": {
         const list = this.#messages.get(params.channel ?? "") ?? [];

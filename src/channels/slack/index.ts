@@ -39,6 +39,8 @@ type Raw =
   | { source: "sent"; channel: string; message: SlackMessage }
   | { source: "form-failed"; at: number; body: Record<string, any>; form: FormClick; error: string };
 
+type Ask = <T>(question: (client: WebClient) => Promise<T>) => Promise<T>;
+
 type Interaction = Extract<Raw, { source: "socket"; body: unknown }>;
 
 interface FormClick {
@@ -81,8 +83,9 @@ type SlackRawEvent = SlackMessage & {
 };
 
 const PLACE_TTL_MS = 60 * 60_000;
-const ASKED_THREADS = 20;
-const LOOK_BACK_MS = 30 * 24 * 60 * 60_000;
+const JOIN_NOTICE = "channel_join";
+/** The most that Slack gives in one page: https://docs.slack.dev/reference/methods/conversations.history#arg_limit */
+const HISTORY_PAGE = 999;
 /** Slack's limit for markdown_text, in which the channel posts: https://docs.slack.dev/reference/methods/chat.postMessage */
 const MAX_LENGTH = 12_000;
 
@@ -158,13 +161,7 @@ class SlackChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     const start = ++this.#starts;
     const tokens = readSecrets(this.#secrets, SECRET_KEYS);
-    const typingClient = new WebClient(tokens.SLACK_BOT_TOKEN!, {
-      timeout: this.#requests.timeout,
-      retryConfig: { retries: 0 },
-      rejectRateLimitedCalls: true,
-      logLevel: LogLevel.ERROR,
-      ...(this.#apiUrl ? { slackApiUrl: this.#apiUrl } : {}),
-    });
+    const typingClient = this.#separateClient(tokens.SLACK_BOT_TOKEN!);
     const { user_id: botUserId } = await typingClient.auth.test().catch(connectFailed);
     if (!botUserId) throw new Error("Slack did not say who the bot is");
     const sdk = new GatewaySlackAdapter({
@@ -211,6 +208,17 @@ class SlackChannel implements ChannelAdapter {
     this.#typingClient = typingClient;
     this.#botToken = tokens.SLACK_BOT_TOKEN!;
     this.#botUserId = botUserId;
+  }
+
+  /** At a rate limit, a client of the Slack SDK that does not reject the call holds up all its calls: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/web-api/src/WebClient.ts */
+  #separateClient(token: string): WebClient {
+    return new WebClient(token, {
+      timeout: this.#requests.timeout,
+      retryConfig: { retries: 0 },
+      rejectRateLimitedCalls: true,
+      logLevel: LogLevel.ERROR,
+      ...(this.#apiUrl ? { slackApiUrl: this.#apiUrl } : {}),
+    });
   }
 
   async stop(): Promise<void> {
@@ -282,7 +290,7 @@ class SlackChannel implements ChannelAdapter {
         const text = slackError(error).message;
         sink.log("form not opened", { form: parsed.name, error: text });
         const failed: Raw = { source: "form-failed", at: Date.now(), body, form: click, error: text };
-        await sink.receive(`form-failed:${id}`, failed).catch((stored: unknown) => sink.log("form failure not stored", { form: parsed.name, error: String(stored) }));
+        await sink.store(`form-failed:${id}`, failed).catch((stored: unknown) => sink.log("form failure not stored", { form: parsed.name, error: String(stored) }));
       });
     };
   }
@@ -329,6 +337,7 @@ class SlackChannel implements ChannelAdapter {
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
     if (raw.source === "history" || raw.source === "sent") {
+      if (raw.message.subtype === JOIN_NOTICE) return [];
       return [await this.#messageHappening({ ...raw.message, channel: raw.channel })];
     }
     if (raw.source === "form-failed") return [await this.#formFailed(raw)];
@@ -461,7 +470,7 @@ class SlackChannel implements ChannelAdapter {
           },
         ];
       }
-      case "channel_join":
+      case JOIN_NOTICE:
         return [];
       default:
         return [await this.#messageHappening(event)];
@@ -706,15 +715,28 @@ class SlackChannel implements ChannelAdapter {
   }
 
   async backfill(sink: ChannelSink, missed: MissedMessages): Promise<void> {
-    const client = this.#client;
+    if (!this.#botToken) throw new Error(`channel ${this.id} is not started`);
+    const client = this.#separateClient(this.#botToken);
+    const ask: Ask = async (question) => {
+      for (;;) {
+        missed.signal.throwIfAborted();
+        try {
+          return await question(client);
+        } catch (error) {
+          const { code, retryAfter = 1 } = error as { code?: string; retryAfter?: number };
+          if (code !== ErrorCode.RateLimitedError) throw error;
+          await sleep(retryAfter * 1_000, undefined, { signal: missed.signal });
+        }
+      }
+    };
     for await (const conversation of paginate((cursor) =>
-      client.users.conversations({ types: "public_channel,private_channel,im,mpim", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) }),
+      ask(({ users }) => users.conversations({ types: "public_channel,private_channel,im,mpim", exclude_archived: true, limit: 200, ...(cursor ? { cursor } : {}) })),
     )) {
       for (const { id } of (conversation as { channels?: { id?: string }[] }).channels ?? []) {
         if (!id) continue;
         await missed.read(this.place(id), async (since) => {
           try {
-            await this.#backfillPlace(sink, id, since);
+            await this.#backfillPlace(ask, sink, id, since);
           } catch (error) {
             if (!/channel_not_found|not_in_channel/.test(String(error))) throw error;
           }
@@ -723,33 +745,33 @@ class SlackChannel implements ChannelAdapter {
     }
   }
 
-  async #backfillPlace(sink: ChannelSink, channel: string, sinceMs: number): Promise<void> {
-    const client = this.#client;
+  async #backfillPlace(ask: Ask, sink: ChannelSink, channel: string, sinceMs: number): Promise<void> {
     const since = ((sinceMs - 1) / 1000).toFixed(6);
-    const logged = (await sink.threads(this.place(channel))).flatMap((address) => (this.#parse(address) as { ts?: string }).ts ?? []);
-    const threads = new Set(logged.slice(0, ASKED_THREADS));
-    const looksBack = logged.length > ASKED_THREADS;
-    const oldest = looksBack ? ((sinceMs - LOOK_BACK_MS) / 1000).toFixed(6) : since;
-    const pages: SlackMessage[][] = [];
-    for await (const page of paginate((cursor) =>
-      client.conversations.history({ channel, oldest, inclusive: false, limit: looksBack ? 999 : 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }),
-    )) {
-      pages.push((page as { messages?: SlackMessage[] }).messages ?? []);
+    const known = (await sink.threads(this.place(channel))).flatMap((address) => (this.#parse(address) as { ts?: string }).ts ?? []).sort().reverse();
+    const missed: SlackMessage[] = [];
+    const answered = new Set<string>();
+    for (let from: { latest: string; inclusive: boolean } | undefined; ; ) {
+      const page = await ask(({ conversations }) => conversations.history({ channel, limit: HISTORY_PAGE, include_all_metadata: true, ...from }));
+      const messages = (page.messages ?? []) as SlackMessage[];
+      for (const message of messages) {
+        if (!message.ts) continue;
+        if (message.ts > since) missed.push(message);
+        if (message.latest_reply && message.latest_reply > since) answered.add(message.ts);
+      }
+      const oldest = messages.at(-1)?.ts;
+      if (!page.has_more || !oldest) break;
+      const older = oldest > since ? undefined : known.find((thread) => thread < oldest);
+      if (oldest <= since && older === undefined) break;
+      from = older === undefined ? { latest: oldest, inclusive: false } : { latest: older, inclusive: true };
     }
-    for (const message of pages.flat().reverse()) {
-      if (!message.ts) continue;
-      if (message.ts > since) await sink.receive(`history:${channel}:${message.ts}:${message.edited?.ts ?? ""}`, { source: "history", channel, message } satisfies Raw);
-      if (message.latest_reply && message.latest_reply > since) threads.add(message.ts);
-    }
-    for (const thread of threads) {
+    const store = (message: SlackMessage) => sink.receive(`history:${channel}:${message.ts}:${message.edited?.ts ?? ""}`, { source: "history", channel, message } satisfies Raw);
+    for (const message of missed.reverse()) await store(message);
+    for (const thread of [...answered].sort()) {
       try {
         for await (const page of paginate((cursor) =>
-          client.conversations.replies({ channel, ts: thread, oldest: since, inclusive: false, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) }),
+          ask(({ conversations }) => conversations.replies({ channel, ts: thread, oldest: since, inclusive: false, limit: 200, include_all_metadata: true, ...(cursor ? { cursor } : {}) })),
         )) {
-          for (const message of ((page as { messages?: SlackMessage[] }).messages ?? [])) {
-            if (!message.ts || message.ts === thread || message.ts <= since) continue;
-            await sink.receive(`history:${channel}:${message.ts}:${message.edited?.ts ?? ""}`, { source: "history", channel, message } satisfies Raw);
-          }
+          for (const message of (page as { messages?: SlackMessage[] }).messages ?? []) if (message.ts && message.ts !== thread && message.ts > since) await store(message);
         }
       } catch (error) {
         if (!/thread_not_found/.test(String(error))) throw error;
@@ -872,9 +894,17 @@ class SlackChannel implements ChannelAdapter {
       return { channel };
     }
     if (!parsed.ts) return { channel: parsed.channel };
+    const logged = await this.#loggedThread(to, parsed.ts);
+    if (logged) return { channel: parsed.channel, threadTs: logged };
     const replies = await this.#client.conversations.replies({ channel: parsed.channel, ts: parsed.ts, limit: 1 }).catch(() => undefined);
     const first = (replies?.messages as SlackMessage[] | undefined)?.[0];
     return { channel: parsed.channel, threadTs: first?.thread_ts ?? parsed.ts };
+  }
+
+  async #loggedThread(message: Address, ts: string): Promise<string | undefined> {
+    const raws = ((await this.#sink?.logged(message)) ?? []) as { ts?: string; thread_ts?: string }[];
+    const itself = raws.find((raw) => raw.ts === ts);
+    return itself?.thread_ts ?? (raws.length > 0 ? ts : undefined);
   }
 
   #outgoing(text: string): string {

@@ -152,6 +152,7 @@ export class GatewaySlackAdapter extends SlackAdapter {
     if (!client) return starting;
     const gaveUp = Promise.withResolvers<never>();
     let connected = false;
+    let dropped = false;
     let reason: string | undefined;
     const start = client.start.bind(client);
     // After a close the SDK starts again, and nothing catches that start when it fails: https://github.com/slackapi/node-slack-sdk/blob/b0e335b68e92c22a5195fe8ce6d05d3862690531/packages/socket-mode/src/SocketModeClient.ts
@@ -171,10 +172,11 @@ export class GatewaySlackAdapter extends SlackAdapter {
     });
     client.on("close", () => {
       if (!this.#stopped) this.onConnection?.({ state: "dropped", reason: reason ?? "the connection closed" });
+      dropped = true;
       reason = undefined;
     });
     client.on("connected", () => {
-      if (connected) this.onConnection?.({ state: "back", replayed: false });
+      if (connected || dropped) this.onConnection?.({ state: "back", replayed: false });
       connected = true;
     });
     await Promise.race([starting, gaveUp.promise]);

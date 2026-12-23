@@ -41,6 +41,7 @@ function memorySink(
       if (options.fail?.(id)) throw new Error("database is locked");
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
+    store: (id, raw) => sink.receive(id, raw) as Promise<void>,
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async () => [],
@@ -647,9 +648,7 @@ describe("translate", () => {
     const { channel, receive } = await connect();
     const posted = message({ subtype: "channel_join", user: BOB.id, inviter: ALICE.id, text: "<@U0BOB> has joined the channel", ts: "1793080600.000500", event_ts: "1793080600.000500" });
     expect(await receive(posted)).toEqual([]);
-    expect(await channel.translate({ source: "history", channel: GENERAL.id, message: posted })).toMatchObject([
-      { kind: "message", person: { address: "slack:@U0BOB" }, text: "@Bob Jones has joined the channel" },
-    ]);
+    expect(await channel.translate({ source: "history", channel: GENERAL.id, message: posted })).toEqual([]);
   });
 
   it("translates the bot's own messages as its own, with the send ID from the metadata, and another app's message", async () => {
@@ -724,17 +723,57 @@ describe("backfill", () => {
     ]);
   });
 
-  it("asks only the threads that may have a new reply in a place with many of them", async () => {
-    const roots = Array.from({ length: 40 }, (_, index) => `${1793070000 - index * 100}.000100`);
-    const { fake, channel, sink, events } = await connect({ threads: { "slack:#C0GENERAL": roots.map((ts) => `slack:#C0GENERAL/${ts}`) } });
+  const at = (seconds: number) => `${seconds}.000100`;
+  const DAY = 24 * 60 * 60;
+  const SINCE_S = SINCE / 1000;
+  const placeWith = (roots: string[]) => ({ threads: { "slack:#C0GENERAL": roots.map((ts) => `slack:#C0GENERAL/${ts}`) } });
+
+  it("asks only the threads with a new reply, however many the place has and however old they are", async () => {
+    const roots = Array.from({ length: 40 }, (_, index) => at(SINCE_S - (index + 1) * DAY));
+    const { fake, channel, sink, events } = await connect(placeWith(roots));
     for (const ts of roots) {
       fake.post(GENERAL.id, { user: ALICE.id, text: "thread", ts });
-      fake.post(GENERAL.id, { user: BOB.id, text: "old reply", ts: `${Number.parseInt(ts, 10) + 1}.000100`, thread_ts: ts });
+      fake.post(GENERAL.id, { user: BOB.id, text: "old reply", ts: at(Number.parseInt(ts, 10) + 1), thread_ts: ts });
     }
-    fake.post(GENERAL.id, { user: BOB.id, text: "a late reply", ts: "1793090000.000100", thread_ts: roots[35]! });
+    fake.post(GENERAL.id, { user: BOB.id, text: "a late reply", ts: at(SINCE_S + 60), thread_ts: roots[39]! });
     await channel.backfill!(sink, missedSince(SINCE).missed);
-    expect(events.map((event) => event.id)).toEqual(["history:C0GENERAL:1793090000.000100:"]);
-    expect(fake.called("conversations.replies").map((call) => call.params.ts)).toEqual([...roots.slice(0, 20), roots[35]]);
+    expect(events.map((event) => event.id)).toEqual([`history:C0GENERAL:${at(SINCE_S + 60)}:`]);
+    expect(fake.called("conversations.replies").map((call) => call.params.ts)).toEqual([roots[39]]);
+    expect(fake.called("conversations.history")).toHaveLength(3);
+  });
+
+  it("reads the first reply to an older message, which had no thread before", async () => {
+    const { fake, channel, sink, events } = await connect();
+    fake.post(GENERAL.id, { user: ALICE.id, text: "a question", ts: at(SINCE_S - DAY) });
+    fake.post(GENERAL.id, { user: BOB.id, text: "an answer", ts: at(SINCE_S + 60), thread_ts: at(SINCE_S - DAY) });
+    await channel.backfill!(sink, missedSince(SINCE).missed);
+    expect(events.map((event) => event.id)).toEqual([`history:C0GENERAL:${at(SINCE_S + 60)}:`]);
+  });
+
+  it("goes over what lies between two known threads in a busy place", async () => {
+    const roots = [at(SINCE_S - 40 * DAY), at(SINCE_S - 39 * DAY)];
+    const { fake, channel, sink, events } = await connect(placeWith(roots));
+    for (const ts of roots) fake.post(GENERAL.id, { user: ALICE.id, text: "thread", ts });
+    fake.historyPage = 10;
+    for (let index = 0; index < 100; index++) fake.post(GENERAL.id, { user: BOB.id, text: "chat", ts: at(SINCE_S - DAY - index) });
+    for (const ts of roots) fake.post(GENERAL.id, { user: BOB.id, text: "a late reply", ts: at(SINCE_S + Number.parseInt(ts, 10) / DAY), thread_ts: ts });
+    await channel.backfill!(sink, missedSince(SINCE).missed);
+    expect(events).toHaveLength(2);
+    expect(fake.called("conversations.history").filter((call) => call.params.channel === GENERAL.id).map((call) => call.params.latest)).toEqual([undefined, roots[1]]);
+  });
+
+  it("waits at Slack's limit with nothing else held up, and ends when it is stopped", async () => {
+    const { fake, channel, sink } = await connect({ threads: {} });
+    fake.fail("conversations.history", 429, 1, 3_600);
+    const stopping = new AbortController();
+    const reading = channel.backfill!(sink, missedSince(SINCE, {}, stopping.signal).missed);
+    const ended = expect(reading).rejects.toThrow(/abort/i);
+    await until(() => fake.called("conversations.history").length === 1);
+    await channel.send("slack:@U0ALICE", "an answer meanwhile", "send-1");
+    expect(fake.called("chat.postMessage")).toHaveLength(1);
+    stopping.abort();
+    await ended;
+    expect(fake.called("conversations.history")).toHaveLength(1);
   });
 
   it("has read a place that is not there for the bot, and not one whose reading failed", async () => {
@@ -779,6 +818,16 @@ describe("the connection", () => {
     await until(() => changes.length === 2, 15_000);
     expect(changes).toEqual([{ state: "dropped", reason: "Slack said refresh_requested" }, { state: "back", replayed: false }]);
     expect(fake.connections).toBe(2);
+  }, 20_000);
+
+  it("is back when a second socket opens after the first one closed before Slack's hello", async () => {
+    const { fake, channel } = await setUp();
+    fake.closeBeforeHello = 1;
+    const { sink, changes } = memorySink();
+    await channel.start(sink);
+    await until(() => changes.length === 2, 15_000);
+    expect(changes).toEqual([{ state: "dropped", reason: expect.any(String) }, { state: "back", replayed: false }]);
+    expect(fake.open).toBe(1);
   }, 20_000);
 
   it("says that it gave up when Slack refuses the reconnect", async () => {

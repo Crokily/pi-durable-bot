@@ -28,6 +28,7 @@ const MEDIA_HOSTS = [/^([a-z0-9-]+\.)*fbcdn\.net$/i, /^([a-z0-9-]+\.)*fbsbx\.com
 const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
 const KEPT_REACTIONS = 1000;
 const KEPT_PHONES = 5000;
+const KEPT_SENT = 1000;
 const TOKEN_REJECTED = 190;
 /** https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status */
 const RECEIPTS = new Set(["sent", "delivered", "read", "played"]);
@@ -89,6 +90,10 @@ interface WaContact {
   wa_id?: string;
   user_id?: string;
   profile?: { name?: string; username?: string };
+}
+
+interface WaAnswer {
+  messages?: { id?: string }[];
 }
 
 interface WaChange {
@@ -154,6 +159,8 @@ class WhatsAppChannel implements ChannelAdapter {
   readonly #stateFile: string;
   #state: State;
   readonly #others = new Set<string>();
+  readonly #sent = new Map<string, Address>();
+  readonly #posting = new Set<Promise<unknown>>();
 
   constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, env: ChannelEnv, requestMs = REQUEST_MS) {
     this.id = id;
@@ -263,7 +270,8 @@ class WhatsAppChannel implements ChannelAdapter {
       const { status, contact, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
       const at = msOf(status.timestamp) ?? receivedAt;
       const user = status.recipient_user_id || this.#userOf(status.recipient_id) || status.recipient_id;
-      const where = user ? { place: { address: this.place(phoneNumberId, user), kind: "dm" as const }, message: this.message(phoneNumberId, user, status.id) } : {};
+      const dm = user && this.place(phoneNumberId, user);
+      const where = dm ? { place: { address: dm, kind: "dm" as const }, message: await this.#sentAs(status.id, dm) } : {};
       if (user && status.status === "failed") {
         const reasons = (status.errors ?? []).map(describe).join("; ");
         return [{ kind: "system", at, ...where, fromMe: false, text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`, raw: status }];
@@ -373,7 +381,7 @@ class WhatsAppChannel implements ChannelAdapter {
   #reacted(message: Address, id: string, emoji: string, at: number): { previous: string; until?: number } {
     const known = this.#state.reactions[message];
     if (known?.id === id) return { previous: known.replaced };
-    if (known && known.at > at) return { previous: "", until: known.at };
+    if (known && known.at > at) return { previous: "", ...(known.emoji === emoji ? {} : { until: known.at }) };
     const replaced = known?.emoji ?? "";
     const reactions = { ...this.#state.reactions };
     delete reactions[message];
@@ -382,6 +390,16 @@ class WhatsAppChannel implements ChannelAdapter {
     for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_REACTIONS))) delete reactions[key];
     this.#save({ ...this.#state, reactions });
     return { previous: replaced };
+  }
+
+  async #sentAs(id: string, dm: Address): Promise<Address> {
+    const sent = this.#sent.get(id);
+    if (sent) return sent;
+    for (const place of new Set([dm, ...((await this.#sink?.places()) ?? [])])) {
+      const address = `${place}/${id}`;
+      if ((await this.#sink?.logged(address, "own"))?.length) return address;
+    }
+    return `${dm}/${id}`;
   }
 
   #learnPhone(user: string | undefined, phone: string | undefined): void {
@@ -426,7 +444,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const phone = parsed.kind === "person" ? await this.#numberOf(parsed.user) : parsed.phone;
     await this.#sink?.sending(this.place(phone, parsed.user));
     const reply = parsed.kind === "message" ? parsed.message : undefined;
-    const answer = await this.#graph<{ messages?: { id?: string }[] }>(`/${phone}/messages`, {
+    const answer = await this.#post(this.place(phone, parsed.user), `/${phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       ...this.#recipient(parsed.user),
@@ -434,7 +452,7 @@ class WhatsAppChannel implements ChannelAdapter {
       type: "text",
       text: { preview_url: false, body: this.#outgoing(text) },
     });
-    const id = answer.messages?.[0]?.id;
+    const id = answer?.messages?.[0]?.id;
     if (!id) throw new Error("WhatsApp did not give the sent message an ID");
     const address = this.message(phone, parsed.user, id);
     const sent = { id, to: address, text, at: Date.now(), ...(reply ? { replyTo: to } : {}) };
@@ -477,7 +495,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const phoneLike = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : undefined;
     const to = phoneLike ? (this.#userOf(phoneLike) ?? phoneLike) : named;
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
-    const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
+    const answer = phone && to ? await this.#post(this.place(phone, to), path, params) : await this.#graph<WaAnswer | undefined>(path, params);
     const id = answer?.messages?.[0]?.id;
     const kind = typeof params.type === "string" ? params.type : undefined;
     if (phone && to && id && kind !== "reaction" && params.status === undefined) {
@@ -560,6 +578,7 @@ class WhatsAppChannel implements ChannelAdapter {
           await this.#sink?.receive(`wa:${message.id}`, { message, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
         }
         for (const status of statuses) {
+          if (!this.#sent.has(status.id)) await Promise.allSettled(this.#posting);
           const participant = participantOf(status);
           const reader = [participant, status.recipient_user_id, status.recipient_id].filter(Boolean);
           const contact = contacts.find((item) => (item.user_id && reader.includes(item.user_id)) || (item.wa_id && reader.includes(item.wa_id)));
@@ -602,6 +621,18 @@ class WhatsAppChannel implements ChannelAdapter {
               .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, text: string, url: string) => (text === url ? url : `${text} (${url})`)),
       )
       .join("");
+  }
+
+  #post(place: Address, path: string, body: Record<string, unknown>): Promise<WaAnswer | undefined> {
+    const posting = this.#graph<WaAnswer | undefined>(path, body).then((answer) => {
+      const id = answer?.messages?.[0]?.id;
+      if (id) this.#sent.set(id, `${place}/${id}`);
+      const [oldest] = this.#sent.keys();
+      if (this.#sent.size > KEPT_SENT) this.#sent.delete(oldest!);
+      return answer;
+    });
+    this.#posting.add(posting);
+    return posting.finally(() => this.#posting.delete(posting));
   }
 
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {

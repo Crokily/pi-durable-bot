@@ -28,6 +28,8 @@ const SCOPES = [
   "im:chat.members:write_only",
   "contact:user.base:readonly",
   "docs:document.comment:read",
+  "docs:document.comment:create",
+  "drive:drive.metadata:readonly",
 ];
 const EVENTS = [
   "im.message.receive_v1",

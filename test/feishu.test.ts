@@ -9,6 +9,7 @@ import { createChannel } from "../src/channels/feishu/index.ts";
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
+import { FakeDocs, mention, said } from "./support/feishu-docs.ts";
 import { trackPresses } from "./support/buttons.ts";
 import { missedSince } from "./support/missed.ts";
 
@@ -20,9 +21,6 @@ const ALICE = "ou_alice";
 const BOB = "ou_bob";
 const TIME = 1_764_750_000_000;
 const DOC = "doxcnDoc00000000000000000000001";
-const COMMENT = "7000000000000000001";
-const FIRST = "7000000000000000002";
-const SECOND = "7000000000000000003";
 const DOC_PLACE = `feishu:doc/docx/${DOC}`;
 
 let eventCount = 0;
@@ -568,204 +566,183 @@ describe("Feishu channel: receiving", () => {
 });
 
 describe("Feishu channel: document comments", () => {
-  it("reads the document of a comment notice that Feishu sends inside notice_meta", async () => {
-    const { fake, channel, push } = await connect();
-    fake.route("GET", `/drive/v1/files/${DOC}/comments`, () => ({
-      items: [{ comment_id: COMMENT, quote: "第 3 行：上线日期", reply_list: { replies: [{ reply_id: FIRST, user_id: ALICE, create_time: TIME, content: { elements: [{ type: "text_run", text_run: { text: "现在能看到了吗" } }] } }] } }],
-      has_more: false,
-    }));
-    fake.route("GET", `/docx/v1/documents/${DOC}`, () => ({ document: { document_id: DOC, title: "发布计划" } }));
-    const { stored } = await push([
-      pushed("drive.notice.comment_add_v1", {
-        comment_id: COMMENT,
-        reply_id: FIRST,
-        is_mentioned: true,
-        visibility: "partial",
-        notice_meta: { file_token: DOC, file_type: "docx", from_open_id: ALICE },
-      }),
-    ]);
-    expect(stored).toHaveLength(1);
-    const [h] = await channel.translate(stored[0]!.raw);
-    expect(h).toMatchObject({ kind: "message", place: { address: DOC_PLACE, name: "发布计划" }, text: "现在能看到了吗", mentionsMe: true, person: { address: `feishu:@${ALICE}` } });
-  });
+  async function connectDocs(options: Parameters<typeof connect>[0] = {}) {
+    const fake = await fakeFeishu();
+    const docs = new FakeDocs(fake);
+    docs.add("docx", DOC, "发布计划");
+    return { docs, ...(await connect({ ...options, fake })) };
+  }
 
-  it("names the commenter Feishu sends as notice_meta.from_user_id.open_id", async () => {
-    const { fake, channel, push } = await connect();
-    document(fake, { reply_list: { replies: [{ reply_id: FIRST, user_id: ALICE, create_time: TIME, content: { elements: [typed("这个数据对吗")] } }] } });
-    const { stored } = await push([
-      pushed("drive.notice.comment_add_v1", {
-        comment_id: COMMENT,
-        reply_id: FIRST,
-        is_mentioned: true,
-        visibility: "partial",
-        notice_meta: { file_token: DOC, file_type: "docx", from_user_id: { open_id: ALICE, union_id: "on_alice", user_id: null } },
-      }),
-    ]);
-    const [h] = await channel.translate(stored[0]!.raw);
-    expect(h).toMatchObject({ kind: "message", person: { address: `feishu:@${ALICE}` } });
-  });
-
-  const typed = (value: string) => ({ type: "text_run", text_run: { text: value } });
-
-  const notice = (fields: Record<string, unknown> = {}) =>
-    pushed("drive.notice.comment_add_v1", {
-      file_token: DOC,
-      file_type: "docx",
-      comment_id: COMMENT,
-      is_mentioned: true,
-      from_open_id: ALICE,
-      to_open_id: "ou_bot",
-      notice_type: "add_comment",
-      tenant_key: "tenant",
-      ...fields,
-    });
-
-  const document = (fake: FakeFeishu, comment: Record<string, unknown>) => {
-    fake.route("GET", `/drive/v1/files/${DOC}/comments`, () => ({ items: [{ comment_id: COMMENT, quote: "第 3 行：上线日期", ...comment }], has_more: false }));
-    fake.route("GET", `/docx/v1/documents/${DOC}`, () => ({ document: { document_id: DOC, title: "发布计划" } }));
-  };
-
-  it("reads a comment's text and quote with the comments API, names the document, and says the comment mentions the bot", async () => {
-    const { fake, channel, events, push } = await connect();
-    document(fake, { reply_list: { replies: [{ reply_id: FIRST, user_id: ALICE, create_time: TIME, content: { elements: [typed("麻烦看下这个数据")] } }] } });
-    const { stored } = await push([notice()]);
-    expect(events.map((event) => event.id)).toEqual([`comment:${COMMENT}:`]);
-    expect(fake.requested("GET", `/drive/v1/files/${DOC}/comments`)).toEqual([]);
-    const [h] = await channel.translate(stored[0]!.raw);
-    expect(h).toMatchObject({
-      kind: "message",
-      at: TIME,
-      place: { address: DOC_PLACE, kind: "channel", name: "发布计划" },
-      message: `${DOC_PLACE}/${COMMENT}`,
-      person: { address: `feishu:@${ALICE}`, name: "Alice" },
-      fromMe: false,
-      mentionsMe: true,
-      text: "麻烦看下这个数据",
-      quote: { text: "第 3 行：上线日期" },
-    });
-    expect(h!.thread).toBeUndefined();
-    const listed = fake.requested("GET", `/drive/v1/files/${DOC}/comments`)[0]!;
-    expect(listed.query.get("file_type")).toBe("docx");
-    expect(listed.query.get("user_id_type")).toBe("open_id");
-  });
-
-  it("gives a reply its own address in the comment's thread, its text, the people it names, and no mention it did not have", async () => {
-    const { fake, one } = await connect();
-    document(fake, {
-      reply_list: {
-        replies: [
-          { reply_id: FIRST, user_id: BOB, create_time: TIME, content: { elements: [typed("原始")] } },
-          { reply_id: SECOND, user_id: ALICE, create_time: TIME + 7, content: { elements: [typed("收到，"), { type: "person", person: { user_id: ALICE } }, typed(" 看一下")] } },
-        ],
+  it("reads the comment by its ID: its passage, what was said before, and the text with the people it names", async () => {
+    const { docs, fake, channel, push } = await connectDocs();
+    for (let i = 0; i < 300; i++) docs.comment(DOC, BOB, `passage ${i}`, [said(`comment ${i}`)]);
+    const { comment, reply: first } = docs.comment(DOC, BOB, "上线日期", [said("a &lt;b&gt; c")]);
+    const asked = docs.reply(DOC, comment, ALICE, [mention("ou_bot"), said(" 麻烦看下，"), mention(BOB)]);
+    docs.reply(DOC, comment, BOB, [said("a later reply, with a notice of its own")]);
+    const event = docs.notice(DOC, comment, asked);
+    const { stored } = await push([event, event], 1);
+    expect(stored.map((each) => each.id)).toEqual([`comment:${comment}:${asked}`]);
+    const place = { address: DOC_PLACE, kind: "document", name: "发布计划" };
+    const thread = `${DOC_PLACE}/${comment}`;
+    expect(await channel.translate(stored[0]!.raw)).toEqual([
+      { kind: "message", past: true, at: expect.any(Number), place, message: `${thread}/${first}`, thread, person: { address: `feishu:@${BOB}`, name: "Bob" }, fromMe: false, mentionsMe: false, text: "a <b> c", raw: expect.anything() },
+      {
+        kind: "message", at: expect.any(Number), place, message: `${thread}/${asked}`, thread, person: { address: `feishu:@${ALICE}`, name: "Alice" }, fromMe: false, mentionsMe: true,
+        text: "@Pots 麻烦看下，@Bob", mentions: ["feishu:@ou_bot", `feishu:@${BOB}`], quote: { text: "上线日期" }, raw: event.event,
       },
-    });
-    const [h] = await one(notice({ reply_id: SECOND, notice_type: "add_reply", is_mentioned: false, to_open_id: undefined }));
-    expect(h).toMatchObject({
-      at: TIME + 7,
-      message: `${DOC_PLACE}/${COMMENT}/${SECOND}`,
-      thread: `${DOC_PLACE}/${COMMENT}`,
-      threadRoot: `${DOC_PLACE}/${COMMENT}`,
-      mentionsMe: false,
-      text: "收到，@Alice 看一下",
-    });
+    ]);
+    expect(fake.requests.filter((request) => request.path.startsWith("/drive/")).map((request) => request.path)).toEqual([`/drive/v1/files/${DOC}/comments/batch_query`, "/drive/v1/metas/batch_query"]);
   });
 
-  it("still stores and wakes for a comment whose text it cannot read, with a line that says how to read it", async () => {
-    const { fake, channel, logs, push } = await connect();
-    fake.route("GET", `/drive/v1/files/${DOC}/comments`, () =>
-      new Reply(400, { code: 99991672, msg: "Access denied. One of the following scopes is required: [docs:document.comment:read]" }),
-    );
-    const { stored } = await push([notice()]);
-    expect(stored.map((event) => event.id)).toEqual([`comment:${COMMENT}:`]);
-    const [h] = await channel.translate(stored[0]!.raw, TIME);
-    expect(h).toMatchObject({ kind: "message", mentionsMe: true, place: { address: DOC_PLACE } });
-    expect(h!.text).toMatch(/could not be read.*drive\/v1\/files.*with call gives it/);
-    expect(h!.place!.name).toBeUndefined();
-    expect(logs.join("\n")).toContain("document comment not read");
+  it("takes the time of a comment, which Feishu gives in seconds", async () => {
+    const { docs, one } = await connectDocs();
+    const before = Math.floor(Date.now() / 1000) * 1000;
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const after = Date.now();
+    const [happening] = await one(docs.notice(DOC, comment, reply));
+    expect(happening!.at).toBeGreaterThanOrEqual(before);
+    expect(happening!.at).toBeLessThanOrEqual(after);
+    expect(happening!.at % 1000).toBe(0);
   });
 
-  it("stores a comment notice once, however often Feishu pushes it", async () => {
-    const { fake, events } = await connect();
-    expect(await fake.push(notice())).toEqual({ code: 200 });
-    await until(() => events.length === 1);
-    expect(await fake.push(notice())).toEqual({ code: 200 });
-    await sleep(100);
-    expect(events.map((event) => event.id)).toEqual([`comment:${COMMENT}:`]);
+  it("takes a notice with everything in notice_meta, and one with nothing there that does not name the reply", async () => {
+    const { docs, one } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const inside = docs.notice(DOC, comment, reply, "all in notice_meta");
+    expect(Object.keys(inside.event)).toEqual(["notice_meta"]);
+    const given = { message: `${DOC_PLACE}/${comment}/${reply}`, person: { address: `feishu:@${ALICE}` }, text: "hi" };
+    expect(await one(inside)).toMatchObject([{ ...given, mentionsMe: false }]);
+    const event = docs.notice(DOC, comment, reply);
+    event.header.event_id = "ev-flat";
+    event.event = { file_token: DOC, file_type: "docx", comment_id: comment, is_mentioned: true, from_open_id: ALICE, notice_type: "add_comment" };
+    expect(await one(event)).toMatchObject([{ ...given, mentionsMe: true }]);
   });
 
-  it("replies into the comment's thread with text and people, and keeps that reply as the bot's own", async () => {
-    const { fake, channel, sending } = await connect();
-    fake.route("GET", `/docx/v1/documents/${DOC}`, () => ({ document: { title: "发布计划" } }));
-    fake.route("POST", `/drive/v1/files/${DOC}/comments/${COMMENT}/replies`, (request) => ({ reply_id: "7000000000000000009", user_id: "ou_bot", create_time: TIME + 20, content: request.body.content }));
-    const sent = await channel.send(`${DOC_PLACE}/${COMMENT}`, "收到 <feishu:@ou_bob> 我看下", "send-doc1");
-    const posted = fake.requested("POST", `/drive/v1/files/${DOC}/comments/${COMMENT}/replies`)[0]!;
-    expect(posted.query.get("file_type")).toBe("docx");
-    expect(posted.query.get("user_id_type")).toBe("open_id");
-    expect(posted.body).toEqual({
-      content: { elements: [typed("收到 "), { type: "person", person: { user_id: BOB } }, typed(" 我看下")] },
-    });
-    expect(sent).toMatchObject({ message: `${DOC_PLACE}/${COMMENT}/7000000000000000009`, place: DOC_PLACE });
+  it("reads again when Feishu does not show the reply of the notice yet", async () => {
+    const { docs, one } = await connectDocs();
+    const { comment } = docs.comment(DOC, BOB, "", [said("first")]);
+    const asked = docs.reply(DOC, comment, ALICE, [mention("ou_bot"), said(" second")]);
+    docs.readsBeforeNewestShows = 2;
+    expect(await one(docs.notice(DOC, comment, asked))).toMatchObject([{ text: "first", past: true }, { text: "@Pots second" }]);
+  });
+
+  it("still gives a comment it cannot read, with what Feishu says it needs", async () => {
+    const { docs, one } = await connectDocs();
+    docs.scopes = new Set(docs.scopes);
+    docs.scopes.delete("docs:document.comment:read");
+    docs.scopes.delete("drive:drive.metadata:readonly");
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [mention("ou_bot"), said(" hi")]);
+    const [happening] = await one(docs.notice(DOC, comment, reply));
+    expect(happening).toMatchObject({ kind: "message", place: { address: DOC_PLACE }, person: { name: "Alice" }, mentionsMe: true });
+    expect(happening!.text).toMatch(/^\(Pots could not read this comment: Feishu .*One of the following scopes is required: \[docs:document\.comment:read.*\)$/);
+    expect(happening!.place!.name).toBeUndefined();
+  });
+
+  it("answers in the comment's thread with text and people, and keeps the reply as the bot's own", async () => {
+    const { docs, fake, channel, sending } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const sent = await channel.send(`${DOC_PLACE}/${comment}/${reply}`, "a < b <feishu:@ou_bob> 我看下", "send-doc1");
+    const [posted] = fake.requested("POST", `/drive/v1/files/${DOC}/comments/${comment}/replies`);
+    expect(posted!.body).toEqual({ content: { elements: [said("a &lt; b "), mention(BOB), said(" 我看下")] } });
     expect(sending).toEqual([DOC_PLACE]);
-    const [own] = await channel.translate(sent.raw);
-    expect(own).toMatchObject({
-      kind: "message",
-      at: TIME + 20,
-      fromMe: true,
-      sendId: "send-doc1",
-      place: { name: "发布计划" },
-      message: `${DOC_PLACE}/${COMMENT}/7000000000000000009`,
-      thread: `${DOC_PLACE}/${COMMENT}`,
-      person: { address: "feishu:@ou_bot" },
-      text: "收到 @ou_bob 我看下",
-    });
+    expect(sent.place).toBe(DOC_PLACE);
+    expect(await channel.translate(sent.raw)).toMatchObject([
+      { kind: "message", fromMe: true, sendId: "send-doc1", message: sent.message, thread: `${DOC_PLACE}/${comment}`, place: { name: "发布计划" }, person: { address: "feishu:@ou_bot" }, text: "a < b @Bob 我看下" },
+    ]);
   });
 
-  it("keeps the document as a place, the comment as a thread and each reply as a message in the log, and wakes for it", async () => {
-    const { fake, channel, events, push } = await connect();
-    document(fake, {
-      reply_list: {
-        replies: [
-          { reply_id: FIRST, user_id: ALICE, create_time: TIME, content: { elements: [typed("麻烦看下")] } },
-          { reply_id: SECOND, user_id: BOB, create_time: TIME + 8, content: { elements: [typed("同问")] } },
-        ],
-      },
-    });
+  it("refuses what a comment does not take before it is sent, and says what to do with a comment that takes no reply", async () => {
+    const { docs, fake, channel } = await connectDocs();
+    const { comment } = docs.comment(DOC, ALICE, "", [said("on the whole document")], { is_whole: true });
+    const to = `${DOC_PLACE}/${comment}`;
+    expect(channel.checkText!(DOC_PLACE, "hi")).toBe(`${DOC_PLACE} is a document: send to a comment in it, ${DOC_PLACE}/<comment ID>`);
+    expect(channel.checkText!(DOC_PLACE, "hi", { answering: to })).toBeUndefined();
+    expect(channel.checkText!(to, "界".repeat(10_000))).toBeUndefined();
+    expect(channel.checkText!(to, "界".repeat(10_001))).toMatch(/at most 10000 characters, and this one has 10001/);
+    expect(channel.checkText!(to, "<feishu:@ou_bob> ".repeat(51))).toMatch(/at most 100 mentions/);
+    const refused = channel.send(to, "hi", "send-doc2");
+    await expect(refused).rejects.toThrow(NotSent);
+    await expect(refused).rejects.toThrow(`add a new comment to the document with call "POST /open-apis/drive/v1/files/${DOC}/comments?file_type=docx"`);
+    expect(fake.requested("POST", "/drive/v1/files/.*/replies")).toHaveLength(1);
+  });
+
+  it("finds a reply whose outcome was lost, but not one it wrote with another send, and cannot tell for a chat", async () => {
+    const { docs, channel, sink } = await connectDocs();
+    const { comment } = docs.comment(DOC, ALICE, "", [said("done?")]);
+    const to = `${DOC_PLACE}/${comment}`;
+    const since = Date.now();
+    const other = await channel.send(to, "Yes <3", "send-1");
+    sink.logged = async (message) => (message === other.message ? [other.raw] : []);
+    docs.insteadOfNextAnswer = () => new Reply(504, { msg: "gateway timeout" });
+    await expect(channel.send(to, "Yes <3", "send-2")).rejects.toThrow(/may have gone through/);
+    const found = await channel.findSent!(to, "send-2", since, "Yes <3");
+    expect(found!.place).toBe(DOC_PLACE);
+    expect(found!.message).not.toBe(other.message);
+    expect(await channel.translate(found!.raw)).toMatchObject([{ fromMe: true, sendId: "send-2", text: "Yes <3" }]);
+    expect(await channel.findSent!(to, "send-3", since, "No")).toBeUndefined();
+    expect(channel.canFindSent!(to)).toBe(true);
+    expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
+  }, 15_000);
+
+  it("puts Typing on the reply it works on and takes it away, and never on a chat message", async () => {
+    const { docs, fake, channel, dir } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const at = `${DOC_PLACE}/${comment}/${reply}`;
+    const kept = () => (JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")) as { typing: string[] }).typing;
+    expect(channel.working!.on).toBe("message");
+    await channel.working!.show(at);
+    await channel.working!.show(at);
+    expect(docs.reactions(reply)).toEqual(["Typing"]);
+    expect(docs.typingSeen).toEqual([reply]);
+    expect(kept()).toEqual([at]);
+    await channel.working!.stop!(at);
+    expect(docs.reactions(reply)).toEqual([]);
+    expect(kept()).toEqual([]);
+
+    const before = fake.requests.length;
+    await channel.working!.show(`feishu:#${GROUP}/om_7`);
+    await channel.working!.stop!(`feishu:#${GROUP}/om_7`);
+    expect(fake.requests).toHaveLength(before);
+
+    docs.scopes = new Set(["docs:document.comment:read"]);
+    await expect(channel.working!.show(at)).rejects.toThrow(/docs:document\.comment:create/);
+    expect(kept()).toEqual([]);
+  });
+
+  it("reacts to a reply in a comment", async () => {
+    const { docs, channel } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    await channel.react(`${DOC_PLACE}/${comment}/${reply}`, "THUMBSUP", false);
+    expect(docs.reactions(reply)).toEqual(["THUMBSUP"]);
+    await channel.react(`${DOC_PLACE}/${comment}/${reply}`, "THUMBSUP", true);
+    expect(docs.reactions(reply)).toEqual([]);
+  });
+
+  it("logs the document as a place and each reply once, and wakes for a mention that Feishu delivers after a later reply", async () => {
+    const { docs, channel, push } = await connectDocs();
     const sql = await openDatabase(":memory:");
     cleanup.push(() => sql.close());
     const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
-    const apply = async (event: unknown): Promise<number> => {
-      const before = events.length;
-      await push([event]);
-      const stored = events.slice(before)[0]!;
-      await Effect.runPromise(log.addInbox("feishu", stored.id, stored.raw));
-      const happenings = await channel.translate(stored.raw);
-      return (await Effect.runPromise(log.apply("feishu", stored.id, happenings))).length;
+    const apply = async (event: unknown) => {
+      const [stored] = (await push([event])).stored;
+      await Effect.runPromise(log.addInbox("feishu", stored!.id, stored!.raw));
+      const events = await Effect.runPromise(log.apply("feishu", stored!.id, await channel.translate(stored!.raw)));
+      await Effect.runPromise(log.setWake(events.map((each) => each.id), "judge_no"));
+      return events.map((each) => ({ message: each.message, mentions_me: each.mentions_me, place_kind: each.place_kind }));
     };
-    expect(await apply(notice())).toBe(1);
+    const { comment, reply: root } = docs.comment(DOC, BOB, "", [said("one")]);
+    const asked = docs.reply(DOC, comment, ALICE, [mention("ou_bot"), said(" two")]);
+    const later = docs.reply(DOC, comment, BOB, [said("three")]);
+    const thread = `${DOC_PLACE}/${comment}`;
+    expect(await apply(docs.notice(DOC, comment, later))).toEqual([{ message: `${thread}/${later}`, mentions_me: 0, place_kind: "document" }]);
+    expect(await apply(docs.notice(DOC, comment, asked))).toEqual([{ message: `${thread}/${asked}`, mentions_me: 1, place_kind: "document" }]);
     expect(await Effect.runPromise(log.places("feishu"))).toEqual([DOC_PLACE]);
-    expect(await Effect.runPromise(log.threads(DOC_PLACE))).toEqual([]);
-    expect(await Effect.runPromise(log.message(`${DOC_PLACE}/${COMMENT}`))).toMatchObject({
-      text: "麻烦看下",
-      person: `feishu:@${ALICE}`,
-      quote: JSON.stringify({ text: "第 3 行：上线日期" }),
-    });
-    expect(await apply(notice({ reply_id: SECOND, notice_type: "add_reply", is_mentioned: false, from_open_id: BOB, to_open_id: undefined }))).toBe(1);
-    expect(await Effect.runPromise(log.threads(DOC_PLACE))).toEqual([`${DOC_PLACE}/${COMMENT}`]);
-    expect(await Effect.runPromise(log.message(`${DOC_PLACE}/${COMMENT}/${SECOND}`))).toMatchObject({
-      text: "同问",
-      thread: `${DOC_PLACE}/${COMMENT}`,
-      person: `feishu:@${BOB}`,
-    });
-    expect(await sql.all<{ kind: string; mentions_me: number; wake: string | null }>("SELECT kind, mentions_me, wake FROM gw_events ORDER BY id")).toEqual([
-      { kind: "message", mentions_me: 1, wake: null },
-      { kind: "message", mentions_me: 0, wake: null },
+    expect(await Effect.runPromise(log.threads(DOC_PLACE))).toEqual([thread]);
+    expect(await sql.all("SELECT message, wake FROM gw_events ORDER BY id")).toEqual([
+      { message: `${thread}/${root}`, wake: "log" },
+      { message: `${thread}/${asked}`, wake: "judge_no" },
+      { message: `${thread}/${later}`, wake: "judge_no" },
     ]);
-  });
-
-  it("refuses to send to a document, which is a place, and says which address replies", async () => {
-    const { channel, fake } = await connect();
-    await expect(channel.send(DOC_PLACE, "hi", "send-doc2")).rejects.toThrow(/is a document, not a comment: reply to feishu:doc\/docx\/.*\/<the comment's ID>/);
-    expect(fake.requested("POST", "/drive/v1/files/.*")).toEqual([]);
   });
 });
 
@@ -896,65 +873,6 @@ describe("Feishu channel: sending", () => {
     await channel.react(`feishu:#${GROUP}/om_3`, ":thumbsdown:", false);
     expect(fake.requested("POST", "/im/v1/messages/om_3/reactions")[0]!.body.reaction_type.emoji_type).toBe("ThumbsDown");
     await expect(channel.react(`feishu:#${GROUP}/om_3`, "nope", false)).rejects.toThrow(/code 231001.*THUMBSUP.*emojis-introduce/);
-  });
-
-  it("shows it is working with the Typing reaction on the message it answers, and takes it away when done", async () => {
-    const { channel, fake } = await connect();
-    let added = 0;
-    fake.route("POST", "/im/v1/messages/(om_\\w+)/reactions", (request) => ({
-      reaction_id: `r${++added}`,
-      operator: { operator_id: fake.appId, operator_type: "app" },
-      reaction_type: request.body.reaction_type,
-    }));
-    fake.route("DELETE", "/im/v1/messages/(om_\\w+)/reactions/(\\w+)", () => ({}));
-
-    await channel.working!.show(`feishu:#${GROUP}/om_7`);
-    expect(fake.requested("POST", "/im/v1/messages/om_7/reactions")[0]!.body).toEqual({ reaction_type: { emoji_type: "Typing" } });
-    await channel.working!.show(`feishu:#${GROUP}/om_7`);
-    expect(fake.requested("POST", "/im/v1/messages/om_7/reactions")).toHaveLength(1);
-
-    await channel.working!.stop!(`feishu:#${GROUP}/om_7`);
-    expect(fake.requested("DELETE", "/im/v1/messages/om_7/reactions/r1")).toHaveLength(1);
-
-    fake.route("POST", `/drive/v2/files/${DOC}/comments/reaction`, () => ({}));
-    await channel.working!.show(`${DOC_PLACE}/${COMMENT}/${FIRST}`);
-    expect(fake.requested("POST", "/im/v1/messages")).toEqual([]);
-    expect(fake.requested("POST", `/drive/v2/files/${DOC}/comments/reaction`)[0]!.body).toEqual({ action: "add", reaction_type: "Typing", reply_id: FIRST });
-    await channel.working!.stop!(`${DOC_PLACE}/${COMMENT}/${FIRST}`);
-    expect(fake.requested("POST", `/drive/v2/files/${DOC}/comments/reaction`)[1]!.body).toEqual({ action: "delete", reaction_type: "Typing", reply_id: FIRST });
-  });
-
-  it("puts the Typing reaction on the very reply whose comment notice woke the bot", async () => {
-    const { channel, fake, push } = await connect();
-    fake.route("GET", `/drive/v1/files/${DOC}/comments`, () => ({ items: [{ comment_id: COMMENT, quote: "第 3 行", reply_list: { replies: [{ reply_id: FIRST, user_id: ALICE, create_time: TIME, content: { elements: [{ type: "text_run", text_run: { text: "麻烦看下" } }] } }] } }], has_more: false }));
-    fake.route("GET", `/docx/v1/documents/${DOC}`, () => ({ document: { document_id: DOC, title: "发布计划" } }));
-    fake.route("POST", `/drive/v2/files/${DOC}/comments/reaction`, () => ({}));
-    const { stored } = await push([pushed("drive.notice.comment_add_v1", { file_token: DOC, file_type: "docx", comment_id: COMMENT, reply_id: FIRST, is_mentioned: true, from_open_id: ALICE, to_open_id: "ou_bot" })]);
-    await channel.translate(stored[0]!.raw);
-
-    await channel.working!.show(`${DOC_PLACE}/${COMMENT}`);
-    expect(fake.requested("POST", `/drive/v2/files/${DOC}/comments/reaction`)[0]!.body).toEqual({ action: "add", reaction_type: "Typing", reply_id: FIRST });
-    expect(fake.requested("GET", `/drive/v1/files/${DOC}/comments/${COMMENT}/replies`)).toEqual([]);
-  });
-
-  it("puts the Typing reaction on the newest reply of a comment when the wake names only the comment", async () => {
-    const { channel, fake } = await connect();
-    fake.route("POST", `/drive/v2/files/${DOC}/comments/reaction`, () => ({}));
-    fake.route("GET", `/drive/v1/files/${DOC}/comments/${COMMENT}/replies`, () => ({
-      items: [
-        { reply_id: FIRST, user_id: ALICE, create_time: TIME },
-        { reply_id: SECOND, user_id: BOB, create_time: TIME + 60_000 },
-      ],
-      has_more: false,
-    }));
-    const at = `${DOC_PLACE}/${COMMENT}`;
-
-    await channel.working!.show(at);
-    expect(fake.requested("POST", `/drive/v2/files/${DOC}/comments/reaction`)[0]!.body).toEqual({ action: "add", reaction_type: "Typing", reply_id: SECOND });
-
-    await channel.working!.stop!(at);
-    expect(fake.requested("POST", `/drive/v2/files/${DOC}/comments/reaction`)[1]!.body).toEqual({ action: "delete", reaction_type: "Typing", reply_id: SECOND });
-    expect(fake.requested("GET", `/drive/v1/files/${DOC}/comments/${COMMENT}/replies`)).toHaveLength(1);
   });
 
   it("calls any API with the token kept inside, uploads a local file, and stores a message it posts as the bot's own", async () => {
@@ -1323,8 +1241,8 @@ describe("Feishu channel: addresses", () => {
 
   it("owns a document's comments and finds the document as their place", async () => {
     const channel: ChannelAdapter = await createChannel({ id: "feishu", type: "feishu", secrets: "/x.env", domain: "lark" }, { botDir: "/tmp", botName: "Pots", log: () => {} });
-    expect(channel.owns(`${DOC_PLACE}/${COMMENT}/${SECOND}`)).toBe(true);
-    expect(channel.placeOf(`${DOC_PLACE}/${COMMENT}/${SECOND}`)).toBe(DOC_PLACE);
+    expect(channel.owns(`${DOC_PLACE}/7600000000000000001/7600000000000000002`)).toBe(true);
+    expect(channel.placeOf(`${DOC_PLACE}/7600000000000000001/7600000000000000002`)).toBe(DOC_PLACE);
     expect(channel.placeOf(DOC_PLACE)).toBe(DOC_PLACE);
     expect(channel.placeOf("feishu:doc/sheet/shtcnSheet00000000000000001")).toBe("feishu:doc/sheet/shtcnSheet00000000000000001");
     expect(() => channel.placeOf("feishu:doc/docx")).toThrow(/bad feishu address/);

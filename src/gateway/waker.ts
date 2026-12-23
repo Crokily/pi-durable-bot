@@ -1,5 +1,5 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
-import type { Address, FileInfo, PlaceInfo } from "../core/channel.ts";
+import type { Address, FileInfo, Happening, PlaceInfo } from "../core/channel.ts";
 import { type Judge, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, OwnMessage, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -355,12 +355,27 @@ export class Waker extends Context.Service<
           for (const { message, status, at } of yield* log.receipts([...new Set([...addresses, ...newReceipts])])) {
             receipts.set(message, [...(receipts.get(message) ?? []), { status, at }]);
           }
-          const wakeEvents = events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, receipts, files[index]!));
+          const earlier = events[0]!.place_kind === "document" ? yield* earlierInThreads(events, messages) : new Map<number, LoggedMessage[]>();
+          const wakeEvents = events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, receipts, files[index]!, earlier.get(event.id)));
           const quoted = new Set(wakeEvents.flatMap((event) => [event.replyTo?.message, event.threadStart && event.thread]));
           const own = newReceipts
             .filter((message) => !quoted.has(message))
             .map((message): OwnMessage => ({ message, ...(messages.get(message)?.text ? { text: messages.get(message)!.text } : {}), receipts: receipts.get(message)! }));
           return { events: wakeEvents, ...(own.length ? { receipts: own } : {}) };
+        });
+
+      const earlierInThreads = (events: readonly UndecidedEvent[], messages: ReadonlyMap<Address, LoggedMessage>) =>
+        Effect.gen(function* () {
+          const shown = new Set(events.map((event) => event.message));
+          const earlier = new Map<number, LoggedMessage[]>();
+          for (const event of events) {
+            const logged = event.message ? messages.get(event.message) : undefined;
+            if (!event.thread || !logged) continue;
+            const before = (yield* log.replies([event.thread], logged)).filter((m) => m.deleted_at === null && !shown.has(m.address));
+            for (const m of before) shown.add(m.address);
+            earlier.set(event.id, before);
+          }
+          return earlier;
         });
 
       const describe = (event: UndecidedEvent): Effect.Effect<NewEvent, LogError> =>
@@ -504,11 +519,13 @@ function toWakeEvent(
   threadNames: ReadonlyMap<string, string>,
   receipts: ReadonlyMap<Address, readonly Receipt[]>,
   files: readonly WakeFile[],
+  earlier: readonly LoggedMessage[] = [],
 ): WakeEvent {
   const logged = event.message ? messages.get(event.message) : undefined;
   const root = event.thread && event.thread !== event.message ? messages.get(event.thread) : undefined;
   const answered = logged?.reply_to ? messages.get(logged.reply_to) : undefined;
   const threadName = event.thread ? threadNames.get(event.thread) : undefined;
+  const quote = logged?.quote && !logged.reply_to ? (JSON.parse(logged.quote) as NonNullable<Happening["quote"]>).text : undefined;
   const text = event.kind === "message" || event.kind === "edit" ? (logged?.text ?? event.text) : event.kind === "update" ? null : event.text;
   return {
     id: event.id,
@@ -524,6 +541,8 @@ function toWakeEvent(
     ...(event.kind === "message" && logged?.edited_at != null ? { edited: true } : {}),
     ...(MESSAGE_KINDS.has(event.kind) && logged?.deleted_at != null ? { deleted: true } : {}),
     ...(root ? { threadStart: shownMessage(root, receipts) } : {}),
+    ...(earlier.length ? { earlier: earlier.map((m) => ({ ...shownMessage(m, receipts), at: m.at })) } : {}),
+    ...(quote ? { quote } : {}),
     ...(logged?.reply_to ? { replyTo: { message: logged.reply_to, ...(answered ? shownMessage(answered, receipts) : {}) } } : {}),
     ...(files.length ? { files } : {}),
   };

@@ -802,12 +802,12 @@ export class Bot implements WakeTarget {
   }
 
   async deliver(wake: PlaceWake, caller?: TelemetrySpan): Promise<Delivered> {
-    const me = this.#gateway.channels.find((channel) => channel.owns(wake.place.address))?.me;
+    const channel = this.#gateway.channels.find((channel) => channel.owns(wake.place.address));
     const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
-    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), me, children, this.#agent.backgroundCommands());
+    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), channel?.me, children, this.#agent.backgroundCommands());
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
-    const at = about?.thread ?? about?.message;
+    const at = channel?.working?.on === "message" ? (about?.message ?? about?.thread) : (about?.thread ?? about?.message);
     const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
     const dm = wake.place.kind === "dm" && wrote;
     const { provider, modelId } = modelRef(this.#definition.model);

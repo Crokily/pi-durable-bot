@@ -137,13 +137,13 @@ const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definiti
 
 export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (place, thread, message, person, to_address) hold the address strings that the pots command takes.
 - gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
-  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), connection (the channel was connected or disconnected; its text says why), receipt (what became of a message of yours, as far as the platform tells: message is that message, person who got or read it, text sent, delivered, read or played), state (a change in the platform's own records that it sends unasked, such as a server's roles; text is the platform's name for it) or other (an event Pots has no word for, such as a comment on a document; text is the platform's name for it, raw its data).
+  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), connection (the channel was connected or disconnected; its text says why), receipt (what became of a message of yours, as far as the platform tells: message is that message, person who got or read it, text sent, delivered, read or played), state (a change in the platform's own records that it sends unasked, such as a server's roles; text is the platform's name for it) or other (an event Pots has no word for, such as an approval; text is the platform's name for it, raw its data).
   text: the message text for message and edit, the emoji for reactions, what happened for system, interaction, form and form_opened. from_me = 1: done by you (for update: a change to your own message). raw: the platform's data (JSON), for details and for call.
   wake: how the gateway handled the event: self (yours, no notice), log (only logged), unlisted (neither its person, place nor thread is in its channel's wakeFrom: only who, where, when and the kind are kept, for state and other with the platform's name for it, and for join and leave who did it; no text, files or raw, and no gw_messages row), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
 - gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place, quote, forwarded_from, previews, deleted_text)
-  One row per message with its current text. thread: the thread the message is in; the first message of a thread has its own address there. reply_to: the message it answers, where the platform marks a reply (Discord, Telegram, Teams chats). also_in_place = 1: a reply in a thread that the place shows too (Slack's "Also send to channel"). quote: the line the app draws above a reply, as the reply carries it (JSON: author, text). forwarded_from: set for a forwarded message, to where it comes from ('' when the platform does not say). previews: link previews (JSON: site, title, text, url).
+  One row per message with its current text. thread: the thread the message is in; the first message of a thread has its own address there. reply_to: the message it answers, where the platform marks a reply (Discord, Telegram, Teams chats). also_in_place = 1: a reply in a thread that the place shows too (Slack's "Also send to channel"). quote: the line the app draws above a reply, as the reply carries it, or the passage that a comment in a document is on (JSON: author, text). forwarded_from: set for a forwarded message, to where it comes from ('' when the platform does not say). previews: link previews (JSON: site, title, text, url).
   deleted_at is set for deleted messages; the text stays. deleted_text: the line the platform shows in a deleted message's place, if any. mentions and files are JSON.
-- gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group or forum (a list of threads, such as a Discord forum or a Telegram group with topics). description: what the place is for, as the platform shows it.
+- gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group, forum (a list of threads, such as a Discord forum or a Telegram group with topics) or document (each comment in it is a thread). description: what the place is for, as the platform shows it.
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
 - gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers). state: sent, unsent (it did not go out), or sending (on its way, or it is not known whether it went out).
@@ -737,7 +737,16 @@ async function applyOne(
         h.message,
       );
       await joinThread(tx, h.message, thread, h.threadRoot);
-      return { id: undefined, dropsRaw: hidesNested };
+      const cameEarlier = h.past
+        ? undefined
+        : await tx.get<{ id: number }>(
+            "UPDATE gw_events SET wake = NULL, mentions_me = ?, inbox_event = ?, raw = ? WHERE message = ? AND kind = 'message' AND wake = 'log' RETURNING id",
+            h.mentionsMe ? 1 : 0,
+            eventId,
+            raw,
+            h.message,
+          );
+      return { id: cameEarlier?.id, dropsRaw: hidesNested };
     }
     // Microsoft Graph gives a chat's message without its thread: replyToId is for channels only. https://learn.microsoft.com/en-us/graph/api/resources/chatmessage
     const before = await tx.all<{ thread: string | null }>("SELECT thread FROM gw_events WHERE message = ? AND kind = 'message' AND wake = 'unlisted'", h.message);

@@ -82,7 +82,8 @@ export class Outbox extends Context.Service<
           const unclear = (cause: unknown) => ChannelError.from(adapter.id, Unclear.from(cause));
           let mayHaveGone = false;
           if (record && adapter.findSent && adapter.canFindSent?.(address) !== false) {
-            const found = yield* platform(adapter.id, () => adapter.findSent!(address, sendId, record.created_at, record.text)).pipe(
+            const ofOtherSends = yield* log.messagesOfOtherSends(sendId);
+            const found = yield* platform(adapter.id, () => adapter.findSent!(address, sendId, record.created_at, record.text, ofOtherSends)).pipe(
               Effect.catch((error) => {
                 mayHaveGone = true;
                 return own && error.cause instanceof Unclear ? Effect.succeed(undefined) : Effect.fail(unclear(error.cause));

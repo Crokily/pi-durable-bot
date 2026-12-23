@@ -636,8 +636,9 @@ export class FeishuChannel implements ChannelAdapter {
 
   async #comment(notice: CommentNotice, e: any, at: number): Promise<Happening[]> {
     const { file, comment } = notice;
-    const { quote, before, reply, unread } = await this.#readComment(notice);
-    const said: CommentReply = { reply_id: notice.reply, user_id: doerOf(e) ?? notice.by, ...reply };
+    const by = doerOf(e) ?? notice.by;
+    const { quote, before, reply, unread } = await this.#readComment({ ...notice, ...(by ? { by } : {}) });
+    const said: CommentReply = { reply_id: notice.reply, user_id: by, ...reply };
     await Promise.all([...new Set([...before, said].flatMap((each) => [each.user_id ?? [], personsIn(each)].flat()))].map((id) => this.#personInfo(id)));
     const earlier: Happening[] = [];
     for (const each of before) earlier.push({ ...(await this.#commentReply(file, comment, each, each, at)), past: true });
@@ -692,11 +693,11 @@ export class FeishuChannel implements ChannelAdapter {
     }
   }
 
-  async #lookUpComment({ file, comment, reply }: CommentNotice, signal: AbortSignal): Promise<CommentRead> {
+  async #lookUpComment({ file, comment, reply, by }: CommentNotice, signal: AbortSignal): Promise<CommentRead> {
     const { items } = (await this.#api("POST", `${commentsPath(file)}/batch_query`, { file_type: file.type, user_id_type: "open_id" }, { body: { comment_ids: [comment] }, signal })) as { items?: DocComment[] };
     const item = items?.[0];
     if (!item) return { before: [] };
-    const find = (replies: readonly CommentReply[]) => (reply ? replies.findIndex((each) => each.reply_id === reply) : replies.length - 1);
+    const find = (replies: readonly CommentReply[]) => replies.findLastIndex((each) => (reply ? each.reply_id === reply : by === undefined || each.user_id === by));
     let replies = item.reply_list?.replies ?? [];
     if (item.has_more || find(replies) < 0) replies = await this.#commentReplies(file, comment, signal);
     const at = find(replies);
@@ -1035,15 +1036,14 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   /** A reply has no idempotency key, so the bot looks for the words it sent: https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/create */
-  async findSent(to: Address, sendId: string, since: number, text: string): Promise<SentMessage | undefined> {
+  async findSent(to: Address, sendId: string, since: number, text: string, ofOtherSends: ReadonlySet<Address>): Promise<SentMessage | undefined> {
     const { file, comment } = this.#commentOf(to)!;
     const wanted: CommentReply = { content: { elements: commentElements(text, this.#mentionPattern()) } };
     const until = Date.now() + COMMENT_LAG_MS;
     for (;;) {
       for (const reply of await this.#commentReplies(file, comment, this.#stopping.signal)) {
         if (reply.user_id !== this.#bot?.openId || (msOf(reply.create_time) ?? 0) < since - SENT_CLOCK_SKEW_MS || !sameWords(reply, wanted)) continue;
-        const logged = (await this.#sink?.logged(this.#docReply(file, comment, reply.reply_id), "own")) as Partial<Extract<Raw, { source: "comment" }>>[] | undefined;
-        if (!logged?.some((raw) => raw.sendId !== undefined && raw.sendId !== sendId)) return this.#sentComment(file, comment, reply, sendId);
+        if (!ofOtherSends.has(this.#docReply(file, comment, reply.reply_id))) return this.#sentComment(file, comment, reply, sendId);
       }
       if (Date.now() >= until) return undefined;
       await sleep(1_000, undefined, { signal: this.#stopping.signal });

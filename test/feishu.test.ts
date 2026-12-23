@@ -618,6 +618,15 @@ describe("Feishu channel: document comments", () => {
     expect(await one(event)).toMatchObject([{ ...given, mentionsMe: true }]);
   });
 
+  it("gives what the person of the notice wrote when the notice does not name the reply and someone replied since", async () => {
+    const { docs, one } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [mention("ou_bot"), said(" when?")]);
+    const event = docs.notice(DOC, comment, reply);
+    delete event.event.reply_id;
+    docs.reply(DOC, comment, BOB, [said("I also want to know")]);
+    expect(await one(event)).toMatchObject([{ message: `${DOC_PLACE}/${comment}/${reply}`, person: { address: `feishu:@${ALICE}` }, text: "@Pots when?", mentionsMe: true }]);
+  });
+
   it("reads again when Feishu does not show the reply of the notice yet", async () => {
     const { docs, one } = await connectDocs();
     const { comment } = docs.comment(DOC, BOB, "", [said("first")]);
@@ -667,19 +676,19 @@ describe("Feishu channel: document comments", () => {
   });
 
   it("finds a reply whose outcome was lost, but not one it wrote with another send, and cannot tell for a chat", async () => {
-    const { docs, channel, sink } = await connectDocs();
+    const { docs, channel } = await connectDocs();
     const { comment } = docs.comment(DOC, ALICE, "", [said("done?")]);
     const to = `${DOC_PLACE}/${comment}`;
     const since = Date.now();
     const other = await channel.send(to, "Yes <3", "send-1");
-    sink.logged = async (message) => (message === other.message ? [other.raw] : []);
+    const others = new Set([other.message]);
     docs.insteadOfNextAnswer = () => new Reply(504, { msg: "gateway timeout" });
     await expect(channel.send(to, "Yes <3", "send-2")).rejects.toThrow(/may have gone through/);
-    const found = await channel.findSent!(to, "send-2", since, "Yes <3");
+    const found = await channel.findSent!(to, "send-2", since, "Yes <3", others);
     expect(found!.place).toBe(DOC_PLACE);
     expect(found!.message).not.toBe(other.message);
     expect(await channel.translate(found!.raw)).toMatchObject([{ fromMe: true, sendId: "send-2", text: "Yes <3" }]);
-    expect(await channel.findSent!(to, "send-3", since, "No")).toBeUndefined();
+    expect(await channel.findSent!(to, "send-3", since, "No", others)).toBeUndefined();
     expect(channel.canFindSent!(to)).toBe(true);
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
   }, 15_000);

@@ -178,7 +178,7 @@ export interface ChannelAdapter {
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage>;
   checkText?(to: Address, text: string, line?: AutomaticLine): string | undefined | Promise<string | undefined>;
-  findSent?(to: Address, sendId: string, since: number, text?: string): Promise<SentMessage | undefined>;
+  findSent?(to: Address, sendId: string, since: number, text?: string, ofOtherSends?: ReadonlySet<Address>): Promise<SentMessage | undefined>;
   canFindSent?(to: Address): boolean;
   readonly repeatsDroppedFor?: number;
   react(message: Address, emoji: string, remove: boolean): Promise<void>;

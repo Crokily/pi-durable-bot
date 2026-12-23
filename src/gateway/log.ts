@@ -304,6 +304,7 @@ export class MessageLog extends Context.Service<
     outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
     outboxUnsent(sendId: string): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
+    messagesOfOtherSends(sendId: string): Effect.Effect<ReadonlySet<Address>, LogError>;
   }
 >()("pots/gateway/MessageLog") {
   static layer(sql: Sql): Layer.Layer<MessageLog, LogError> {
@@ -648,6 +649,8 @@ function makeLog(sql: Sql): MessageLog["Service"] {
 
     outboxUnsent: (sendId) => db(() => sql.run("UPDATE gw_outbox SET state = 'unsent' WHERE send_id = ?", sendId)),
 
+    messagesOfOtherSends: (sendId) =>
+      db(async () => new Set((await sql.all<{ message: Address }>("SELECT message FROM gw_outbox WHERE send_id != ? AND message IS NOT NULL", sendId)).map((row) => row.message))),
     outboxDone: (sendId, message) =>
       dbAt((now) => sql.run("UPDATE gw_outbox SET state = 'sent', message = ?, sent_at = ? WHERE send_id = ?", message, now, sendId)),
   };

@@ -5,7 +5,6 @@ import { ADD_AGY, addLocalModel, aiChoices, type AIChoices, LOCAL_SERVERS, local
 import { modelRef } from "../agent/models.ts";
 import { createBot, firstWake, idFor, listBots } from "../bot/new-bot.ts";
 import type { Language } from "../core/language.ts";
-import { lingerCommand } from "../core/linger.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import type { Print } from "../gateway/config.ts";
@@ -416,7 +415,7 @@ export class SetupLinks {
         if (!existsSync(join(this.#options.botsDir, id, "bot.json"))) {
           const others = listBots(this.#options.botsDir).filter((each) => each !== id);
           const maker = { person: row.person, command: "pots init", page: scopeOf(row) } as const;
-          createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language, lingerCommand: lingerCommand() }) }, this.#options.botsDir);
+          createBot({ id, name: botName, model: row.model!, firstWake: firstWake({ id }, maker, others, { language }) }, this.#options.botsDir);
         }
         await this.#options.startBot(id);
       } catch (error) {

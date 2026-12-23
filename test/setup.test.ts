@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "node:http";
@@ -213,7 +213,7 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     writeFileSync(join(bin, "systemctl"), systemctl(home), { mode: 0o755 });
     const linger = join(home, "linger");
     writeFileSync(linger, "yes\n");
-    writeFileSync(join(bin, "loginctl"), `#!/bin/sh\n[ "$1" = show-user ] && exec cat "${linger}"\nexit 1\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "loginctl"), `#!/bin/sh\n[ "$1" = show-user ] && exec cat "${linger}"\n[ -e "${linger}-allowed" ] && echo yes > "${linger}"\n`, { mode: 0o755 });
     writeFileSync(join(bin, "sudo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     mkdirSync(join(home, "runtime"));
     const env = {
@@ -287,15 +287,43 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     const run = init();
     try {
       await waitFor(() => run.screen.includes("Waiting for the setup on the page."), { timeout: 60_000, what: "pots init waiting for the page" });
-      await waitFor(() => run.screen.includes(`Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once, with an administrator's password:\n  ${command}\n`), { timeout: 5_000, what: "the command" });
+      await waitFor(() => run.screen.includes(`Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once as an administrator (root):\n  ${command}\n`), { timeout: 5_000, what: "the command" });
       expect(run.screen).not.toContain("You can close this terminal");
-      expect(status()).toContain(`\nservice: installed (systemd --user)\nPots stops when you log out of this computer, as when you close SSH. To keep it on, run this once, with an administrator's password:\n  ${command}\n`);
+      expect(status()).toContain(`\nservice: installed (systemd --user)\nPots stops when you log out of this computer, as when you close SSH. To keep it on, run this once as an administrator (root):\n  ${command}\n`);
       writeFileSync(linger, "yes\n");
       await waitFor(() => run.screen.includes("Pots now stays on when you log out. You can close this terminal: the page does not need it."), { timeout: 30_000, what: "pots init saying that Pots stays on" });
       expect(status()).toMatch(/\nservice: installed \(systemd --user\)\npages: /);
     } finally {
       run.child.kill();
       await run.exited;
+      if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { how: "is told in its first wake that Pots stops at logout, where systemd does not allow lingering", allowed: false },
+    { how: "is told nothing of it, where installing the service turns lingering on", allowed: true },
+  ])("a bot that pots init makes in the terminal before the service is there $how", async ({ allowed }) => {
+    const { home, linger, env, stop } = setUp(
+      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n"${process.execPath}" "${POTS}" start > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
+    );
+    writeFileSync(linger, "no\n");
+    if (allowed) writeFileSync(`${linger}-allowed`, "");
+    mkdirSync(env.PI_CODING_AGENT_DIR);
+    copyFileSync(join(gateway.home, "pi", "models.json"), join(env.PI_CODING_AGENT_DIR, "models.json"));
+    const name = allowed ? "Lin" : "Lou";
+    try {
+      const child = spawn(process.execPath, [POTS, "init", "--yes", "--name", name, "--model", "fake/coworker", "--no-chat"], { env, stdio: ["ignore", "pipe", "inherit"] });
+      let screen = "";
+      child.stdout.on("data", (chunk: Buffer) => (screen += chunk.toString("utf8")));
+      expect(await new Promise((resolve) => child.on("close", resolve))).toBe(0);
+      const note = `turns it on, once, with: sudo loginctl enable-linger ${userInfo().username}.`;
+      const first = () => model.requests.map((each) => JSON.stringify(each)).find((each) => each.includes("This is your first start.") && each.includes(join(home, "pots")));
+      await waitFor(() => first() !== undefined, { timeout: 30_000, what: "the first wake" });
+      expect(first()!.includes(note)).toBe(!allowed);
+      expect(screen.includes("Pots stops when you log out")).toBe(!allowed);
+    } finally {
       if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
       rmSync(home, { recursive: true, force: true });
     }

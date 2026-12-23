@@ -13,7 +13,7 @@ import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.
 import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
-import { lingerCommand } from "../core/linger.ts";
+import { lingerCommand, lingers } from "../core/linger.ts";
 import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service } from "./service.ts";
 import { words } from "./words.ts";
 
@@ -232,7 +232,7 @@ const waitForPage = (link: string, stopsAtLogout: boolean) =>
     const w = words();
     for (let unanswered = 0; ; ) {
       yield* Effect.sleep("2 seconds");
-      if (stopsAtLogout && lingerCommand() === undefined) {
+      if (stopsAtLogout && lingers()) {
         stopsAtLogout = false;
         yield* Console.log(w.staysOn);
       }
@@ -267,7 +267,7 @@ const makeAndStart = (bot: { id: string; name: string; model: string; judge: str
       model: bot.model,
       judge: bot.judge,
       ...(about ? { about } : {}),
-      firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots init"), bot.others, { language: language(), lingerCommand: lingerCommand() }),
+      firstWake: firstWake({ id, ...(about ? { about } : {}) }, makerOf("pots init"), bot.others, { language: language() }),
     });
     yield* Console.log(w.created(dir));
     if (bot.noService || (bot.serviceProblem !== undefined && runningGateway() === undefined)) {

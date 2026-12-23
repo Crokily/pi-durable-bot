@@ -11,15 +11,13 @@ export const USER_UNIT = join(homedir(), ".config/systemd/user/pots.service");
  */
 export function lingerCommand(): string | undefined {
   if (process.platform !== "linux" || !existsSync(USER_UNIT)) return undefined;
-  const user = userInfo().username;
-  if (lingers(user)) return undefined;
-  const command = `loginctl enable-linger ${user}`;
-  return hasSudo() ? `sudo ${command}` : `su -c "${command}"`;
+  if (lingers()) return undefined;
+  return `${hasSudo() ? "sudo " : ""}loginctl enable-linger ${userInfo().username}`;
 }
 
-function lingers(user: string): boolean {
+export function lingers(): boolean {
   try {
-    return execFileSync("loginctl", ["show-user", user, "--property=Linger", "--value"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim() === "yes";
+    return execFileSync("loginctl", ["show-user", userInfo().username, "--property=Linger", "--value"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim() === "yes";
   } catch {
     return false;
   }

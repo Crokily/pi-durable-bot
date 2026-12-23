@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstWake } from "../src/bot/new-bot.ts";
+import { firstWake, withLogoutNote } from "../src/bot/new-bot.ts";
 import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
@@ -100,10 +100,9 @@ describe("a new bot's first start", () => {
   });
 
   it("asks for the command that keeps Pots on after a logout, only where Pots stops then", () => {
-    const command = "sudo loginctl enable-linger mia";
-    const wake = firstWake({ id: "pots" }, person, [], { language: "en", lingerCommand: command });
-    expect(wake).toContain(`turns it on: ${command}. Ask mia for it in your hello`);
-    expect(firstWake({ id: "pots" }, person, [], { language: "en" })).not.toMatch(/linger|logs out/);
+    const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
+    expect(withLogoutNote(wake, "sudo loginctl enable-linger mia")).toContain("turns it on, once, with: sudo loginctl enable-linger mia. Ask for it in your hello");
+    expect(withLogoutNote(wake, undefined)).not.toMatch(/linger|logs out/);
   });
 
   it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {

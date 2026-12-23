@@ -291,6 +291,15 @@ export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, 
           mkdirSync(dirname(files.user), { recursive: true });
           writeWhole(files.user, unitText(false));
         });
+        /*
+         * polkit decides who may turn on lingering.
+         * https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html#Security
+         */
+        const user = userInfo().username;
+        yield* exec("loginctl", ["enable-linger", user]).pipe(
+          Effect.catch(() => exec("sudo", ["-n", "loginctl", "enable-linger", user])),
+          Effect.ignore,
+        );
         yield* Effect.gen(function* () {
           yield* exec("systemctl", ["--user", "daemon-reload"]);
           yield* exec("systemctl", ["--user", "enable", "pots.service"]);
@@ -305,15 +314,6 @@ export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, 
                 })
               : Effect.void,
           ),
-        );
-        /*
-         * polkit decides who may turn on lingering.
-         * https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html#Security
-         */
-        const user = userInfo().username;
-        yield* exec("loginctl", ["enable-linger", user]).pipe(
-          Effect.catch(() => exec("sudo", ["-n", "loginctl", "enable-linger", user])),
-          Effect.ignore,
         );
       }),
     uninstall: () =>

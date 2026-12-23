@@ -34,8 +34,10 @@ function answersMe(event: UndecidedEvent): boolean {
   return ANSWER_KINDS.has(event.kind);
 }
 
+const known = (event: UndecidedEvent) => event.kind !== "other";
+
 function atOnce(event: UndecidedEvent): boolean {
-  return event.mentions_me === 1 || event.place_kind === "dm" || answersMe(event);
+  return event.mentions_me === 1 || (event.place_kind === "dm" && known(event)) || answersMe(event);
 }
 
 function debounceWait(settings: Pick<WakerSettings, "debounceMs" | "debounceMaxMs">, first: number, now: number): number {
@@ -145,7 +147,7 @@ export class Waker extends Context.Service<
             });
 
           if (bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
-          if (place.kind === "dm") return yield* deliver("dm", "dm");
+          if (place.kind === "dm" && events.some(known)) return yield* deliver("dm", "dm");
           if (events.some((event) => event.mentions_me)) return yield* deliver("mention", "mention");
           if (events.some(answersMe)) return yield* deliver("interaction", "interaction");
 

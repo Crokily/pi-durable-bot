@@ -609,6 +609,52 @@ describe("events that do not wake the bot, and events Pots has no word for", () 
   });
 });
 
+describe("an event Pots has no word for, in a DM, such as a person opening the chat", () => {
+  const opened: Happening = { ...message("dm-alice", "chat.opened"), kind: "other", message: undefined };
+  const open = Effect.gen(function* () {
+    const event = yield* logHappening(opened);
+    yield* (yield* Waker).add(event);
+    return event;
+  });
+
+  it.effect("goes to the judge, and its no wakes nobody; the person's message wakes the bot at once with the event before it", () => {
+    let asked = 0;
+    return withCore({ judge: { judge: async () => ((asked += 1), { related: 0, respond: 0 }) } }, (recorder) =>
+      Effect.gen(function* () {
+        yield* (yield* Channels).connect([new MemoryChannel()], () => ({}) as ChannelSink);
+        (yield* Waker).setTarget(recorder.target());
+        const event = yield* open;
+        yield* advance(3_000);
+        yield* settleUntil(() => asked === 1);
+        yield* settle;
+        assert.strictEqual(asked, 1);
+        assert.deepStrictEqual(yield* decisions([event!.id]), ["decided"]);
+        assert.deepStrictEqual(recorder.wakes, []);
+
+        yield* open;
+        yield* arrive("dm-alice", "hi");
+        yield* settleUntil(() => recorder.wakes.length === 1);
+        assert.strictEqual(asked, 1);
+        assert.deepStrictEqual(
+          recorder.wakes.map(({ wake, at }) => ({ reason: wake.reason, kinds: wake.events.map((each) => each.kind), at })),
+          [{ reason: "dm", kinds: ["other", "message"], at: 3_000 }],
+        );
+      }),
+    );
+  });
+
+  it.effect("wakes a bot with no judge, as any other event does", () =>
+    withCore({}, (recorder) =>
+      Effect.gen(function* () {
+        yield* (yield* Channels).connect([new MemoryChannel()], () => ({}) as ChannelSink);
+        (yield* Waker).setTarget(recorder.target());
+        yield* open;
+        yield* advance(3_000);
+        assert.deepStrictEqual(recorder.wakes.map(({ wake, at }) => [wake.reason, wake.events[0]!.text, at]), [["heard", "chat.opened", 3_000]]);
+      }),
+    ));
+});
+
 describe("reasons", () => {
   it.effect("a mention, a DM, no judge, and a place the bot works on", () =>
     withCore({}, (recorder) =>

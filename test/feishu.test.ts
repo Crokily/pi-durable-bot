@@ -262,12 +262,12 @@ describe("Feishu channel: receiving", () => {
     ]);
   });
 
-  it("gives the bot's own doing in such an event as its own, and the group the event names as its place", async () => {
+  it("gives the bot's own doing in such an event as its own, and the chat the event names as its place", async () => {
     const { one } = await connect();
     const [own] = await one(pushed("drive.notice.comment_add_v1", { comment_id: "7", notice_meta: { from_user_id: { open_id: "ou_bot" } } }));
     expect(own).toMatchObject({ kind: "other", person: { address: "feishu:@ou_bot" }, fromMe: true });
-    const [entered] = await one(pushed("im.chat.access_event.bot_p2p_chat_entered_v1", { chat_id: GROUP, operator_id: { open_id: ALICE }, last_message_id: "om_1" }));
-    expect(entered).toMatchObject({ kind: "other", place: { address: `feishu:#${GROUP}` }, person: { address: `feishu:@${ALICE}` }, text: "im.chat.access_event.bot_p2p_chat_entered_v1" });
+    const [entered] = await one(pushed("im.chat.access_event.bot_p2p_chat_entered_v1", { chat_id: DM, operator_id: { open_id: ALICE }, last_message_id: "om_1" }));
+    expect(entered).toMatchObject({ kind: "other", place: { address: `feishu:#${DM}`, kind: "dm" }, person: { address: `feishu:@${ALICE}` }, text: "im.chat.access_event.bot_p2p_chat_entered_v1" });
     const [edited] = await one(pushed("drive.file.edit_v1", { file_type: "docx", file_token: "doxcnTestToken", operator_id_list: [{ open_id: BOB }], subscriber_id_list: [{ open_id: ALICE }] }, String(TIME * 1000)));
     expect(edited).toMatchObject({ kind: "other", at: TIME, person: { address: `feishu:@${BOB}` } });
     const [profile] = await one(pushed("contact.user.updated_v3", { object: { open_id: ALICE, name: "Alice" }, old_object: { name: "Al" } }));

@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/whatsapp/index.ts";
 import type { ChannelAdapter, ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
+import type { PlaceWake } from "../src/core/wake.ts";
+import { Gateway } from "../src/gateway/gateway.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { PageHost } from "../src/pages/host.ts";
+import { FILES_DIR, SETTINGS } from "./support/core.ts";
 import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, changes, fakeWhatsApp, imageMessage, reactionMessage, signature, statusUpdate, textMessage, webhook } from "./support/whatsapp.ts";
 
 let dir: string;
@@ -539,26 +542,104 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
   });
 });
 
-describe("reactions in the log", () => {
-  it("leaves the log with the emoji the person has now, after a replace and a removal", async () => {
+describe("receipts of a message sent to a phone number", () => {
+  const dm = `whatsapp:#${PHONE_ID}/${BSUID}`;
+  const contacts = [{ wa_id: WA, user_id: BSUID, profile: { name: "Alice" } }];
+  const status = (id: string, value: string) => {
+    const payload = statusUpdate({ id, status: value, recipient_user_id: BSUID });
+    Object.assign(payload.entry[0]!.changes[0]!.value, { contacts });
+    return payload;
+  };
+
+  async function withGateway(body: (gateway: Gateway, page: ReturnType<typeof fakeHttp>, wakes: PlaceWake[]) => Promise<void>) {
+    const sql = await openDatabase(join(dir, "bot.sqlite"));
+    const gateway = await Gateway.open(sql, { bot: "ada", judge: () => undefined, settings: () => SETTINGS, fireTimer: async () => ({ submission: "timer" }), filesDir: FILES_DIR, print: () => {} });
+    const wakes: PlaceWake[] = [];
     const page = fakeHttp();
     channel = make(page.http);
-    await channel.start(sink());
-    const sql = await openDatabase(":memory:");
     try {
-      const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
-      const target = message("wamid.in.1");
-      const apply = async (id: string, raw: unknown) => {
-        await Effect.runPromise(log.apply("whatsapp", id, await channel.translate(raw)));
-        return (await Effect.runPromise(log.reactions([target]))).map((reaction) => [reaction.emoji, reaction.person]);
-      };
-      expect(await apply("e0", { ...textMessage("plan"), phoneNumberId: PHONE_ID })).toEqual([]);
-      expect(await apply("e1", { ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID })).toEqual([["👍", person]]);
-      expect(await apply("e2", { ...reactionMessage("wamid.in.1", "🎉"), phoneNumberId: PHONE_ID })).toEqual([["🎉", person]]);
-      expect(await apply("e3", { ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID })).toEqual([]);
+      await gateway.start({ name: "Ada", isWorkingOn: () => false, responsibilities: async () => "", deliver: async (wake) => ({ submission: String(wakes.push(wake)) }) }, [channel]);
+      await body(gateway, page, wakes);
     } finally {
+      await gateway.stop();
       await sql.close();
     }
+  }
+
+  it("shows them beside that message in the next wake, also after a restart, and when WhatsApp's ID for the person is not that number", async () => {
+    const sent: string[] = [];
+    await withGateway(async (gateway, page) => {
+      sent.push((await gateway.send("send-1", "whatsapp:@551199999999", "Can you ship today?")).message);
+      expect((await page.post(status("wamid.out.1", "delivered"))).status).toBe(200);
+    });
+    await withGateway(async (_, page, wakes) => {
+      await page.post(status("wamid.out.1", "read"));
+      await page.post(webhook([{ message: { ...textMessage("yes").message, from_user_id: BSUID }, contact: contacts[0]! }]));
+      await vi.waitFor(() => expect(wakes).toHaveLength(1));
+      expect(wakes[0]!.place.address).toBe(dm);
+      expect(wakes[0]!.receipts).toMatchObject([{ message: sent[0], text: "Can you ship today?", receipts: [{ status: "delivered" }, { status: "read" }] }]);
+    });
+  });
+
+  it.each([
+    ["send", () => channel.send(person, "Can you ship today?", "send-1")],
+    ["call", () => channel.call("messages", { messaging_product: "whatsapp", to: WA, type: "template", template: { name: "hello_world", language: { code: "en_US" } } })],
+  ])("names the message of a %s that WhatsApp has not answered yet", async (_, post) => {
+    const { page, store } = await started();
+    const answered = Promise.withResolvers<void>();
+    graph.script({ json: { messaging_product: "whatsapp", messages: [{ id: "wamid.out.1" }] }, after: answered.promise });
+    const sending = post();
+    await vi.waitFor(() => expect(graph.calls.at(-1)!.method).toBe("POST"));
+    const posted = page.post(status("wamid.out.1", "sent"));
+    await new Promise((resolve) => setImmediate(resolve));
+    answered.resolve();
+    await sending;
+    expect((await posted).status).toBe(200);
+    const raw = store.stored.find((entry) => entry.eventId === "wa-sent:wamid.out.1")!.raw;
+    expect(await channel.translate(raw)).toMatchObject([{ kind: "receipt", text: "sent", message: message("wamid.out.1"), person: { address: `whatsapp:@${BSUID}` } }]);
+  });
+});
+
+describe("reactions in the log", () => {
+  const target = message("wamid.in.1");
+  let sql: Awaited<ReturnType<typeof openDatabase>>;
+  let apply: (id: string, raw: unknown) => Promise<unknown>;
+
+  beforeEach(async () => {
+    await started();
+    sql = await openDatabase(":memory:");
+    const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+    apply = async (id, raw) => {
+      await Effect.runPromise(log.apply("whatsapp", id, await channel.translate(raw)));
+      return (await Effect.runPromise(log.reactions([target]))).map((reaction) => [reaction.emoji, reaction.person]);
+    };
+  });
+
+  afterEach(() => sql.close());
+
+  it("leaves the log with the emoji the person has now, after a replace and a removal", async () => {
+    expect(await apply("e0", { ...textMessage("plan"), phoneNumberId: PHONE_ID })).toEqual([]);
+    expect(await apply("e1", { ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID })).toEqual([["👍", person]]);
+    expect(await apply("e2", { ...reactionMessage("wamid.in.1", "🎉"), phoneNumberId: PHONE_ID })).toEqual([["🎉", person]]);
+    expect(await apply("e3", { ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID })).toEqual([]);
+  });
+
+  it("keeps the emoji the person has now when Meta delivers their older reactions late, and has those too", async () => {
+    const reaction = (id: string, timestamp: string, emoji?: string) => ({
+      message: { id, from: WA, timestamp, type: "reaction", reaction: { message_id: "wamid.in.1", ...(emoji ? { emoji } : {}) } },
+      phoneNumberId: PHONE_ID,
+    });
+    expect(await apply("e4", reaction("wamid.r.4", "1793080430", "👍"))).toEqual([["👍", person]]);
+    expect(await apply("e3", reaction("wamid.r.3", "1793080420"))).toEqual([["👍", person]]);
+    expect(await apply("e2", reaction("wamid.r.2", "1793080410", "🎉"))).toEqual([["👍", person]]);
+    expect(await apply("e1", reaction("wamid.r.1", "1793080400", "👍"))).toEqual([["👍", person]]);
+    const logged = await sql.all("SELECT inbox_event, kind, text FROM gw_events WHERE message = ? AND (kind = 'reaction_added' OR text = '') ORDER BY at", target);
+    expect(logged).toEqual([
+      { inbox_event: "e1", kind: "reaction_added", text: "👍" },
+      { inbox_event: "e2", kind: "reaction_added", text: "🎉" },
+      { inbox_event: "e3", kind: "reaction_removed", text: "" },
+      { inbox_event: "e4", kind: "reaction_added", text: "👍" },
+    ]);
   });
 });
 

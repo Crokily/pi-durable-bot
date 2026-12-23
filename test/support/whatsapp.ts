@@ -16,7 +16,7 @@ export interface Call {
   authorization: string | undefined;
 }
 
-type Answer = { status?: number; json?: unknown; bytes?: Uint8Array; hang?: boolean };
+type Answer = { status?: number; json?: unknown; bytes?: Uint8Array; hang?: boolean; after?: Promise<void> };
 
 export async function fakeWhatsApp() {
   const calls: Call[] = [];
@@ -51,7 +51,7 @@ export async function fakeWhatsApp() {
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const raw = Buffer.concat(chunks);
       const url = new URL(request.url ?? "/", "http://localhost");
       const call: Call = {
@@ -63,6 +63,7 @@ export async function fakeWhatsApp() {
       calls.push(call);
       const result = answer(call);
       if (result.hang) return;
+      await result.after;
       response.writeHead(result.status ?? 200, { "content-type": result.bytes ? "application/octet-stream" : "application/json" });
       response.end(result.bytes ?? JSON.stringify(result.json));
     });

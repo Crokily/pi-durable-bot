@@ -483,7 +483,7 @@ describe("Discord channel", () => {
   });
 
   it("logs the changes Discord sends unasked, and what it does not know, by Discord's name, with where and who", async () => {
-    const { gateway, translate } = await connect();
+    const { fake, gateway, translate } = await connect();
     const pinned = { guild_id: "10", channel_id: "20", last_pin_timestamp: "2026-12-19T10:17:31+00:00" };
     const role = { guild_id: "10", role: { id: "70", name: "ops", permissions: "0", position: 1, color: 0, hoist: false, managed: false, mentionable: true, flags: 0 } };
     await gateway([["THREAD_CREATE", thread("600", "20", "Release plan")]]);
@@ -497,6 +497,7 @@ describe("Discord channel", () => {
       ["MESSAGE_REACTION_REMOVE_ALL", { channel_id: "20", message_id: "501", guild_id: "10" }],
       ["ENTITLEMENT_CREATE", { id: "80", sku_id: "81", application_id: "100", user_id: "100", type: 8, deleted: false }],
       ["SOMETHING_NEW", { channel_id: "20", guild_id: "10", detail: "x" }],
+      ["CHANNEL_DELETE", { ...textChannel("21", "ideas", 15), guild_id: "10" }],
     ]);
     const happenings = (await Promise.all(events.map((event) => translate(event.raw)))).flat();
     expect(happenings.map((h) => [h.kind, h.text, h.place?.address, h.message ?? h.thread, h.person?.address])).toEqual([
@@ -509,7 +510,10 @@ describe("Discord channel", () => {
       ["state", "MESSAGE_REACTION_REMOVE_ALL", "discord:#20", "discord:#20/501", undefined],
       ["state", "ENTITLEMENT_CREATE", undefined, undefined, "discord:@100"],
       ["state", "SOMETHING_NEW", "discord:#20", undefined, undefined],
+      ["state", "CHANNEL_DELETE", "discord:#21", undefined, undefined],
     ]);
+    expect(happenings.at(-1)!.place).toEqual({ address: "discord:#21", kind: "forum" });
+    expect(fake.requested("GET", "/channels/\\d+")).toEqual([]);
     expect(happenings[2]!.raw).toEqual(role);
     expect(happenings[3]!.raw).toEqual({ id: "10", name: "Lab" });
   });

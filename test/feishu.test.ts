@@ -236,6 +236,7 @@ describe("Feishu channel: receiving", () => {
       { kind: "receipt", at: readAt, place: { address: `feishu:#${DM}`, kind: "dm" }, message: sent.message, person: { address: `feishu:@${ALICE}`, name: "Alice" }, fromMe: false, text: "read" },
       { kind: "receipt", message: `feishu:#${DM}/om_earlier`, text: "read" },
     ]);
+    expect(receipts.map((receipt) => (receipt.raw as { message_id_list: string[] }).message_id_list)).toEqual([[id], ["om_earlier"]]);
     expect(fake.requested("GET", "/im/v1/messages/.*")).toEqual([]);
   });
 

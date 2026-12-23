@@ -322,13 +322,14 @@ class WhatsAppChannel implements ChannelAdapter {
       const reacted = message.reaction.message_id;
       if (!reacted) return [{ ...base, kind: "other", text: "message reaction" }];
       const address = await this.#addressOf(reacted, place.address);
-      const { previous, until } = this.#reacted(address, message.id, emoji, at);
+      const { previous, next } = this.#reacted(address, message.id, emoji, at);
+      const change = { ...base, message: address, ...(next ? { past: true } : {}) };
       const happenings: Happening[] = [];
       // When the person takes a reaction away, the webhook leaves out emoji: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/reaction
-      if (previous && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
-      if (emoji) happenings.push({ ...base, kind: "reaction_added", message: address, text: emoji });
-      else if (!previous) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
-      if (emoji && until !== undefined) happenings.push({ ...base, kind: "reaction_removed", at: until, message: address, text: emoji });
+      if (previous && previous !== emoji) happenings.push({ ...change, kind: "reaction_removed", text: previous });
+      if (emoji) happenings.push({ ...change, kind: "reaction_added", text: emoji });
+      else if (!previous) happenings.push({ ...change, kind: "reaction_removed", text: "" });
+      if (emoji && next && next.emoji !== emoji) happenings.push({ ...change, kind: "reaction_removed", at: next.at, text: emoji });
       return happenings;
     }
     if (message.type === "system") {
@@ -378,10 +379,10 @@ class WhatsAppChannel implements ChannelAdapter {
     return { address: this.person(user), ...(name ? { name } : {}), ...(shown && shown !== name ? { realName: shown } : {}) };
   }
 
-  #reacted(message: Address, id: string, emoji: string, at: number): { previous: string; until?: number } {
+  #reacted(message: Address, id: string, emoji: string, at: number): { previous: string; next?: { emoji: string; at: number } } {
     const known = this.#state.reactions[message];
     if (known?.id === id) return { previous: known.replaced };
-    if (known && known.at > at) return { previous: "", ...(known.emoji === emoji ? {} : { until: known.at }) };
+    if (known && known.at > at) return { previous: "", next: known };
     const replaced = known?.emoji ?? "";
     const reactions = { ...this.#state.reactions };
     delete reactions[message];

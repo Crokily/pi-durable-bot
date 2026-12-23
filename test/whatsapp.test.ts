@@ -542,6 +542,21 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
   });
 });
 
+async function withGateway(body: (gateway: Gateway, page: ReturnType<typeof fakeHttp>, wakes: PlaceWake[]) => Promise<void>) {
+  const sql = await openDatabase(join(dir, "bot.sqlite"));
+  const gateway = await Gateway.open(sql, { bot: "ada", judge: () => undefined, settings: () => SETTINGS, fireTimer: async () => ({ submission: "timer" }), filesDir: FILES_DIR, print: () => {} });
+  const wakes: PlaceWake[] = [];
+  const page = fakeHttp();
+  channel = make(page.http);
+  try {
+    await gateway.start({ name: "Ada", isWorkingOn: () => false, responsibilities: async () => "", deliver: async (wake) => ({ submission: String(wakes.push(wake)) }) }, [channel]);
+    await body(gateway, page, wakes);
+  } finally {
+    await gateway.stop();
+    await sql.close();
+  }
+}
+
 describe("a message whose address has a phone number, once WhatsApp gives the person's BSUID", () => {
   const dm = `whatsapp:#${PHONE_ID}/${BSUID}`;
   const contacts = [{ wa_id: WA, user_id: BSUID, profile: { name: "Alice" } }];
@@ -550,21 +565,6 @@ describe("a message whose address has a phone number, once WhatsApp gives the pe
     Object.assign(payload.entry[0]!.changes[0]!.value, { contacts });
     return payload;
   };
-
-  async function withGateway(body: (gateway: Gateway, page: ReturnType<typeof fakeHttp>, wakes: PlaceWake[]) => Promise<void>) {
-    const sql = await openDatabase(join(dir, "bot.sqlite"));
-    const gateway = await Gateway.open(sql, { bot: "ada", judge: () => undefined, settings: () => SETTINGS, fireTimer: async () => ({ submission: "timer" }), filesDir: FILES_DIR, print: () => {} });
-    const wakes: PlaceWake[] = [];
-    const page = fakeHttp();
-    channel = make(page.http);
-    try {
-      await gateway.start({ name: "Ada", isWorkingOn: () => false, responsibilities: async () => "", deliver: async (wake) => ({ submission: String(wakes.push(wake)) }) }, [channel]);
-      await body(gateway, page, wakes);
-    } finally {
-      await gateway.stop();
-      await sql.close();
-    }
-  }
 
   it("shows its receipts beside it in the next wake, also after a restart, and when WhatsApp's ID for the person is not that number", async () => {
     const sent: string[] = [];
@@ -613,6 +613,19 @@ describe("a message whose address has a phone number, once WhatsApp gives the pe
     } finally {
       await sql.close();
     }
+  });
+
+  it("leaves the number the bot answers from as the one the person wrote to, when a receipt comes for another number's message", async () => {
+    const other = "999999999999999";
+    await withGateway(async (gateway, page, wakes) => {
+      await gateway.call("whatsapp", "messages", { messaging_product: "whatsapp", to: WA, type: "template", template: { name: "hello_world", language: { code: "en_US" } } });
+      await page.post(webhook([{ message: { ...textMessage("where is my order?").message, from_user_id: BSUID }, contact: contacts[0]! }], other));
+      await page.post(status("wamid.out.1", "read"));
+      await page.post(webhook([{ message: { ...textMessage("hello?", { id: "wamid.in.2" }).message, from_user_id: BSUID }, contact: contacts[0]! }], other));
+      await vi.waitFor(() => expect(wakes).toHaveLength(2));
+      await gateway.send("send-1", `whatsapp:@${BSUID}`, "It is on its way.");
+      expect(graph.calls.at(-1)!.path).toBe(`/v25.0/${other}/messages`);
+    });
   });
 
   it("names the person's own message from before, when they quote it", async () => {
@@ -667,6 +680,20 @@ describe("reactions in the log", () => {
     expect(await apply("e1", { ...reactionMessage("wamid.in.1", "👍"), phoneNumberId: PHONE_ID })).toEqual([["👍", person]]);
     expect(await apply("e2", { ...reactionMessage("wamid.in.1", "🎉"), phoneNumberId: PHONE_ID })).toEqual([["🎉", person]]);
     expect(await apply("e3", { ...reactionMessage("wamid.in.1", ""), phoneNumberId: PHONE_ID })).toEqual([]);
+  });
+
+  it("does not wake the bot for a reaction or a removal that Meta delivers after the person's newer one", async () => {
+    await channel.stop();
+    const reaction = (id: string, timestamp: string, emoji?: string) =>
+      webhook([{ message: { id, from: WA, timestamp, type: "reaction", reaction: { message_id: "wamid.out.1", ...(emoji ? { emoji } : {}) } } }]);
+    await withGateway(async (_, page, wakes) => {
+      await page.post(reaction("wamid.r.3", "1793080420", "👎"));
+      await page.post(reaction("wamid.r.2", "1793080410"));
+      await page.post(reaction("wamid.r.1", "1793080400", "👍"));
+      await page.post(webhook([textMessage("so, no")]));
+      await vi.waitFor(() => expect(wakes.at(-1)?.events.at(-1)?.text).toBe("so, no"));
+      expect(wakes.flatMap((wake) => wake.events).map((event) => [event.kind, event.text])).toEqual([["reaction_added", "👎"], ["message", "so, no"]]);
+    });
   });
 
   it("keeps the emoji the person has now when Meta delivers their older reactions late, and has those too", async () => {

@@ -406,7 +406,17 @@ class SlackChannel implements ChannelAdapter {
       fromMe: user !== undefined && user === this.#botUserId,
       text: name,
       raw: event,
+      ...this.#nestedItem(event),
     };
+  }
+
+  /** A pin's event has the pinned message: https://docs.slack.dev/reference/events/pin_removed */
+  #nestedItem(event: Record<string, any>): { nested?: NonNullable<Happening["nested"]> } {
+    const message = event.item?.message as SlackMessage | undefined;
+    const author = message && authorOf(message);
+    if (!message || (author !== undefined && author === this.#botUserId)) return {};
+    const { user, bot_id, ts, thread_ts } = message;
+    return nestedOf([author && this.person(author)], { ...event, item: { ...event.item, message: { user, bot_id, ts, thread_ts } } });
   }
 
   async #translateMessageEvent(event: SlackRawEvent, at: number): Promise<Happening[]> {

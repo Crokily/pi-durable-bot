@@ -540,7 +540,7 @@ export class FeishuChannel implements ChannelAdapter {
           ...(person ? { person } : {}),
           fromMe: false,
           text: "read",
-          raw: e,
+          raw: id ? { ...e, message_id_list: [id] } : e,
         }));
       }
       default:

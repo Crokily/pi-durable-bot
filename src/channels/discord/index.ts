@@ -526,7 +526,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "THREAD_UPDATE":
       case "THREAD_DELETE": {
         const thread = d as ApiChannel;
-        if (!thread.parent_id) return [await this.#stateChange(raw)];
+        if (!thread.parent_id) return [this.#stateChange(raw)];
         const where = { place: thread.parent_id, thread: thread.id };
         const owner = t === "THREAD_CREATE" ? thread.owner_id : undefined;
         return [
@@ -546,7 +546,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "GUILD_CREATE":
         return [{ kind: "join", at: Date.parse(d.joined_at) || at, ...this.#meAsPerson(), fromMe: false, text: `added to the server "${d.name}" (ID ${d.id})`, raw: d }];
       case "GUILD_DELETE": {
-        if (d.unavailable) return [await this.#stateChange(raw)];
+        if (d.unavailable) return [this.#stateChange(raw)];
         const name = this.#guilds.get(d.id)?.guild.name;
         return [{ kind: "leave", at, ...this.#meAsPerson(), fromMe: false, text: `removed from the server ${name ? `"${name}" ` : ""}(ID ${d.id})`, raw: d }];
       }
@@ -555,27 +555,30 @@ export class DiscordChannel implements ChannelAdapter {
         if (d.type === InteractionType.ApplicationCommandAutocomplete) return [];
         return [await this.#interaction(d, at, parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined), raw.form)];
       default:
-        return [await this.#stateChange(raw)];
+        return [this.#stateChange(raw)];
     }
   }
 
   /** Pots' intents choose these events, and no one asked for one of them: https://docs.discord.com/developers/events/gateway#list-of-intents */
-  async #stateChange({ t, d, at, parent }: Extract<Raw, { source: "gateway" }>): Promise<Happening> {
+  #stateChange({ t, d, at, parent }: Extract<Raw, { source: "gateway" }>): Happening {
     const channel: string | undefined = d.channel_id ?? (/^(VOICE_)?(CHANNEL|THREAD)_/.test(t) ? d.id : undefined);
-    const where = channel ? await this.#locate(channel, t.startsWith("CHANNEL_") ? d.type : undefined, parent) : undefined;
+    const above = parent ?? this.#parentOf(channel);
+    const where = channel ? (above ? { place: above, thread: channel } : { place: channel }) : undefined;
     const server: string | undefined = d.guild_id ?? (t.startsWith("GUILD_") ? d.id : undefined);
-    const user: ApiUser | string | undefined = d.user ?? d.user_id;
+    const type: number | undefined = where && (this.#channels.get(where.place)?.channel.type ?? (t.startsWith("CHANNEL_") ? d.type : undefined));
+    const isDm = type === DM || (type === undefined && !server);
+    const user: string | undefined = d.user?.id ?? d.user_id;
     return {
       kind: "state",
       at,
       ...(where
         ? {
-            place: await this.#placeInfo(where.place, d.guild_id),
+            place: { address: this.place(where.place), kind: isDm ? "dm" : type === GROUP_DM ? "group" : FORUMS.has(type!) ? "forum" : "channel" },
             ...(where.thread ? { thread: this.#threadAt(where) } : {}),
             ...(d.message_id ? { message: this.#messageAt(where, d.message_id) } : {}),
           }
         : {}),
-      ...(user ? { person: await this.#personInfo(user) } : {}),
+      ...(user ? { person: { address: this.person(user) } } : {}),
       fromMe: false,
       text: where || !server ? t : `${t}, server ${server}`,
       raw: d,

@@ -704,7 +704,7 @@ async function applyOne(
   if (unlisted) return { id: await applyUnlisted(tx, channel, eventId, h, thread, now), dropsRaw: true };
   const hidesNested = wakeFrom !== undefined && h.nested !== undefined && !onList(wakeFrom, h.nested.person, place, thread);
 
-  if (h.place) await putPlace(tx, channel, h.placeName ? { ...h.place, name: h.placeName } : h.place, now);
+  if (h.place && h.kind !== "receipt") await putPlace(tx, channel, h.placeName ? { ...h.place, name: h.placeName } : h.place, now);
   if (h.person) await putPerson(tx, channel, h.person, now);
   if (h.thread && h.threadName) {
     await tx.run(
@@ -786,13 +786,13 @@ async function applyOne(
 
   const later = h.kind === "interaction" && await tx.get("SELECT 1 FROM gw_inbox WHERE channel = ? AND event_id = ? AND later_press = 1", channel, eventId);
   const own = h.fromMe || (follows && h.kind !== "delete" && !h.person && known?.from_me === 1);
-  const wake = own ? "self" : LOG_ONLY.has(h.kind) || later ? "log" : null;
+  const wake = own ? "self" : LOG_ONLY.has(h.kind) || h.past || later ? "log" : null;
   const id = await insertEvent(tx, channel, eventId, h, { thread, raw, text: h.text ?? null, mentionsMe: h.mentionsMe ?? false, wake });
   return { id, dropsRaw: hidesNested };
 }
 
 async function applyUnlisted(tx: SqlExecutor, channel: string, eventId: string, h: Happening, thread: string | null, now: number): Promise<number | undefined> {
-  if (h.place) await putPlace(tx, channel, { address: h.place.address, kind: h.place.kind, ...(h.place.name !== undefined ? { name: h.place.name } : {}) }, now);
+  if (h.place && h.kind !== "receipt") await putPlace(tx, channel, { address: h.place.address, kind: h.place.kind, ...(h.place.name !== undefined ? { name: h.place.name } : {}) }, now);
   if (h.person) await putPerson(tx, channel, h.person, now);
   if (h.kind === "delete" && h.message) await tx.run("UPDATE gw_messages SET deleted_at = ? WHERE address = ?", h.at, h.message);
   if (h.kind === "message" && h.message) {

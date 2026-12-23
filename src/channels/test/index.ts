@@ -85,16 +85,13 @@ class TestChannel implements ChannelAdapter {
 
   async start(sink: ChannelSink): Promise<void> {
     this.#sink = sink;
-    this.#offset = !this.#readOnFirstStart && sink.lastAlive() === undefined && existsSync(this.#file) ? (await stat(this.#file)).size : 0;
+    this.#offset = !this.#readOnFirstStart && sink.firstStart && existsSync(this.#file) ? (await stat(this.#file)).size : 0;
     const poll = () => {
       this.#reading = this.#reading.then(() => this.#read(sink)).catch((error) => sink.log("read failed", { error: String(error) }));
     };
     poll();
     await this.#reading;
     this.#timer = setInterval(poll, POLL_MS);
-  }
-
-  async backfill(): Promise<void> {
   }
 
   async stop(): Promise<void> {

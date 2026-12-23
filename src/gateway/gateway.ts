@@ -1,9 +1,9 @@
-import { Clock, Context, Effect, FiberHandle, FiberSet, Layer, ManagedRuntime, Option, Schedule } from "effect";
+import { Context, Effect, FiberSet, Layer, ManagedRuntime, Option } from "effect";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import type { Address, ChannelAdapter, ChannelSink } from "../core/channel.ts";
+import type { Address, ChannelAdapter } from "../core/channel.ts";
 import type { Sql } from "../core/sql.ts";
 import type { Delivered, WakeTarget } from "../core/wake.ts";
-import { Channels, platform } from "./channels.ts";
+import { Channels, type CoreSink, type DownChannel, platform } from "./channels.ts";
 import { GatewayConfig, type GatewayOptions } from "./config.ts";
 import type { LogError } from "./errors.ts";
 import { Attachments } from "./files.ts";
@@ -17,19 +17,15 @@ import { type PiTelemetry, Telemetry } from "./telemetry.ts";
 import { tracingLayer, WakeSpans } from "./tracing.ts";
 import { Waker, type WakerHooks } from "./waker.ts";
 
-const HEARTBEAT_MS = 60_000;
-
 export function gatewayLayer(sql: Sql, options: GatewayOptions) {
   const config = Layer.succeed(GatewayConfig, options);
   const tracing = tracingLayer(sql, options.bot).pipe(Layer.provide(config));
-  const base = Layer.mergeAll(MessageLog.layer(sql), WakeSpans.layer(sql), Channels.layer, Telemetry.layer).pipe(
-    Layer.provideMerge(config),
-    Layer.provideMerge(tracing),
-  );
-  const files = Attachments.layer.pipe(Layer.provideMerge(base));
+  const base = Layer.mergeAll(MessageLog.layer(sql), WakeSpans.layer(sql), Telemetry.layer).pipe(Layer.provideMerge(config), Layer.provideMerge(tracing));
+  const channels = Channels.layer(sql).pipe(Layer.provideMerge(Timers.layer(sql)), Layer.provideMerge(base));
+  const files = Attachments.layer.pipe(Layer.provideMerge(channels));
   const waker = Waker.layer.pipe(Layer.provideMerge(files));
   const inbox = Inbox.layer.pipe(Layer.provideMerge(waker));
-  const core = Layer.mergeAll(Outbox.layer, Timers.layer(sql), Forms.layer(sql)).pipe(Layer.provideMerge(inbox));
+  const core = Layer.mergeAll(Outbox.layer, Forms.layer(sql)).pipe(Layer.provideMerge(inbox));
   return Background.layer.pipe(Layer.provideMerge(core));
 }
 
@@ -39,14 +35,13 @@ type Services = Core | Background;
 class Background extends Context.Service<
   Background,
   {
-    readonly heartbeat: FiberHandle.FiberHandle;
     readonly run: <A, E>(effect: Effect.Effect<A, E, Core>) => Promise<A>;
   }
 >()("pots/gateway/Background") {
   static readonly layer = Layer.effect(
     Background,
     Effect.gen(function* () {
-      return Background.of({ heartbeat: yield* FiberHandle.make(), run: yield* FiberSet.makeRuntimePromise<Core>() });
+      return Background.of({ run: yield* FiberSet.makeRuntimePromise<Core>() });
     }),
   );
 }
@@ -59,8 +54,6 @@ export class Gateway {
   readonly #wakeSpans: WakeSpans["Service"];
   readonly #background: Background["Service"];
   readonly #print: GatewayOptions["print"];
-  #lastAlive: number | undefined;
-  #started = false;
   #target: WakeTarget | undefined;
   #stopping: Promise<void> | undefined;
   readonly timers: TimersHandle;
@@ -125,6 +118,10 @@ export class Gateway {
     return this.#channels.list();
   }
 
+  get downChannels(): DownChannel[] {
+    return this.#channels.down();
+  }
+
   start(target: WakeTarget, adapters: readonly ChannelAdapter[]): Promise<void> {
     const self = this;
     return this.#runtime.runPromise(
@@ -134,20 +131,13 @@ export class Gateway {
         const inbox = yield* Inbox;
         waker.setTarget(target);
         self.#target = target;
-        const lastAlive = yield* log.getState("last_alive");
-        self.#lastAlive = lastAlive ? Number(lastAlive) : undefined;
-
         yield* waker.redeliver;
         for (const event of yield* log.undecided) yield* waker.add(event);
         yield* inbox.replay;
-        const connected = yield* self.#channels.connect(adapters, (adapter) => self.#sink(adapter));
+        yield* self.#channels.connect(adapters, (adapter) => self.#sink(adapter));
         yield* inbox.open;
-        self.#started = true;
-
-        yield* self.#beat;
-        yield* FiberHandle.run(self.#background.heartbeat, Effect.repeat(self.#beat, Schedule.spaced(HEARTBEAT_MS)));
         yield* inbox.drain;
-        for (const [index, adapter] of adapters.entries()) yield* self.#channels.follow(adapter, connected[index]!, (each) => self.#sink(each));
+        yield* self.#channels.readMissed(inbox.drain);
       }).pipe(Effect.withSpan("gateway.start")),
     );
   }
@@ -171,12 +161,10 @@ export class Gateway {
     try {
       await this.#runtime.runPromise(
         Effect.gen(function* () {
-          yield* FiberHandle.clear(self.#background.heartbeat);
           yield* (yield* Timers).stop;
           yield* self.#channels.stop;
           yield* (yield* Inbox).close;
           yield* (yield* Waker).stop;
-          if (self.#started) yield* self.#beat;
         }),
       );
     } finally {
@@ -249,16 +237,15 @@ export class Gateway {
     }
   }
 
-  #sink(adapter: ChannelAdapter): ChannelSink {
+  #sink(adapter: ChannelAdapter): CoreSink {
     return {
-      receive: (eventId, raw, once) => this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw, once))),
-      newestMessage: (place) => this.#background.run(MessageLog.use((log) => log.newestMessage(place))),
+      receive: (eventId, raw, once) => this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw, once, true))),
+      store: async (eventId, raw) => void (await this.#background.run(Inbox.use((inbox) => inbox.receive(adapter.id, eventId, raw)))),
       logged: (message, only) => this.#background.run(MessageLog.use((log) => log.raws(message, only))),
       threadName: async (thread) => (await this.#background.run(MessageLog.use((log) => log.threadNames([thread])))).get(thread),
       threadOf: async (message) => (await this.#background.run(MessageLog.use((log) => log.message(message))))?.thread ?? undefined,
       threads: (place) => this.#background.run(MessageLog.use((log) => log.threads(place))),
       places: () => this.#background.run(MessageLog.use((log) => log.places(adapter.id))),
-      lastAlive: () => this.#lastAlive,
       form: (name) => this.#background.run(Forms.use((forms) => forms.get(name))),
       formOpened: (id, opening) => this.#background.run(Forms.use((forms) => forms.opened(adapter.id, id, opening))),
       formOpening: (id) => this.#background.run(Forms.use((forms) => forms.opening(id))),
@@ -271,12 +258,6 @@ export class Gateway {
       },
       log: (message, data) => this.#print(`${adapter.id}: ${message}`, data),
     };
-  }
-
-  get #beat(): Effect.Effect<void, never, Services> {
-    return MessageLog.use((log) => Effect.flatMap(Clock.currentTimeMillis, (now) => log.setState("last_alive", String(now)))).pipe(
-      Effect.catch((error) => Effect.sync(() => this.#print("heartbeat failed", { error: error.message }))),
-    );
   }
 }
 

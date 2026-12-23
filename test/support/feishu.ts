@@ -162,6 +162,7 @@ export class FakeFeishu {
   expire = 7200;
   bot = { open_id: "ou_bot", app_name: "Pots", activate_status: 2 };
   connections = 0;
+  port?: number;
   holdHandshakes = false;
   readonly heldHandshakes: Socket[] = [];
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
@@ -194,7 +195,11 @@ export class FakeFeishu {
   }
 
   get #origin(): string {
-    return `127.0.0.1:${(this.#server.address() as AddressInfo).port}`;
+    return `127.0.0.1:${this.port ?? (this.#server.address() as AddressInfo).port}`;
+  }
+
+  get open(): number {
+    return this.#socketServer.clients.size;
   }
 
   get url(): string {

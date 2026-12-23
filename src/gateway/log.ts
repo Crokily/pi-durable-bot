@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS gw_inbox (
   error TEXT,
   once_message TEXT,
   later_press INTEGER NOT NULL DEFAULT 0,
+  heard INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (channel, event_id)
 );
 CREATE INDEX IF NOT EXISTS gw_inbox_state ON gw_inbox (state);
@@ -122,6 +123,7 @@ CREATE TABLE IF NOT EXISTS gw_state (
 const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definition: string])[] = [
   ["gw_inbox", "once_message", "TEXT"],
   ["gw_inbox", "later_press", "INTEGER NOT NULL DEFAULT 0"],
+  ["gw_inbox", "heard", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_messages", "reply_to", "TEXT"],
   ["gw_messages", "also_in_place", "INTEGER NOT NULL DEFAULT 0"],
   ["gw_places", "description", "TEXT"],
@@ -135,7 +137,7 @@ const ADDED_COLUMNS: readonly (readonly [table: string, column: string, definiti
 
 export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (place, thread, message, person, to_address) hold the address strings that the pots command takes.
 - gw_events(id, channel, kind, at, place, thread, message, person, from_me, mentions_me, text, raw, wake)
-  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), or another word the channel uses.
+  Everything that happened, in order: kind is message, edit, delete, reaction_added, reaction_removed, join, leave, update (a change to a message that is not its text, for example a link preview), system (a notice from the platform, such as a pin, a new channel name or a thread that started; its text says what happened), command, interaction (someone used a button or a menu), form (someone submitted a form of yours, or one did not open), form_opened (a button opened a form of yours; its submission comes as form), connection (the channel was connected or disconnected; its text says why), or another word the channel uses.
   text: the message text for message and edit, the emoji for reactions, what happened for system, interaction, form and form_opened. from_me = 1: done by you (for update: a change to your own message). raw: the platform's data (JSON), for details and for call.
   wake: how the gateway handled the event: self (yours, no notice), log (only logged), unlisted (neither its person, place nor thread is in its channel's wakeFrom: only who, where, when and the kind are kept, and for join and leave who did it; no text, files or raw, and no gw_messages row), mention, dm, relevant (the judge saw a need), judge_no (the judge saw none), heard (no judge set), interaction (your button, menu, command or form was used), steer. NULL: not decided yet.
 - gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place, quote, forwarded_from, previews, deleted_text)
@@ -265,7 +267,7 @@ export interface OutboxRecord {
 export class MessageLog extends Context.Service<
   MessageLog,
   {
-    addInbox(channel: string, eventId: string, raw: unknown, once?: ButtonPress, wakeFrom?: ReadonlySet<Address>): Effect.Effect<{ receivedAt: number; first: boolean } | undefined, LogError>;
+    addInbox(channel: string, eventId: string, raw: unknown, once?: ButtonPress, wakeFrom?: ReadonlySet<Address>, heard?: boolean): Effect.Effect<{ receivedAt: number; first: boolean } | undefined, LogError>;
     readonly unfinishedInbox: Effect.Effect<InboxRow[], LogError>;
     failInbox(channel: string, eventId: string, error: string): Effect.Effect<void, LogError>;
     apply(channel: string, eventId: string, happenings: readonly Happening[], wakeFrom?: ReadonlySet<Address>): Effect.Effect<UndecidedEvent[], LogError>;
@@ -274,7 +276,6 @@ export class MessageLog extends Context.Service<
     recordWake(wake: PlaceWake, ids: readonly number[], decision: string): Effect.Effect<void, LogError>;
     wakeDelivered(id: string): Effect.Effect<void, LogError>;
     readonly pendingWakes: Effect.Effect<PlaceWake[], LogError>;
-    newestMessage(place: Address): Effect.Effect<Address | undefined, LogError>;
     raws(message: Address, only?: "own"): Effect.Effect<unknown[], LogError>;
     threads(place: Address): Effect.Effect<Address[], LogError>;
     places(channel: string): Effect.Effect<Address[], LogError>;
@@ -294,8 +295,6 @@ export class MessageLog extends Context.Service<
     outboxStart(sendId: string, to: Address, text: string, line?: AutomaticLine): Effect.Effect<void, LogError>;
     outboxUnsent(sendId: string): Effect.Effect<void, LogError>;
     outboxDone(sendId: string, message: Address): Effect.Effect<void, LogError>;
-    getState(key: string): Effect.Effect<string | undefined, LogError>;
-    setState(key: string, value: string): Effect.Effect<void, LogError>;
   }
 >()("pots/gateway/MessageLog") {
   static layer(sql: Sql): Layer.Layer<MessageLog, LogError> {
@@ -344,7 +343,7 @@ const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> =
 
 function makeLog(sql: Sql): MessageLog["Service"] {
   return {
-    addInbox: (channel, eventId, raw, once, wakeFrom) =>
+    addInbox: (channel, eventId, raw, once, wakeFrom, heard = false) =>
       dbAt(async (now) => {
         let message = once?.message;
         if (once && wakeFrom && !onList(wakeFrom, once.person, once.place, once.thread)) {
@@ -352,10 +351,10 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           if (!known || !known.thread || !wakeFrom.has(known.thread)) message = undefined;
         }
         const added = await sql.get<{ later_press: number }>(
-          `INSERT INTO gw_inbox (channel, event_id, received_at, raw, once_message, later_press)
-           VALUES (?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM gw_inbox WHERE channel = ? AND once_message = ?))
+          `INSERT INTO gw_inbox (channel, event_id, received_at, raw, heard, once_message, later_press)
+           VALUES (?, ?, ?, ?, ?, ?, EXISTS (SELECT 1 FROM gw_inbox WHERE channel = ? AND once_message = ?))
            ON CONFLICT DO NOTHING RETURNING later_press`,
-          channel, eventId, now, JSON.stringify(raw), message ?? null, channel, message ?? null,
+          channel, eventId, now, JSON.stringify(raw), heard ? 1 : 0, message ?? null, channel, message ?? null,
         );
         return added && { receivedAt: now, first: message !== undefined && !added.later_press };
       }),
@@ -408,20 +407,6 @@ function makeLog(sql: Sql): MessageLog["Service"] {
     pendingWakes: db(async () =>
       (await sql.all<{ wake: string }>("SELECT wake FROM gw_pending_wakes ORDER BY decided_at, rowid")).map((row) => JSON.parse(row.wake) as PlaceWake),
     ),
-
-    newestMessage: (place) =>
-      db(
-        async () =>
-          (
-            await sql.get<{ address: string }>(
-              `SELECT address FROM (SELECT address, at FROM gw_messages WHERE place = ?
-               UNION ALL SELECT message AS address, at FROM gw_events WHERE place = ? AND kind = 'message' AND wake = 'unlisted' AND message IS NOT NULL)
-               ORDER BY at DESC LIMIT 1`,
-              place,
-              place,
-            )
-          )?.address,
-      ),
 
     raws: (message, only) =>
       db(async () => {
@@ -630,11 +615,6 @@ function makeLog(sql: Sql): MessageLog["Service"] {
 
     outboxDone: (sendId, message) =>
       dbAt((now) => sql.run("UPDATE gw_outbox SET state = 'sent', message = ?, sent_at = ? WHERE send_id = ?", message, now, sendId)),
-
-    getState: (key) => db(async () => (await sql.get<{ value: string }>("SELECT value FROM gw_state WHERE key = ?", key))?.value),
-
-    setState: (key, value) =>
-      db(() => sql.run("INSERT INTO gw_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value)),
   };
 }
 
@@ -664,8 +644,8 @@ async function applyOne(
   let thread = h.thread ?? null;
   const known =
     h.message && h.kind !== "message"
-      ? await tx.get<{ place: string | null; thread: string | null; edited_at: number | null; from_me: number; person: string | null }>(
-          "SELECT place, thread, edited_at, from_me, person FROM gw_messages WHERE address = ?",
+      ? await tx.get<{ place: string | null; thread: string | null; text: string; edited_at: number | null; from_me: number; person: string | null }>(
+          "SELECT place, thread, text, edited_at, from_me, person FROM gw_messages WHERE address = ?",
           h.message,
         )
       : undefined;
@@ -724,7 +704,7 @@ async function applyOne(
   } else if (h.message) {
     if (h.kind === "edit" || h.kind === "update") await joinThread(tx, h.message, thread, h.threadRoot);
     if (h.kind === "edit") {
-      if (known?.edited_at != null && h.at < known.edited_at) return { id: undefined, dropsRaw: hidesNested };
+      if (known?.edited_at != null && (h.at < known.edited_at || (h.at === known.edited_at && (h.text ?? "") === known.text))) return { id: undefined, dropsRaw: hidesNested };
       if (known) {
         await tx.run(
           `UPDATE gw_messages SET text = ?, mentions_me = ?, mentions = ?, files = CASE WHEN ? THEN ? ELSE files END, edited_at = ?, raw = ?,

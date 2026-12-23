@@ -17,12 +17,13 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const sink: ChannelSink = {
   receive: async () => {},
-  newestMessage: async () => undefined,
+  store: async () => {},
+  connection: () => {},
+  firstStart: true,
   logged: async () => [],
   sending: async () => {},
   threads: async () => [],
   places: async () => [],
-  lastAlive: () => undefined,
   form: async () => undefined,
   formOpened: async () => {},
   formOpening: async () => undefined,

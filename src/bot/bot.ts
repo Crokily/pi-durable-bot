@@ -72,6 +72,7 @@ import {
   renderChildFailure,
   renderCommandEnded,
   renderContext,
+  renderDisconnected,
   renderTidy,
   renderExtraction,
   renderHandoff,
@@ -392,6 +393,7 @@ export class Bot implements WakeTarget {
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
       },
       childWorks: (routine) => self().#workingChildren().some((each) => each.routine === routine),
+      modelFails: async () => bot !== undefined && (heldModel(env.availability, bot.#definition.model) !== undefined || (bot.#agent.runInputs !== undefined && (await bot.#agent.failing()) !== undefined)),
       filesDir: paths.files,
       mask: (text) => secrets.mask(text),
       print,
@@ -827,7 +829,10 @@ export class Bot implements WakeTarget {
     const child = timer.set_by === "agent" && timer.child !== null ? this.#agent.children.find((each) => each.id === timer.child) : undefined;
     const text = renderTimerWake(timer, await this.#agent.contextStatus(), children, child, this.#agent.backgroundCommands());
     const person = timer.set_by === "agent" && timer.child === null && timer.source === "pages";
-    const delivered = await this.#submit(`timer:${timer.id}`, timer.set_by === "agent" ? "timer" : timer.set_by, child?.place, text, person, caller, child?.at, person ? { person } : {});
+    const delivered = await this.#submit(`timer:${timer.id}`, timer.set_by === "agent" ? "timer" : timer.set_by, child?.place, text, person, caller, child?.at, {
+      ...(person ? { person } : {}),
+      ...(timer.set_by === "connection" && timer.source ? { told: timer.source } : {}),
+    });
     if (child?.place) await this.#wantTyping(delivered.submission, child.place, child.at ?? child.place, Date.now());
     return delivered;
   }
@@ -871,9 +876,11 @@ export class Bot implements WakeTarget {
     steer: boolean,
     caller?: TelemetrySpan,
     at?: Address,
-    more: { person?: boolean; command?: string; dm?: boolean } = {},
+    more: { person?: boolean; command?: string; dm?: boolean; told?: string } = {},
   ): Promise<Delivered> {
     const again = await this.#agent.submitted(id);
+    const down = this.#gateway.downChannels.filter((channel) => channel.reason !== undefined && channel.id !== more.told);
+    if (down.length > 0) text = `${text}\n${renderDisconnected(down)}`;
     const notes = again ? [] : this.#notes.splice(0);
     const left = again ? undefined : this.#left;
     if (left) {
@@ -1387,13 +1394,18 @@ export class Bot implements WakeTarget {
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
         ...definitionError(this.paths.definitionError),
-        channels: this.#gateway.channels.map((channel) => ({ id: channel.id, me: channel.me?.address })),
+        channels: channelStates(this.#gateway),
       };
   }
 
   setupChat(address: { local: boolean; lan: boolean }, replaces?: string): Promise<{ token: string; handoff: string } | "ended"> {
     return this.#pages.chat.handOff(address, replaces);
   }
+}
+
+function channelStates(gateway: Gateway): { id: string; me: Address | undefined; down?: { since: number; reason?: string } }[] {
+  const down = new Map(gateway.downChannels.map(({ id, ...state }) => [id, state]));
+  return gateway.channels.map(({ id, me }) => ({ id, me: me?.address, ...(down.has(id) ? { down: down.get(id)! } : {}) }));
 }
 
 function definitionError(file: string): { definitionError?: string } {

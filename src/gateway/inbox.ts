@@ -28,7 +28,7 @@ function withoutNulls(value: unknown): unknown {
 export class Inbox extends Context.Service<
   Inbox,
   {
-    receive(channel: string, eventId: string, raw: unknown, once?: ButtonPress): Effect.Effect<"first" | void, LogError>;
+    receive(channel: string, eventId: string, raw: unknown, once?: ButtonPress, heard?: boolean): Effect.Effect<"first" | void, LogError>;
     readonly replay: Effect.Effect<void, LogError>;
     readonly open: Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
@@ -103,8 +103,8 @@ export class Inbox extends Context.Service<
       });
 
       return Inbox.of({
-        receive: (channel, eventId, raw, once) =>
-          log.addInbox(channel, eventId, raw, once, once ? wakeFrom?.(channel) : undefined).pipe(
+        receive: (channel, eventId, raw, once, heard) =>
+          log.addInbox(channel, eventId, raw, once, once ? wakeFrom?.(channel) : undefined, heard).pipe(
             Effect.tap((stored) =>
               stored
                 ? Effect.flatMap(Effect.option(Effect.currentSpan), (span) =>

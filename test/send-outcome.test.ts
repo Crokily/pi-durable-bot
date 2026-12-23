@@ -284,7 +284,7 @@ describe("a channel that says nothing about how a send ended", () => {
     expect(channel.platform).toHaveLength(1);
   });
 
-  it("takes a send while it connects for the first time, and one between two tries goes out later with the same send ID", async () => {
+  it("takes a send while it connects for the first time, and one between two tries, and it stops only just before the next try", async () => {
     const channel = new NewChannel();
     const connecting = Promise.withResolvers<void>();
     const start = vi.spyOn(channel, "start").mockReturnValueOnce(connecting.promise);
@@ -297,12 +297,12 @@ describe("a channel that says nothing about how a send ended", () => {
     cleanup.push(() => void vi.useRealTimers());
     connecting.reject(new Error("no network yet"));
     await added;
-    expect(stop).toHaveBeenCalledTimes(1);
-    await expect(gateway.send("s2", "mem:#general", "hi")).rejects.toThrow(/^channel mem is stopped, not connected$/);
-    expect(await stateOf(sql, "s2")).toBe("unsent");
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(start).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledTimes(0);
     await gateway.send("s2", "mem:#general", "hi");
+    expect(await stateOf(sql, "s2")).toBe("sent");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(2);
     expect(channel.platform.map(({ text }) => text)).toEqual(["early", "hi"]);
   });
 

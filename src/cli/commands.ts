@@ -59,7 +59,7 @@ const status = Command.make("status", {}, () =>
             model: string;
             busy: boolean;
             children?: number;
-            channels: { id: string }[];
+            channels: { id: string; down?: { since: number; reason?: string } }[];
             lastError?: { at: number; error: string; over?: number };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
@@ -76,7 +76,12 @@ const status = Command.make("status", {}, () =>
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
             : "";
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${bot.channels.map((channel) => channel.id).join(", ") || "none"}${waiting}${error}`;
+          const channels = bot.channels.map(({ id: channel, down }) => {
+            if (!down) return channel;
+            const since = new Date(down.since).toLocaleString();
+            return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
+          });
+          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${waiting}${error}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );

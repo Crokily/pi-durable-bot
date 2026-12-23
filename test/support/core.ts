@@ -1,9 +1,9 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, type Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { openDatabase } from "../../src/agent/agent.ts";
-import type { Address, AutomaticLine, ChannelAdapter, ChannelSink, Happening, SentMessage } from "../../src/core/channel.ts";
+import type { Address, AutomaticLine, ChannelAdapter, ChannelSink, Happening, MissedMessages, SentMessage } from "../../src/core/channel.ts";
 import type { Judge } from "../../src/core/judge.ts";
 import type { Sql } from "../../src/core/sql.ts";
 import type { PlaceWake, WakeTarget } from "../../src/core/wake.ts";
@@ -102,12 +102,16 @@ export interface CoreOptions {
   readonly wakeFrom?: Readonly<Record<string, readonly string[]>>;
   readonly failTimer?: (timer: DueTimer) => boolean;
   readonly holdTimer?: (timer: DueTimer) => Promise<void> | undefined;
+  readonly modelFails?: () => Promise<boolean>;
+  readonly database?: string;
 }
+
+export type Services = Layer.Success<ReturnType<typeof gatewayLayer>>;
 
 export const withCore = <A, E, R>(options: CoreOptions, body: (recorder: Recorder, sql: Sql) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const sql = yield* Effect.acquireRelease(
-      Effect.promise(() => openDatabase(":memory:")),
+      Effect.promise(() => openDatabase(options.database ?? ":memory:")),
       (db) => Effect.promise(() => db.close()),
     );
     const recorder = new Recorder(yield* Clock.Clock);
@@ -128,6 +132,7 @@ export const withCore = <A, E, R>(options: CoreOptions, body: (recorder: Recorde
       runCommand: recorder.runCommand,
       startChild: recorder.startChild,
       childWorks: (routine) => recorder.children.some((child) => child.routine === routine && recorder.workingChildren.has(child.id)),
+      ...(options.modelFails ? { modelFails: options.modelFails } : {}),
       filesDir: FILES_DIR,
       print: (message, data) => recorder.prints.push({ message, ...(data ? { data } : {}) }),
     };
@@ -184,7 +189,7 @@ export class MemoryChannel implements ChannelAdapter {
   async start(sink: ChannelSink): Promise<void> {
     this.sink = sink;
   }
-  async backfill(): Promise<void> {}
+  async backfill(_sink?: ChannelSink, _missed?: MissedMessages): Promise<void> {}
   async stop(): Promise<void> {}
 
   owns(address: Address): boolean {

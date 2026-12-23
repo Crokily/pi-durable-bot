@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
-import { type ChannelAdapter, type ChannelSink, type FileInfo, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FileInfo, NotSent } from "../src/core/channel.ts";
 import { VERSION } from "../src/core/version.ts";
 import { waitFor } from "./support/gateway.ts";
 import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
@@ -44,15 +44,16 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void): ChannelSink {
+function sink(receive: ChannelSink["receive"] = async () => {}, logs: string[] = [], sending?: (place: string) => void, changes: ConnectionChange[] = []): ChannelSink {
   return {
     receive,
-    newestMessage: async () => undefined,
+    store: receive as ChannelSink["store"],
+    connection: (change) => void changes.push(change),
+    firstStart: true,
     logged: async () => [],
     sending: async (place) => sending?.(place),
     threads: async () => [],
     places: async () => [],
-    lastAlive: () => undefined,
     form: async () => undefined,
     formOpened: async () => {},
     formOpening: async () => undefined,
@@ -159,20 +160,23 @@ describe("WeChat channel: receiving", () => {
     expect(stored).toEqual(["message:61", "message:62", "message:62"]);
   });
 
-  it("fails the start with what to do when WeChat ended the login, and takes up a new login in the env file while it runs", { timeout: 20_000 }, async () => {
+  it("says at the start what to do when WeChat ended the login, and takes up a new login in the env file while it runs", { timeout: 20_000 }, async () => {
     wechat.takeToken("another-token-of-a-new-binding");
-    const failed = await channel.start(sink()).then(() => undefined, (error: Error) => error.message);
-    expect(failed).toContain("WeChat ended this bot's login (ret -14, session timeout)");
-    expect(failed).toContain(`login.mjs, which writes a new login to ${env}`);
-    expect(failed).not.toContain(TOKEN);
+    const ended: ConnectionChange[] = [];
+    await channel.start(sink(undefined, [], undefined, ended));
+    expect(ended).toEqual([{ state: "dropped", reason: expect.stringContaining("WeChat ended this bot's login (ret -14, session timeout)") }]);
+    expect(JSON.stringify(ended)).toContain(`login.mjs, which writes a new login to ${JSON.stringify(env).slice(1, -1)}`);
+    expect(JSON.stringify(ended)).not.toContain(TOKEN);
+    expect(wechat.calls("getupdates")).toHaveLength(0);
     await channel.stop();
 
     wechat.takeToken(TOKEN);
     const logs: string[] = [];
     const stored: string[] = [];
+    const changes: ConnectionChange[] = [];
     channel = make();
     wechat.push(textMessage("7532662779407740048", "before"));
-    await channel.start(sink(async (id) => void stored.push(id), logs));
+    await channel.start(sink(async (id) => void stored.push(id), logs, undefined, changes));
     await vi.waitFor(() => expect(state().cursor).toBe("c1"));
     expect(state().tokens[ALICE].token).toBe("ctx-7532662779407740048");
     wechat.script("getupdates", { ret: -14, errcode: -14, errmsg: "session timeout" });
@@ -190,6 +194,7 @@ describe("WeChat channel: receiving", () => {
     expect(wechat.calls("msg/notifystart").at(-1)!.headers.authorization).toBe("Bearer token-2");
     expect(wechat.calls("getupdates").find((request) => request.headers.authorization === "Bearer token-2")!.body.get_updates_buf).toBe("");
     await vi.waitFor(() => expect(state()).toMatchObject({ bot: "b0b0b0b0b0b0@im.bot", tokens: { [ALICE]: { token: "ctx-7532662779407740050" } } }));
+    await vi.waitFor(() => expect(changes).toEqual([{ state: "dropped", reason: expect.stringContaining("WeChat ended this bot's login") }, { state: "back", replayed: true }]));
   });
 });
 

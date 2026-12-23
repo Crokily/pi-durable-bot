@@ -49,7 +49,7 @@ Every conversation is one person's DM with the business number. There are no cha
 
 A person is known by their business-scoped user ID (BSUID), such as `US.13491208655302741918`: a country code, a dot and digits, the same for them with every number of the business. WhatsApp gives it for everyone, also for a person who shows a username instead of their phone number, and the place and person addresses hold it (the phone number only where WhatsApp gives no BSUID). Pots writes to a person's phone number in `"to"` once a webhook showed it with their BSUID, and to the BSUID in `"recipient"` otherwise; WhatsApp takes `"to"` first. In a `call`, do the same: a test number's list of recipients holds phone numbers, so a message to a BSUID alone fails there with error 131030. A person who changes their phone number gets a new BSUID, so a new DM; a notice in the old DM says where they write now.
 
-WhatsApp has no history a bot can read: `backfill` does nothing. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200; each on its own schedule, so after a restart such messages come over minutes or hours, not all at once. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
+WhatsApp has no history a bot can read. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200; each on its own schedule, so after a restart such messages come over minutes or hours, not all at once. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
 
 ## Limits
 

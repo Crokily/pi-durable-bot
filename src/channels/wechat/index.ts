@@ -116,6 +116,7 @@ class WeChatError extends NotSent {
 
 class WeChatChannel implements ChannelAdapter {
   readonly id: string;
+  readonly retriesItself = true;
   readonly #secrets: string;
   readonly #cdn: string;
   readonly #waitScale: number;
@@ -152,17 +153,21 @@ class WeChatChannel implements ChannelAdapter {
     this.#stopping = stopping;
     this.#readLogin();
     this.#sink = sink;
+    let lost: string | undefined;
     try {
       const started = (await this.#post("msg/notifystart", {}, { timeoutMs: LIGHT_MS, signal: stopping.signal })) as Answer;
-      if (loginEnded(started)) throw new Error(loginEndedText(this.#secrets));
       const code = failure(started);
-      if (code !== undefined) sink.log("WeChat did not take notifystart", { ret: code, errmsg: started.errmsg ?? "" });
+      if (loginEnded(started)) {
+        lost = loginEndedText(this.#secrets);
+        this.#pausedUntil = Date.now() + LOGIN_PAUSE_MS;
+      } else if (code !== undefined) sink.log("WeChat did not take notifystart", { ret: code, errmsg: started.errmsg ?? "" });
     } catch (error) {
-      if (stopping.signal.aborted || (error instanceof Error && error.message.startsWith("WeChat ended"))) throw error;
+      if (stopping.signal.aborted) throw error;
       sink.log("WeChat did not answer notifystart", { error: error instanceof Error ? error.message : String(error) });
     }
     if (stopping.signal.aborted) throw new Error(`channel ${this.id} stopped while it started`);
-    this.#polling = this.#poll(sink, stopping.signal);
+    if (lost !== undefined) sink.connection({ state: "dropped", reason: lost });
+    this.#polling = this.#poll(sink, stopping.signal, lost);
   }
 
   #readLogin(): void {
@@ -199,8 +204,12 @@ class WeChatChannel implements ChannelAdapter {
     await this.#post("msg/notifystop", {}, { timeoutMs: 3_000 }).catch(() => {});
   }
 
-  async #poll(sink: ChannelSink, signal: AbortSignal): Promise<void> {
+  async #poll(sink: ChannelSink, signal: AbortSignal, lost: string | undefined): Promise<void> {
     let failures = 0;
+    const dropped = (reason: string) => {
+      if (reason !== lost) sink.connection({ state: "dropped", reason });
+      lost = reason;
+    };
     let timeout = POLL_MS;
     const pause = async (ms: number) => {
       for (const until = Date.now() + ms * this.#waitScale; Date.now() < until && !signal.aborted; ) {
@@ -208,6 +217,7 @@ class WeChatChannel implements ChannelAdapter {
         if (this.#newLogin(sink)) return;
       }
     };
+    await pause(this.#pausedUntil - Date.now());
     while (!signal.aborted) {
       this.#newLogin(sink);
       if (this.#announce) {
@@ -224,13 +234,15 @@ class WeChatChannel implements ChannelAdapter {
       } catch (error) {
         if (signal.aborted) return;
         failures++;
-        sink.log("getting WeChat messages failed", { error: error instanceof Error ? error.message : String(error) });
+        dropped(error instanceof Error ? error.message : String(error));
+        sink.log("getting WeChat messages failed", { error: lost });
         await pause(failures >= 3 ? 30_000 : 2_000);
         continue;
       }
       if (typeof answer.longpolling_timeout_ms === "number" && answer.longpolling_timeout_ms > 0) timeout = Math.min(answer.longpolling_timeout_ms, 120_000);
       if (loginEnded(answer)) {
         this.#pausedUntil = Date.now() + LOGIN_PAUSE_MS;
+        dropped(loginEndedText(this.#secrets));
         sink.log(loginEndedText(this.#secrets), { retryInMinutes: LOGIN_PAUSE_MS / 60_000 });
         await pause(LOGIN_PAUSE_MS);
         continue;
@@ -238,6 +250,7 @@ class WeChatChannel implements ChannelAdapter {
       const code = failure(answer);
       if (code !== undefined) {
         failures++;
+        dropped(new WeChatError("getupdates", code, answer.errmsg).message);
         sink.log("WeChat did not give messages", { ret: code, errmsg: answer.errmsg ?? "" });
         await pause(failures >= 3 ? 30_000 : 2_000);
         continue;
@@ -256,6 +269,8 @@ class WeChatChannel implements ChannelAdapter {
         if (moved) writeState(this.#stateFile, next);
         this.#state = next;
         failures = 0;
+        if (lost !== undefined) sink.connection({ state: "back", replayed: true });
+        lost = undefined;
         if (!moved && Date.now() - asked < 1_000) await pause(1_000);
       } catch (error) {
         if (signal.aborted) return;
@@ -265,8 +280,6 @@ class WeChatChannel implements ChannelAdapter {
       }
     }
   }
-
-  async backfill(): Promise<void> {}
 
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
@@ -473,7 +486,7 @@ class WeChatChannel implements ChannelAdapter {
     const items: WxItem[] = [];
     for (const item of msg.item_list) items.push(await this.#withUpload(item, user));
     const sent = await this.#sendMessage({ ...msg, item_list: items });
-    await this.#sink?.receive(`message:${sent.message_id}`, { source: "sent", message: sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
+    await this.#sink?.store(`message:${sent.message_id}`, { source: "sent", message: sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { error: String(error) }));
     return { ret: 0, message_id: sent.message_id, msg: sent };
   }
 
@@ -548,7 +561,7 @@ class WeChatChannel implements ChannelAdapter {
   }
 
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
-    if (!this.#token || !this.#base) throw new Error(`channel ${this.id} is not started`);
+    if (!this.#token || !this.#base) throw new NotSent(`channel ${this.id} is not started`);
     if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new NotSent(loginEndedText(this.#secrets));
     const signals = [AbortSignal.timeout(options.timeoutMs ?? API_MS), ...(options.signal ? [options.signal] : [])];
     let response: Response;

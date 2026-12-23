@@ -198,8 +198,6 @@ class WhatsAppChannel implements ChannelAdapter {
     this.#stopping.abort();
   }
 
-  async backfill(_sink: ChannelSink): Promise<void> {}
-
   owns(address: Address): boolean {
     return address.startsWith(`${this.id}:`);
   }
@@ -448,7 +446,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const kind = typeof params.type === "string" ? params.type : undefined;
     if (phone && to && id && kind !== "reaction" && params.status === undefined) {
       const sent = { id, to: this.message(phone, to, id), text: sentText(params), at: Date.now() };
-      await this.#sink?.receive(`call:${id}`, { sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, error: String(error) }));
+      await this.#sink?.store(`call:${id}`, { sent } satisfies Raw).catch((error: unknown) => this.#sink?.log("sent message not stored", { method, error: String(error) }));
     }
     return answer;
   }
@@ -561,7 +559,7 @@ class WhatsAppChannel implements ChannelAdapter {
   }
 
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
-    if (!this.#token) throw new Error(`channel ${this.id} is not started`);
+    if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
     const failed = (why: string, reached: boolean, cause?: unknown) => (method === "POST" && reached ? new Unclear(why, { cause }) : new NotSent(why, { cause }));
     const timeout = AbortSignal.timeout(this.#requestMs);
     const stopping = this.#stopping.signal;

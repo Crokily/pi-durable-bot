@@ -52,7 +52,7 @@ export interface Timer {
   id: number;
   due_at: number;
   note: string;
-  set_by: "agent" | "routine";
+  set_by: "agent" | "routine" | "connection";
   source: string | null;
   request_id: string | null;
   run_id: number | null;
@@ -95,7 +95,7 @@ interface WakeRow {
   child?: string;
 }
 
-async function insertWake(tx: SqlExecutor, wake: WakeRow): Promise<Timer> {
+export async function insertWake(tx: SqlExecutor, wake: WakeRow): Promise<Timer> {
   await tx.run(
     "INSERT INTO bot_timers (due_at, note, state, set_by, source, request_id, run_id, child, created_at) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
     wake.dueAt,

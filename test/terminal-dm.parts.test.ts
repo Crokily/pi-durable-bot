@@ -100,7 +100,7 @@ describe("the terminal DM", () => {
     dm.say("second");
     const received: string[] = [];
     const logged: string[] = [];
-    const sink = { lastAlive: () => 0, receive: async (_: string, raw: { text?: string }) => void received.push(raw.text ?? ""), log: (event: string) => void logged.push(event) } as unknown as ChannelSink;
+    const sink = { firstStart: false, receive: async (_: string, raw: { text?: string }) => void received.push(raw.text ?? ""), log: (event: string) => void logged.push(event) } as unknown as ChannelSink;
     const channel = createChannel({ id: "terminal", type: "test", dir, me: "bot" }, { botDir: dir, botName: "Ada" } as never);
     await channel.start(sink);
     await channel.stop();

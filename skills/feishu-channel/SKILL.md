@@ -59,7 +59,7 @@ A person who mentions you in a comment on a document or a sheet wakes you, and y
 - A comment on the whole document and a resolved comment take no reply. In a `docx` or `doc`, add a new comment to the document instead:
   `call feishu POST /open-apis/drive/v1/files/<file token>/comments?file_type=docx {"reply_list": {"replies": [{"content": {"elements": [{"type": "text_run", "text_run": {"text": "…"}}]}}]}}`
 - Only people in the app's availability range (step 2) can mention you in a comment. You need not be a collaborator of the document.
-- An app made before Pots answered comments does not hear of them. In the developer console, add the scopes `docs:document.comment:read`, `docs:document.comment:create` and `drive:drive.metadata:readonly` and the event `drive.notice.comment_add_v1` (step 3), then publish a new version and have it approved.
+- An app made before Pots answered comments may lack what they need: the scopes `docs:document.comment:read`, `docs:document.comment:create` and `drive:drive.metadata:readonly`, and the event `drive.notice.comment_add_v1` (step 3). Look in the developer console, add what is missing, then publish a new version and have it approved.
 
 ## call
 

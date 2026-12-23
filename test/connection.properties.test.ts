@@ -346,6 +346,7 @@ class World {
   }
 }
 
+const record = <T>(model: { [K in keyof T]: fc.Arbitrary<T[K]> }) => fc.record<T>(model, { noNullPrototype: true });
 const seconds = fc.oneof(
   { arbitrary: fc.constantFrom(0, 1, 10), weight: 3 },
   { arbitrary: fc.integer({ min: 1, max: 120 }), weight: 5 },
@@ -355,30 +356,30 @@ const place = fc.constantFrom(...PLACES);
 const travels = fc.constantFrom(...TRAVELS);
 const away = fc.integer({ min: 1, max: 300 });
 const how: fc.Arbitrary<StartAnswer> = fc.oneof(
-  { arbitrary: fc.record({ opensAfter: fc.constantFrom(0, 0, 3, 50), readyAfter: fc.constantFrom(0, 0, 4, 65, 75) }), weight: 3 },
+  { arbitrary: record({ opensAfter: fc.constantFrom(0, 0, 3, 50), readyAfter: fc.constantFrom(0, 0, 4, 65, 75) }), weight: 3 },
   { arbitrary: fc.constantFrom<StartAnswer>("refused", "unreachable", "never"), weight: 2 },
 );
 const kind = <K extends Event["kind"]>(kind: K) => fc.constant(kind);
-const silence = fc.record({ kind: kind("goes silent") });
-const drop = fc.record({ kind: kind("drops") });
-const surrender = fc.record({ kind: kind("gives up") });
-const comeback = fc.record({ kind: kind("comes back"), replays: fc.boolean() });
-const kill = fc.record({ kind: kind("is killed"), afterWrites: fc.constantFrom(0, 1, 2, 3, 5, 9), away });
+const silence = record({ kind: kind("goes silent") });
+const drop = record({ kind: kind("drops") });
+const surrender = record({ kind: kind("gives up") });
+const comeback = record({ kind: kind("comes back"), replays: fc.boolean() });
+const kill = record({ kind: kind("is killed"), afterWrites: fc.constantFrom(0, 1, 2, 3, 5, 9), away });
 const event: fc.Arbitrary<Event> = fc.oneof(
-  { arbitrary: fc.record({ kind: kind("a message"), place, travels }), weight: 2 },
+  { arbitrary: record({ kind: kind("a message"), place, travels }), weight: 2 },
   { arbitrary: surrender, weight: 1 },
   { arbitrary: comeback, weight: 3 },
-  { arbitrary: fc.record({ kind: kind("starts from now"), how }), weight: 3 },
+  { arbitrary: record({ kind: kind("starts from now"), how }), weight: 3 },
   {
-    arbitrary: fc.record({ kind: kind("history from now"), unreadable: fc.subarray(PLACES, { maxLength: 3 }), lists: fc.constantFrom(true, true, true, false), answersAfter: fc.constantFrom(0, 2, 6) }),
+    arbitrary: record({ kind: kind("history from now"), unreadable: fc.subarray(PLACES, { maxLength: 3 }), lists: fc.constantFrom(true, true, true, false), answersAfter: fc.constantFrom(0, 2, 6) }),
     weight: 3,
   },
-  { arbitrary: fc.record({ kind: kind("model"), fails: fc.boolean() }), weight: 1 },
-  { arbitrary: fc.record({ kind: kind("sleeps"), minutes: fc.integer({ min: 1, max: 90 }), messages: fc.array(place, { maxLength: 2 }) }), weight: 1 },
-  { arbitrary: fc.record({ kind: kind("stops"), away }), weight: 1 },
+  { arbitrary: record({ kind: kind("model"), fails: fc.boolean() }), weight: 1 },
+  { arbitrary: record({ kind: kind("sleeps"), minutes: fc.integer({ min: 1, max: 90 }), messages: fc.array(place, { maxLength: 2 }) }), weight: 1 },
+  { arbitrary: record({ kind: kind("stops"), away }), weight: 1 },
   { arbitrary: kill, weight: 3 },
 );
-const step = (event: fc.Arbitrary<Event>): fc.Arbitrary<Step> => fc.record({ event, wait: seconds });
+const step = (event: fc.Arbitrary<Event>): fc.Arbitrary<Step> => record({ event, wait: seconds });
 const steps = fc
   .array(
     fc.oneof(
@@ -389,7 +390,7 @@ const steps = fc
     { minLength: 1, maxLength: 20, size: "max" },
   )
   .map((parts) => parts.flat());
-const habits: fc.Arbitrary<Habits> = fc.record({ newestFirst: fc.boolean(), talksEvery: fc.integer({ min: 15, max: 50 }), newPlaceEvery: fc.integer({ min: 2, max: 12 }) });
+const habits: fc.Arbitrary<Habits> = record({ newestFirst: fc.boolean(), talksEvery: fc.integer({ min: 15, max: 50 }), newPlaceEvery: fc.integer({ min: 2, max: 12 }) });
 
 async function goesThrough(steps: readonly Step[], habits: Habits): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pots-unsteady-"));

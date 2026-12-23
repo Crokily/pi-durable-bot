@@ -833,6 +833,47 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     forget();
   });
 
+  it("answers a person who writes after usage was added before the time its provider named, and sends nothing before that time while no person writes", async () => {
+    const reset = Math.ceil(Date.now() / 1000) + 3_600;
+    let spent = true;
+    model = await startFakeModel((request) => {
+      if (!spent) return coworker(request);
+      const headers = {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-reset": String(reset),
+        "anthropic-ratelimit-unified-representative-claim": "seven_day",
+      };
+      return { fail: { status: 429, message: "This request would exceed your account's rate limit. Please try again later.", headers } };
+    });
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "write the report");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
+    await waitFor(() => failedRuns() === 1, { what: "the first run's stop" });
+    spent = false;
+    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    people.prepare("INSERT INTO gw_people (address, channel, name, updated_at, bot) VALUES (?, ?, 'alerts', 1, 1)").run(`${CHANNEL}:@alerts`, CHANNEL);
+    people.close();
+    await pause(1.5 * MINUTE);
+    await gateway.command("wake", "--note", "look in");
+    await waitFor(() => failedRuns() === 2, { what: "the timed wake's stop" });
+    gateway.say("general", "alerts", `@${ME} the disk is full`);
+    await waitFor(() => failedRuns() === 3, { what: "the stop after another bot's message" });
+    await pause(1.5 * MINUTE);
+    expect(model.requests).toHaveLength(1);
+
+    gateway.say("dm-alice", "alice", "I added usage");
+    await waitFor(() => gateway.sent().some((line) => line.text === "ack: [wake] your model answers again"), { what: "the answer" });
+    const answered = agentRequests(model)[1]!;
+    expect(answered.at).toBeLessThan(reset * 1000);
+    const read = answered.messages.map((message) => message.content).join("\n");
+    expect(read).toContain("write the report");
+    expect(read).toContain("I added usage");
+    expect(gateway.pots("status")).not.toMatch(/model fake\/coworker.*: held/);
+    forget();
+  });
+
   it("stops at once when a 429 says its account's usage limit is reached and names no time, says so, and goes on by itself once a ping answers", async () => {
     let spent = true;
     model = await startFakeModel((request) => (spent ? { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } } : coworker(request)));

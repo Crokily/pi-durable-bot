@@ -262,6 +262,64 @@ describe("Pots' watch on model requests", () => {
     expect(works).toEqual(["openai/gpt: ", "anthropic/opus: anthropic"]);
   });
 
+  it("lets one request out before the named time once a person wrote, and pings a minute later when that request came too soon after the last one", async () => {
+    const reset = now / 1000 + 86_400;
+    const limited = {
+      status: 429,
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" },
+      message: { errorMessage: RATE_LIMIT },
+    };
+    const { models, requests } = provider(limited, limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    const stop = `Pots stopped asking anthropic/opus: its usage limit is reached. (Pots: no request before ${iso(reset * 1000)})`;
+    await run(availability, watched, model("opus"));
+
+    now += 10 * MINUTE;
+    availability.allowTry("anthropic", "opus");
+    expect((await run(availability, watched, model("opus"), failingOf({ sent: 1, stopped: true }))).errorMessage).toBe(stop);
+    now += 10 * MINUTE;
+    await availability.checkHolds();
+    await run(availability, watched, model("opus"));
+    expect(requests).toEqual(["anthropic/opus", "anthropic/opus"]);
+
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    now += 1_000;
+    availability.allowTry("anthropic", "opus");
+    expect((await run(availability, watched, model("opus"))).errorMessage).toBe(stop);
+    expect(requests).toHaveLength(3);
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests.slice(3)).toEqual(["ping anthropic/opus"]);
+    expect(availability.held("anthropic", "opus")).toBeUndefined();
+    expect((await run(availability, watched, model("opus"))).stopReason).toBe("stop");
+  });
+
+  it("does not spin the timer when the account's limit comes right after a person wrote for one of its models", async () => {
+    vi.useFakeTimers({ now });
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const availability = new Availability();
+    try {
+      const { models, requests } = provider(
+        { status: 429, headers: { "retry-after": "3600" }, message: { errorMessage: RATE_LIMIT } },
+        { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(now / 1000 + 7_200), "anthropic-ratelimit-unified-representative-claim": "seven_day" }, message: { errorMessage: RATE_LIMIT } },
+      );
+      const watched = availability.wrap(models);
+      await ask(watched, model("opus"));
+      availability.start();
+      availability.allowTry("anthropic", "opus");
+      await ask(watched, model("sonnet"));
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet"]);
+      expect(timer.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+    } finally {
+      availability.close();
+      timer.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not spin the timer when a model's wait ends before the account resets, and checks both at reset", async () => {
     vi.useFakeTimers({ now });
     const timer = vi.spyOn(globalThis, "setTimeout");
@@ -679,10 +737,10 @@ describe("the lines Pots posts while the model cannot answer", () => {
     const now = Date.parse("2026-12-02T03:00:00.000Z");
     const until = now + 3 * 60 * MINUTE;
     expect(endedLine(OUTAGE_LINES, "noUsage", "limit", until, now)).toBe(
-      `I stopped: my model's usage limit is reached. I will carry on by myself at about ${formatClock(until, now)}. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.`,
+      `I stopped: my model's usage limit is reached. I will carry on by myself at about ${formatClock(until, now)}. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.`,
     );
     expect(endedLine(OUTAGE_LINES, "noUsage", "limit", undefined, now)).toBe(
-      "I stopped: my model's usage limit is reached. I will carry on by myself when it answers again. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.",
+      "I stopped: my model's usage limit is reached. I will carry on by myself when it answers again. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.",
     );
     expect(endedLine(OUTAGE_LINES, "stopped", "network", undefined, now)).toBe(
       "I stopped: I cannot reach my model's provider over the network. I will carry on by myself when it answers again. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.",

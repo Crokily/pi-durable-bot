@@ -180,6 +180,7 @@ interface Hold {
   cause: Cause;
   error: string;
   until?: number;
+  askedAt?: number;
   checksEnd: number;
   checked: number;
   pinged: number;
@@ -408,6 +409,14 @@ export class Availability {
     return [...this.#holds.values()].map((hold) => this.#info(hold));
   }
 
+  allowTry(provider: string, modelId: string): void {
+    const now = this.#now();
+    const hold = this.#holds.get(provider) ?? this.#holds.get(`${provider}/${modelId}`);
+    if (hold?.until === undefined || hold.until <= now) return;
+    hold.askedAt ??= now;
+    this.#arm();
+  }
+
   watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
     const model = this.#models?.getModel(provider, modelId) as Model<Api> | undefined;
     if (!model || !this.#models || this.#holdOf(model)) return;
@@ -477,8 +486,9 @@ export class Availability {
     if (this.#holdOf(model) || this.#holding(model, now)) this.checkLogins();
     const hold = this.#holdOf(model);
     const check = hold !== undefined && !hold.passive;
+    const asked = hold?.askedAt !== undefined;
     if (hold && !hold.passive) {
-      if ((hold.until !== undefined && hold.until > now) || now - hold.checked < CHECK_GAP_MS) {
+      if ((!asked && hold.until !== undefined && hold.until > now) || now - hold.checked < CHECK_GAP_MS) {
         if (kept) kept.stopped = true;
         return failed(model, stopText(model, hold.cause, hold.until !== undefined && hold.until > now ? hold.until : undefined), now);
       }
@@ -488,7 +498,7 @@ export class Availability {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }
-    const wait = this.#holding(model, now);
+    const wait = asked ? undefined : this.#holding(model, now);
     if (wait && wait.until - now > SHORT_WAIT_MS) {
       if (kept) kept.stopped = true;
       const cause = wait.status === 429 ? "limit" : "overloaded";
@@ -502,6 +512,7 @@ export class Availability {
       }
       return failed(model, held(wait), now);
     }
+    if (asked) delete hold.askedAt;
     let named: Named | undefined;
     const send = () =>
       models.streamSimple(model, context, {
@@ -644,9 +655,10 @@ export class Availability {
 
   #due(hold: Hold): number | undefined {
     if (hold.until !== undefined) {
-      const due = hold.until + SECOND;
+      const end = hold.until + SECOND;
       const reset = this.#holds.get(hold.model.provider)?.until;
-      return reset !== undefined && due < reset ? reset + SECOND : due;
+      const due = reset !== undefined && end < reset ? reset + SECOND : end;
+      return hold.askedAt === undefined ? due : Math.min(due, hold.askedAt + CHECK_GAP_MS);
     }
     return hold.unchecked ? undefined : hold.pinged + PING_MS;
   }
@@ -676,6 +688,7 @@ export class Availability {
       const checksOver = hold.until === undefined && now >= hold.checksEnd;
       if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
+        delete hold.askedAt;
         continue;
       }
       if (checksOver) {
@@ -698,6 +711,7 @@ export class Availability {
     const now = this.#now();
     hold.pinging = true;
     hold.pinged = now;
+    delete hold.askedAt;
     if (hold.until !== undefined && hold.until <= now) {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;

@@ -91,7 +91,7 @@ const status = Command.make("status", {}, () =>
     for (const hold of held.values()) {
       const checks =
         hold.until !== undefined
-          ? `until ${time(hold.until)} as its provider said, one check then`
+          ? `until ${time(hold.until)} as its provider said, one check then; a person's new message makes a try before it`
           : hold.unchecked
             ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message, a new child or pots login makes a try`
             : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;

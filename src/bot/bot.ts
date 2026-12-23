@@ -808,6 +808,8 @@ export class Bot implements WakeTarget {
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
     const dm = wake.place.kind === "dm" && wake.events.some((e) => e.kind === "message" && !e.deleted);
+    const { provider, modelId } = modelRef(this.#definition.model);
+    if (this.#env.availability?.waitFor(provider, modelId) !== undefined && (await personWrote(this.#sql, wake.events))) this.#env.availability.allowTry(provider, modelId);
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
     if (event) {
       await this.#sql
@@ -1440,6 +1442,12 @@ async function untold(sql: Database, told: Set<string>, children: readonly Stopp
     left.push(each);
   }
   return left;
+}
+
+async function personWrote(sql: Database, events: readonly WakeEvent[]): Promise<boolean> {
+  const authors = events.flatMap((event) => (event.person && (event.kind === "message" || ANSWER_KINDS.has(event.kind)) ? [event.person.address] : []));
+  const bots = await sql.all<{ address: string }>("SELECT address FROM gw_people WHERE bot = 1 AND address IN (SELECT value FROM json_each(?))", JSON.stringify(authors));
+  return authors.some((author) => !bots.some(({ address }) => address === author));
 }
 
 function heldModel(availability: Availability | undefined, model: string): HoldInfo | undefined {

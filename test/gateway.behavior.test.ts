@@ -805,7 +805,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(requests[0]!.at).toBeLessThan(reset * 1000);
     expect(requests[1]!.at).toBeGreaterThanOrEqual(reset * 1000);
     expect(requests[1]!.at).toBeLessThan(reset * 1000 + 2_500);
-    expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: no request before /);
+    expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: its provider says to wait until /);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
@@ -837,7 +837,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(ping.at).toBeGreaterThanOrEqual(reset * 1000);
     expect(ping.at).toBeLessThan(reset * 1000 + 2_500);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
-    expect(wakes(model).at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: no request before .+\)\)/);
+    expect(wakes(model).at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: its provider says to wait until .+\)\)/);
     forget();
   });
 

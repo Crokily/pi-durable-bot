@@ -43,8 +43,8 @@ export interface Failing {
   cutAfterNewestFailure?: true;
 }
 
-const WAIT = /\(Pots: no request before (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\)/;
-const waitMark = (until: number) => `(Pots: no request before ${new Date(until).toISOString()})`;
+const WAIT = /\(Pots: (?:its provider says to wait until|no request before) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\)/;
+const waitMark = (until: number) => `(Pots: its provider says to wait until ${new Date(until).toISOString()})`;
 
 const LIMIT = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests|usage limit|quota|resource.?exhausted/i;
 const OVERLOADED = /overloaded|(?<![a-z0-9])5\d\d(?![a-z0-9])|server.?error|internal.?error|unavailable|api_error|capacity|busy|high demand/i;

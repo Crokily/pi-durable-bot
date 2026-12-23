@@ -808,7 +808,10 @@ export class Bot implements WakeTarget {
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
-    const dm = wake.place.kind === "dm" && wake.events.some((e) => e.kind === "message" && !e.deleted);
+    const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
+    const dm = wake.place.kind === "dm" && wrote;
+    const { provider, modelId } = modelRef(this.#definition.model);
+    if (wrote) this.#env.availability?.allowTry(provider, modelId);
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
     if (event) {
       await this.#sql

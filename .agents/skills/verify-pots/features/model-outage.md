@@ -9,9 +9,9 @@ When the model does not answer (no network, an overloaded provider, a usage limi
 - `outage-retry` 9 tries over about 8.5 minutes, then the run stops.
 - `outage-waiting` after a minute of failures, posts the `waiting` line, "I am stuck: … I will carry on by myself …".
 - `outage-stop` a usage limit (402, quota) stops the run at once with the `noUsage` line.
-- `outage-time` a 429 with a time keeps every request back until a second after it; the line names the time.
+- `outage-time` a 429 that names a time within 5 minutes keeps every request back until a second after it; the line names the time.
 - `outage-login` a 401 or 403 posts the `login` line at once.
-- `outage-hold` a held model gets no requests from any bot, child or judge except one try a minute for new work.
+- `outage-hold` a held model gets no requests from any bot, child or judge except one try a minute for new work; before a time the provider named, only for a new message.
 - `outage-ping` the ping checks the model; the bot carries on when it answers.
 - `outage-status` `pots status` shows since when, why, the next check and the last error.
 - `outage-words` the lines in `bot.json`'s `outage` keys.

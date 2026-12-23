@@ -526,7 +526,7 @@ describe("routines", { timeout: 60_000 }, () => {
 describe("when the model cannot be used", { timeout: 60_000 }, () => {
   const LOGIN_LINE = "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.";
   const noUsageLine = (when = "when it answers again") =>
-    `I stopped: my model's usage limit is reached. I will carry on by myself ${when}. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.`;
+    `I stopped: my model's usage limit is reached. I will carry on by myself ${when}. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.`;
   const stoppedLine = (cause: string) =>
     `I stopped: ${cause}. I will carry on by myself when it answers again. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.`;
   const UNCHECKED_LINE = "I stopped checking: my model has not answered for 6 hours. A new message, or a new login with pots login on the computer I run on, makes me try again.";
@@ -774,6 +774,14 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
+  const limitedUntil = (reset: number, claim: "five_hour" | "seven_day"): FakeReply => ({
+    fail: {
+      status: 429,
+      message: "This request would exceed your account's rate limit. Please try again later.",
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": claim },
+    },
+  });
+
   it("waits in place for a time its provider named within 5 minutes, says when it goes on, and goes on just after it", async () => {
     let reset = 0;
     model = await startFakeModel((request) => {
@@ -797,7 +805,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(requests[0]!.at).toBeLessThan(reset * 1000);
     expect(requests[1]!.at).toBeGreaterThanOrEqual(reset * 1000);
     expect(requests[1]!.at).toBeLessThan(reset * 1000 + 2_500);
-    expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: no request before /);
+    expect(requests[1]!.messages.at(-1)!.content).toMatch(/: its usage limit was reached, until .+\. \d+ requests failed; the last error: 429: .*rate limit.*\(Pots: its provider says to wait until /);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
@@ -820,16 +828,45 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(noUsageLine(`at about ${formatClock(reset * 1000)}`));
     expect(agentRequests(model)).toHaveLength(1);
-    gateway.say("dm-alice", "alice", "hello?");
+    await gateway.command("wake", "--note", "look in");
     await waitFor(() => failedRuns() === 2, { what: "the second run's stop" });
-    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; last error: 429/);
+    expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a new message makes a try before it; last error: 429/);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 20_000 });
     expect(model.requests.filter((request) => request.at < reset * 1000).filter((request) => !isPing(request))).toHaveLength(1);
     const ping = model.requests.find(isPing)!;
     expect(ping.at).toBeGreaterThanOrEqual(reset * 1000);
     expect(ping.at).toBeLessThan(reset * 1000 + 2_500);
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
-    expect(wakes(model).at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: no request before .+\)\)/);
+    expect(wakes(model).at(-1)).toMatch(/\n2 runs ended without an answer: .+\(Pots stopped asking fake\/coworker: its usage limit is reached\. \(Pots: its provider says to wait until .+\)\)/);
+    forget();
+  });
+
+  it("answers a message that comes after usage was added before the time its provider named, also from a sender the log has as a bot, and sends nothing before that time while no message comes", async () => {
+    const reset = Math.ceil(Date.now() / 1000) + 3_600;
+    let spent = true;
+    model = await startFakeModel((request) => (spent ? limitedUntil(reset, "seven_day") : coworker(request)));
+    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "write the report");
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
+    await waitFor(() => failedRuns() === 1, { what: "the first run's stop" });
+    spent = false;
+    await pause(1.5 * MINUTE);
+    await gateway.command("wake", "--note", "look in");
+    await waitFor(() => failedRuns() === 2, { what: "the timed wake's stop" });
+    await pause(1.5 * MINUTE);
+    expect(model.requests).toHaveLength(1);
+
+    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    expect(people.prepare("UPDATE gw_people SET bot = 1 WHERE address = ?").run(`${CHANNEL}:@alice`).changes).toBe(1);
+    people.close();
+    gateway.say("dm-alice", "alice", "I added usage");
+    await waitFor(() => gateway.sent().some((line) => line.text === "ack: [wake] your model answers again"), { what: "the answer" });
+    const read = agentRequests(model)[1]!.messages.map((message) => message.content).join("\n");
+    expect(read).toContain("write the report");
+    expect(read).toContain("I added usage");
+    expect(gateway.pots("status")).not.toMatch(/model fake\/coworker.*: held/);
     forget();
   });
 

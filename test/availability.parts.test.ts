@@ -55,7 +55,7 @@ describe("a conversation's failures, from its journal", () => {
     expect(failing).toMatchObject({ since: 400, failures: 1 });
   });
 
-  it("count the runs that ended, the requests that may have cost money, and the wait time a provider named", async () => {
+  it("count the runs that ended, the requests that may have cost money, and the wait time a provider named, also as 0.9.12 wrote it", async () => {
     const named = Date.parse("2026-12-02T04:00:00.000Z");
     const failing = (await readFailing(
       journal([
@@ -101,7 +101,7 @@ describe("a conversation's failures, from its journal", () => {
 
   it("count an answer a restart cut off after it had begun as a request that may have cost money, and count the time with no wait known from where the named waits end", async () => {
     const named = Date.parse("2026-12-02T04:00:00.000Z");
-    const held = (at: number) => entry(failed(`Pots did not send this request: (HTTP 429). (Pots: no request before ${new Date(named).toISOString()})`, at, 0));
+    const held = (at: number) => entry(failed(`Pots did not send this request: (HTTP 429). (Pots: its provider says to wait until ${new Date(named).toISOString()})`, at, 0));
     const waiting = (await readFailing(journal([entry(failed("Request timed out.", 100, COSTLY_MS)), entry(answer("aborted", { timestamp: 200, content: [{ type: "text", text: "Here" }] })), held(300)])))!;
     expect(waiting.costly).toBe(2);
     expect(waiting.failures).toBe(2);
@@ -138,7 +138,7 @@ describe("why a request failed", () => {
     expect(causeOf(failed("529 overloaded_error", 0, 2_000))).toBe("overloaded");
     expect(causeOf(failed("terminated: read ETIMEDOUT", 0, 50_000, { content: [{ type: "thinking", thinking: "Let me" }] }))).toBe("slow");
     expect(causeOf(failed("something else", 0, 100))).toBe("other");
-    expect(causeOf(failed("503 overloaded (Pots: no request before 2026-12-02T04:00:00.000Z)", 0, 100))).toBe("overloaded");
+    expect(causeOf(failed("503 overloaded (Pots: its provider says to wait until 2026-12-02T04:00:00.000Z)", 0, 100))).toBe("overloaded");
   });
 
   it("may have cost money once it was out a minute or more, or its answer had begun", () => {
@@ -149,7 +149,7 @@ describe("why a request failed", () => {
 
   it("ends a run when Pots stops it: pi-ai does not count Pots' stops as passing, and each names its model and cause", () => {
     for (const cause of ["limit", "overloaded", "network", "slow", "other"] as const) {
-      for (const mark of [undefined, "(Pots: no request before 2026-12-02T04:00:00.504Z)"]) {
+      for (const mark of [undefined, "(Pots: its provider says to wait until 2026-12-02T04:00:00.504Z)"]) {
         const stop = failed(stopError("ollama/qwen3:8b", cause, mark), 0);
         expect(isRetryableAssistantError(stop)).toBe(false);
         expect(causeOf(stop)).toBe(cause);
@@ -217,14 +217,14 @@ describe("Pots' watch on model requests", () => {
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
     const first = await run(availability, watched, model("opus"));
-    expect(first.errorMessage).toBe(`${RATE_LIMIT} (Pots: no request before ${iso(reset * 1000)})`);
+    expect(first.errorMessage).toBe(`${RATE_LIMIT} (Pots: its provider says to wait until ${iso(reset * 1000)})`);
     expect(isRetryableAssistantError(first)).toBe(true);
     expect(availability.waitFor("anthropic", "sonnet")).toBe(reset * 1000);
     expect(availability.nextEnd()).toBe(reset * 1000);
     expect(availability.held("anthropic", "opus")).toBeUndefined();
     const held = await ask(watched, model("sonnet"));
     expect(requests).toEqual(["anthropic/opus"]);
-    expect(held.errorMessage).toMatch(/^Pots did not send this request: .*\(HTTP 429\); repeat the request later\. \(Pots: no request before /);
+    expect(held.errorMessage).toMatch(/^Pots did not send this request: .*\(HTTP 429\); repeat the request later\. \(Pots: its provider says to wait until /);
     expect(isRetryableAssistantError(held)).toBe(true);
     await ask(watched, model("gpt", "openai"));
     expect(requests).toEqual(["anthropic/opus", "openai/gpt"]);
@@ -242,12 +242,12 @@ describe("Pots' watch on model requests", () => {
     availability.onWorks((providerId, id, ended) => works.push(`${providerId}/${id}: ${ended.join(" ")}`));
     const watched = availability.wrap(models);
     const first = await run(availability, watched, model("opus"));
-    expect(first.errorMessage).toBe(`Pots stopped asking anthropic/opus: its usage limit is reached. (Pots: no request before ${iso(reset * 1000)})`);
+    expect(first.errorMessage).toBe(`Pots stopped asking anthropic/opus: its usage limit is reached. (Pots: its provider says to wait until ${iso(reset * 1000)})`);
     expect(isRetryableAssistantError(first)).toBe(false);
     expect(endedBy(first.errorMessage!)).toBe("noUsage");
     expect(availability.held("anthropic", "sonnet")).toMatchObject({ model: "anthropic/opus", all: true, cause: "limit", until: reset * 1000, error: RATE_LIMIT, unchecked: false });
     const held = await run(availability, watched, model("sonnet"), failingOf({ sent: 1 }));
-    expect(held.errorMessage).toBe(`Pots stopped asking anthropic/sonnet: its usage limit is reached. (Pots: no request before ${iso(reset * 1000)})`);
+    expect(held.errorMessage).toBe(`Pots stopped asking anthropic/sonnet: its usage limit is reached. (Pots: its provider says to wait until ${iso(reset * 1000)})`);
     expect(held).toMatchObject({ durationMs: 0, timestamp: now });
     await ask(watched, model("gpt", "openai"));
     expect(requests).toEqual(["anthropic/opus", "openai/gpt"]);
@@ -260,6 +260,92 @@ describe("Pots' watch on model requests", () => {
     expect(requests).toEqual(["anthropic/opus", "openai/gpt", "ping anthropic/opus"]);
     expect(availability.held("anthropic", "sonnet")).toBeUndefined();
     expect(works).toEqual(["openai/gpt: ", "anthropic/opus: anthropic"]);
+  });
+
+  it("lets one request out before the named time once a message came, and pings a minute later when that request came too soon after the last one", async () => {
+    const reset = now / 1000 + 86_400;
+    const limited = {
+      status: 429,
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" },
+      message: { errorMessage: RATE_LIMIT },
+    };
+    const { models, requests } = provider(limited, limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    const stop = `Pots stopped asking anthropic/opus: its usage limit is reached. (Pots: its provider says to wait until ${iso(reset * 1000)})`;
+    await run(availability, watched, model("opus"));
+
+    now += 10 * MINUTE;
+    availability.allowTry("anthropic", "opus");
+    expect((await run(availability, watched, model("opus"), failingOf({ sent: 1, stopped: true }))).errorMessage).toBe(stop);
+    now += 10 * MINUTE;
+    await availability.checkHolds();
+    await run(availability, watched, model("opus"));
+    expect(requests).toEqual(["anthropic/opus", "anthropic/opus"]);
+
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    now += 1_000;
+    availability.allowTry("anthropic", "opus");
+    expect((await run(availability, watched, model("opus"))).errorMessage).toBe(stop);
+    expect(requests).toHaveLength(3);
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests.slice(3)).toEqual(["ping anthropic/opus"]);
+    expect(availability.held("anthropic", "opus")).toBeUndefined();
+    expect((await run(availability, watched, model("opus"))).stopReason).toBe("stop");
+  });
+
+  it("sends nothing within a minute of a refused ping before the named time, and pings again for the message that came then", async () => {
+    const reset = now / 1000 + 86_400;
+    const limited = {
+      status: 429,
+      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "seven_day" },
+      message: { errorMessage: RATE_LIMIT },
+    };
+    const { models, requests } = provider(limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"));
+    now += 10_000;
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests).toEqual(["anthropic/opus", "ping anthropic/opus"]);
+
+    now += 1_000;
+    availability.allowTry("anthropic", "opus");
+    await run(availability, watched, model("opus"));
+    expect(requests).toHaveLength(2);
+    now += MINUTE;
+    await availability.checkHolds();
+    expect(requests.slice(2)).toEqual(["ping anthropic/opus"]);
+    expect(availability.held("anthropic", "opus")).toBeUndefined();
+  });
+
+  it("does not spin the timer when the account's limit comes right after a message came for one of its models", async () => {
+    vi.useFakeTimers({ now });
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const availability = new Availability();
+    try {
+      const { models, requests } = provider(
+        { status: 429, headers: { "retry-after": "3600" }, message: { errorMessage: RATE_LIMIT } },
+        { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(now / 1000 + 7_200), "anthropic-ratelimit-unified-representative-claim": "seven_day" }, message: { errorMessage: RATE_LIMIT } },
+      );
+      const watched = availability.wrap(models);
+      await ask(watched, model("opus"));
+      availability.start();
+      availability.allowTry("anthropic", "opus");
+      await ask(watched, model("sonnet"));
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(requests).toEqual(["anthropic/opus", "anthropic/sonnet"]);
+      expect(timer.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+    } finally {
+      availability.close();
+      timer.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("does not spin the timer when a model's wait ends before the account resets, and checks both at reset", async () => {
@@ -297,7 +383,7 @@ describe("Pots' watch on model requests", () => {
     );
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
-    expect((await ask(watched, model("opus"))).errorMessage).toMatch(/^Pots stopped asking anthropic\/opus: its usage limit is reached\. \(Pots: no request before /);
+    expect((await ask(watched, model("opus"))).errorMessage).toMatch(/^Pots stopped asking anthropic\/opus: its usage limit is reached\. \(Pots: its provider says to wait until /);
     expect(availability.held("anthropic", "opus")).toMatchObject({ all: false, until: now + 600_000 });
     expect(availability.held("anthropic", "sonnet")).toBeUndefined();
     const far = await ask(watched, model("sonnet"));
@@ -558,7 +644,7 @@ describe("Pots' watch on model requests", () => {
     expect(costly.result.errorMessage).toBe("Pots stopped asking anthropic/opus: 3 requests got no answer in time, and each may have cost money.");
     expect(costly.held).toMatchObject({ cause: "slow" });
     const near = await once({ status: 503, headers: { "retry-after": "60" }, message: { errorMessage: "503 overloaded" } }, failingOf({ failures: 8, sent: 8 }));
-    expect(near.result.errorMessage).toBe(`Pots stopped asking anthropic/opus: its provider kept failing. (Pots: no request before ${iso(now + 60_000)})`);
+    expect(near.result.errorMessage).toBe(`Pots stopped asking anthropic/opus: its provider kept failing. (Pots: its provider says to wait until ${iso(now + 60_000)})`);
     expect(near.held).toMatchObject({ until: now + 60_000 });
   });
 
@@ -679,10 +765,10 @@ describe("the lines Pots posts while the model cannot answer", () => {
     const now = Date.parse("2026-12-02T03:00:00.000Z");
     const until = now + 3 * 60 * MINUTE;
     expect(endedLine(OUTAGE_LINES, "noUsage", "limit", until, now)).toBe(
-      `I stopped: my model's usage limit is reached. I will carry on by myself at about ${formatClock(until, now)}. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.`,
+      `I stopped: my model's usage limit is reached. I will carry on by myself at about ${formatClock(until, now)}. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.`,
     );
     expect(endedLine(OUTAGE_LINES, "noUsage", "limit", undefined, now)).toBe(
-      "I stopped: my model's usage limit is reached. I will carry on by myself when it answers again. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.",
+      "I stopped: my model's usage limit is reached. I will carry on by myself when it answers again. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.",
     );
     expect(endedLine(OUTAGE_LINES, "stopped", "network", undefined, now)).toBe(
       "I stopped: I cannot reach my model's provider over the network. I will carry on by myself when it answers again. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.",

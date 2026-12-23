@@ -42,7 +42,7 @@ export const OUTAGE_LINES = {
   at: "at about {time}",
   later: "when it answers again",
   stopped: "I stopped: {cause}. I will carry on by myself {when}. To go on sooner, someone can sign in to another account with pots login, or switch my model, on the computer I run on.",
-  noUsage: "I stopped: my model's usage limit is reached. I will carry on by myself {when}. To go on sooner, someone can add usage, sign in to another account with pots login, or switch my model, on the computer I run on.",
+  noUsage: "I stopped: my model's usage limit is reached. I will carry on by myself {when}. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.",
   unchecked: "I stopped checking: my model has not answered for 6 hours. A new message, or a new login with pots login on the computer I run on, makes me try again.",
   login: "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.",
   refused: "I could not work on this: my model refused the request. The reason is in pots status on the computer I run on.",

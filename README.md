@@ -223,7 +223,7 @@ Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots 
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).
 
-`pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network (when the computer has a private address there), or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
+`pots init` starts the gateway as a background service (it starts again by itself: at login on macOS and Windows, at boot on Linux; if Linux does not let Pots turn that on, Pots stops when you log out, and `pots init` prints the one command that keeps it on) and opens the setup page in your browser. On a computer without a desktop, such as a server over SSH, it asks where you set up: a link for your phone or another device (through the computer's public address or a Quick Tunnel, with a QR code), a link on your local network (when the computer has a private address there), or this terminal. `pots init --link` gives the link at once; `pots init --terminal` sets up in the terminal. The page asks you to accept that the bot gets full control of the computer, then two things, in your language (English, Chinese or Brazilian Portuguese):
 
 1. **Its AI.** Sign in with the subscription that you pay for: ChatGPT, Claude, Google AI Pro or Ultra (Gemini, through Antigravity), GitHub Copilot, Grok, Kimi and more. Or use an API key, or a local model (Ollama, LM Studio, llama.cpp). An AI that is signed in on this computer already comes first.
 2. **Its name.**
@@ -253,7 +253,7 @@ To upgrade, run `pots update`. If `pots` does not run, or is too old to have tha
 
 Pots checks npm once a day. It sends only the package name. `pots status` shows an update when Pots finds one. The first bot you DM can mention it in your conversation if it would help you. With your OK, it updates Pots and restarts all the bots here. If you say "not now" or don't reply, it leaves it there, even if more versions come out. Pots offers another update only after you upgrade and at least a week after the last offer.
 
-To remove it, run `pots service uninstall`, then, if you installed with npm, `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder, and so does the Node.js that the install line put there.
+To remove it, run `pots service uninstall`, then, if you installed with npm, `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder, and so does the Node.js that the install line put there. Outside it stay the `PATH` entry that the install line added (in your shell's files on macOS and Linux), npm's cache and, on Linux, lingering (an administrator turns it off with `loginctl disable-linger <user>`). Keep `~/.pi/`: it is pi's own folder, with your model logins.
 
 ### Choose the models
 

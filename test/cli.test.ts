@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel } from "./support/fake-model.ts";
 import { CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
+import { botPaths } from "../src/bot/definition.ts";
 import { gatewayCommand, gatewayPipe } from "../src/core/home.ts";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -432,6 +433,28 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(await fails("send", "test:#general", "hi")).toBe("ERROR\n  say which bot with --bot <id> (bots: coworker, second-bot, second-bot-2)");
     expect(await fails("send", "test:#general", "hi", "--bot", "coworker")).toMatch(/^ERROR\n {2}the bot is not running \(.*\); start it with pots service install or pots start$/);
     expect(await pots("send", "test:#general", "hi", "--bot", "coworker", "--help")).toContain("Send a message.");
+  });
+
+  it.skipIf(process.platform === "win32")("says that the gateway runs when it comes up while pots status asks for its bots", async () => {
+    await gateway.stop();
+    const running = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)", "pots.js", "start"], { stdio: "ignore" });
+    const bot = createServer((_, res) => {
+      writeFileSync(join(gateway.home, "gateway.pid"), `${running.pid}\n`);
+      res.end(JSON.stringify({ ok: true, result: { name: "Coworker", model: "fake/coworker", busy: false, channels: [] } }));
+    });
+    try {
+      const { socket } = botPaths(join(gateway.home, "bots", "coworker"));
+      rmSync(socket, { force: true });
+      bot.listen(socket);
+      await once(bot, "listening");
+      const lines = (await pots("status")).split("\n");
+      expect(lines).toContain("coworker: Coworker, fake/coworker, idle, channels none");
+      expect(lines).toContain(`gateway: running (process ${running.pid})`);
+    } finally {
+      running.kill();
+      bot.close();
+      rmSync(join(gateway.home, "gateway.pid"), { force: true });
+    }
   });
 
   it("does not take a gateway.pid left by a crash, whose process is another program now, for a running gateway", async () => {

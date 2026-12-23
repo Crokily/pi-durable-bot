@@ -13,7 +13,8 @@ import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.
 import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
-import { GATEWAY_START_WAIT_MS, Service } from "./service.ts";
+import { lingerCommand, lingers } from "../core/linger.ts";
+import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service } from "./service.ts";
 import { words } from "./words.ts";
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
@@ -102,8 +103,10 @@ const onPage = (input: { system: boolean; link: boolean; interactive: boolean })
     if (made === "terminal") return false;
     if (typeof made === "string") return { reason: made } satisfies NoPage;
     yield* showLink(made, where === "local");
-    yield* Console.log(`\n${words().pageWaiting}`);
-    return yield* waitForPage(made.link);
+    const w = words();
+    const command = lingerCommand();
+    yield* Console.log(`\n${command === undefined ? w.pageWaiting : `${w.pageWaitingOpen}\n${w.stopsAtLogout(command)}`}`);
+    return yield* waitForPage(made.link, command !== undefined);
   });
 
 const pageGateway = (system: boolean, interactive: boolean) =>
@@ -224,11 +227,15 @@ const showLink = (made: MadeLink, local: boolean) =>
     if (made.via === "lan") yield* Console.log(w.lanNote);
   });
 
-const waitForPage = (link: string) =>
+const waitForPage = (link: string, stopsAtLogout: boolean) =>
   Effect.gen(function* () {
     const w = words();
     for (let unanswered = 0; ; ) {
       yield* Effect.sleep("2 seconds");
+      if (stopsAtLogout && lingers()) {
+        stopsAtLogout = false;
+        yield* Console.log(w.staysOn);
+      }
       const answer = yield* gatewayCall("POST", "/setup/state", { link });
       if (!answer.ok) {
         if (answer.why === "refused" || answer.why === "old" || ++unanswered > 30) {
@@ -286,6 +293,7 @@ const talk = (id: string, name: string, chat: boolean) =>
   Effect.gen(function* () {
     const w = words();
     yield* Console.log(`\n${chat ? w.setupLeft(name) : w.running(name)}`);
+    yield* sayIfItStopsAtLogout;
     if (chat) {
       yield* Console.log(w.leave);
       yield* chatInteractive(id);

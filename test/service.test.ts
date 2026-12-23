@@ -12,6 +12,7 @@ const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
 const { launchdManager, notYours, run, systemdManager, windowsManager } = await import("../src/cli/service.ts");
 const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
+const { lingerCommand, USER_UNIT } = await import("../src/core/linger.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -61,10 +62,10 @@ describe("the systemd service", () => {
     expect(readFileSync(files.user, "utf8")).toContain("\nTimeoutStopSec=30\n");
     expect(commands).toEqual([
       "systemctl --user show-environment",
+      `loginctl enable-linger ${userInfo().username}`,
       "systemctl --user daemon-reload",
       "systemctl --user enable pots.service",
       "systemctl --user restart pots.service",
-      `loginctl enable-linger ${userInfo().username}`,
     ]);
     expect(manager.installed()).toBe(true);
 
@@ -101,6 +102,30 @@ describe("the systemd service", () => {
     expect(commands).toEqual(["systemctl --user restart pots.service", "systemctl --user restart pots.service"]);
   });
 
+  it.runIf(process.platform === "linux")("gives the command that turns lingering on, with sudo only where this computer has it, and only while the user service needs it", () => {
+    const bin = mkdtempSync(join(home, "linger-"));
+    const { PATH } = process.env;
+    const { username } = userInfo();
+    const linger = (value: string) => writeFileSync(join(bin, "loginctl"), `#!/bin/sh\n[ "$*" = "show-user ${username} --property=Linger --value" ] && echo ${value}\n`, { mode: 0o755 });
+    process.env.PATH = bin;
+    try {
+      linger("no");
+      expect(lingerCommand()).toBeUndefined();
+      mkdirSync(join(USER_UNIT, ".."), { recursive: true });
+      writeFileSync(USER_UNIT, "");
+      expect(lingerCommand()).toBe(`loginctl enable-linger ${username}`);
+      writeFileSync(join(bin, "sudo"), "");
+      expect(lingerCommand()).toBe(`sudo loginctl enable-linger ${username}`);
+      linger("yes");
+      expect(lingerCommand()).toBeUndefined();
+      rmSync(join(bin, "loginctl"));
+      expect(lingerCommand()).toBe(`sudo loginctl enable-linger ${username}`);
+    } finally {
+      process.env.PATH = PATH;
+      rmSync(USER_UNIT, { force: true });
+    }
+  });
+
   it("writes no unit where systemd's user manager does not answer, and takes back a new unit that did not start", async () => {
     const none = setUp(undefined, ["systemctl --user show-environment"]);
     const error = await Effect.runPromise(Effect.flip(none.manager.install({ system: false })));
@@ -115,6 +140,7 @@ describe("the systemd service", () => {
     await Effect.runPromise(Effect.flip(fresh.manager.install({ system: false })));
     expect(fresh.commands).toEqual([
       "systemctl --user show-environment",
+      `loginctl enable-linger ${userInfo().username}`,
       "systemctl --user daemon-reload",
       "systemctl --user enable pots.service",
       "systemctl --user restart pots.service",
@@ -567,7 +593,7 @@ describe("pots service install", () => {
       '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\n[ "$*" = "--user restart pots.service" ] || exit 0\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
       { mode: 0o755 },
     );
-    writeFileSync(join(bin, "loginctl"), '#!/bin/sh\necho "loginctl $*" >> "$(dirname "$0")/calls"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "loginctl"), '#!/bin/sh\n[ "$1" = show-user ] && exec echo yes\necho "loginctl $*" >> "$(dirname "$0")/calls"\n', { mode: 0o755 });
     writeFileSync(join(bin, "sudo"), '#!/bin/sh\necho "sudo $*" >> "$(dirname "$0")/calls"\nexit 1\n', { mode: 0o755 });
     const model = await startFakeModel();
     const gateway = new TestGateway({ model });
@@ -581,7 +607,7 @@ describe("pots service install", () => {
       expect(result.stderr).toBe("");
       expect(result.status).toBe(0);
       expect(readFileSync(join(bin, "calls"), "utf8")).toBe(
-        ["--user show-environment", "--user daemon-reload", "--user enable pots.service", "--user restart pots.service", `loginctl enable-linger ${userInfo().username}`, ""].join("\n"),
+        ["--user show-environment", `loginctl enable-linger ${userInfo().username}`, "--user daemon-reload", "--user enable pots.service", "--user restart pots.service", ""].join("\n"),
       );
       expect(existsSync(join(env.HOME!, ".config/systemd/user/pots.service"))).toBe(true);
       const pid = readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim();

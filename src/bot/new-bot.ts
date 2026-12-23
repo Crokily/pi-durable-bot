@@ -5,6 +5,7 @@ import { terminalPerson } from "../channels/terminal/index.ts";
 import { writeState } from "../core/env-file.ts";
 import { BOTS_DIR } from "../core/home.ts";
 import type { Language } from "../core/language.ts";
+import { lingerCommand } from "../core/linger.ts";
 import { BOT_ID, DEFAULT_JUDGE } from "./definition.ts";
 
 export interface NewBot {
@@ -121,6 +122,11 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
     `If this computer has two or more AI providers signed in, or a coding agent's command line such as Claude Code or Codex, then also ask ${them} in plain words whether they want particular ones for particular work; they can skip it. Write what they say in your AGENTS.md.`,
   );
   return lines.join("\n");
+}
+
+export function withLogoutNote(firstWake: string, command = lingerCommand()): string {
+  if (command === undefined) return firstWake;
+  return `${firstWake.trimEnd()}\nPots stops, and you with it, when ${userInfo().username} logs out of this computer, as when they close SSH, and it does not start at boot: lingering is off for that account. An administrator (root) turns it on, once, with: ${command}. Ask for it in your hello, and say that you stay on once you see that it is on.`;
 }
 
 export function createBot(bot: NewBot, botsDir: string = BOTS_DIR): string {

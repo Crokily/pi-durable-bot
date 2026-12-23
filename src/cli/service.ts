@@ -6,8 +6,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
+import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
+import { words } from "./words.ts";
 
 export interface ServiceManager {
   readonly kind: string;
@@ -165,7 +167,6 @@ export const launchdManager = (plist = plistPath, exec: typeof run = run): Servi
   logs: (options) => tailFile(LOG_FILE, options),
 });
 
-const userUnit = join(homedir(), ".config/systemd/user/pots.service");
 const systemUnit = "/etc/systemd/system/pots.service";
 
 const OOM_LINES = ["ManagedOOMPreference=avoid", "OOMPolicy=continue"];
@@ -230,7 +231,7 @@ function writeWhole(file: string, text: string): void {
 
 const isMe = (user: string) => user === userInfo().username || user === String(userInfo().uid);
 
-export function systemdManager(files = { user: userUnit, system: systemUnit }, exec: typeof run = run): ServiceManager {
+export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, exec: typeof run = run): ServiceManager {
   const ownSystem = () => {
     const user = unitUser(files.system);
     return user !== undefined && isMe(user);
@@ -290,6 +291,15 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
           mkdirSync(dirname(files.user), { recursive: true });
           writeWhole(files.user, unitText(false));
         });
+        /*
+         * polkit decides who may turn on lingering.
+         * https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html#Security
+         */
+        const user = userInfo().username;
+        yield* exec("loginctl", ["enable-linger", user]).pipe(
+          Effect.catch(() => exec("sudo", ["-n", "loginctl", "enable-linger", user])),
+          Effect.ignore,
+        );
         yield* Effect.gen(function* () {
           yield* exec("systemctl", ["--user", "daemon-reload"]);
           yield* exec("systemctl", ["--user", "enable", "pots.service"]);
@@ -304,16 +314,6 @@ export function systemdManager(files = { user: userUnit, system: systemUnit }, e
                 })
               : Effect.void,
           ),
-        );
-        /*
-         * Lingering starts the user's manager at boot and keeps it after logout; polkit decides who may set it.
-         * https://www.freedesktop.org/software/systemd/man/latest/loginctl.html
-         * https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html#Security
-         */
-        const user = userInfo().username;
-        yield* exec("loginctl", ["enable-linger", user]).pipe(
-          Effect.catch(() => exec("sudo", ["-n", "loginctl", "enable-linger", user])),
-          Effect.catch(() => Effect.logWarning(`could not enable lingering, so the bots stop when you log out. Run: sudo loginctl enable-linger ${user}`)),
         );
       }),
     uninstall: () =>
@@ -612,5 +612,10 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     if (named.length < bots.length) lines.push(`See ${logs}.`);
     return lines.join("\n");
   });
+
+export const sayIfItStopsAtLogout = Effect.suspend(() => {
+  const command = lingerCommand();
+  return command === undefined ? Effect.void : Console.log(words().stopsAtLogout(command));
+});
 
 export const layer = Layer.succeed(Service, process.platform === "darwin" ? launchdManager() : process.platform === "win32" ? windowsManager() : systemdManager());

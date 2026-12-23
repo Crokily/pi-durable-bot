@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstWake } from "../src/bot/new-bot.ts";
+import { firstWake, withLogoutNote } from "../src/bot/new-bot.ts";
 import { languageOf, systemLanguage } from "../src/core/language.ts";
 import { WORDS } from "../src/cli/words.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
@@ -53,6 +53,17 @@ describe("what Pots says to people", () => {
     }
   });
 
+  it("gives the command that keeps Pots on after a logout, in every language, and says only then that the terminal can be closed", () => {
+    const close = { en: "You can close this terminal", zh: "可以关掉这个终端", pt: "Você pode fechar este terminal" };
+    for (const [language, words] of Object.entries(WORDS)) {
+      const promise = close[language as keyof typeof close];
+      expect(words.stopsAtLogout("sudo loginctl enable-linger mia"), language).toMatch(/SSH.*\n {2}sudo loginctl enable-linger mia$/s);
+      expect(words.pageWaitingOpen + words.stopsAtLogout("x"), language).not.toContain(promise);
+      expect(words.staysOn, language).toContain(promise);
+      expect(words.pageWaiting, language).toContain(promise);
+    }
+  });
+
   it("says who runs the bot, the account the person is logged in with", () => {
     expect(WORDS.en.permission("mia")).toContain("Pots uses the account that you are logged in with (mia).");
     expect(WORDS.zh.permission("mia")).toContain("Pots 会用你现在登录的电脑账户（mia）");
@@ -86,6 +97,12 @@ describe("a new bot's first start", () => {
     expect(phone).toContain("help them do it now, step by step. If there is no desktop");
     const lan = firstWake({ id: "pots" }, { ...person, page: "lan" }, [], { language: "en" });
     expect(lan).toContain("which pots init gave them as a link for another device, such as their phone, on this local network: your terminal channel");
+  });
+
+  it("asks for the command that keeps Pots on after a logout, only where Pots stops then", () => {
+    const wake = firstWake({ id: "pots" }, person, [], { language: "en" });
+    expect(withLogoutNote(wake, "sudo loginctl enable-linger mia")).toContain("turns it on, once, with: sudo loginctl enable-linger mia. Ask for it in your hello");
+    expect(withLogoutNote(wake, undefined)).not.toMatch(/linger|logs out/);
   });
 
   it("finishes the setup first, in two steps, and keeps its checklist in notes.md", () => {

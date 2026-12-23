@@ -133,19 +133,7 @@ const SYSTEM_TEXT: Partial<Record<number, (content: string) => string>> = {
 const MAX_LENGTH = 2000;
 const CACHE_TTL_MS = 60 * 60_000;
 const DISCORD_EPOCH = 1420070400000n;
-const STORED = new Set([
-  "MESSAGE_CREATE",
-  "MESSAGE_UPDATE",
-  "MESSAGE_DELETE",
-  "MESSAGE_DELETE_BULK",
-  "MESSAGE_REACTION_ADD",
-  "MESSAGE_REACTION_REMOVE",
-  "INTERACTION_CREATE",
-  "THREAD_CREATE",
-  "THREAD_UPDATE",
-  "THREAD_DELETE",
-]);
-const KEPT = new Set(["READY", "GUILD_CREATE", "GUILD_DELETE", "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "THREAD_LIST_SYNC"]);
+const SKIPPED = new Set(["RESUMED", "TYPING_START"]);
 const CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
 
 /** The Chat SDK's Markdown converter turns any plain "@name", "@everyone" too, into "<@name>": https://github.com/vercel/chat/blob/%40chat-adapter/discord%404.47.0/packages/adapter-discord/src/markdown.ts#L65-L67 */
@@ -313,11 +301,10 @@ export class DiscordChannel implements ChannelAdapter {
 
   #receive(sink: ChannelSink, packet: { t: string | null; s: number | null; d: any }): void {
     const { t } = packet;
-    if (!t) return;
-    if (!(STORED.has(t) || KEPT.has(t))) return;
+    if (!t || SKIPPED.has(t)) return;
     try {
       // discord.js handles the packet after the raw event and can change its data, as GUILD_CREATE sets shardId: https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/websocket/WebSocketManager.js#L233-L236 https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/websocket/handlers/GUILD_CREATE.js#L22
-      const d = structuredClone(packet.d);
+      const d = structuredClone(packet.d) ?? {};
       switch (t) {
         case "READY":
           this.#session = d.session_id;
@@ -329,14 +316,12 @@ export class DiscordChannel implements ChannelAdapter {
           this.#rememberGuild(d);
           if (this.#servers.has(d.id)) return;
           this.#servers.add(d.id);
-          this.#store(sink, `${t}:${d.id}:${d.joined_at}`, { source: "gateway", at: Date.now(), t, d: Object.fromEntries(Object.entries(d).filter(([, value]) => !Array.isArray(value))) });
+          this.#store(sink, `${t}:${d.id}:${d.joined_at}`, { source: "gateway", at: Date.now(), t, d: withoutLists(d) });
           return;
         case "GUILD_DELETE":
           // Unavailable is an outage; otherwise the bot left or was removed: https://docs.discord.com/developers/events/gateway-events#guild-delete
-          if (d.unavailable) return;
-          this.#servers.delete(d.id);
-          this.#store(sink, `${t}:${this.#session}:${packet.s}`, { source: "gateway", at: Date.now(), t, d });
-          return;
+          if (!d.unavailable) this.#servers.delete(d.id);
+          break;
         case "CHANNEL_CREATE":
         case "CHANNEL_UPDATE":
         case "THREAD_CREATE":
@@ -349,12 +334,11 @@ export class DiscordChannel implements ChannelAdapter {
           break;
         case "THREAD_LIST_SYNC":
           for (const thread of d.threads ?? []) this.#remember({ ...thread, guild_id: d.guild_id });
-          return;
+          break;
       }
-      if (!STORED.has(t)) return;
       const eventId = `${t}:${this.#session}:${packet.s}`;
       const parent = this.#parentOf(d.channel_id);
-      const raw: Raw = { source: "gateway", at: Date.now(), t, d, ...(parent ? { parent } : {}) };
+      const raw: Raw = { source: "gateway", at: Date.now(), t, d: t === "GUILD_UPDATE" ? withoutLists(d) : d, ...(parent ? { parent } : {}) };
       if (t !== "INTERACTION_CREATE") return this.#store(sink, eventId, raw);
       let once: ButtonPress | undefined;
       if (d.type === InteractionType.MessageComponent && d.data?.component_type === ComponentType.Button && onceId(d.data.custom_id) !== undefined && d.message?.id) {
@@ -542,7 +526,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "THREAD_UPDATE":
       case "THREAD_DELETE": {
         const thread = d as ApiChannel;
-        if (!thread.parent_id) return [];
+        if (!thread.parent_id) return [await this.#stateChange(raw)];
         const where = { place: thread.parent_id, thread: thread.id };
         const owner = t === "THREAD_CREATE" ? thread.owner_id : undefined;
         return [
@@ -562,6 +546,7 @@ export class DiscordChannel implements ChannelAdapter {
       case "GUILD_CREATE":
         return [{ kind: "join", at: Date.parse(d.joined_at) || at, ...this.#meAsPerson(), fromMe: false, text: `added to the server "${d.name}" (ID ${d.id})`, raw: d }];
       case "GUILD_DELETE": {
+        if (d.unavailable) return [await this.#stateChange(raw)];
         const name = this.#guilds.get(d.id)?.guild.name;
         return [{ kind: "leave", at, ...this.#meAsPerson(), fromMe: false, text: `removed from the server ${name ? `"${name}" ` : ""}(ID ${d.id})`, raw: d }];
       }
@@ -570,8 +555,31 @@ export class DiscordChannel implements ChannelAdapter {
         if (d.type === InteractionType.ApplicationCommandAutocomplete) return [];
         return [await this.#interaction(d, at, parent ?? (THREADS.has(d.channel?.type) ? d.channel.parent_id : undefined), raw.form)];
       default:
-        return [];
+        return [await this.#stateChange(raw)];
     }
+  }
+
+  /** Pots' intents choose these events, and no one asked for one of them: https://docs.discord.com/developers/events/gateway#list-of-intents */
+  async #stateChange({ t, d, at, parent }: Extract<Raw, { source: "gateway" }>): Promise<Happening> {
+    const channel: string | undefined = d.channel_id ?? (/^(VOICE_)?(CHANNEL|THREAD)_/.test(t) ? d.id : undefined);
+    const where = channel ? await this.#locate(channel, t.startsWith("CHANNEL_") ? d.type : undefined, parent) : undefined;
+    const server: string | undefined = d.guild_id ?? (t.startsWith("GUILD_") ? d.id : undefined);
+    const user: ApiUser | string | undefined = d.user ?? d.user_id;
+    return {
+      kind: "state",
+      at,
+      ...(where
+        ? {
+            place: await this.#placeInfo(where.place, d.guild_id),
+            ...(where.thread ? { thread: this.#threadAt(where) } : {}),
+            ...(d.message_id ? { message: this.#messageAt(where, d.message_id) } : {}),
+          }
+        : {}),
+      ...(user ? { person: await this.#personInfo(user) } : {}),
+      fromMe: false,
+      text: where || !server ? t : `${t}, server ${server}`,
+      raw: d,
+    };
   }
 
   async #message(kind: "message" | "edit", message: ApiMessage, at: number, parent: string | undefined, sendId?: string): Promise<Happening[]> {
@@ -1137,6 +1145,8 @@ function answeredComponents(d: any): unknown[] {
   };
   return d.message.components.map(mark);
 }
+
+const withoutLists = (d: Record<string, unknown>) => Object.fromEntries(Object.entries(d).filter(([, value]) => !Array.isArray(value)));
 
 function stored(raw: Raw): Raw {
   if (raw.source !== "gateway" || !raw.form?.modal) return raw;

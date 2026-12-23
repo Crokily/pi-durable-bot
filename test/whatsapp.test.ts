@@ -8,7 +8,7 @@ import { createChannel } from "../src/channels/whatsapp/index.ts";
 import type { ChannelAdapter, ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, Happening } from "../src/core/channel.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { PageHost } from "../src/pages/host.ts";
-import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, fakeWhatsApp, imageMessage, reactionMessage, signature, textMessage, webhook } from "./support/whatsapp.ts";
+import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, changes, fakeWhatsApp, imageMessage, reactionMessage, signature, statusUpdate, textMessage, webhook } from "./support/whatsapp.ts";
 
 let dir: string;
 let graph: Awaited<ReturnType<typeof fakeWhatsApp>>;
@@ -124,15 +124,60 @@ describe("the webhook", () => {
     expect(store.stored).toHaveLength(2);
   });
 
-  it("stores a send WhatsApp could not deliver, and not the ones it delivered", async () => {
+  it("stores each receipt of a message of the bot apart, with who, where and when, and Meta's delivery again under the same ID", async () => {
     const { page, store } = await started();
-    const status = (id: string, value: string, errors?: unknown[]) => ({ id, status: value, timestamp: "1793080400", recipient_id: WA, ...(errors ? { errors } : {}) });
-    const payload = webhook([]);
-    payload.entry[0]!.changes[0]!.value = {
-      ...payload.entry[0]!.changes[0]!.value,
-      statuses: [status("wamid.out.1", "delivered"), status("wamid.out.2", "failed", [{ code: 131047, title: "Re-engagement message", message: "Re-engagement message" }])],
-    } as typeof payload.entry[0]["changes"][0]["value"];
+    const payload = statusUpdate(
+      { status: "sent", conversation: { id: "c1", expiration_timestamp: "1793166800", origin: { type: "service" } }, pricing: { billable: false, pricing_model: "PMP", type: "free_customer_service", category: "service" } },
+      { status: "delivered", timestamp: "1793080401" },
+      { status: "read", timestamp: "1793080700" },
+      { status: "played", timestamp: "1793080800" },
+    );
     expect((await page.post(payload)).status).toBe(200);
+    expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa-sent:wamid.out.1", "wa-delivered:wamid.out.1", "wa-read:wamid.out.1", "wa-played:wamid.out.1"]);
+    await page.post(payload);
+    expect(new Set(store.stored.map((entry) => entry.eventId)).size).toBe(4);
+    const happenings = (await Promise.all(store.stored.slice(0, 4).map((entry) => channel.translate(entry.raw)))).flat();
+    expect(happenings.map((h) => [h.text, h.at])).toEqual([["sent", 1793080400000], ["delivered", 1793080401000], ["read", 1793080700000], ["played", 1793080800000]]);
+    for (const h of happenings) {
+      expect(h).toMatchObject({ kind: "receipt", place: { address: place, kind: "dm" }, message: message("wamid.out.1"), person: { address: person, name: "Alice" }, fromMe: false });
+    }
+  });
+
+  it("stores each reader's receipt of one message in a group", async () => {
+    const { page, store } = await started();
+    const read = (participant: string) => ({ status: "read", recipient_id: "120363012345678901", recipient_type: "group", recipient_participant_id: participant });
+    await page.post(statusUpdate(read(WA), read("5511777777777")));
+    expect(store.stored).toHaveLength(2);
+    expect(store.stored[0]!.eventId).not.toBe(store.stored[1]!.eventId);
+    const readers = (await Promise.all(store.stored.map((entry) => channel.translate(entry.raw)))).flat().map((h) => h.person);
+    expect(readers).toEqual([{ address: person, name: "Alice" }, { address: "whatsapp:@5511777777777" }]);
+  });
+
+  it("stores the fields and statuses it has no word for, by Meta's name, with their data", async () => {
+    const { page, store } = await started();
+    const metadata = { display_phone_number: "5511999999999", phone_number_id: PHONE_ID };
+    const preferences = { messaging_product: "whatsapp", metadata, contacts: [{ wa_id: WA, profile: { name: "Alice" } }], user_preferences: [{ wa_id: WA, detail: "User requested to stop marketing messages", category: "marketing_messages", value: "stop", timestamp: 1793080500 }] };
+    const restricted = { event: "ACCOUNT_RESTRICTION", restriction_info: [{ restriction_type: "RESTRICTED_BIZ_INITIATED_MESSAGING", expiration: 1793180400 }] };
+    const errors = [{ code: 130429, title: "Rate limit hit", message: "Rate limit hit", error_data: { details: "Message failed to send because there were too many messages sent from this phone number in a short period of time" } }];
+    const account = { ...changes({ field: "account_update", value: restricted }) };
+    Object.assign(account.entry[0]!, { time: 1793080600 });
+    for (const payload of [changes({ field: "user_preferences", value: preferences }), account, account, changes({ field: "messages", value: { messaging_product: "whatsapp", metadata, errors } })]) {
+      expect((await page.post(payload)).status).toBe(200);
+    }
+    await page.post(statusUpdate({ type: "payment", status: "captured", payment: { reference_id: "r1", amount: { value: 100, offset: 100 }, currency: "INR" } }));
+    const [preference, first, again, error, payment] = store.stored;
+    expect(first!.eventId).toBe(again!.eventId);
+    const receivedAt = 1793080999000;
+    const translate = async (entry: typeof preference) => (await channel.translate(entry!.raw, receivedAt))[0];
+    expect(await translate(preference)).toEqual({ kind: "other", at: receivedAt, place: { address: place, kind: "dm", name: "Alice" }, person: { address: person, name: "Alice" }, fromMe: false, text: "user_preferences", raw: { field: "user_preferences", value: preferences } });
+    expect(await translate(first)).toEqual({ kind: "other", at: 1793080600000, fromMe: false, text: "account_update", raw: { field: "account_update", value: restricted } });
+    expect(await translate(error)).toMatchObject({ kind: "other", at: receivedAt, text: "errors", raw: { value: { errors } } });
+    expect(await translate(payment)).toMatchObject({ kind: "other", text: "payment captured", message: message("wamid.out.1"), person: { address: person }, raw: { payment: { reference_id: "r1" } } });
+  });
+
+  it("stores a send WhatsApp could not deliver, and says why", async () => {
+    const { page, store } = await started();
+    expect((await page.post(statusUpdate({ id: "wamid.out.2", status: "failed", errors: [{ code: 131047, title: "Re-engagement message", message: "Re-engagement message" }] }))).status).toBe(200);
     expect(store.stored.map((entry) => entry.eventId)).toEqual(["wa-failed:wamid.out.2"]);
     const [happening] = await channel.translate(store.stored[0]!.raw);
     expect(happening).toMatchObject({ kind: "system", fromMe: false, message: message("wamid.out.2"), place: { address: place, kind: "dm" }, at: 1793080400000 });
@@ -223,14 +268,17 @@ describe("what the bot sees", () => {
     if (process.platform !== "win32") expect(statSync(state).mode & 0o777).toBe(0o600);
   });
 
-  it("drops a reaction older than the one it knows, which Meta delivered late", async () => {
+  it("gives a reaction older than the one it knows, which Meta delivered late, as given then and replaced since", async () => {
     const at = (emoji: string, id: string, timestamp: string) => ({
       message: { id, from: WA, timestamp, type: "reaction", reaction: { message_id: "wamid.in.1", emoji } },
       contact: { wa_id: WA },
       phoneNumberId: PHONE_ID,
     });
     expect((await channel.translate(at("👎", "wamid.r.2", "1793080500"))).map((h) => h.text)).toEqual(["👎"]);
-    expect(await channel.translate(at("👍", "wamid.r.1", "1793080400"))).toEqual([]);
+    expect((await channel.translate(at("👍", "wamid.r.1", "1793080400"))).map((h) => [h.kind, h.text, h.at])).toEqual([
+      ["reaction_added", "👍", 1793080400000],
+      ["reaction_removed", "👍", 1793080500000],
+    ]);
   });
 
   it("gives an image as a file with its caption, fetched by the adapter later", async () => {
@@ -425,9 +473,10 @@ describe("people with a username, by their business-scoped user ID (Meta's paylo
     expect(other!.person).toEqual({ address: "whatsapp:@BR.333" });
   });
 
-  it("gives nothing for a message that names nobody, never a DM of everyone so", async () => {
+  it("gives a message that names nobody without a place, never as a DM of everyone so", async () => {
     await started();
-    expect(await channel.translate({ message: { id: "wamid.n", timestamp: "1793080400", type: "text", text: { body: "?" } }, phoneNumberId: PHONE_ID })).toEqual([]);
+    const stored = { message: { id: "wamid.n", timestamp: "1793080400", type: "text", text: { body: "?" } }, phoneNumberId: PHONE_ID };
+    expect(await channel.translate(stored)).toEqual([{ kind: "other", at: 1793080400000, fromMe: false, text: "message text", raw: stored }]);
   });
 
   it("puts a send WhatsApp could not deliver to a BSUID in that person's DM", async () => {

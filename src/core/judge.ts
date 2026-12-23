@@ -65,6 +65,7 @@ export interface JudgeEvent {
   readonly time: string;
   readonly emoji?: string;
   readonly text?: string;
+  readonly data?: string;
 }
 
 export interface JudgeImageFile {
@@ -75,6 +76,7 @@ export interface JudgeImageFile {
 
 export interface JudgeInput {
   readonly name: string;
+  readonly account?: string;
   readonly responsibilities: string;
   readonly now: string;
   readonly place: { readonly name: string; readonly kind: string; readonly description?: string };

@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
 import type { Address, FileInfo, PlaceInfo } from "../core/channel.ts";
 import { type Judge, JudgeRefused } from "../core/judge.ts";
-import type { MessageShown, PlaceWake, PlaceWakeReason, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
+import type { MessageShown, OwnMessage, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
@@ -19,6 +19,10 @@ export interface WakerSettings {
 }
 
 const JUDGE_IMAGES = 4;
+
+const DATA_CHARS = 4_000;
+
+const RECEIPT_MESSAGES = 5;
 
 const JUDGE_RETRY_MS = [2_000, 8_000] as const;
 
@@ -134,8 +138,8 @@ export class Waker extends Context.Service<
                 decision = "steer";
                 judged = undefined;
               }
-              const wakeEvents = yield* withContent(events, files);
-              const wake: PlaceWake = { id: id(reason), reason, place, events: wakeEvents, ...(judged ? { judged } : {}) };
+              const content = yield* withContent(events, files);
+              const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}) };
               yield* log.recordWake(wake, ids, decision);
               yield* handOver(bot, wake);
             });
@@ -342,7 +346,19 @@ export class Waker extends Context.Service<
           }
           for (const logged of yield* log.messages([...addresses].filter((address) => !messages.has(address)))) messages.set(logged.address, logged);
           const threadNames = yield* log.threadNames([...new Set(events.flatMap((event) => (event.thread ? [event.thread] : [])))]);
-          return events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, files[index]!));
+          const place = events[0]!.place;
+          const newReceipts = place ? yield* log.newReceipts(place, RECEIPT_MESSAGES) : [];
+          for (const logged of yield* log.messages(newReceipts.filter((address) => !messages.has(address)))) messages.set(logged.address, logged);
+          const receipts = new Map<Address, Receipt[]>();
+          for (const { message, status, at } of yield* log.receipts([...new Set([...addresses, ...newReceipts])])) {
+            receipts.set(message, [...(receipts.get(message) ?? []), { status, at }]);
+          }
+          const wakeEvents = events.map((event, index): WakeEvent => toWakeEvent(event, messages, threadNames, receipts, files[index]!));
+          const quoted = new Set(wakeEvents.flatMap((event) => [event.replyTo?.message, event.threadStart && event.thread]));
+          const own = newReceipts
+            .filter((message) => !quoted.has(message))
+            .map((message): OwnMessage => ({ message, ...(messages.get(message)?.text ? { text: messages.get(message)!.text } : {}), receipts: receipts.get(message)! }));
+          return { events: wakeEvents, ...(own.length ? { receipts: own } : {}) };
         });
 
       const describe = (event: UndecidedEvent): Effect.Effect<NewEvent, LogError> =>
@@ -356,6 +372,7 @@ export class Waker extends Context.Service<
             personName: event.person_name,
             fromMe: event.from_me === 1,
             text: event.text,
+            ...platformData(event),
             thread: event.thread ?? logged?.thread ?? null,
             ...(logged ? { message: logged } : {}),
           };
@@ -463,16 +480,29 @@ function isImage(file: { readonly type?: string; readonly name?: string }): bool
   return file.type ? file.type.startsWith("image/") : IMAGE_NAME.test(file.name ?? "");
 }
 
-function shownMessage(m: LoggedMessage): MessageShown {
+function platformData({ data }: UndecidedEvent): { data?: string } {
+  if (data === null) return {};
+  return { data: data.length > DATA_CHARS ? `${data.slice(0, DATA_CHARS)}… (${data.length} characters in all)` : data };
+}
+
+function shownMessage(m: LoggedMessage, receipts: ReadonlyMap<Address, readonly Receipt[]>): MessageShown {
+  const of = receipts.get(m.address);
   return {
     fromMe: m.from_me === 1,
     text: m.text,
     ...(m.person ? { person: { address: m.person, ...(m.person_name ? { name: m.person_name } : {}) } } : {}),
     ...(m.deleted_at !== null ? { deleted: true } : {}),
+    ...(of ? { receipts: of } : {}),
   };
 }
 
-function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, LoggedMessage>, threadNames: ReadonlyMap<string, string>, files: readonly WakeFile[]): WakeEvent {
+function toWakeEvent(
+  event: UndecidedEvent,
+  messages: ReadonlyMap<string, LoggedMessage>,
+  threadNames: ReadonlyMap<string, string>,
+  receipts: ReadonlyMap<Address, readonly Receipt[]>,
+  files: readonly WakeFile[],
+): WakeEvent {
   const logged = event.message ? messages.get(event.message) : undefined;
   const root = event.thread && event.thread !== event.message ? messages.get(event.thread) : undefined;
   const answered = logged?.reply_to ? messages.get(logged.reply_to) : undefined;
@@ -488,10 +518,11 @@ function toWakeEvent(event: UndecidedEvent, messages: ReadonlyMap<string, Logged
     ...(threadName !== undefined ? { threadName } : {}),
     ...(event.person ? { person: { address: event.person, ...(event.person_name ? { name: event.person_name } : {}) } } : {}),
     ...(text ? { text } : {}),
+    ...platformData(event),
     ...(event.kind === "message" && logged?.edited_at != null ? { edited: true } : {}),
     ...(MESSAGE_KINDS.has(event.kind) && logged?.deleted_at != null ? { deleted: true } : {}),
-    ...(root ? { threadStart: shownMessage(root) } : {}),
-    ...(logged?.reply_to ? { replyTo: { message: logged.reply_to, ...(answered ? shownMessage(answered) : {}) } } : {}),
+    ...(root ? { threadStart: shownMessage(root, receipts) } : {}),
+    ...(logged?.reply_to ? { replyTo: { message: logged.reply_to, ...(answered ? shownMessage(answered, receipts) : {}) } } : {}),
     ...(files.length ? { files } : {}),
   };
 }

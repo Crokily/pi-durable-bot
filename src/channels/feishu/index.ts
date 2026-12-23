@@ -23,6 +23,15 @@ interface PushedEvent {
   event: any;
 }
 
+/** An event in the old format has no header: https://open.feishu.cn/document/ukTMukTMukTM/uUTNz4SN1MjL1UzM */
+interface OldPushedEvent {
+  uuid?: string;
+  ts?: string;
+  token?: string;
+  type?: string;
+  event?: { type?: string };
+}
+
 interface UserId {
   open_id?: string;
   union_id?: string;
@@ -256,7 +265,7 @@ export class FeishuChannel implements ChannelAdapter {
       onReconnected: () => sink.connection({ state: "back", replayed: false }),
     });
     this.#ws = ws;
-    const dispatcher = new Dispatcher((data) => this.#take(sink, data as PushedEvent), logger);
+    const dispatcher = new Dispatcher((data) => this.#take(sink, inNewFormat(data as PushedEvent | OldPushedEvent)), logger);
     await ws.start({ eventDispatcher: dispatcher });
     await opened.promise;
   }
@@ -277,7 +286,6 @@ export class FeishuChannel implements ChannelAdapter {
   #take(sink: ChannelSink, pushed: PushedEvent): Promise<unknown> {
     const work = this.#storing.then(async () => {
       const stored = await this.#toStore(pushed);
-      if (!stored) return undefined;
       const click = pushed.header.event_type === "card.action.trigger" ? pushed.event : undefined;
       const context = click?.context;
       const id = click?.action?.tag === "button" ? onceValue(click.action.value) : undefined;
@@ -304,13 +312,12 @@ export class FeishuChannel implements ChannelAdapter {
     return work;
   }
 
-  async #toStore(pushed: PushedEvent): Promise<{ id: string; raw: Raw } | undefined> {
-    const type = pushed?.header?.event_type;
-    if (!type || !pushed.event) return undefined;
+  async #toStore(pushed: PushedEvent): Promise<{ id: string; raw: Raw }> {
+    const type = pushed.header.event_type;
     const { token: _token, ...header } = pushed.header;
     const { token: _cardToken, ...body } = (pushed.event ?? {}) as Record<string, unknown>;
     const event = { ...pushed, header, event: type === "card.action.trigger" ? body : pushed.event };
-    const e = pushed.event;
+    const e = pushed.event ?? {};
     switch (type) {
       case "im.message.receive_v1": {
         const message = e.message as EventMessage;
@@ -338,8 +345,13 @@ export class FeishuChannel implements ChannelAdapter {
       case "im.chat.disbanded_v1":
         this.#learnChatEvent(type, e);
         return { id: `${type}:${header.event_id}`, raw: { source: "event", event } };
+      case "im.message.message_read_v1": {
+        const [first] = (e.message_id_list ?? []) as string[];
+        const chat = this.#state.dms[e.reader?.reader_id?.open_id] ?? (first && (await this.#chatOfMessage(first)));
+        return { id: `${type}:${header.event_id}`, raw: { source: "event", event, ...(chat ? { chat } : {}) } };
+      }
       default:
-        return undefined;
+        return { id: `${type}:${header.event_id}`, raw: { source: "event", event } };
     }
   }
 
@@ -422,8 +434,8 @@ export class FeishuChannel implements ChannelAdapter {
       const message = fromApi(raw.message, receivedAt);
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message, raw.sendId)];
     }
-    const { header, event: e } = raw.event;
-    const at = Number(header.create_time) || receivedAt;
+    const { header, event: e = {} } = raw.event;
+    const at = msOf(header.create_time) ?? receivedAt;
     switch (header.event_type) {
       case "im.message.receive_v1": {
         const message = fromEvent(e, at);
@@ -484,6 +496,7 @@ export class FeishuChannel implements ChannelAdapter {
         const by = e.operator_id?.open_id ? await this.#personInfo(e.operator_id.open_id) : undefined;
         const place = await this.#placeInfo(e.chat_id, e.name);
         const users = (e.users ?? []) as { name?: string; user_id?: UserId }[];
+        if (users.length === 0) return [await this.#other(header.event_type, e, at)];
         return Promise.all(
           users.map(async (user): Promise<Happening> => {
             const id = user.user_id?.open_id;
@@ -513,11 +526,41 @@ export class FeishuChannel implements ChannelAdapter {
         return [{ kind: "system", at, place: await this.#placeInfo(e.chat_id, e.name), ...(by ? { person: by } : {}), fromMe: false, text: "disbanded the group", raw: e }];
       }
       case "card.action.trigger":
-        // A callback's create_time is in microseconds: https://open.feishu.cn/document/feishu-cards/card-callback-communication
-        return [await this.#interaction(e, Math.floor(Number(header.create_time) / 1000) || receivedAt)];
+        return [await this.#interaction(e, at)];
+      case "im.message.message_read_v1": {
+        const reader = e.reader?.reader_id?.open_id;
+        const place = raw.chat ? await this.#placeInfo(raw.chat, undefined, "p2p") : undefined;
+        const person = reader ? await this.#personInfo(reader) : undefined;
+        const ids: (string | undefined)[] = e.message_id_list?.length ? e.message_id_list : [undefined];
+        return ids.map((id) => ({
+          kind: "receipt",
+          at: msOf(e.reader?.read_time) ?? at,
+          ...(place ? { place } : {}),
+          ...(raw.chat && id ? { message: this.message(raw.chat, id) } : {}),
+          ...(person ? { person } : {}),
+          fromMe: false,
+          text: "read",
+          raw: e,
+        }));
+      }
       default:
-        return [];
+        return [await this.#other(header.event_type, e, at)];
     }
+  }
+
+  async #other(name: string, e: any, at: number): Promise<Happening> {
+    const who = doerOf(e);
+    const person = who ? await this.#personInfo(who) : undefined;
+    const chat: unknown = e.chat_id ?? e.open_chat_id;
+    return {
+      kind: "other",
+      at,
+      ...(typeof chat === "string" && chat.startsWith("oc_") ? { place: await this.#placeInfo(chat) } : {}),
+      ...(person ? { person } : {}),
+      fromMe: person !== undefined && person.address === this.me?.address,
+      text: name,
+      raw: e,
+    };
   }
 
   async #message(kind: "message" | "edit" | "system", m: Message, raw: unknown, sendId?: string): Promise<Happening> {
@@ -1118,6 +1161,33 @@ export class FeishuChannel implements ChannelAdapter {
     });
     return options.whole ? data : (data.data ?? {});
   }
+}
+
+function inNewFormat(pushed: PushedEvent | OldPushedEvent): PushedEvent {
+  if ("header" in pushed && pushed.header) return pushed;
+  const { token: _token, ...rest } = pushed as OldPushedEvent;
+  const id = rest.uuid ?? createHash("sha256").update(JSON.stringify(rest)).digest("hex").slice(0, 32);
+  const at = Math.round(Number(rest.ts) * 1000);
+  return { ...rest, header: { event_id: id, event_type: rest.event?.type ?? rest.type ?? "unknown", ...(at ? { create_time: String(at) } : {}) }, event: rest.event };
+}
+
+/** Feishu gives a time in milliseconds, or in microseconds, as for a card's callback: https://open.feishu.cn/document/feishu-cards/card-callback-communication */
+function msOf(time: string | undefined): number | undefined {
+  const value = Number(time);
+  return (value > 1e14 ? Math.floor(value / 1000) : value) || undefined;
+}
+
+const DOER_KEYS = ["operator_id", "operator", "operator_id_list", "from_user_id", "sender_id"];
+
+function doerOf(e: any): string | undefined {
+  const openId = (who: any): string | undefined => {
+    const one = Array.isArray(who) ? (who.length === 1 ? who[0] : undefined) : who;
+    const id = one?.open_id ?? one?.id?.open_id;
+    return typeof id === "string" && id ? id : undefined;
+  };
+  const parts = [e, ...Object.values(e)].filter((part): part is Record<string, unknown> => part !== null && typeof part === "object");
+  const doers = DOER_KEYS.flatMap((key) => parts.map((part) => openId(part[key])));
+  return doers.find((id) => id !== undefined) ?? openId(e.user_id) ?? openId(e);
 }
 
 class Dispatcher extends EventDispatcher {

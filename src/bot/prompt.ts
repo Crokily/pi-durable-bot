@@ -10,7 +10,7 @@ import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt } from "../core/version.ts";
-import type { MessageShown, PlaceWake, WakeEvent, WakeFile } from "../core/wake.ts";
+import type { MessageShown, OwnMessage, PlaceWake, Receipt, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
 import { describeSchedule, describeWork, formatDuration, isLate, MAX_DUE_TIMES, type RoutineDue } from "../gateway/routines.ts";
@@ -402,6 +402,7 @@ const KINDS: Record<string, string> = {
   leave: "left",
   update: "message changed (not the text)",
   system: "system message",
+  other: "other event",
 };
 
 const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum" } as const;
@@ -433,14 +434,31 @@ function renderEvent(event: WakeEvent): string {
   if (event.deleted) parts.push("deleted since");
   const lines = [`- ${parts.join(", ")}`];
   const author = (shown: Partial<MessageShown>) => (shown.fromMe ? "you" : `${shown.person?.name ?? "?"}${shown.person ? ` (${shown.person.address})` : ""}`);
+  const since = (shown: Partial<MessageShown>) => `${shown.deleted ? ", deleted since" : ""}${shown.receipts ? `, ${renderReceipts(shown.receipts)}` : ""}`;
   const start = event.threadStart;
-  if (start) lines.push(block(`First message of the thread, by ${author(start)}${start.deleted ? ", deleted since" : ""}`, start.text));
+  if (start) lines.push(block(`First message of the thread, by ${author(start)}${since(start)}`, start.text));
   const answered = event.replyTo;
-  if (answered?.text !== undefined) lines.push(block(`Reply to ${author(answered)}, message ${answered.message}${answered.deleted ? ", deleted since" : ""}`, answered.text));
+  if (answered?.text !== undefined) lines.push(block(`Reply to ${author(answered)}, message ${answered.message}${since(answered)}`, answered.text));
   else if (answered) lines.push(`  Reply to message ${answered.message}, which the log does not have`);
   if (event.text !== undefined) lines.push(block("Text", event.text));
+  if (event.data !== undefined) lines.push(block(`Data (raw of event ${event.id} in gw_events)`, event.data));
   for (const file of event.files ?? []) lines.push(renderFile(file));
   return lines.join("\n");
+}
+
+const renderReceipts = (receipts: readonly Receipt[]) => receipts.map(({ status, at }) => `${status} ${formatClock(at)}`).join(", ");
+
+const OWN_TEXT_CHARS = 200;
+
+function renderOwnMessages(messages: readonly OwnMessage[] = []): string[] {
+  if (messages.length === 0) return [];
+  return [
+    "New receipts of your messages here:",
+    ...messages.flatMap(({ message, text, receipts }) => [
+      `- message ${message}: ${renderReceipts(receipts)}`,
+      ...(text === undefined ? [] : [block("Text", text.length > OWN_TEXT_CHARS ? `${text.slice(0, OWN_TEXT_CHARS)}…` : text)]),
+    ]),
+  ];
 }
 
 function renderChildren(children: readonly ChildInfo[], label: string, now = Date.now()): string[] {
@@ -549,6 +567,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
     ...(me ? [`You here: ${me.address}`] : []),
     `New events (${wake.events.length}):`,
     ...wake.events.map(renderEvent),
+    ...renderOwnMessages(wake.receipts),
     ...renderChildren(children, "Your children working for this place"),
     ...renderCommands(commands),
     renderContext(status),

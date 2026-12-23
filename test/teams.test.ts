@@ -440,6 +440,20 @@ describe("Teams: what each activity becomes", () => {
     ]);
   });
 
+  it("a read receipt of the bot's DM, and what Pots has no word for, by Teams' name for it", async () => {
+    const { sockets, events, channel } = await connect();
+    await sockets.send(inDm({ type: "event", name: "application/vnd.microsoft.readReceipt", id: "f:r1", text: undefined, value: { lastReadMessageId: "1731800000005" } }));
+    await sockets.send(activity({ type: "event", name: "application/vnd.microsoft.meetingStart", id: "m1", text: undefined, value: { Title: "Weekly", MeetingType: "Scheduled" } }));
+    await sockets.send(activity({ type: "handoff", id: "h1", text: undefined, conversation: undefined }));
+    await sockets.send(inChannel({ type: "conversationUpdate", id: "u9", channelData: { tenant: { id: TENANT }, team: TEAM, eventType: "teamMemberAdded" } }));
+    const [read, meeting, handoff, update] = await translated(channel, events);
+    expect(read).toMatchObject({ kind: "receipt", at: Date.parse(TIME), place: { address: `teams:#${DM}`, kind: "dm" }, message: `teams:#${DM}/1731800000005`, person: { address: "teams:@aad-alice" }, fromMe: false, text: "read" });
+    expect(meeting).toMatchObject({ kind: "other", place: { address: `teams:#${CHAT}` }, person: { address: "teams:@aad-alice" }, text: "event application/vnd.microsoft.meetingStart", raw: { value: { Title: "Weekly" } } });
+    expect(handoff).toMatchObject({ kind: "other", text: "handoff" });
+    expect(handoff!.place).toBeUndefined();
+    expect(update).toMatchObject({ kind: "state", place: { address: `teams:#${CHANNEL}` }, text: "conversationUpdate teamMemberAdded" });
+  });
+
   it("clicks on cards: Action.Execute and Action.Submit, with the card's values", async () => {
     const { sockets, events, channel } = await connect();
     await sockets.send(inChannel({ type: "invoke", name: "adaptiveCard/action", id: "f:1", replyToId: "1731800000005", value: { action: { type: "Action.Execute", verb: "deploy", title: "Production", data: { release: "4.2", note: "line one\nline two" } } } }, "1731800000005"), true);

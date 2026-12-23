@@ -111,7 +111,7 @@ export class FakeSlack {
     return { envelope_id, event_id };
   }
 
-  send(type: "slash_commands" | "interactive", payload: Record<string, unknown>): string {
+  send(type: "slash_commands" | "interactive" | "events_api", payload: Record<string, unknown>): string {
     return this.#send(type, { token: VERIFICATION_TOKEN, ...payload }, {});
   }
 

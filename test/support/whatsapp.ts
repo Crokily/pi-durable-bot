@@ -136,6 +136,22 @@ export function webhook(messages: { message: Record<string, unknown>; contact?: 
   };
 }
 
+export function changes(...changes: { field: string; value: Record<string, unknown> }[]) {
+  return { object: "whatsapp_business_account", entry: [{ id: "102290129340398", changes }] };
+}
+
+export function statusUpdate(...statuses: Record<string, unknown>[]) {
+  return changes({
+    field: "messages",
+    value: {
+      messaging_product: "whatsapp",
+      metadata: { display_phone_number: "5511999999999", phone_number_id: PHONE_ID },
+      contacts: [{ wa_id: WA, profile: { name: "Alice" } }],
+      statuses: statuses.map((status) => ({ id: "wamid.out.1", timestamp: "1793080400", recipient_id: WA, ...status })),
+    },
+  });
+}
+
 export function signature(body: string, secret = APP_SECRET): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }

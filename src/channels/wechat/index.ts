@@ -317,9 +317,9 @@ class WeChatChannel implements ChannelAdapter {
     const m = raw.message;
     const fromMe = raw.source === "sent" || m.message_type === MESSAGE_TYPE_BOT || (this.#botId !== undefined && m.from_user_id === this.#botId);
     const user = (fromMe ? m.to_user_id : m.from_user_id) ?? "";
-    if (!user) return [];
-    const place: PlaceInfo = { address: this.place(user), kind: "dm" };
     const at = m.create_time_ms ?? receivedAt;
+    if (!user) return [{ kind: "other", at, fromMe, text: "message", raw: m }];
+    const place: PlaceInfo = { address: this.place(user), kind: "dm" };
     const id = messageId(m);
     const author = fromMe ? (this.me ?? { address: this.person(m.from_user_id || "bot"), bot: true }) : { address: this.person(user), bot: false };
     if (m.delete_time_ms) {

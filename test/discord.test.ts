@@ -482,13 +482,44 @@ describe("Discord channel", () => {
     expect(await again.logInOrder([hidden!.raw])).toMatchObject([{ kind: "update", message: "discord:#20/501", previews: [] }]);
   });
 
-  it("stores the bot being added to and removed from a server, not a server coming back after an outage", async () => {
+  it("logs the changes Discord sends unasked, and what it does not know, by Discord's name, with where and who", async () => {
+    const { gateway, translate } = await connect();
+    const pinned = { guild_id: "10", channel_id: "20", last_pin_timestamp: "2026-12-19T10:17:31+00:00" };
+    const role = { guild_id: "10", role: { id: "70", name: "ops", permissions: "0", position: 1, color: 0, hoist: false, managed: false, mentionable: true, flags: 0 } };
+    await gateway([["THREAD_CREATE", thread("600", "20", "Release plan")]]);
+    const events = await gateway([
+      ["CHANNEL_UPDATE", { ...textChannel("20", "general"), guild_id: "10", topic: "new topic" }],
+      ["CHANNEL_PINS_UPDATE", pinned],
+      ["GUILD_ROLE_UPDATE", role],
+      ["GUILD_UPDATE", { id: "10", name: "Lab", roles: [role.role], emojis: [] }],
+      ["GUILD_DELETE", { id: "10", unavailable: true }],
+      ["THREAD_MEMBERS_UPDATE", { id: "600", guild_id: "10", member_count: 2, removed_member_ids: ["100"] }],
+      ["MESSAGE_REACTION_REMOVE_ALL", { channel_id: "20", message_id: "501", guild_id: "10" }],
+      ["ENTITLEMENT_CREATE", { id: "80", sku_id: "81", application_id: "100", user_id: "100", type: 8, deleted: false }],
+      ["SOMETHING_NEW", { channel_id: "20", guild_id: "10", detail: "x" }],
+    ]);
+    const happenings = (await Promise.all(events.map((event) => translate(event.raw)))).flat();
+    expect(happenings.map((h) => [h.kind, h.text, h.place?.address, h.message ?? h.thread, h.person?.address])).toEqual([
+      ["state", "CHANNEL_UPDATE", "discord:#20", undefined, undefined],
+      ["state", "CHANNEL_PINS_UPDATE", "discord:#20", undefined, undefined],
+      ["state", "GUILD_ROLE_UPDATE, server 10", undefined, undefined, undefined],
+      ["state", "GUILD_UPDATE, server 10", undefined, undefined, undefined],
+      ["state", "GUILD_DELETE, server 10", undefined, undefined, undefined],
+      ["state", "THREAD_MEMBERS_UPDATE", "discord:#20", "discord:#20/600", undefined],
+      ["state", "MESSAGE_REACTION_REMOVE_ALL", "discord:#20", "discord:#20/501", undefined],
+      ["state", "ENTITLEMENT_CREATE", undefined, undefined, "discord:@100"],
+      ["state", "SOMETHING_NEW", "discord:#20", undefined, undefined],
+    ]);
+    expect(happenings[2]!.raw).toEqual(role);
+    expect(happenings[3]!.raw).toEqual({ id: "10", name: "Lab" });
+  });
+
+  it("stores the bot being added to and removed from a server, not the state of a server it is in", async () => {
     const { gateway, translate } = await connect();
     const events = await gateway(
       [
         ["GUILD_CREATE", GUILD],
         ["GUILD_CREATE", { ...GUILD, id: "11", name: "Shop", members: [], channels: [textChannel("40", "sales")] }],
-        ["GUILD_DELETE", { id: "10", unavailable: true }],
         ["GUILD_DELETE", { id: "11" }],
       ],
       2,

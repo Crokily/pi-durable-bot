@@ -11,11 +11,23 @@ export interface WakeFile {
   readonly error?: string;
 }
 
+export interface Receipt {
+  readonly status: string;
+  readonly at: number;
+}
+
 export interface MessageShown {
   readonly person?: PersonInfo;
   readonly fromMe: boolean;
   readonly text: string;
   readonly deleted?: boolean;
+  readonly receipts?: readonly Receipt[];
+}
+
+export interface OwnMessage {
+  readonly message: Address;
+  readonly text?: string;
+  readonly receipts: readonly Receipt[];
 }
 
 export interface WakeEvent {
@@ -28,6 +40,7 @@ export interface WakeEvent {
   readonly person?: PersonInfo;
   readonly mentionsMe: boolean;
   readonly text?: string;
+  readonly data?: string;
   readonly edited?: boolean;
   readonly deleted?: boolean;
   readonly threadStart?: MessageShown;
@@ -42,6 +55,7 @@ export interface PlaceWake {
   readonly reason: PlaceWakeReason;
   readonly place: PlaceInfo;
   readonly events: readonly WakeEvent[];
+  readonly receipts?: readonly OwnMessage[];
   readonly judged?: JudgeAnswer | { readonly error: string };
 }
 

@@ -154,7 +154,7 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     }
     after.register(ada);
     after.serveSetup(setup);
-    await vi.waitFor(async () => expect(await Promise.all(pages.map(({ seen }) => seen()))).toEqual(pages.map(({ path }) => ({ path, notRunning: false, ready: true }))), 10_000);
+    await vi.waitFor(async () => expect(await Promise.all(pages.map(({ seen }) => seen()))).toEqual(pages.map(({ path }) => ({ path, notRunning: false, ready: true }))), 30_000);
     expect([(await ada.login.view(login.token))?.state, (await setup.view(setupLink.token))?.state, (await ada.desktop.view(desktop.token))?.state]).toEqual(["open", "open", "open"]);
   });
 

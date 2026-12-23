@@ -107,9 +107,11 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
   });
 
   it("lists a moved command while it runs, with when its output last came", async () => {
-    const { background, state, run } = setUp();
+    const { background, state, run, shown } = setUp();
+    const result = run("echo started; sleep 1; echo over");
+    await until(() => shown().includes("started"));
     background.setWaiting(true);
-    const moved = await run("echo started; sleep 1; echo over");
+    const moved = await result;
     expect(textOf(moved)).toContain("\nOutput so far:\nstarted\nIts whole output goes to ");
     const [running] = background.running();
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });
@@ -367,9 +369,11 @@ describe("moving a command, against the disk, the database and a stop that takes
   });
 
   it("does not call Pots' file the whole output when the tail dropped its start before the move", async () => {
-    const { background, state, run } = setUp();
+    const { background, state, run, shown } = setUp();
+    const result = run(`node -e "process.stdout.write('HEAD\\n'); process.stdout.write(Buffer.alloc(30000, 0xff)); process.stdout.write('\\nTAIL\\n')"; sleep 0.6; echo AFTER`);
+    await until(() => shown().includes("TAIL"));
     background.setWaiting(true);
-    await run(`node -e "process.stdout.write('HEAD\\n'); process.stdout.write(Buffer.alloc(30000, 0xff)); process.stdout.write('\\nTAIL\\n')"; sleep 0.6; echo AFTER`);
+    await result;
     await pause(1_200);
     const record = state.commands["41"]!;
     expect(record.outcome!.logNote).toBe(`Its output file ${record.log} misses the start of the output.`);

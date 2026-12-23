@@ -419,13 +419,22 @@ const diesUnnoticedWhileItReads: Step[] = [
   { event: { kind: "is killed", afterWrites: 0, away: 5 }, wait: 0 },
 ];
 
+const dropsAgainWhileItReads: Step[] = [
+  { event: { kind: "history from now", unreadable: [], lists: true, answersAfter: 6 }, wait: 200 },
+  { event: { kind: "drops" }, wait: 100 },
+  { event: { kind: "comes back", replays: false }, wait: 1 },
+  { event: { kind: "goes silent" }, wait: 90 },
+  { event: { kind: "drops" }, wait: 1 },
+  { event: { kind: "comes back", replays: false }, wait: 300 },
+];
+
 describe("a channel's connection, whatever happens to it", () => {
   it("brings every message to the log once, and tells the bot of each long loss and of its end once", { timeout: 120_000 }, async () => {
     let last = Promise.resolve();
     try {
       await fc.assert(
         fc.asyncProperty(steps, habits, (steps, habits) => (last = goesThrough(steps, habits))),
-        { numRuns: 40, interruptAfterTimeLimit: 60_000, examples: [[diesUnnoticedWhileItReads, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }]] },
+        { numRuns: 40, interruptAfterTimeLimit: 60_000, examples: [diesUnnoticedWhileItReads, dropsAgainWhileItReads].map((steps) => [steps, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }]) },
       );
     } finally {
       await last.catch(() => {});

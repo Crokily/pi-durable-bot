@@ -265,9 +265,10 @@ describe("the systemd service", () => {
 
 describe("the Windows service", { timeout: 60_000 }, () => {
   const started: ChildProcess[] = [];
-  const gateway = () => {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });
+  const gateway = async () => {
+    const child = spawn(process.execPath, ["-e", "console.log('runs'); setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: ["ignore", "pipe", "ignore"] });
     started.push(child);
+    await once(child.stdout, "data");
     return child;
   };
   const ended = async (child: ChildProcess) => {
@@ -314,7 +315,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   const pidFile = () => (existsSync(PID_FILE) ? readFileSync(PID_FILE, "utf8").trim() : undefined);
 
   it("asks the gateway to stop, and removes the task once it stopped", async () => {
-    const running = gateway();
+    const running = await gateway();
     writeFileSync(PID_FILE, `${running.pid}\n`);
     const { manager, calls, asked } = windowsWith({ task: ["Ready"], ask: async () => (await ended(running), true) });
     await Effect.runPromise(manager.uninstall());
@@ -325,7 +326,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it("ends a gateway that does not stop, and goes on once it ended", async () => {
-    const stuck = gateway();
+    const stuck = await gateway();
     writeFileSync(PID_FILE, `${stuck.pid}\n`);
     const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async () => (await ended(stuck), "SUCCESS") });
     await Effect.runPromise(manager.uninstall());
@@ -334,7 +335,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it("goes on when the gateway ended by itself before taskkill reached it", async () => {
-    const leaving = gateway();
+    const leaving = await gateway();
     writeFileSync(PID_FILE, `${leaving.pid}\n`);
     const { manager, calls } = windowsWith({ task: ["Ready"], taskkill: async (pid) => (await ended(leaving), new Error(`ERROR: The process "${pid}" not found.`)) });
     await Effect.runPromise(manager.uninstall());
@@ -343,7 +344,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it("says the gateway still runs when taskkill cannot end it, keeps gateway.pid, and neither removes nor starts the task", async () => {
-    const stuck = gateway();
+    const stuck = await gateway();
     writeFileSync(PID_FILE, `${stuck.pid}\n`);
     const refused = "ERROR: The process could not be terminated. Reason: Access is denied.";
     const { manager, calls } = windowsWith({ task: ["Ready", "Ready"], taskkill: () => new Error(refused) });
@@ -359,14 +360,14 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it("says the gateway still runs when the task's launcher started it again", async () => {
-    const first = gateway();
+    const first = await gateway();
     writeFileSync(PID_FILE, `${first.pid}\n`);
     let next: ChildProcess | undefined;
     const { manager, calls } = windowsWith({
       task: ["Ready"],
       taskkill: async () => {
         await ended(first);
-        next = gateway();
+        next = await gateway();
         writeFileSync(PID_FILE, `${next.pid}\n`);
         return "SUCCESS";
       },
@@ -378,7 +379,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it("says the task still runs when its launcher can start the gateway again", async () => {
-    const stuck = gateway();
+    const stuck = await gateway();
     writeFileSync(PID_FILE, `${stuck.pid}\n`);
     const { manager, calls } = windowsWith({ task: ["Running", "Running"], taskkill: async () => (await ended(stuck), "SUCCESS") });
     const error = await Effect.runPromise(Effect.flip(manager.uninstall()));
@@ -389,7 +390,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
   });
 
   it.each(["is ended", "ends by itself"])("does not take a task it cannot ask about for stopped, and keeps gateway.pid: the gateway %s", async (how) => {
-    const stuck = gateway();
+    const stuck = await gateway();
     writeFileSync(PID_FILE, `${stuck.pid}\n`);
     const denied = "Get-ScheduledTask : Access is denied.";
     const { manager, calls } = windowsWith({
@@ -438,7 +439,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
     ["its state is Queued", "[pscustomobject]@{ State = 'Queued' }", /: Windows gives its state as "Queued"$/],
     ["its state is Unknown", "[pscustomobject]@{ State = 'Unknown' }", /: Windows gives its state as "Unknown"$/],
   ] as const)("does not take the task for stopped when %s, keeps gateway.pid, and removes nothing", async (_, task, says) => {
-    const gone = gateway();
+    const gone = await gateway();
     await ended(gone);
     writeFileSync(PID_FILE, `${gone.pid}\n`);
     const { manager, calls, printed } = windowsThrough(task);

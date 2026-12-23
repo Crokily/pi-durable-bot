@@ -36,6 +36,10 @@ export class UnsteadyPlatform {
     return [...new Set(this.#posts.map((post) => post.place))].reverse();
   }
 
+  get written(): number {
+    return this.#posts.length;
+  }
+
   get owed(): string[] {
     return this.#posts.filter((post) => post.at >= this.owedFrom).map(addressOf);
   }
@@ -52,13 +56,12 @@ export class UnsteadyPlatform {
     return to - from - this.#sleeps.reduce((slept, { at, ms }) => (at >= from && at < to ? slept + ms : slept), 0);
   }
 
-  async *pages(place: string, since: number): AsyncGenerator<Post[]> {
+  async *pages(place: string, since: number, listed: number): AsyncGenerator<Post[]> {
     const read = new Set<Post>();
-    const newest = this.#posts.length;
     for (;;) {
       await pause(this.history.answersAfter);
       if (this.history.unreadable.includes(place)) throw new Error("no permission");
-      const unread = this.#posts.filter((post, index) => post.place === place && post.at >= since && !read.has(post) && (!this.newestFirst || index < newest));
+      const unread = this.#posts.filter((post, index) => post.place === place && post.at >= since && !read.has(post) && (!this.newestFirst || index < listed));
       const page = this.newestFirst ? unread.slice(-2) : unread.slice(0, 2);
       if (page.length === 0) return;
       for (const post of page) read.add(post);
@@ -196,9 +199,10 @@ export class UnsteadyChannel extends MemoryChannel {
 
   override async backfill(sink?: ChannelSink, missed?: MissedMessages): Promise<void> {
     if (!this.#platform.history.lists) throw new Error("the places did not load");
+    const listed = this.#platform.written;
     for (const place of this.#platform.places) {
       await missed!.read(`mem:#${place}`, async (since) => {
-        for await (const page of this.#platform.pages(place, since)) {
+        for await (const page of this.#platform.pages(place, since, listed)) {
           for (const post of page) await sink!.receive(`history:${post.id}`, post);
         }
       });

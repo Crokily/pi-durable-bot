@@ -79,6 +79,7 @@ class World {
   readonly #outages: Outage[] = [];
   #told: "no" | "maybe later" | "later" | "yes" = "no";
   #lastWake = 0;
+  readonly #unread = new Set<string>();
   #model = { fails: false, since: 0 };
 
   constructor(dir: string, { newestFirst, talksEvery, newPlaceEvery }: Habits) {
@@ -266,10 +267,12 @@ class World {
     const now = outage.to ?? Date.now();
     const down = this.#platform.awakeBetween(outage.from, now);
     this.#mayTellLater(outage, now);
+    const [latest] = await sql.all<{ text: string }>("SELECT text FROM gw_events WHERE kind = 'connection' AND text LIKE 'read %' ORDER BY id DESC LIMIT 1");
     for (const wake of await sql.all<Wake>(`${CONNECTION_WAKES} AND id > ? ORDER BY id`, this.#lastWake)) {
       this.#lastWake = wake.id;
       this.#checksWake(wake);
     }
+    if (latest && !latest.text.includes("Pots keeps trying")) this.#unread.clear();
     expect(gateway.downChannels.length > 0, "the gateway knows whether the channel is connected").toBe(outage.to === undefined);
     if (outage.to !== undefined || down < TOLD_AFTER + LOOK || this.#platform.awakeBetween(this.#model.since, now) < LOOK) return;
     if (!this.#model.fails) expect(this.#told, "the bot was told of a long loss").toBe("yes");
@@ -293,7 +296,9 @@ class World {
       this.#told = "yes";
     } else {
       expect(note).toContain("is connected again");
-      expect(this.#told, `told of an end with no loss: ${note}`).not.toBe("no");
+      const unread = note.split("Pots keeps trying: ")[1]?.split(", ") ?? [];
+      if (unread.every((where) => this.#unread.has(where))) expect(this.#told, `told of an end with no loss, or again of the same unread places: ${note}`).not.toBe("no");
+      for (const where of unread) this.#unread.add(where);
       expect(outage.to, `told of the end before it: ${note}`).toBeDefined();
       this.#told = "no";
     }
@@ -311,20 +316,23 @@ class World {
       await this.passes(LOOK);
     }
     clearInterval(this.#talk);
+    for (const from = Date.now(); Date.now() - from < 31 * MINUTE && (await this.#missing()).length > 0; ) await this.passes(MINUTE);
     await this.passes(4 * MINUTE);
-    const { sql } = this.#life.running!;
-    const last = await sql.get<{ text: string }>("SELECT text FROM gw_events WHERE kind = 'connection' ORDER BY id DESC LIMIT 1");
-    if (last!.text.includes("tries again at its next connection")) {
-      this.happens({ kind: "drops" });
-      this.happens({ kind: "comes back", replays: false });
-      await this.passes(MINUTE);
-    }
+  }
+
+  async #logged(): Promise<string[]> {
+    return (await this.#life.running!.sql.all<{ message: string }>("SELECT message FROM gw_events WHERE kind = 'message' ORDER BY id")).map((row) => row.message);
+  }
+
+  async #missing(): Promise<string[]> {
+    const logged = new Set(await this.#logged());
+    return this.#platform.owed.filter((address) => !logged.has(address));
   }
 
   async check(): Promise<void> {
     const { sql } = this.#life.running!;
-    const logged = (await sql.all<{ message: string }>("SELECT message FROM gw_events WHERE kind = 'message' ORDER BY id")).map((row) => row.message);
-    expect(this.#platform.owed.filter((address) => !logged.includes(address)), "messages the bot never heard").toEqual([]);
+    const logged = await this.#logged();
+    expect(await this.#missing(), "messages the bot never heard").toEqual([]);
     expect(logged.filter((address, index) => logged.indexOf(address) !== index), "messages in the log twice").toEqual([]);
     expect(await sql.all("SELECT event_id FROM gw_inbox WHERE state != 'done'")).toEqual([]);
     expect(this.#told, "the bot was told that the channel is connected again").toMatch(/^(no|maybe later)$/);

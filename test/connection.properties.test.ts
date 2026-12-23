@@ -17,6 +17,7 @@ const LOOK = 10 * SECOND;
 
 type Event =
   | { readonly kind: "a message"; readonly place: string; readonly travels: number }
+  | { readonly kind: "a card from the bot"; readonly place: string }
   | { readonly kind: "goes silent" }
   | { readonly kind: "drops" }
   | { readonly kind: "gives up" }
@@ -193,6 +194,8 @@ class World {
         const post = platform.post(event.place);
         return connection?.carries(post, event.travels);
       }
+      case "a card from the bot":
+        return void life.channel.sendsCard(event.place);
       case "goes silent":
         return connection?.goesSilent();
       case "drops":
@@ -375,6 +378,7 @@ const comeback = record({ kind: kind("comes back"), replays: fc.boolean() });
 const kill = record({ kind: kind("is killed"), afterWrites: fc.constantFrom(0, 1, 2, 3, 5, 9), away });
 const event: fc.Arbitrary<Event> = fc.oneof(
   { arbitrary: record({ kind: kind("a message"), place, travels }), weight: 2 },
+  { arbitrary: record({ kind: kind("a card from the bot"), place }), weight: 2 },
   { arbitrary: surrender, weight: 1 },
   { arbitrary: comeback, weight: 3 },
   { arbitrary: record({ kind: kind("starts from now"), how }), weight: 3 },
@@ -437,13 +441,29 @@ const dropsAgainWhileItReads: Step[] = [
   { event: { kind: "comes back", replays: false }, wait: 300 },
 ];
 
+const missedBeforeACard: Step[] = [
+  { event: { kind: "goes silent" }, wait: 1 },
+  { event: { kind: "a message", place: "a new place", travels: 0 }, wait: 90 },
+  { event: { kind: "a card from the bot", place: "another place" }, wait: 1 },
+  { event: { kind: "drops" }, wait: 1 },
+  { event: { kind: "comes back", replays: false }, wait: 1 },
+];
+
 describe("a channel's connection, whatever happens to it", () => {
   it("brings every message to the log once, and tells the bot of each long loss and of its end once", { timeout: 120_000 }, async () => {
     let last = Promise.resolve();
     try {
       await fc.assert(
         fc.asyncProperty(steps, habits, (steps, habits) => (last = goesThrough(steps, habits))),
-        { numRuns: 40, interruptAfterTimeLimit: 60_000, examples: [diesUnnoticedWhileItReads, dropsAgainWhileItReads].map((steps) => [steps, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }]) },
+        {
+          numRuns: 40,
+          interruptAfterTimeLimit: 60_000,
+          examples: [
+            [diesUnnoticedWhileItReads, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }],
+            [dropsAgainWhileItReads, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }],
+            [missedBeforeACard, { newestFirst: false, talksEvery: 600, newPlaceEvery: 2 }],
+          ],
+        },
       );
     } finally {
       await last.catch(() => {});

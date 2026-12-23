@@ -150,6 +150,7 @@ class Connection {
 export class UnsteadyChannel extends MemoryChannel {
   readonly #platform: UnsteadyPlatform;
   readonly #told: (connected: boolean) => void;
+  #sink: ChannelSink | undefined;
   #starting = new AbortController();
   connection: Connection | undefined;
 
@@ -160,6 +161,7 @@ export class UnsteadyChannel extends MemoryChannel {
   }
 
   override async start(sink: ChannelSink): Promise<void> {
+    this.#sink = sink;
     const platform = this.#platform;
     const { signal } = (this.#starting = new AbortController());
     const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("the channel stopped while it started"))));
@@ -191,7 +193,13 @@ export class UnsteadyChannel extends MemoryChannel {
     this.#told(connected);
   }
 
+  async sendsCard(place: string): Promise<void> {
+    const post = this.#platform.post(place);
+    await this.#sink?.store(`message:${post.id}`, post);
+  }
+
   override async stop(): Promise<void> {
+    this.#sink = undefined;
     this.#starting.abort();
     this.connection?.ends();
     this.connection = undefined;

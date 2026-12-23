@@ -107,9 +107,11 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
   });
 
   it("lists a moved command while it runs, with when its output last came", async () => {
-    const { background, state, run } = setUp();
+    const { background, state, run, shown } = setUp();
+    const result = run("echo started; sleep 1; echo over");
+    await until(() => shown().includes("started"));
     background.setWaiting(true);
-    const moved = await run("echo started; sleep 1; echo over");
+    const moved = await result;
     expect(textOf(moved)).toContain("\nOutput so far:\nstarted\nIts whole output goes to ");
     const [running] = background.running();
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });

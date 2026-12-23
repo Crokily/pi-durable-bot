@@ -73,7 +73,7 @@ const status = Command.make("status", {}, () =>
             : "";
           const wait = bot.waiting;
           const waiting = wait
-            ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : wait.until === undefined ? `next try ${new Date(wait.next).toLocaleString()}` : "a new message makes a try before it"}; last error: ${wait.error}`
+            ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
             : "";
           const children = bot.children ? `, ${bot.children} child${bot.children === 1 ? "" : "ren"} working` : "";
           const channels = bot.channels.map(({ id: channel, down }) => {

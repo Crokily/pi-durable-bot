@@ -324,33 +324,6 @@ describe("Pots' watch on model requests", () => {
     expect(availability.held("anthropic", "opus")).toBeUndefined();
   });
 
-  it("lets one request out for a message while a run waits in place for a named time, a minute or more after the last one", async () => {
-    const reset = now / 1000 + 280;
-    const limited = {
-      status: 429,
-      headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": String(reset), "anthropic-ratelimit-unified-representative-claim": "five_hour" },
-      message: { errorMessage: RATE_LIMIT },
-    };
-    const { models, requests } = provider(limited, limited);
-    const availability = new Availability({ now: clock });
-    const watched = availability.wrap(models);
-    await run(availability, watched, model("opus"));
-    now += 10_000;
-    availability.allowTry("anthropic", "opus");
-    await run(availability, watched, model("opus"));
-    expect(requests).toHaveLength(1);
-    now += MINUTE;
-    expect(isRetryableAssistantError(await run(availability, watched, model("opus")))).toBe(true);
-    expect(requests).toHaveLength(2);
-    now += MINUTE;
-    await run(availability, watched, model("opus"));
-    expect(requests).toHaveLength(2);
-    availability.allowTry("anthropic", "opus");
-    expect((await run(availability, watched, model("opus"))).stopReason).toBe("stop");
-    expect(requests).toHaveLength(3);
-    expect(availability.waitFor("anthropic", "opus")).toBeUndefined();
-  });
-
   it("does not spin the timer when the account's limit comes right after a message came for one of its models", async () => {
     vi.useFakeTimers({ now });
     const timer = vi.spyOn(globalThis, "setTimeout");

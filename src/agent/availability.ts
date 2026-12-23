@@ -15,7 +15,7 @@ export const COSTLY_MS = Math.max(1_000, MINUTE);
 const LONGEST_WAIT_MS = 8 * 24 * 60 * 60_000;
 export const PING_MS = 5 * MINUTE;
 export const CHECKS_MS = 6 * 60 * MINUTE;
-export const CHECK_GAP_MS = MINUTE;
+const CHECK_GAP_MS = MINUTE;
 const PING_TIMEOUT_MS = Math.max(10_000, 2 * MINUTE);
 const LOGINS_MS = 30_000 * TIME_SCALE;
 
@@ -165,8 +165,6 @@ interface Wait {
   until: number;
   status: number;
   all: boolean;
-  sent: number;
-  asked: boolean;
 }
 
 interface Named {
@@ -413,16 +411,10 @@ export class Availability {
 
   allowTry(provider: string, modelId: string): void {
     const now = this.#now();
-    const model = { provider, id: modelId };
-    const hold = this.#holdOf(model);
-    if (hold && !hold.passive) {
-      if (hold.until === undefined || hold.until <= now) return;
-      hold.askedAt ??= now;
-      this.#arm();
-      return;
-    }
-    const wait = this.#holding(model, now);
-    if (wait) wait.asked = true;
+    const hold = this.#holdOf({ provider, id: modelId });
+    if (!hold || hold.passive || hold.until === undefined || hold.until <= now) return;
+    hold.askedAt ??= now;
+    this.#arm();
   }
 
   watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
@@ -508,9 +500,7 @@ export class Availability {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }
-    const named = asked ? undefined : this.#holding(model, now);
-    const tries = named !== undefined && named.asked && now - named.sent >= CHECK_GAP_MS;
-    const wait = tries ? undefined : named;
+    const wait = asked ? undefined : this.#holding(model, now);
     if (wait && wait.until - now > SHORT_WAIT_MS) {
       if (kept) kept.stopped = true;
       const cause = wait.status === 429 ? "limit" : "overloaded";
@@ -525,20 +515,16 @@ export class Availability {
       return failed(model, held(wait), now);
     }
     if (asked) delete hold.askedAt;
-    if (tries) {
-      named.asked = false;
-      named.sent = now;
-    }
-    let learned: Named | undefined;
+    let named: Named | undefined;
     const send = () =>
       models.streamSimple(model, context, {
         ...options,
         onResponse: async (response, responder) => {
-          learned = this.#learn(model, response);
+          named = this.#learn(model, response);
           await options?.onResponse?.(response, responder);
         },
       }) as AssistantMessageEventStream;
-    return relay(model, async () => send(), (message) => this.#settle(models, model, message, learned, announced, loose, check));
+    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose, check));
   }
 
   async #classify(models: Models, model: Parameters<Models["classify"]>[0], context: Parameters<Models["classify"]>[1], options: Parameters<Models["classify"]>[2]) {
@@ -561,7 +547,7 @@ export class Availability {
     return result;
   }
 
-  #holding(model: Pick<Model<Api>, "provider" | "id">, now: number): Wait | undefined {
+  #holding(model: Model<Api>, now: number): Wait | undefined {
     const waits = [this.#waits.get(model.provider), this.#waits.get(`${model.provider}/${model.id}`)].filter((wait): wait is Wait => wait !== undefined && wait.until > now);
     return waits.sort((a, b) => b.until - a.until)[0];
   }
@@ -572,9 +558,8 @@ export class Availability {
 
   #learn(model: Model<Api>, response: ProviderResponse): Named | undefined {
     if (response.status < 400) return undefined;
-    const now = this.#now();
-    const wait = waitOf(response, now);
-    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status, all: wait.all, sent: now, asked: false });
+    const wait = waitOf(response, this.#now());
+    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status, all: wait.all });
     return wait;
   }
 

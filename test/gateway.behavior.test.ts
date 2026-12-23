@@ -800,7 +800,6 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("dm-alice", "alice", "hello");
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(`I am stuck: my model's usage limit is reached. I will carry on by myself at about ${formatClock(reset * 1000)}.`);
-    expect(gateway.pots("status")).toMatch(/; waiting for its model since .+, until .+ as its provider asked, a new message makes a try before it; last error: /);
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 15_000 });
     const requests = agentRequests(model);
     expect(requests[0]!.at).toBeLessThan(reset * 1000);
@@ -869,29 +868,6 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(read).toContain("I added usage");
     expect(gateway.pots("status")).not.toMatch(/model fake\/coworker.*: held/);
     forget();
-  });
-
-  it("answers a message that comes after usage was added while the run waits in place for a time within 5 minutes, and sends nothing before that time while no message comes", async () => {
-    const scale = 0.1;
-    const reset = Math.floor(Date.now() / 1000) + 32;
-    let spent = true;
-    model = await startFakeModel((request) => (spent ? limitedUntil(reset, "five_hour") : coworker(request)));
-    gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(scale) } });
-    await gateway.start();
-    await waitFor(() => reset * 1000 - Date.now() < 29_500, { what: "a time within 5 scaled minutes" });
-
-    gateway.say("dm-alice", "alice", "write the report");
-    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
-    expect(gateway.sent()[0]!.text).toMatch(/^I am stuck: my model's usage limit is reached\./);
-    spent = false;
-    const failures = () => gateway.query("SELECT 1 FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'").length;
-    await waitFor(() => failures() === 7, { what: "the long waits between two looks", timeout: 20_000 });
-    expect(model.requests).toHaveLength(1);
-
-    gateway.say("dm-alice", "alice", "I added usage");
-    await waitFor(() => agentRequests(model).length === 2, { what: "the try", timeout: 10_000 });
-    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
-    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 
   it("stops at once when a 429 says its account's usage limit is reached and names no time, says so, and goes on by itself once a ping answers", async () => {

@@ -253,7 +253,7 @@ To upgrade, run `pots update`. If `pots` does not run, or is too old to have tha
 
 Pots checks npm once a day. It sends only the package name. `pots status` shows an update when Pots finds one. The first bot you DM can mention it in your conversation if it would help you. With your OK, it updates Pots and restarts all the bots here. If you say "not now" or don't reply, it leaves it there, even if more versions come out. Pots offers another update only after you upgrade and at least a week after the last offer.
 
-To remove it, run `pots service uninstall`, then, if you installed with npm, `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder, and so does the Node.js that the install line put there. Outside it stay the `PATH` entry that the install line added (in your shell's files on macOS and Linux), npm's cache in `~/.npm/` and, on Linux, lingering (`loginctl disable-linger` turns it off). Keep `~/.pi/`: it is pi's own folder, with your model logins.
+To remove it, run `pots service uninstall`, then, if you installed with npm, `npm uninstall -g pi-durable-bot`. The bots stay in `~/.pots/` until you delete that folder, and so does the Node.js that the install line put there. Outside it stay the `PATH` entry that the install line added (in your shell's files on macOS and Linux), npm's cache and, on Linux, lingering (`sudo loginctl disable-linger <user>` turns it off). Keep `~/.pi/`: it is pi's own folder, with your model logins.
 
 ### Choose the models
 

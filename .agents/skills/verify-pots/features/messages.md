@@ -8,7 +8,7 @@ Every event in every place the bot is in goes into its log. That includes messag
 
 - `recv-dm` a DM wakes the bot, and it answers there.
 - `recv-mention` a mention in a channel wakes it at once.
-- `recv-log` every event is logged with who, where and when, also edits, deletes, reactions and joins.
+- `recv-log` every event is logged with who, where and when, also edits, deletes, reactions, joins, receipts, and events Pots has no word for.
 - `send-place`, `send-thread`, `send-person` the three kinds of address.
 - `send-order` several sends to one place arrive in order.
 - `send-once` a send ID sends once, also after a crash.

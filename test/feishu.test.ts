@@ -220,10 +220,72 @@ describe("Feishu channel: receiving", () => {
     void Promise.allSettled(acks);
   });
 
-  it("stores nothing for an event it does not handle, and acks it", async () => {
-    const { fake, events } = await connect();
-    expect(await fake.push(pushed("im.message.message_read_v1", { reader: {} }))).toEqual({ code: 200 });
-    expect(events).toEqual([]);
+  it("gives the read receipt of the bot's DMs as a receipt of each message", async () => {
+    const { one, channel, fake } = await connect();
+    await one(received({ message_id: "om_dm1", chat_id: DM, chat_type: "p2p" }));
+    const sent = await channel.send(`feishu:#${DM}`, "ready?", "send-1");
+    const id = sent.message.split("/").at(-1)!;
+    const readAt = TIME + 60_000;
+    const receipts = await one(
+      pushed("im.message.message_read_v1", {
+        reader: { reader_id: { union_id: "on_x", user_id: "u1", open_id: ALICE }, read_time: String(readAt), tenant_key: "tenant" },
+        message_id_list: [id, "om_earlier"],
+      }),
+    );
+    expect(receipts).toMatchObject([
+      { kind: "receipt", at: readAt, place: { address: `feishu:#${DM}`, kind: "dm" }, message: sent.message, person: { address: `feishu:@${ALICE}`, name: "Alice" }, fromMe: false, text: "read" },
+      { kind: "receipt", message: `feishu:#${DM}/om_earlier`, text: "read" },
+    ]);
+    expect(receipts.map((receipt) => (receipt.raw as { message_id_list: string[] }).message_id_list)).toEqual([[id], ["om_earlier"]]);
+    expect(fake.requested("GET", "/im/v1/messages/.*")).toEqual([]);
+  });
+
+  it("gives an event it has no word for by Feishu's name for it, with who did it and its data: a comment on a document", async () => {
+    const { push, channel } = await connect();
+    const comment = {
+      comment_id: "7567890123456789012",
+      reply_id: "7567890123456789013",
+      is_mentioned: true,
+      notice_meta: {
+        file_type: "docx",
+        file_token: "doxcnTestToken",
+        from_user_id: { union_id: "on_bob", user_id: "u2", open_id: BOB },
+        to_user_id: { union_id: "on_bot", open_id: "ou_bot" },
+        notice_type: "add_reply",
+      },
+    };
+    const { stored, acks } = await push([pushed("drive.notice.comment_add_v1", comment)]);
+    expect(acks).toEqual([{ code: 200 }]);
+    expect(stored[0]!.id).toMatch(/^drive\.notice\.comment_add_v1:ev-/);
+    expect(JSON.stringify(stored)).not.toContain("verification-token");
+    expect(await channel.translate(stored[0]!.raw)).toEqual([
+      { kind: "other", at: TIME, person: { address: `feishu:@${BOB}`, name: "Bob" }, fromMe: false, text: "drive.notice.comment_add_v1", raw: comment },
+    ]);
+  });
+
+  it("gives the bot's own doing in such an event as its own, and the chat the event names as its place", async () => {
+    const { one } = await connect();
+    const [own] = await one(pushed("drive.notice.comment_add_v1", { comment_id: "7", notice_meta: { from_user_id: { open_id: "ou_bot" } } }));
+    expect(own).toMatchObject({ kind: "other", person: { address: "feishu:@ou_bot" }, fromMe: true });
+    const [entered] = await one(pushed("im.chat.access_event.bot_p2p_chat_entered_v1", { chat_id: DM, operator_id: { open_id: ALICE }, last_message_id: "om_1" }));
+    expect(entered).toMatchObject({ kind: "other", place: { address: `feishu:#${DM}`, kind: "dm" }, person: { address: `feishu:@${ALICE}` }, text: "im.chat.access_event.bot_p2p_chat_entered_v1" });
+    const [edited] = await one(pushed("drive.file.edit_v1", { file_type: "docx", file_token: "doxcnTestToken", operator_id_list: [{ open_id: BOB }], subscriber_id_list: [{ open_id: ALICE }] }, String(TIME * 1000)));
+    expect(edited).toMatchObject({ kind: "other", at: TIME, person: { address: `feishu:@${BOB}` } });
+    const [profile] = await one(pushed("contact.user.updated_v3", { object: { open_id: ALICE, name: "Alice" }, old_object: { name: "Al" } }));
+    expect(profile).not.toHaveProperty("person");
+  });
+
+  it("stores an event in Feishu's old format, which has no header, by its uuid and without the token", async () => {
+    const { push, channel } = await connect();
+    const event = { app_id: "cli_a1b2c3d4e5f60718", tenant_key: "tenant", type: "approval_instance", approval_code: "7C468A54", instance_code: "81D31358", status: "APPROVED", operate_time: "1764750000000", instance_operate_time: "1764750000000", uuid: "of-the-instance" };
+    const old = { ts: "1764750000.7171419", uuid: "41b5f371157e3d5341b38b20396e77e3", token: "verification-token-not-for-the-log", type: "event_callback", event };
+    const { stored, acks } = await push([old, old], 1);
+    expect(acks).toEqual([{ code: 200 }, { code: 200 }]);
+    expect(stored.map((each) => each.id)).toEqual(["approval_instance:41b5f371157e3d5341b38b20396e77e3"]);
+    expect(JSON.stringify(stored)).not.toContain("verification-token");
+    expect(await channel.translate(stored[0]!.raw)).toEqual([{ kind: "other", at: 1764750000717, fromMe: false, text: "approval_instance", raw: event }]);
+    const [task] = await channel.translate((await push([{ ...old, uuid: "t1", event: { ...event, type: "approval_task", open_id: ALICE, user_id: "u1", task_id: "9" } }])).stored[0]!.raw);
+    expect(task).toMatchObject({ kind: "other", text: "approval_task", person: { address: `feishu:@${ALICE}`, name: "Alice" } });
   });
 
   it("translates a DM that mentions the bot, with the names from the mentions and the contacts API", async () => {

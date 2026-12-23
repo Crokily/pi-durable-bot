@@ -28,7 +28,10 @@ const MEDIA_HOSTS = [/^([a-z0-9-]+\.)*fbcdn\.net$/i, /^([a-z0-9-]+\.)*fbsbx\.com
 const BSUID = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
 const KEPT_REACTIONS = 1000;
 const KEPT_PHONES = 5000;
+const KEPT_SENT = 1000;
 const TOKEN_REJECTED = 190;
+/** https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/status */
+const RECEIPTS = new Set(["sent", "delivered", "read", "played"]);
 
 interface WaMessage {
   id: string;
@@ -60,8 +63,11 @@ interface WaStatus {
   id: string;
   status: string;
   timestamp: string;
+  type?: string;
   recipient_id?: string;
   recipient_user_id?: string;
+  recipient_participant_id?: string;
+  recipient_participant_user_id?: string;
   errors?: WaError[];
 }
 
@@ -86,23 +92,29 @@ interface WaContact {
   profile?: { name?: string; username?: string };
 }
 
+interface WaAnswer {
+  messages?: { id?: string }[];
+}
+
+interface WaChange {
+  field?: string;
+  value?: {
+    messages?: WaMessage[];
+    statuses?: WaStatus[];
+    contacts?: WaContact[];
+    errors?: WaError[];
+    metadata?: { phone_number_id?: string; display_phone_number?: string };
+  };
+}
+
 interface WaWebhook {
-  entry?: {
-    changes?: {
-      field?: string;
-      value?: {
-        messages?: WaMessage[];
-        statuses?: WaStatus[];
-        contacts?: WaContact[];
-        metadata?: { phone_number_id?: string; display_phone_number?: string };
-      };
-    }[];
-  }[];
+  entry?: { id?: string; time?: number; changes?: WaChange[] }[];
 }
 
 type Raw =
   | { message: WaMessage; contact?: WaContact; phoneNumberId: string }
-  | { status: WaStatus; phoneNumberId: string }
+  | { status: WaStatus; contact?: WaContact; phoneNumberId: string }
+  | { change: WaChange; time?: number; phoneNumberId: string }
   | { sent: { id: string; to: string; text: string; at: number; replyTo?: string }; sendId?: string };
 
 type Parsed = { kind: "place"; phone: string; user: string } | { kind: "message"; phone: string; user: string; message: string } | { kind: "person"; user: string };
@@ -147,6 +159,8 @@ class WhatsAppChannel implements ChannelAdapter {
   readonly #stateFile: string;
   #state: State;
   readonly #others = new Set<string>();
+  readonly #sent = new Map<string, Address>();
+  readonly #posting = new Set<Promise<unknown>>();
 
   constructor(id: string, secrets: string, apiUrl: string, apiVersion: string, env: ChannelEnv, requestMs = REQUEST_MS) {
     this.id = id;
@@ -232,7 +246,7 @@ class WhatsAppChannel implements ChannelAdapter {
     throw new Error(`not a ${this.id} address: ${address}`);
   }
 
-  async translate(raw: unknown): Promise<Happening[]> {
+  async translate(raw: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     if (!raw || typeof raw !== "object") return [];
     if ("sent" in raw) {
       const { sent, sendId } = raw as Extract<Raw, { sent: unknown }>;
@@ -253,49 +267,69 @@ class WhatsAppChannel implements ChannelAdapter {
       ];
     }
     if ("status" in raw) {
-      const { status, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
-      const at = Number(status.timestamp) * 1000;
+      const { status, contact, phoneNumberId } = raw as Extract<Raw, { status: WaStatus }>;
+      const at = msOf(status.timestamp) ?? receivedAt;
       const user = status.recipient_user_id || this.#userOf(status.recipient_id) || status.recipient_id;
-      if (!Number.isFinite(at) || !user) return [];
-      const reasons = (status.errors ?? []).map(describe).join("; ");
+      const dm = user && this.place(phoneNumberId, user);
+      const where = dm ? { place: { address: dm, kind: "dm" as const }, message: await this.#addressOf(status.id, dm) } : {};
+      if (user && status.status === "failed") {
+        const reasons = (status.errors ?? []).map(describe).join("; ");
+        return [{ kind: "system", at, ...where, fromMe: false, text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`, raw: status }];
+      }
+      const reader = participantOf(status) ?? user;
+      const receipt = RECEIPTS.has(status.status);
       return [
         {
-          kind: "system",
+          kind: receipt ? "receipt" : "other",
           at,
-          place: { address: this.place(phoneNumberId, user), kind: "dm" },
-          message: this.message(phoneNumberId, user, status.id),
+          ...where,
+          ...(reader ? { person: this.#personOf(reader, contact) } : {}),
           fromMe: false,
-          text: `WhatsApp did not deliver this message${reasons ? `: ${reasons}` : ""}`,
+          text: receipt ? status.status : `${status.type ?? "status"} ${status.status}`,
           raw: status,
+        },
+      ];
+    }
+    if ("change" in raw) {
+      const { change, time, phoneNumberId } = raw as Extract<Raw, { change: WaChange }>;
+      const contacts = change.value?.contacts ?? [];
+      const contact = contacts.length === 1 ? contacts[0] : undefined;
+      const user = contact?.user_id || contact?.wa_id;
+      return [
+        {
+          kind: "other",
+          at: msOf(time) ?? receivedAt,
+          ...(user ? { place: this.#dmOf(phoneNumberId, user, contact), person: this.#personOf(user, contact) } : {}),
+          fromMe: false,
+          text: change.value?.errors ? "errors" : (change.field ?? "change"),
+          raw: change,
         },
       ];
     }
     const { message, contact, phoneNumberId } = raw as Extract<Raw, { message: WaMessage }>;
     const system = message.type === "system" ? message.system : undefined;
     const user = system?.previous_user_id || message.from_user_id || contact?.user_id || system?.user_id || message.from || contact?.wa_id;
-    const at = Number(message.timestamp) * 1000;
-    if (!user || !Number.isFinite(at)) return [];
+    const at = msOf(message.timestamp) ?? receivedAt;
+    if (!user) return [{ kind: "other", at, fromMe: false, text: `message ${message.type}`, raw }];
     if (!system) this.#learnPhone(message.from_user_id || contact?.user_id, message.from || contact?.wa_id);
-    const shown = contact?.profile?.name;
-    const handle = contact?.profile?.username;
-    const name = handle ?? shown;
-    const place: PlaceInfo = { address: this.place(phoneNumberId, user), kind: "dm", ...(shown ?? handle ? { name: shown ?? handle } : {}) };
-    const person: PersonInfo = { address: this.person(user), ...(name ? { name } : {}), ...(shown && shown !== name ? { realName: shown } : {}) };
-    const replyTo = message.context?.id ? this.message(phoneNumberId, user, message.context.id) : undefined;
+    const place = this.#dmOf(phoneNumberId, user, contact);
+    const person = this.#personOf(user, contact);
+    const replyTo = message.context?.id ? await this.#addressOf(message.context.id, place.address) : undefined;
     const base = { at, place, fromMe: false, person, ...(replyTo ? { replyTo } : {}), raw };
 
     if (message.type === "reaction" && message.reaction) {
       const emoji = message.reaction.emoji ?? "";
       const reacted = message.reaction.message_id;
-      if (!reacted) return [];
-      const address = this.message(phoneNumberId, user, reacted);
-      const previous = this.#reacted(address, message.id, emoji, at);
-      if (previous === undefined) return [];
+      if (!reacted) return [{ ...base, kind: "other", text: "message reaction" }];
+      const address = await this.#addressOf(reacted, place.address);
+      const { previous, next } = this.#reacted(address, message.id, emoji, at);
+      const change = { ...base, message: address, ...(next ? { past: true } : {}) };
       const happenings: Happening[] = [];
       // When the person takes a reaction away, the webhook leaves out emoji: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/reaction
-      if (previous && previous !== emoji) happenings.push({ ...base, kind: "reaction_removed", message: address, text: previous });
-      if (emoji) happenings.push({ ...base, kind: "reaction_added", message: address, text: emoji });
-      else if (!previous) happenings.push({ ...base, kind: "reaction_removed", message: address, text: "" });
+      if (previous && previous !== emoji) happenings.push({ ...change, kind: "reaction_removed", text: previous });
+      if (emoji) happenings.push({ ...change, kind: "reaction_added", text: emoji });
+      else if (!previous) happenings.push({ ...change, kind: "reaction_removed", text: "" });
+      if (emoji && next && next.emoji !== emoji) happenings.push({ ...change, kind: "reaction_removed", at: next.at, text: emoji });
       return happenings;
     }
     if (message.type === "system") {
@@ -334,10 +368,21 @@ class WhatsAppChannel implements ChannelAdapter {
     return [{ ...base, kind: "message", message: this.message(phoneNumberId, user, message.id), text: message.text?.body || `[${message.type} message]` }];
   }
 
-  #reacted(message: Address, id: string, emoji: string, at: number): string | undefined {
+  #dmOf(phone: string, user: string, contact: WaContact | undefined): PlaceInfo {
+    const name = contact?.profile?.name ?? contact?.profile?.username;
+    return { address: this.place(phone, user), kind: "dm", ...(name ? { name } : {}) };
+  }
+
+  #personOf(user: string, contact: WaContact | undefined): PersonInfo {
+    const shown = contact?.profile?.name;
+    const name = contact?.profile?.username ?? shown;
+    return { address: this.person(user), ...(name ? { name } : {}), ...(shown && shown !== name ? { realName: shown } : {}) };
+  }
+
+  #reacted(message: Address, id: string, emoji: string, at: number): { previous: string; next?: { emoji: string; at: number } } {
     const known = this.#state.reactions[message];
-    if (known?.id === id) return known.replaced;
-    if (known && known.at > at) return undefined;
+    if (known?.id === id) return { previous: known.replaced };
+    if (known && known.at > at) return { previous: "", next: known };
     const replaced = known?.emoji ?? "";
     const reactions = { ...this.#state.reactions };
     delete reactions[message];
@@ -345,7 +390,17 @@ class WhatsAppChannel implements ChannelAdapter {
     const keys = Object.keys(reactions);
     for (const key of keys.slice(0, Math.max(0, keys.length - KEPT_REACTIONS))) delete reactions[key];
     this.#save({ ...this.#state, reactions });
-    return replaced;
+    return { previous: replaced };
+  }
+
+  async #addressOf(id: string, dm: Address): Promise<Address> {
+    const sent = this.#sent.get(id);
+    if (sent) return sent;
+    for (const place of new Set([dm, ...((await this.#sink?.places()) ?? [])])) {
+      const address = `${place}/${id}`;
+      if ((await this.#sink?.logged(address))?.length) return address;
+    }
+    return `${dm}/${id}`;
   }
 
   #learnPhone(user: string | undefined, phone: string | undefined): void {
@@ -390,7 +445,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const phone = parsed.kind === "person" ? await this.#numberOf(parsed.user) : parsed.phone;
     await this.#sink?.sending(this.place(phone, parsed.user));
     const reply = parsed.kind === "message" ? parsed.message : undefined;
-    const answer = await this.#graph<{ messages?: { id?: string }[] }>(`/${phone}/messages`, {
+    const answer = await this.#post(this.place(phone, parsed.user), `/${phone}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       ...this.#recipient(parsed.user),
@@ -398,7 +453,7 @@ class WhatsAppChannel implements ChannelAdapter {
       type: "text",
       text: { preview_url: false, body: this.#outgoing(text) },
     });
-    const id = answer.messages?.[0]?.id;
+    const id = answer?.messages?.[0]?.id;
     if (!id) throw new Error("WhatsApp did not give the sent message an ID");
     const address = this.message(phone, parsed.user, id);
     const sent = { id, to: address, text, at: Date.now(), ...(reply ? { replyTo: to } : {}) };
@@ -441,7 +496,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const phoneLike = named && !BSUID.test(named) && /^\+?[\d\s().-]+$/.test(named) ? digits(named) : undefined;
     const to = phoneLike ? (this.#userOf(phoneLike) ?? phoneLike) : named;
     if (phone && to) await this.#sink?.sending(this.place(phone, to));
-    const answer = await this.#graph<{ messages?: { id?: string }[] } | undefined>(path, params);
+    const answer = phone && to ? await this.#post(this.place(phone, to), path, params) : await this.#graph<WaAnswer | undefined>(path, params);
     const id = answer?.messages?.[0]?.id;
     const kind = typeof params.type === "string" ? params.type : undefined;
     if (phone && to && id && kind !== "reaction" && params.status === undefined) {
@@ -502,8 +557,14 @@ class WhatsAppChannel implements ChannelAdapter {
     }
     for (const entry of payload.entry ?? []) {
       for (const change of entry.changes ?? []) {
-        if (change.field !== "messages") continue;
         const phoneNumberId = change.value?.metadata?.phone_number_id ?? this.#phoneNumberId!;
+        const messages = change.field === "messages" ? (change.value?.messages ?? []) : [];
+        const statuses = change.field === "messages" ? (change.value?.statuses ?? []) : [];
+        if (messages.length + statuses.length === 0) {
+          const id = hashOf([entry.id, entry.time ?? Date.now(), change]);
+          await this.#sink?.receive(`wa-change:${id}`, { change, ...(entry.time !== undefined ? { time: entry.time } : {}), phoneNumberId } satisfies Raw);
+          continue;
+        }
         // A number with no callback of its own, and none on its account, sends its webhooks to the app's callback: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/override
         if (phoneNumberId !== this.#phoneNumberId && !this.#others.has(phoneNumberId)) {
           this.#others.add(phoneNumberId);
@@ -511,14 +572,19 @@ class WhatsAppChannel implements ChannelAdapter {
         }
         // Meta sends the event again when it does not get a 200, for up to 7 days: https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview#webhook-delivery-failure
         const contacts = change.value?.contacts ?? [];
-        for (const message of change.value?.messages ?? []) {
+        for (const message of messages) {
           const contact =
             contacts.find((item) => (message.from_user_id && item.user_id === message.from_user_id) || (message.from && item.wa_id === message.from)) ??
-            (contacts.length === 1 && change.value?.messages?.length === 1 ? contacts[0] : undefined);
+            (contacts.length === 1 && messages.length === 1 ? contacts[0] : undefined);
           await this.#sink?.receive(`wa:${message.id}`, { message, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
         }
-        for (const status of change.value?.statuses ?? []) {
-          if (status.status === "failed") await this.#sink?.receive(`wa-failed:${status.id}`, { status, phoneNumberId } satisfies Raw);
+        for (const status of statuses) {
+          if (!this.#sent.has(status.id)) await Promise.allSettled(this.#posting);
+          const participant = participantOf(status);
+          const reader = [participant, status.recipient_user_id, status.recipient_id].filter(Boolean);
+          const contact = contacts.find((item) => (item.user_id && reader.includes(item.user_id)) || (item.wa_id && reader.includes(item.wa_id)));
+          const id = status.status === "failed" || RECEIPTS.has(status.status) ? `wa-${status.status}:${status.id}${participant ? `:${participant}` : ""}` : `wa-status:${hashOf(status)}`;
+          await this.#sink?.receive(id, { status, ...(contact ? { contact } : {}), phoneNumberId } satisfies Raw);
         }
       }
     }
@@ -556,6 +622,18 @@ class WhatsAppChannel implements ChannelAdapter {
               .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, text: string, url: string) => (text === url ? url : `${text} (${url})`)),
       )
       .join("");
+  }
+
+  #post(place: Address, path: string, body: Record<string, unknown>): Promise<WaAnswer | undefined> {
+    const posting = this.#graph<WaAnswer | undefined>(path, body).then((answer) => {
+      const id = answer?.messages?.[0]?.id;
+      if (id) this.#sent.set(id, `${place}/${id}`);
+      const [oldest] = this.#sent.keys();
+      if (this.#sent.size > KEPT_SENT) this.#sent.delete(oldest!);
+      return answer;
+    });
+    this.#posting.add(posting);
+    return posting.finally(() => this.#posting.delete(posting));
   }
 
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
@@ -622,6 +700,15 @@ function sentText(params: Record<string, unknown>): string {
   const interactive = params.interactive as { body?: { text?: unknown } } | undefined;
   const text = [part?.body, part?.caption, interactive?.body?.text].find((value) => typeof value === "string" && value);
   return typeof text === "string" ? text : `[${type} message]`;
+}
+
+const participantOf = (status: WaStatus) => status.recipient_participant_user_id || status.recipient_participant_id || undefined;
+
+const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+
+function msOf(seconds: string | number | undefined): number | undefined {
+  const ms = Number(seconds || NaN) * 1000;
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 function digits(phone: string): string {

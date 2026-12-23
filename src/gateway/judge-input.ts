@@ -11,6 +11,7 @@ export interface NewEvent {
   readonly personName: string | null;
   readonly fromMe: boolean;
   readonly text: string | null;
+  readonly data?: string;
   readonly thread: string | null;
   readonly message?: LoggedMessage;
 }
@@ -257,11 +258,13 @@ export function judgeInput(args: {
       time: localMinute(event.at),
       ...(reaction && event.text ? { emoji: event.text } : {}),
       ...(!reaction && event.kind !== "message" && event.kind !== "edit" && event.text ? { text: event.text } : {}),
+      ...(event.data !== undefined ? { data: event.data } : {}),
     };
   });
 
   return {
     name: bot.name,
+    ...(bot.me !== undefined && judged.some((event) => event.data !== undefined) ? { account: bot.me } : {}),
     responsibilities: bot.responsibilities,
     now: localMinute(args.now),
     place: { name: place.name, kind: place.kind, ...(place.description ? { description: place.description } : {}) },

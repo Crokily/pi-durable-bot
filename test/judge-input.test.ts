@@ -185,6 +185,16 @@ describe("the judge's input", () => {
     });
   });
 
+  it("has the platform's data for an event Pots has no word for, and the bot's own account, which that data names it by", () => {
+    const comment = event(undefined, "other", { person: "p:@colin", text: "doc.comment_added", data: '{"to_user_id":"probe"}' });
+    const { state } = judgeRequest(input([ask], [comment]));
+    assert.strictEqual(state.team_member_account, BOT.me);
+    assert.deepStrictEqual(state.new_events, [
+      { what: "other", where: "place view", author: "Colin", time: localMinute(0), text: "doc.comment_added", data: '{"to_user_id":"probe"}' },
+    ]);
+    assert.notProperty(judgeRequest(input([], [event(ask)])).state, "team_member_account");
+  });
+
   it("is given to both judges in these names, the questions as Jev was tested with them", () => {
     const request = judgeRequest(input([ask, yes], [event(reply)], { description: "Pots development and marketing", unread: ["p:#dev/5"] }));
     assert.deepStrictEqual(request.state, {

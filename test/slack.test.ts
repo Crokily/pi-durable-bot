@@ -125,6 +125,35 @@ describe("receiving", () => {
     expect(JSON.stringify(events)).not.toContain(VERIFICATION_TOKEN);
   });
 
+  it("gives an event it has no word for by Slack's name for it, also where the event names a channel and a person by an object", async () => {
+    const { receive } = await connect();
+    const renamed = { type: "channel_rename", channel: { id: GENERAL.id, name: "everyone", created: 1360782804 }, event_ts: TS };
+    expect(await receive(renamed)).toMatchObject([{ kind: "other", place: { address: `slack:#${GENERAL.id}` }, fromMe: false, text: "channel_rename", raw: renamed }]);
+    const joined = { type: "team_join", user: { id: BOB.id, name: "bob" }, event_ts: TS };
+    expect(await receive(joined)).toMatchObject([{ kind: "other", person: { address: `slack:@${BOB.id}` }, text: "team_join" }]);
+    const shared = { type: "file_shared", channel_id: GENERAL.id, file_id: "F1", user_id: ALICE.id, file: { id: "F1" }, event_ts: TS };
+    expect(await receive(shared)).toMatchObject([{ kind: "other", place: { address: `slack:#${GENERAL.id}` }, person: { address: `slack:@${ALICE.id}` }, text: "file_shared" }]);
+  });
+
+  it("marks the message that a pin's event has as its author's, so the log can cut the text of someone who may not wake the bot", async () => {
+    const { receive } = await connect();
+    const pinned = (author: string) => ({ type: "message", user: author, text: "the plan", ts: TS, permalink: "https://lab.slack.com/archives/C0GENERAL/p1793080260000100" });
+    const unpinned = (author: string) => ({ type: "pin_removed", user: ALICE.id, channel_id: GENERAL.id, item: { type: "message", channel: GENERAL.id, created: 1793080262, message: pinned(author) }, has_pins: false, event_ts: TS });
+    const [ofBob] = await receive(unpinned(BOB.id));
+    expect(ofBob).toMatchObject({ kind: "other", person: { address: "slack:@U0ALICE" }, place: { address: "slack:#C0GENERAL" }, text: "pin_removed", raw: unpinned(BOB.id) });
+    expect(ofBob!.nested).toEqual({ person: "slack:@U0BOB", raw: { ...unpinned(BOB.id), item: { ...unpinned(BOB.id).item, message: { user: BOB.id, ts: TS } } } });
+    expect((await receive(unpinned(BOT.user_id)))[0]!.nested).toBeUndefined();
+  });
+
+  it("stores an event that comes with no event ID", async () => {
+    const { fake, events, channel } = await connect();
+    const event = { type: "team_rename", name: "Lab 2", event_ts: TS };
+    fake.send("events_api", { type: "event_callback", team_id: "T0LAB", event });
+    await until(() => events.length === 1);
+    expect(events[0]!.id).toMatch(/^events_api:[0-9a-f]{32}$/);
+    expect(await channel.translate(events[0]!.raw)).toMatchObject([{ kind: "other", fromMe: false, text: "team_rename", raw: event }]);
+  });
+
   it("does not ack an event it could not store, so Slack sends it again, and stores it then", async () => {
     let failures = 1;
     const { fake, events, logs } = await connect({ fail: (id) => id === "Ev0TEST0002" && failures-- > 0 });

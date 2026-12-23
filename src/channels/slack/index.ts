@@ -33,7 +33,7 @@ import { savedStarts } from "../saved-starts.ts";
 import { GatewaySlackAdapter, keepEmphasis, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
 
 type Raw =
-  | { source: "socket"; envelope: { event_id?: string; event_time?: number; event?: SlackRawEvent } }
+  | { source: "socket"; envelope: { type?: string; event_id?: string; event_time?: number; event?: SlackRawEvent } }
   | { source: "socket"; type: "interactive" | "slash_commands"; body: Record<string, any>; at?: number; form?: FormClick; opening?: FormOpening }
   | { source: "history"; channel: string; message: SlackMessage }
   | { source: "sent"; channel: string; message: SlackMessage }
@@ -177,11 +177,10 @@ class SlackChannel implements ChannelAdapter {
     sdk.onSocketEvent = async (body, type) => {
       const { token: _token, ...stored } = body as Record<string, any>;
       if (type === "events_api") {
-        if (typeof stored.event_id !== "string") return;
-        await sink.receive(stored.event_id, { source: "socket", envelope: stored } satisfies Raw);
+        await sink.receive(typeof stored.event_id === "string" ? stored.event_id : `${type}:${hashOf(stored)}`, { source: "socket", envelope: stored } satisfies Raw);
         return;
       }
-      const id = stored.trigger_id ?? createHash("sha256").update(JSON.stringify(stored)).digest("hex").slice(0, 32);
+      const id = stored.trigger_id ?? hashOf(stored);
       const raw: Raw = { source: "socket", type: type as "interactive" | "slash_commands", body: stored, at: Date.now() };
       const open = type === "interactive" ? await this.#prepareForm(sink, raw) : undefined;
       const button = stored.type === "block_actions" ? stored.actions?.find(singleUseButton) : undefined;
@@ -334,7 +333,7 @@ class SlackChannel implements ChannelAdapter {
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
-  async translate(value: unknown): Promise<Happening[]> {
+  async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
     const raw = value as Raw;
     if (raw.source === "history" || raw.source === "sent") {
       if (raw.message.subtype === JOIN_NOTICE) return [];
@@ -348,7 +347,7 @@ class SlackChannel implements ChannelAdapter {
     if ("body" in raw && raw.body.type === "block_suggestion") return [];
     if ("body" in raw) return [await this.#interaction(raw)];
     const event = raw.envelope.event;
-    if (!event) return [];
+    if (!event) return [await this.#other(raw.envelope.type ?? "event", raw.envelope, receivedAt)];
     const at = tsToMs(event.event_ts ?? event.ts ?? raw.envelope.event_time?.toString());
     switch (event.type) {
       case "message":
@@ -389,31 +388,46 @@ class SlackChannel implements ChannelAdapter {
           },
         ];
       }
-      default: {
-        if (event.channel) this.#places.delete(event.channel);
-        const place = event.channel ? await this.#placeInfo(event.channel) : undefined;
-        return [
-          {
-            kind: event.type ?? "unknown",
-            at,
-            ...(place ? { place } : {}),
-            ...(event.user ? { person: await this.#personInfo(event.user) } : {}),
-            fromMe: event.user !== undefined && event.user === this.#botUserId,
-            raw: event,
-          },
-        ];
-      }
+      default:
+        return [await this.#other(event.type ?? "event", event, at)];
     }
+  }
+
+  async #other(name: string, event: Record<string, any>, at: number): Promise<Happening> {
+    const idOf = (value: any): string | undefined => (typeof value === "string" ? value : value?.id);
+    const channel = idOf(event.channel ?? event.channel_id ?? event.item?.channel);
+    const user = idOf(event.user ?? event.user_id ?? event.channel?.creator);
+    if (channel) this.#places.delete(channel);
+    return {
+      kind: "other",
+      at,
+      ...(channel ? { place: await this.#placeInfo(channel) } : {}),
+      ...(user ? { person: await this.#personInfo(user) } : {}),
+      fromMe: user !== undefined && user === this.#botUserId,
+      text: name,
+      raw: event,
+      ...this.#nestedItem(event),
+    };
+  }
+
+  /** A pin's event has the pinned message: https://docs.slack.dev/reference/events/pin_removed */
+  #nestedItem(event: Record<string, any>): { nested?: NonNullable<Happening["nested"]> } {
+    const message = event.item?.message as SlackMessage | undefined;
+    const author = message && authorOf(message);
+    if (!message || (author !== undefined && author === this.#botUserId)) return {};
+    const { user, bot_id, ts, thread_ts } = message;
+    return nestedOf([author && this.person(author)], { ...event, item: { ...event.item, message: { user, bot_id, ts, thread_ts } } });
   }
 
   async #translateMessageEvent(event: SlackRawEvent, at: number): Promise<Happening[]> {
     const channel = event.channel;
-    if (!channel) return [];
+    const other = async () => [await this.#other(["message", event.subtype].filter(Boolean).join("."), event, at)];
+    if (!channel) return other();
     switch (event.subtype) {
       case "message_changed": {
         const inner = { ...event.message, channel } as SlackMessage;
         const before = event.previous_message;
-        if (!inner.ts) return [];
+        if (!inner.ts) return other();
         const author = authorOf(inner);
         const huddle = await this.#huddleText(inner);
         const huddleChanged = huddle !== undefined && huddle !== (before ? await this.#huddleText({ ...before, channel }) : undefined);
@@ -437,7 +451,7 @@ class SlackChannel implements ChannelAdapter {
       case "message_deleted": {
         const before = event.previous_message;
         const ts = event.deleted_ts ?? before?.ts;
-        if (!ts) return [];
+        if (!ts) return other();
         const author = before ? authorOf(before) : undefined;
         const nested = before ? this.#nested(before).nested : undefined;
         return [
@@ -456,7 +470,7 @@ class SlackChannel implements ChannelAdapter {
       }
       case "message_replied": {
         const inner = event.message;
-        if (!inner?.ts) return [];
+        if (!inner?.ts) return other();
         const author = authorOf(inner);
         return [
           {
@@ -1082,6 +1096,8 @@ function refusal(markdown: string): string | undefined {
   const length = [...convertEmojiPlaceholders(markdown, "slack")].length;
   return length > MAX_LENGTH ? `Slack allows at most ${MAX_LENGTH} characters in one message; this one has ${length}. Send it in parts.` : undefined;
 }
+
+const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 
 function tsToMs(ts: string | undefined): number {
   const value = ts ? Number.parseFloat(ts) : Number.NaN;

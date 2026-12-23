@@ -135,6 +135,8 @@ const PLAYGROUND_PORT = 3978;
 const PLAYGROUND_PATH = "/api/messages";
 const MAX_PLAYGROUND_BODY = 1024 * 1024;
 const SKIPPED = new Set(["typing"]);
+/** https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#receive-a-read-receipt */
+const READ_RECEIPT = "application/vnd.microsoft.readReceipt";
 /** Teams reaction IDs, some of them "<code point>_<name>" (https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/teams-reactions-reference). */
 const REACTIONS: Record<string, string> = {
   "👍": "like",
@@ -545,6 +547,19 @@ export class TeamsChannel implements ChannelAdapter {
     }
   }
 
+  #other(kind: "other" | "state", activity: Activity, where: Where | undefined, at: number, name: string | undefined = activity.name): Happening {
+    const by = this.#personOf(activity.from);
+    return {
+      kind,
+      at,
+      ...(where ? { place: this.#placeInfo(where.conversation), ...this.#thread(where) } : {}),
+      ...by,
+      fromMe: by.person !== undefined && by.person.address === this.me?.address,
+      text: [activity.type, name].filter(Boolean).join(" "),
+      raw: activity,
+    };
+  }
+
   async translate(value: unknown): Promise<Happening[]> {
     const raw = value as Raw;
     if (raw.source === "history") return this.#history(raw.conversation, raw.message, raw.since);
@@ -553,19 +568,22 @@ export class TeamsChannel implements ChannelAdapter {
     const where = whereOf(activity);
     const time = Date.parse(activity.timestamp ?? "");
     const when = Number.isFinite(time) ? time : at;
+    const other = () => [this.#other("other", activity, where, when)];
     switch (activity.type) {
       case "message":
-        if (!where) return [];
+        if (!where) return other();
         return activity.value !== undefined && !activity.text ? [this.#submit(activity, where, when)] : [this.#message("message", activity, where, when)];
       case "messageUpdate":
-        return where ? [this.#message("edit", activity, where, when)] : [];
+        return where ? [this.#message("edit", activity, where, when)] : other();
       case "messageDelete":
-        if (!where || !activity.id) return [];
+        if (!where || !activity.id) return other();
         return [{ kind: "delete", at: when, place: this.#placeInfo(where.conversation), message: this.#messageAt(where, activity.id), ...this.#thread(where), fromMe: false, raw: activity }];
       case "messageReaction":
-        return where ? this.#reactions(activity, where, when) : [];
-      case "conversationUpdate":
-        return where ? this.#conversationUpdate(activity, where, when) : [];
+        return where && activity.replyToId ? this.#reactions(activity, where, when) : other();
+      case "conversationUpdate": {
+        const changes = where ? this.#conversationUpdate(activity, where, when) : [];
+        return changes.length ? changes : [this.#other("state", activity, where, when, activity.channelData?.eventType)];
+      }
       case "installationUpdate": {
         const added = String(activity.action ?? "").startsWith("add");
         const place = where ? this.#placeInfo(where.conversation) : undefined;
@@ -583,9 +601,13 @@ export class TeamsChannel implements ChannelAdapter {
       }
       case "invoke":
         return [this.#invoke(activity, where, when)];
+      case "event": {
+        const read = activity.value?.lastReadMessageId;
+        if (activity.name !== READ_RECEIPT || !where || !read) return other();
+        return [{ kind: "receipt", at: when, place: this.#placeInfo(where.conversation), message: this.#messageAt(where, String(read)), ...this.#personOf(activity.from), fromMe: false, text: "read", raw: activity }];
+      }
       default:
-        if (!where) return [];
-        return [{ kind: "system", at: when, place: this.#placeInfo(where.conversation), ...this.#personOf(activity.from), fromMe: false, text: `Teams activity ${activity.type}${activity.name ? ` ${activity.name}` : ""}`, raw: activity }];
+        return other();
     }
   }
 
@@ -696,7 +718,6 @@ export class TeamsChannel implements ChannelAdapter {
 
   /** Teams sends reaction events only for the bot's own messages (https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/agent-reactions#listen-for-reaction-events). */
   #reactions(activity: Activity, where: Where, at: number): Happening[] {
-    if (!activity.replyToId) return [];
     const happenings: Happening[] = [];
     for (const [list, kind] of [
       [activity.reactionsAdded, "reaction_added"],

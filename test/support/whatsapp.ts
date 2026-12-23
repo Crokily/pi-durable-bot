@@ -16,7 +16,7 @@ export interface Call {
   authorization: string | undefined;
 }
 
-type Answer = { status?: number; json?: unknown; bytes?: Uint8Array; hang?: boolean };
+type Answer = { status?: number; json?: unknown; bytes?: Uint8Array; hang?: boolean; after?: Promise<void> };
 
 export async function fakeWhatsApp() {
   const calls: Call[] = [];
@@ -51,7 +51,7 @@ export async function fakeWhatsApp() {
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const raw = Buffer.concat(chunks);
       const url = new URL(request.url ?? "/", "http://localhost");
       const call: Call = {
@@ -63,6 +63,7 @@ export async function fakeWhatsApp() {
       calls.push(call);
       const result = answer(call);
       if (result.hang) return;
+      await result.after;
       response.writeHead(result.status ?? 200, { "content-type": result.bytes ? "application/octet-stream" : "application/json" });
       response.end(result.bytes ?? JSON.stringify(result.json));
     });
@@ -134,6 +135,22 @@ export function webhook(messages: { message: Record<string, unknown>; contact?: 
       },
     ],
   };
+}
+
+export function changes(...changes: { field: string; value: Record<string, unknown> }[]) {
+  return { object: "whatsapp_business_account", entry: [{ id: "102290129340398", changes }] };
+}
+
+export function statusUpdate(...statuses: Record<string, unknown>[]) {
+  return changes({
+    field: "messages",
+    value: {
+      messaging_product: "whatsapp",
+      metadata: { display_phone_number: "5511999999999", phone_number_id: PHONE_ID },
+      contacts: [{ wa_id: WA, profile: { name: "Alice" } }],
+      statuses: statuses.map((status) => ({ id: "wamid.out.1", timestamp: "1793080400", recipient_id: WA, ...status })),
+    },
+  });
 }
 
 export function signature(body: string, secret = APP_SECRET): string {

@@ -51,6 +51,8 @@ A person is known by their business-scoped user ID (BSUID), such as `US.13491208
 
 WhatsApp has no history a bot can read. A message that comes while the page server is down is sent again by Meta, for up to 7 days, until the bot answers 200; each on its own schedule, so after a restart such messages come over minutes or hours, not all at once. Nothing is edited or deleted: WhatsApp does not let a business change or remove a sent message.
 
+What became of a message of yours comes as `receipt` events in the log: `sent`, `delivered`, `read`, and `played` for a voice message. They do not wake you; your next wake in that DM shows them. A webhook field you subscribe to beyond **messages** comes as an `other` event: its text is the field's name, its raw data what WhatsApp sent.
+
 ## Limits
 
 - **4096 characters** in one text, and Pots refuses a longer one before it sends, never cutting it; put the rest in a page (the pages skill) and send its link.

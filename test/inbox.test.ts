@@ -292,6 +292,38 @@ describe("wakeFrom", () => {
       }),
     ));
 
+  it.effect("keeps of a receipt, an unasked change and an event Pots has no word for, from someone not on the list, who, where, when and the kind, with the platform's name for the last two", () =>
+    withCore({ wakeFrom: { mem: ["mem:@alice"] } }, (recorder, sql) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget(recorder.target());
+        const secret = "SECRET-from-eve";
+        const channel = new Scripted((raw) => {
+          const { kind, by } = raw as unknown as { kind: string; by: string };
+          return [{ kind, at: 9, place: { address: "mem:#general", kind: "channel" }, message: "mem:#general/1", person: person(by), fromMe: false, text: kind === "receipt" ? "read" : "doc.comment_added", raw }];
+        });
+        yield* (yield* Channels).connect([channel], () => sink);
+        const inbox = yield* Inbox;
+        yield* inbox.open;
+        for (const kind of ["receipt", "state", "other"]) yield* inbox.receive("mem", `eve-${kind}`, { id: kind, kind, by: "eve", secret });
+        yield* inbox.receive("mem", "alice-other", { id: "a", kind: "other", by: "alice", quote: "please look" });
+        yield* inbox.drain;
+        yield* advance(3_000);
+
+        const kept = { at: 9, place: "mem:#general", person: "mem:@eve", raw: null, wake: "unlisted" };
+        const events = yield* Effect.promise(() => sql.all("SELECT kind, at, place, person, text, raw, wake FROM gw_events WHERE person = 'mem:@eve' ORDER BY id"));
+        assert.deepStrictEqual(events, [
+          { kind: "receipt", text: null, ...kept },
+          { kind: "state", text: "doc.comment_added", ...kept },
+          { kind: "other", text: "doc.comment_added", ...kept },
+        ]);
+        assert.deepStrictEqual(yield* holding(sql, secret), []);
+        assert.deepStrictEqual(
+          recorder.wakes.map(({ wake }) => wake.events.map((event) => [event.kind, event.person?.address, event.data?.includes("please look")])),
+          [[["other", "mem:@alice", true]]],
+        );
+      }),
+    ));
+
   it.effect("with an empty list wakes the bot for nobody, keeps its own messages and who added it, lets a change to a message the log keeps follow the message, and keeps no raw data of an event that brought nothing", () =>
     withCore({ wakeFrom: { mem: [] } }, (recorder, sql) =>
       Effect.gen(function* () {

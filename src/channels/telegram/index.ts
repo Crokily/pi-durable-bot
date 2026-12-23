@@ -322,7 +322,22 @@ class TelegramChannel implements ChannelAdapter {
     if (raw.message_reaction) return this.#reactions(raw.message_reaction);
     if (raw.my_chat_member) return this.#membership(raw.my_chat_member);
     if (raw.callback_query) return [this.#interaction(raw.callback_query, receivedAt)];
-    return [];
+    const [name = "update", update] = Object.entries(raw).find(([key]) => key !== "update_id") ?? [];
+    return [this.#other("other", name, update, receivedAt)];
+  }
+
+  #other(kind: "other" | "state", name: string, update: any, receivedAt: number): Happening {
+    const chat: TelegramChat | undefined = update?.chat;
+    const by: TelegramUser | undefined = update?.from ?? update?.user;
+    return {
+      kind,
+      at: typeof update?.date === "number" ? update.date * 1000 : receivedAt,
+      ...(chat ? { place: this.#place(chat) } : {}),
+      ...(by ? { person: this.#person(by) } : {}),
+      fromMe: by?.id === this.#bot!.id,
+      text: name,
+      raw: update,
+    };
   }
 
   #posted(m: TgMessage): Happening[] {
@@ -520,7 +535,7 @@ class TelegramChannel implements ChannelAdapter {
   #membership(update: NonNullable<Update["my_chat_member"]>): Happening[] {
     const was = isMember(update.old_chat_member);
     const is = isMember(update.new_chat_member);
-    if (was === is) return [];
+    if (was === is) return [this.#other("state", "my_chat_member", update, update.date * 1000)];
     return [this.#member(is ? "join" : "leave", update.chat, update.new_chat_member.user, update.from, update.date * 1000, update)];
   }
 

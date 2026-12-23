@@ -261,6 +261,22 @@ describe("receiving", () => {
 describe("translate", () => {
   const translate = async (update: object) => channel.translate(JSON.parse(JSON.stringify(update)));
 
+  it("gives a kind of update it has no word for by Telegram's name for it, and a change of the bot's rights as a state", async () => {
+    await channel.start(sink());
+    const alice = { id: 111, is_bot: false, first_name: "Alice" };
+    const chat = { id: -100200, title: "Team", type: "supergroup" };
+    const request = { chat, from: alice, user_chat_id: 111, date: 1793080260 };
+    expect(await translate({ update_id: 3001, chat_join_request: request })).toMatchObject([
+      { kind: "other", at: 1793080260_000, place: { address: "telegram:#-100200", name: "Team" }, person: { address: "telegram:@111" }, fromMe: false, text: "chat_join_request", raw: request },
+    ]);
+    const poll = { id: "p1", question: "Lunch?", options: [{ text: "yes", voter_count: 1 }], total_voter_count: 1, is_closed: false };
+    expect(await channel.translate({ update_id: 3002, poll }, 5_000)).toEqual([{ kind: "other", at: 5_000, fromMe: false, text: "poll", raw: poll }]);
+    const promoted = { chat, from: alice, date: 1793080260, old_chat_member: { user: BOT, status: "member" }, new_chat_member: { user: BOT, status: "administrator", can_delete_messages: true } };
+    expect(await translate({ update_id: 3003, my_chat_member: promoted })).toMatchObject([
+      { kind: "state", at: 1793080260_000, place: { address: "telegram:#-100200" }, person: { address: "telegram:@111" }, text: "my_chat_member", raw: promoted },
+    ]);
+  });
+
   it("turns updates into happenings", async () => {
     await channel.start(sink());
     expect(channel.me).toEqual({ address: "telegram:@999", name: "Pots", realName: "@pots_test_bot", bot: true });

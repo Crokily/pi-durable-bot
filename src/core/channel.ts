@@ -67,6 +67,7 @@ export const Happening = Schema.Struct({
   files: Schema.optional(Schema.Array(FileInfo)),
   sendId: Schema.optional(Schema.String),
   raw: Schema.optional(Schema.Unknown),
+  past: Schema.optional(Schema.Boolean),
   nested: Schema.optional(Schema.Struct({ person: Schema.optional(Schema.String), raw: Schema.Unknown })),
 });
 export type Happening = typeof Happening.Type;

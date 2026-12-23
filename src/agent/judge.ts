@@ -238,6 +238,7 @@ function judgeState(input: JudgeInput, imageNumbers: ReadonlyMap<number, number>
   const replies = (r: NonNullable<JudgeMessage["replies"]>): JsonObject => ({ count: r.count, by: [...r.by], last: r.last, ...(r.open ? { open_in_thread_pane: true } : {}) });
   return {
     team_member: input.name,
+    ...(input.account !== undefined ? { team_member_account: input.account } : {}),
     what_this_team_member_is_responsible_for: input.responsibilities,
     now: input.now,
     place: { ...input.place },

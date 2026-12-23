@@ -268,7 +268,7 @@ describe("WeChat channel: translate", () => {
     expect(happening).not.toHaveProperty("replyTo");
   });
 
-  it("gives the bot's own message in the chat with the person, a deleted message as a delete, and nothing without a person", async () => {
+  it("gives the bot's own message in the chat with the person, a deleted message as a delete, and one that names no person without a place", async () => {
     await channel.start(sink());
     const own = { message_id: "43", from_user_id: BOT_ID, to_user_id: ALICE, message_type: 2, create_time_ms: 1796300001000, item_list: [{ type: 1, text_item: { text: "done" } }] };
     expect(await translate(own)).toEqual([expect.objectContaining({ place: { address: `wechat:#${ALICE}`, kind: "dm" }, person: channel.me, fromMe: true, text: "done" })]);
@@ -276,7 +276,14 @@ describe("WeChat channel: translate", () => {
     expect(await translate(textMessage("44", "oops", { delete_time_ms: 1796300002000 }))).toEqual([
       { kind: "delete", at: 1796300002000, place: { address: `wechat:#${ALICE}`, kind: "dm" }, message: `wechat:#${ALICE}/44`, person: { address: `wechat:@${ALICE}`, bot: false }, fromMe: false, raw: expect.anything() },
     ]);
-    expect(await translate({ message_id: "45", item_list: [] })).toEqual([]);
+    const nameless = { message_id: "45", create_time_ms: 1796300003000, item_list: [] };
+    expect(await translate(nameless)).toEqual([{ kind: "other", at: 1796300003000, fromMe: false, text: "message", raw: nameless }]);
+  });
+
+  it("gives a message whose parts are of a kind it does not know as a message with their data", async () => {
+    await channel.start(sink());
+    const item_list = [{ type: 99, card_item: { title: "Lunch" } }];
+    expect(await translate(textMessage("47", "", { item_list }))).toMatchObject([{ kind: "message", message: `wechat:#${ALICE}/47`, text: "", raw: { item_list } }]);
   });
 
   it("gives a message without a time of its own the time it was received, also when it is translated again after a restart", async () => {

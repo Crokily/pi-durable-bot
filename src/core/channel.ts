@@ -2,7 +2,7 @@ import { Schema } from "effect";
 
 export type Address = string;
 
-export const PlaceKind = Schema.Literals(["channel", "dm", "group", "forum"]);
+export const PlaceKind = Schema.Literals(["channel", "dm", "group", "forum", "document"]);
 export type PlaceKind = typeof PlaceKind.Type;
 
 export const PlaceInfo = Schema.Struct({
@@ -178,7 +178,8 @@ export interface ChannelAdapter {
   translate(raw: unknown, receivedAt?: number): Promise<Happening[]>;
   send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage>;
   checkText?(to: Address, text: string, line?: AutomaticLine): string | undefined | Promise<string | undefined>;
-  findSent?(to: Address, sendId: string, since: number): Promise<SentMessage | undefined>;
+  findSent?(to: Address, sendId: string, since: number, text?: string, ofOtherSends?: ReadonlySet<Address>): Promise<SentMessage | undefined>;
+  canFindSent?(to: Address): boolean;
   readonly repeatsDroppedFor?: number;
   react(message: Address, emoji: string, remove: boolean): Promise<void>;
   call(method: string, params: Record<string, unknown>): Promise<unknown>;
@@ -188,6 +189,7 @@ export interface ChannelAdapter {
 
 export interface WorkingSign {
   readonly every: number;
+  readonly on?: "message";
   show(at: Address, signal?: AbortSignal): Promise<void>;
   stop?(at: Address): Promise<void>;
 }

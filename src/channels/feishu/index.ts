@@ -5,17 +5,19 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
-import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, type MissedMessages, NotSent, type PersonInfo, type PlaceInfo, type SavedStarts, type SentMessage, Unclear } from "../../core/channel.ts";
+import { type Address, type AutomaticLine, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, type MissedMessages, NotSent, type PersonInfo, type PlaceInfo, type SavedStarts, type SentMessage, Unclear, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
+import { commentElements, type CommentNotice, commentNotice, type CommentRead, type CommentReply, commentText, commentTooLong, type DocComment, type DocFile, personsIn, sameWords } from "./comments.ts";
 import { notConnected } from "../../core/not-connected.ts";
 
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
   | { source: "history"; message: ApiMessage }
-  | { source: "sent"; sendId?: string; message: ApiMessage };
+  | { source: "sent"; sendId?: string; message: ApiMessage }
+  | { source: "comment"; sendId: string; file: DocFile; comment: string; reply: CommentReply };
 
 interface PushedEvent {
   schema?: string;
@@ -89,16 +91,23 @@ interface Message {
 
 interface State {
   chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
+  docs: Record<string, { title?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
   dms: Record<string, string>;
   messages: Record<string, string>;
   reactions: Record<string, string>;
+  typing: Address[];
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
 /** Feishu's limit for the request body of a post or a card; a text's is 150 KB: https://open.feishu.cn/document/server-docs/im-v1/message/create */
 const MAX_POST_BYTES = 30 * 1024;
 const REMEMBER_MESSAGES = 20_000;
+/** The bot's sign on a reply it works on. Feishu's own plugin uses the same one: https://www.npmjs.com/package/@larksuite/openclaw-lark */
+const TYPING = "Typing";
+const COMMENT_READ_MS = 10_000;
+const COMMENT_LAG_MS = 6_000;
+const SENT_CLOCK_SKEW_MS = 5 * 60_000;
 const REMEMBER_REACTIONS = 5_000;
 const NAME_RETRY_MS = 24 * 60 * 60_000;
 const BACKFILL_THREADS = 20;
@@ -112,6 +121,8 @@ const SEND_RATE_CODE = 230020;
 const NOT_FOR_BOT_CODES = new Set([230002, 230073]);
 const UNKNOWN_EMOJI_CODE = 231001;
 const NO_REACTION_CODE = 231011;
+/** What Feishu says to a reply on a comment on the whole document and on a resolved one: https://github.com/larksuite/cli/blob/main/shortcuts/drive/drive_add_reply.go */
+const COMMENT_PARAMETER_CODE = 1069302;
 const EMOJI_LIST = "https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce";
 
 const SECRET_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"] as const;
@@ -235,6 +246,7 @@ export class FeishuChannel implements ChannelAdapter {
     const info = (await this.#api("GET", "/bot/v3/info", {}, { whole: true })) as { bot?: { open_id?: string; app_name?: string } };
     if (!info.bot?.open_id) throw new Error("Feishu did not say who the bot is: turn on the bot ability of the app (Features → Bot) and publish a version");
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
+    await Promise.allSettled(this.#state.typing.map((at) => this.#endTyping(at, AbortSignal.timeout(5_000))));
     stopping.throwIfAborted();
     await this.#connect(sink);
   }
@@ -336,6 +348,10 @@ export class FeishuChannel implements ChannelAdapter {
       }
       case "card.action.trigger":
         return { id: `card:${header.event_id}`, raw: { source: "event", event } };
+      case "drive.notice.comment_add_v1": {
+        const notice = commentNotice(e);
+        return { id: notice ? `comment:${notice.comment}:${notice.reply ?? header.event_id}` : `${type}:${header.event_id}`, raw: { source: "event", event } };
+      }
       case "im.chat.member.bot.added_v1":
       case "im.chat.member.bot.deleted_v1":
       case "im.chat.member.user.added_v1":
@@ -376,7 +392,8 @@ export class FeishuChannel implements ChannelAdapter {
 
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
-    return "chat" in parsed ? this.place(parsed.chat) : undefined;
+    if ("chat" in parsed) return this.place(parsed.chat);
+    return "doc" in parsed ? this.#docPlace(parsed.doc) : undefined;
   }
 
   place(chat: string): Address {
@@ -387,17 +404,27 @@ export class FeishuChannel implements ChannelAdapter {
     return `${this.id}:#${chat}/${message}`;
   }
 
+  #docPlace(file: DocFile): Address {
+    return `${this.id}:doc/${file.type}/${file.token}`;
+  }
+
+  #docReply(file: DocFile, comment: string, reply?: string): Address {
+    return `${this.#docPlace(file)}/${comment}${reply ? `/${reply}` : ""}`;
+  }
+
   person(id: string): Address {
     return `${this.id}:@${id}`;
   }
 
-  #parse(address: Address): { chat: string; message?: string } | { user: string } {
+  #parse(address: Address): { chat: string; message?: string } | { user: string } | { doc: DocFile; comment?: string; reply?: string } {
     if (!this.owns(address)) throw new Error(`not a ${this.id} address: ${address}`);
     const rest = address.slice(this.id.length + 1);
     const place = /^#(oc_[\w-]+)(?:\/(om_[\w-]+))?$/.exec(rest);
     if (place) return { chat: place[1]!, ...(place[2] ? { message: place[2] } : {}) };
     const person = /^@((?:ou|cli|on)_[\w-]+)$/.exec(rest);
     if (person) return { user: person[1]! };
+    const doc = /^doc\/([a-z]+)\/([\w-]+)(?:\/([\w-]+))?(?:\/([\w-]+))?$/.exec(rest);
+    if (doc) return { doc: { type: doc[1]!, token: doc[2]! }, ...(doc[3] ? { comment: doc[3] } : {}), ...(doc[4] ? { reply: doc[4] } : {}) };
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
@@ -434,6 +461,7 @@ export class FeishuChannel implements ChannelAdapter {
       const message = fromApi(raw.message, receivedAt);
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message, raw.sendId)];
     }
+    if (raw.source === "comment") return [await this.#commentReply(raw.file, raw.comment, raw.reply, raw, receivedAt, raw.sendId)];
     const { header, event: e = {} } = raw.event;
     const at = msOf(header.create_time) ?? receivedAt;
     switch (header.event_type) {
@@ -543,6 +571,10 @@ export class FeishuChannel implements ChannelAdapter {
           raw: id ? { ...e, message_id_list: [id] } : e,
         }));
       }
+      case "drive.notice.comment_add_v1": {
+        const notice = commentNotice(e);
+        return notice ? this.#comment(notice, e, at) : [await this.#other(header.event_type, e, at)];
+      }
       default:
         return [await this.#other(header.event_type, e, at)];
     }
@@ -600,6 +632,106 @@ export class FeishuChannel implements ChannelAdapter {
     const names = new Map(m.mentions.map((each) => [each.key, each.name ?? each.id ?? each.key]));
     const named = (text: string) => text.replace(/@_user_\d+|@_all/g, (key) => (key === "@_all" ? "@all" : names.has(key) ? `@${names.get(key)}` : key));
     return named(messageText(m.type, content, (id) => this.#state.people[id]?.name));
+  }
+
+  async #comment(notice: CommentNotice, e: any, at: number): Promise<Happening[]> {
+    const { file, comment } = notice;
+    const by = doerOf(e) ?? notice.by;
+    const { quote, before, reply, unread } = await this.#readComment({ ...notice, ...(by ? { by } : {}) });
+    const said: CommentReply = { reply_id: notice.reply, user_id: by, ...reply };
+    await Promise.all([...new Set([...before, said].flatMap((each) => [each.user_id ?? [], personsIn(each)].flat()))].map((id) => this.#personInfo(id)));
+    const earlier: Happening[] = [];
+    for (const each of before) earlier.push({ ...(await this.#commentReply(file, comment, each, each, at)), past: true });
+    const now = await this.#commentReply(file, comment, said, e, at);
+    return [
+      ...earlier,
+      {
+        ...now,
+        mentionsMe: notice.mentioned || now.mentionsMe === true,
+        ...(unread === undefined ? {} : { text: `(Pots could not read this comment: ${unread})` }),
+        ...(quote ? { quote: { text: quote } } : {}),
+      },
+    ];
+  }
+
+  async #commentReply(file: DocFile, comment: string, reply: CommentReply, raw: unknown, receivedAt: number, sendId?: string): Promise<Happening> {
+    const mentioned = personsIn(reply);
+    const people = new Map<string, PersonInfo>();
+    for (const id of new Set([...(reply.user_id ? [reply.user_id] : []), ...mentioned])) people.set(id, await this.#personInfo(id));
+    const person = sendId === undefined ? people.get(reply.user_id ?? "") : this.me;
+    return {
+      kind: "message",
+      at: msOf(reply.create_time) ?? receivedAt,
+      place: await this.#docInfo(file),
+      message: this.#docReply(file, comment, reply.reply_id),
+      thread: this.#docReply(file, comment),
+      ...(person ? { person } : {}),
+      fromMe: sendId !== undefined || (person !== undefined && person.address === this.me?.address),
+      mentionsMe: mentioned.includes(this.#bot?.openId ?? ""),
+      text: commentText(reply, (id) => people.get(id)?.name),
+      ...(mentioned.length ? { mentions: [...new Set(mentioned.map((id) => people.get(id)!.address))] } : {}),
+      ...(sendId === undefined ? {} : { sendId }),
+      raw,
+    };
+  }
+
+  /** The notice names the comment and does not give its text: https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/notice/events/comment_add */
+  async #readComment(notice: CommentNotice): Promise<CommentRead & { unread?: string }> {
+    const signal = AbortSignal.any([this.#stopping.signal, AbortSignal.timeout(COMMENT_READ_MS)]);
+    const until = Date.now() + COMMENT_LAG_MS;
+    let read: CommentRead = { before: [] };
+    try {
+      for (;;) {
+        read = await this.#lookUpComment(notice, signal);
+        if (read.reply) return read;
+        if (Date.now() >= until) return { ...read, unread: "Feishu does not have it" };
+        await sleep(1_000, undefined, { signal });
+      }
+    } catch (error) {
+      this.#stopping.signal.throwIfAborted();
+      return { ...read, unread: signal.aborted ? `Feishu did not give it within ${COMMENT_READ_MS / 1000} s` : error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async #lookUpComment({ file, comment, reply, by }: CommentNotice, signal: AbortSignal): Promise<CommentRead> {
+    const { items } = (await this.#api("POST", `${commentsPath(file)}/batch_query`, { file_type: file.type, user_id_type: "open_id" }, { body: { comment_ids: [comment] }, signal })) as { items?: DocComment[] };
+    const item = items?.[0];
+    if (!item) return { before: [] };
+    const find = (replies: readonly CommentReply[]) => replies.findLastIndex((each) => (reply ? each.reply_id === reply : by === undefined || each.user_id === by));
+    let replies = item.reply_list?.replies ?? [];
+    if (item.has_more || find(replies) < 0) replies = await this.#commentReplies(file, comment, signal);
+    const at = find(replies);
+    return { ...(item.quote ? { quote: item.quote } : {}), before: at < 0 ? replies : replies.slice(0, at), ...(at < 0 ? {} : { reply: replies[at]! }) };
+  }
+
+  async #commentReplies(file: DocFile, comment: string, signal: AbortSignal): Promise<readonly CommentReply[]> {
+    const replies: CommentReply[] = [];
+    for (let token: string | undefined; ; ) {
+      const page = (await this.#api("GET", `${commentsPath(file)}/${encodeURIComponent(comment)}/replies`, { file_type: file.type, user_id_type: "open_id", page_size: 100, ...(token ? { page_token: token } : {}) }, { signal })) as {
+        items?: CommentReply[];
+        has_more?: boolean;
+        page_token?: string;
+      };
+      replies.push(...(page.items ?? []));
+      if (!page.has_more || !page.page_token) return replies;
+      token = page.page_token;
+    }
+  }
+
+  async #docInfo(file: DocFile): Promise<PlaceInfo> {
+    const known = (this.#state.docs[`${file.type}/${file.token}`] ??= {});
+    if (!(known.checked && Date.now() - known.checked < NAME_RETRY_MS)) {
+      try {
+        const body = { request_docs: [{ doc_token: file.token, doc_type: file.type }], with_url: false };
+        const { metas } = (await this.#api("POST", "/drive/v1/metas/batch_query", {}, { body, signal: AbortSignal.timeout(5_000) })) as { metas?: { title?: string }[] };
+        if (metas?.[0]?.title) known.title = metas[0].title;
+      } catch (error) {
+        this.#env.log("document's title not found", { file: file.token, error: String(error) });
+      }
+      known.checked = Date.now();
+      this.#save();
+    }
+    return { address: this.#docPlace(file), kind: "document", ...(known.title ? { name: known.title } : {}) };
   }
 
   async #interaction(e: any, at: number): Promise<Happening> {
@@ -869,8 +1001,53 @@ export class FeishuChannel implements ChannelAdapter {
     await sink.receive(id, { source: "history", message: full } satisfies Raw);
   }
 
-  checkText(_to: Address, text: string): string | undefined {
-    return tooLarge(this.#postBody(text));
+  checkText(to: Address, text: string, line?: AutomaticLine): string | undefined {
+    const parsed = this.#parse(to);
+    if (!("doc" in parsed)) return tooLarge(this.#postBody(text));
+    if (!this.#commentOf(to, line)) return `${to} is a document: send to a comment in it, ${to}/<comment ID>`;
+    return commentTooLong(commentElements(text, this.#mentionPattern()));
+  }
+
+  #commentOf(to: Address, line?: AutomaticLine): { file: DocFile; comment: string } | undefined {
+    for (const address of [to, line?.answering]) {
+      const parsed = address === undefined ? undefined : this.#parse(address);
+      if (parsed && "doc" in parsed && parsed.comment) return { file: parsed.doc, comment: parsed.comment };
+    }
+    return undefined;
+  }
+
+  async #sendComment({ file, comment }: { file: DocFile; comment: string }, text: string, sendId: string): Promise<SentMessage> {
+    const content = { elements: commentElements(text, this.#mentionPattern()) };
+    await this.#sink?.sending(this.#docPlace(file));
+    const reply = (await this.#api("POST", `${commentsPath(file)}/${encodeURIComponent(comment)}/replies`, { file_type: file.type, user_id_type: "open_id" }, { body: { content } }).catch((error: unknown) => {
+      if (!(error instanceof FeishuError && error.code === COMMENT_PARAMETER_CODE)) throw error;
+      throw new NotSent(`${error.message}. A comment on the whole document and a resolved comment take no reply: add a new comment to the document with call "POST /open-apis${commentsPath(file)}?file_type=${file.type}"`, { cause: error });
+    })) as CommentReply;
+    if (!reply.reply_id) throw new Unclear("Feishu's answer has no reply ID");
+    return this.#sentComment(file, comment, { ...reply, content }, sendId);
+  }
+
+  #sentComment(file: DocFile, comment: string, reply: CommentReply, sendId: string): SentMessage {
+    return { message: this.#docReply(file, comment, reply.reply_id), place: this.#docPlace(file), raw: { source: "comment", sendId, file, comment, reply } satisfies Raw };
+  }
+
+  canFindSent(to: Address): boolean {
+    return this.#commentOf(to) !== undefined;
+  }
+
+  /** A reply has no idempotency key, so the bot looks for the words it sent: https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/create */
+  async findSent(to: Address, sendId: string, since: number, text: string, ofOtherSends: ReadonlySet<Address>): Promise<SentMessage | undefined> {
+    const { file, comment } = this.#commentOf(to)!;
+    const wanted: CommentReply = { content: { elements: commentElements(text, this.#mentionPattern()) } };
+    const until = Date.now() + COMMENT_LAG_MS;
+    for (;;) {
+      for (const reply of await this.#commentReplies(file, comment, this.#stopping.signal)) {
+        if (reply.user_id !== this.#bot?.openId || (msOf(reply.create_time) ?? 0) < since - SENT_CLOCK_SKEW_MS || !sameWords(reply, wanted)) continue;
+        if (!ofOtherSends.has(this.#docReply(file, comment, reply.reply_id))) return this.#sentComment(file, comment, reply, sendId);
+      }
+      if (Date.now() >= until) return undefined;
+      await sleep(1_000, undefined, { signal: this.#stopping.signal });
+    }
   }
 
   /**
@@ -878,13 +1055,16 @@ export class FeishuChannel implements ChannelAdapter {
    * https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
    * Requests with the same uuid send at most one message within an hour: https://open.feishu.cn/document/server-docs/im-v1/message/create
    */
-  async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
+  async send(to: Address, text: string, sendId: string, line?: AutomaticLine): Promise<SentMessage> {
+    const inComment = this.#commentOf(to, line);
+    if (inComment) return this.#sendComment(inComment, text, sendId);
     const body = this.#postBody(text);
     const refused = tooLarge(body);
     if (refused) throw new NotSent(refused);
     const uuid = createHash("sha256").update(sendId).digest("base64url").slice(0, 40);
     const parsed = this.#parse(to);
     let message: ApiMessage;
+    if ("doc" in parsed) throw new NotSent(`${to} is a document, not a comment in it`);
     if ("user" in parsed) {
       if (!parsed.user.startsWith("ou_")) throw new NotSent(`${to} is an app: a message goes to a person (an open ID, ou_…) or a chat`);
       const dm = this.#state.dms[parsed.user];
@@ -910,8 +1090,7 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   #postBody(text: string): { msg_type: "post"; content: string } {
-    const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const mentioned = text.replace(new RegExp(`<@?${prefix}:@((?:ou|on)_[\\w-]+)>`, "g"), (_whole, id: string) => `<at user_id="${id}">${escapeHtml(this.#state.people[id]?.name ?? "")}</at>`);
+    const mentioned = text.replace(this.#mentionPattern(), (_whole, id: string) => `<at user_id="${id}">${escapeHtml(this.#state.people[id]?.name ?? "")}</at>`);
     const content = { zh_cn: { content: [[{ tag: "md", text: keepLineBreaks(mentioned) }]] } };
     return { msg_type: "post", content: JSON.stringify(content) };
   }
@@ -919,10 +1098,66 @@ export class FeishuChannel implements ChannelAdapter {
   /** Feishu drops a repeat of a uuid for an hour (https://open.feishu.cn/document/server-docs/im-v1/message/create), less the time a request may take. */
   readonly repeatsDroppedFor = 55 * 60_000;
 
+  #mentionPattern(): RegExp {
+    const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`<@?${prefix}:@((?:ou|on)_[\\w-]+)>`, "g");
+  }
+
+  readonly working: WorkingSign = {
+    every: 60_000,
+    on: "message",
+    show: async (at) => {
+      if (!this.#replyAt(at) || this.#state.typing.includes(at)) return;
+      this.#state.typing.push(at);
+      this.#flushState();
+      try {
+        await this.#reactToReply(at, TYPING, false);
+      } catch (error) {
+        await this.#endTyping(at).catch(() => {});
+        throw error;
+      }
+    },
+    stop: async (at) => {
+      if (!this.#state.typing.includes(at)) return;
+      for (const wait of [1_000, 5_000, undefined]) {
+        try {
+          return await this.#endTyping(at);
+        } catch (error) {
+          if (wait === undefined) throw error;
+          await sleep(wait, undefined, { signal: this.#stopping.signal });
+        }
+      }
+    },
+  };
+
+  async #endTyping(at: Address, signal?: AbortSignal): Promise<void> {
+    await this.#reactToReply(at, TYPING, true, signal).catch((error: unknown) => {
+      const passes = !(error instanceof FeishuError) || error.status === 429 || error.code === RATE_CODE || error.code === QUOTA_CODE;
+      if (passes) throw error;
+      this.#env.log("Typing reaction not removed", { at, error: error.message });
+    });
+    this.#state.typing = this.#state.typing.filter((each) => each !== at);
+    this.#flushState();
+  }
+
+  #replyAt(address: Address): { file: DocFile; reply: string } | undefined {
+    const parsed = this.#parse(address);
+    return "doc" in parsed && parsed.reply ? { file: parsed.doc, reply: parsed.reply } : undefined;
+  }
+
+  /** To add one that is there, or remove one that is not, succeeds: https://open.feishu.cn/.well-known/skills/lark-drive/references/lark-drive-comment-reaction.md */
+  async #reactToReply(address: Address, type: string, remove: boolean, signal?: AbortSignal): Promise<void> {
+    const at = this.#replyAt(address);
+    if (!at) throw new Error(`not a message address: ${address}`);
+    const body = { action: remove ? "delete" : "add", reaction_type: type, reply_id: at.reply };
+    await this.#api("POST", `/drive/v2/files/${encodeURIComponent(at.file.token)}/comments/reaction`, { file_type: at.file.type }, { body, ...(signal ? { signal } : {}) });
+  }
+
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
-    if (!("chat" in parsed) || !parsed.message) throw new Error(`not a message address: ${message}`);
     const type = emojiType(emoji);
+    if ("doc" in parsed) return this.#reactToReply(message, type, remove);
+    if (!("chat" in parsed) || !parsed.message) throw new Error(`not a message address: ${message}`);
     const path = `/im/v1/messages/${encodeURIComponent(parsed.message)}/reactions`;
     const key = `${parsed.message} ${type}`;
     try {
@@ -1171,11 +1406,13 @@ function inNewFormat(pushed: PushedEvent | OldPushedEvent): PushedEvent {
   return { ...rest, header: { event_id: id, event_type: rest.event?.type ?? rest.type ?? "unknown", ...(at ? { create_time: String(at) } : {}) }, event: rest.event };
 }
 
-/** Feishu gives a time in milliseconds, or in microseconds, as for a card's callback: https://open.feishu.cn/document/feishu-cards/card-callback-communication */
-function msOf(time: string | undefined): number | undefined {
+/** Feishu gives a time in milliseconds, in microseconds, as for a card's callback (https://open.feishu.cn/document/feishu-cards/card-callback-communication), or in seconds, as for a comment (https://open.feishu.cn/document/server-docs/docs/CommentAPI/batch_query). */
+function msOf(time: string | number | undefined): number | undefined {
   const value = Number(time);
-  return (value > 1e14 ? Math.floor(value / 1000) : value) || undefined;
+  return (value > 1e14 ? Math.floor(value / 1000) : value < 1e11 ? value * 1000 : value) || undefined;
 }
+
+const commentsPath = (file: DocFile) => `/drive/v1/files/${encodeURIComponent(file.token)}/comments`;
 
 const DOER_KEYS = ["operator_id", "operator", "operator_id_list", "from_user_id", "sender_id"];
 
@@ -1644,13 +1881,15 @@ function readState(file: string): State {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
     return {
       chats: value.chats ?? {},
+      docs: value.docs ?? {},
       people: value.people ?? {},
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
+      typing: value.typing ?? [],
     };
   } catch {
-    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {} };
+    return { chats: {}, docs: {}, people: {}, dms: {}, messages: {}, reactions: {}, typing: [] };
   }
 }
 

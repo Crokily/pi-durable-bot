@@ -405,7 +405,7 @@ const KINDS: Record<string, string> = {
   other: "other event",
 };
 
-const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum" } as const;
+const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum", document: "document" } as const;
 
 function block(label: string, text: string): string {
   return `  ${label}: ${text.replace(/\r?\n/g, "\n    ")}`;
@@ -437,6 +437,8 @@ function renderEvent(event: WakeEvent): string {
   const since = (shown: Partial<MessageShown>) => `${shown.deleted ? ", deleted since" : ""}${shown.receipts ? `, ${renderReceipts(shown.receipts)}` : ""}`;
   const start = event.threadStart;
   if (start) lines.push(block(`First message of the thread, by ${author(start)}${since(start)}`, start.text));
+  if (event.quote !== undefined) lines.push(block("About this text", event.quote));
+  if (event.earlier) lines.push(...event.earlier.map((shown) => block(`Earlier in the thread, ${formatTime(shown.at)}, by ${author(shown)}${since(shown)}`, shown.text)));
   const answered = event.replyTo;
   if (answered?.text !== undefined) lines.push(block(`Reply to ${author(answered)}, message ${answered.message}${since(answered)}`, answered.text));
   else if (answered) lines.push(`  Reply to message ${answered.message}, which the log does not have`);

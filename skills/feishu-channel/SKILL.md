@@ -1,6 +1,6 @@
 ---
 name: feishu-channel
-description: Feishu and Lark (飞书, Lark is its international version) for a Pots bot. How to connect a Feishu or Lark app yourself (scan-to-create, its ID and secret, bot.json), call Feishu's OpenAPI, post cards with buttons and forms, get clicks, mark a question answered, files and limits. Use when you connect Feishu or Lark, or need more there than plain text.
+description: Feishu and Lark (飞书, Lark is its international version) for a Pots bot. How to connect a Feishu or Lark app yourself (scan-to-create, its ID and secret, bot.json), call Feishu's OpenAPI, post cards with buttons and forms, get clicks, mark a question answered, answer comments on documents, files and limits. Use when you connect Feishu or Lark, or need more there than plain text.
 ---
 
 # Feishu and Lark
@@ -19,9 +19,9 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
 2. The app works once a tenant admin approves its first version. On the person's own tenant, they are the admin, and their signed-in browser approves it too: approve it yourself in the admin console (Workplace → App review, 工作台 → 应用审核). Ask the person only when the admin is someone else. Then only the person who made it can DM you; the admin adds other people to the app's availability range (可用范围). You cannot DM someone outside it (code 230013) or add them to a group (232024), but a person in the group can add them, and you hear them there.
 3. If the script cannot be used, make the app in the developer console in the signed-in browser (https://open.feishu.cn/app, or https://open.larksuite.com/app for Lark): a custom app (企业自建应用) with the Bot feature, these scopes, these events and this callback. Keep its App ID and App Secret out of messages: read them from the page into the env file, or, when a person copies them, ask for them with ask-secret in the terminal channel:
    `call <terminal channel id> ask-secret {"text": "…", "file": "feishu-<your bot ID>.env", "keys": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]}`.
-   - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.group_msg.include_bot:read` (other bots' messages in groups), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `im:chat:create` and `im:chat.members:write_only` (make groups and add people and bots to them), `contact:user.base:readonly`.
-   - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`.
-     An event of any other type you subscribe to, such as a comment on a document or an approval, comes as an `other` event: its text is Feishu's event type, its raw data the `event` object that Feishu sent, without the `header` beside it, and the wake shows both. Act on it with `call`. `im.message.message_read_v1` gives a `receipt` when a person reads your message in a DM.
+   - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.group_msg.include_bot:read` (other bots' messages in groups), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `im:chat:create` and `im:chat.members:write_only` (make groups and add people and bots to them), `contact:user.base:readonly`, `docs:document.comment:read` and `docs:document.comment:create` (read the comments in documents, answer them and show that you work on one), `drive:drive.metadata:readonly` (the titles of those documents).
+   - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`, `drive.notice.comment_add_v1`.
+     An event of any other type you subscribe to, such as an approval, comes as an `other` event: its text is Feishu's event type, its raw data the `event` object that Feishu sent, without the `header` beside it, and the wake shows both. Act on it with `call`. `im.message.message_read_v1` gives a `receipt` when a person reads your message in a DM.
    - Callback: `card.action.trigger`.
    - Under Events & Callbacks, the subscription mode for events and for callbacks is **long connection** (使用长连接接收). The console saves this only while the bot is connected, so add the channel (step 4) first.
    - Each change to scopes or events goes into a new version, which a tenant admin approves.
@@ -44,6 +44,22 @@ Do not put the secret in a chat message, a log or any other file.
 - Send to a message to reply to it. A reply to a message in a topic (话题) stays in the topic; a reply to another message quotes it. To start a topic under a message, reply with `call`: `POST /open-apis/im/v1/messages/om_…/reply` with `"reply_in_thread": true`.
 - Your Markdown goes as a rich text post (`md`), which shows headings, lists, code, links and tables. Each line break stays a line break.
 - `<feishu:@ou_…>` in your text mentions that person.
+
+## Comments on documents
+
+A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you work, the reply that mentioned you has the `Typing` reaction.
+
+| Address | What it is |
+|---|---|
+| `feishu:doc/<file type>/<file token>` | the document, a place. The file type is Feishu's, such as `docx` or `sheet` |
+| `feishu:doc/<file type>/<file token>/<comment ID>` | a comment on it, a thread |
+| `feishu:doc/<file type>/<file token>/<comment ID>/<reply ID>` | one reply in the comment, a message |
+
+- Send to the comment, or to a reply in it. Feishu shows the text as it is, without Markdown, and takes at most 10,000 characters. `<feishu:@ou_…>` mentions that person.
+- A comment on the whole document and a resolved comment take no reply. In a `docx` or `doc`, add a new comment to the document instead:
+  `call feishu POST /open-apis/drive/v1/files/<file token>/comments?file_type=docx {"reply_list": {"replies": [{"content": {"elements": [{"type": "text_run", "text_run": {"text": "…"}}]}}]}}`
+- Only people in the app's availability range (step 2) can mention you in a comment. You need not be a collaborator of the document.
+- An app made before Pots answered comments may lack what they need: the scopes `docs:document.comment:read`, `docs:document.comment:create` and `drive:drive.metadata:readonly`, and the event `drive.notice.comment_add_v1` (step 3). Look in the developer console, add what is missing, then publish a new version and have it approved.
 
 ## call
 
@@ -94,12 +110,12 @@ To send a file, upload it with `call`, then post its key:
 
 - Run an app in one place only: Feishu gives each event to one of the app's connections.
 - A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
-- People see no typing: Feishu has no way to show it.
-- A click on a card while you are not running is lost; messages from that time come when you start again.
+- People see no typing in chats: Feishu has no way to show it.
+- A click on a card and a comment on a document while you are not running are lost; messages from that time come when you start again.
 - Feishu sends no event when a person edits a message. History gives the current text.
 - A reaction is one of Feishu's emoji types, such as `THUMBSUP`, `OK`, `DONE`, `HEART` or `CheckMark` ([list](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce)). `:thumbsup:` and 👍 work too.
 - Files up to 30 MB upload, images up to 10 MB. Stickers and folders cannot be downloaded.
 - On Feishu's free plan, a tenant has a monthly number of OpenAPI calls (10,000, as Feishu last said), reset on the 1st. Each send, reaction, download, history page and other `call` counts; the long connection and contact lookups do not. When they are used up, Feishu answers with code 99991403 until the 1st: say so to the person, and do not try again.
 - Lark's free plan has at most 20 people, Feishu's 100.
 - After Pots was stopped or disconnected, it reads the history of each group and DM, and of at most the 20 most recent topics it knows in each that were active in the week before; replies in other topics are missed.
-- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within 55 minutes does not post twice. After that, Pots does not send it again; you decide.
+- If the computer stops between Feishu taking a message you sent and Pots recording it, a send again within 55 minutes does not post twice. After that, Pots does not send it again; you decide. In a comment on a document, Pots looks whether your reply is there, and sends it only if it is not.

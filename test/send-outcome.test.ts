@@ -376,6 +376,20 @@ describe("a channel that can look a message up", () => {
     expect(await gateway.send("s2", "mem:#general", "ho")).toMatchObject({ message: "mem:#general/s2" });
     expect(channel.platform.map((each) => each.text)).toEqual(["hi", "ho"]);
   });
+
+  it("tells a channel that looks for the words which messages other sends wrote", async () => {
+    const channel = new MemoryChannel();
+    channel.findSent = async (_to: Address, _sendId: string, _since?: number, text?: string, ofOtherSends?: ReadonlySet<Address>) => {
+      const found = channel.platform.find((each) => each.text === text && !ofOtherSends!.has(`mem:#general/${each.id}`));
+      return found && { message: `mem:#general/${found.id}`, place: "mem:#general", raw: found };
+    };
+    const { gateway } = await openGateway(folder(), channel);
+    await gateway.send("s1", "mem:#general", "done");
+    vi.spyOn(channel, "send").mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(gateway.send("s2", "mem:#general", "done")).rejects.toThrow(MAY);
+    expect(await gateway.send("s2", "mem:#general", "done")).toMatchObject({ message: "mem:#general/s2" });
+    expect(channel.platform.map((each) => each.text)).toEqual(["done", "done"]);
+  });
 });
 
 describe("a send by email", () => {

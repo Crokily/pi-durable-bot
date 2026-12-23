@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -211,7 +211,9 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     const bin = join(home, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "systemctl"), systemctl(home), { mode: 0o755 });
-    writeFileSync(join(bin, "loginctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const linger = join(home, "linger");
+    writeFileSync(linger, "yes\n");
+    writeFileSync(join(bin, "loginctl"), `#!/bin/sh\n[ "$1" = show-user ] && exec cat "${linger}"\nexit 1\n`, { mode: 0o755 });
     writeFileSync(join(bin, "sudo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     mkdirSync(join(home, "runtime"));
     const env = {
@@ -247,7 +249,7 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
         }
       }, { timeout: 30_000, what: `process ${pid} to end` });
     };
-    return { home, pots, env, init, stop };
+    return { home, pots, env, linger, init, stop };
   }
 
   it("waits for the service it starts past the 10 seconds it gave up after before, says at once that it is starting, and prints the link", async () => {
@@ -265,6 +267,32 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
       expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
       await waitFor(() => run.screen.includes("https://pages.example.test/i/"), { timeout: 60_000, what: "the setup link" });
       expect(run.screen).not.toContain("did not start");
+      await waitFor(() => run.screen.includes("You can close this terminal"), { timeout: 30_000, what: "pots init waiting for the page" });
+      expect(run.screen).not.toMatch(/log out|linger/);
+    } finally {
+      run.child.kill();
+      await run.exited;
+      if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not say that the terminal can be closed while Pots stops at logout, gives the command that keeps it on, and says once it stays on", async () => {
+    const { home, linger, env, init, stop } = setUp(
+      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n"${process.execPath}" "${POTS}" start > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
+    );
+    writeFileSync(linger, "no\n");
+    const command = `sudo loginctl enable-linger ${userInfo().username}`;
+    const status = () => spawnSync(process.execPath, [POTS, "status"], { env, encoding: "utf8" }).stdout;
+    const run = init();
+    try {
+      await waitFor(() => run.screen.includes("Waiting for the setup on the page."), { timeout: 60_000, what: "pots init waiting for the page" });
+      await waitFor(() => run.screen.includes(`Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once, with an administrator's password:\n  ${command}\n`), { timeout: 5_000, what: "the command" });
+      expect(run.screen).not.toContain("You can close this terminal");
+      expect(status()).toContain(`\nservice: installed (systemd --user)\nPots stops when you log out of this computer, as when you close SSH. To keep it on, run this once, with an administrator's password:\n  ${command}\n`);
+      writeFileSync(linger, "yes\n");
+      await waitFor(() => run.screen.includes("Pots now stays on when you log out. You can close this terminal: the page does not need it."), { timeout: 30_000, what: "pots init saying that Pots stays on" });
+      expect(status()).toMatch(/\nservice: installed \(systemd --user\)\npages: /);
     } finally {
       run.child.kill();
       await run.exited;

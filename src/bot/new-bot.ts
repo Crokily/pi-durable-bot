@@ -53,7 +53,7 @@ export function makerOf(command: "pots init" | "pots bot new"): Maker {
   return { person: userInfo().username, command };
 }
 
-export function firstWake(bot: { id: string; about?: string }, maker: Maker, others: readonly string[], options: { language?: Language; platform?: NodeJS.Platform } = {}): string {
+export function firstWake(bot: { id: string; about?: string }, maker: Maker, others: readonly string[], options: { language?: Language; platform?: NodeJS.Platform; lingerCommand?: string | undefined } = {}): string {
   const platform = options.platform ?? process.platform;
   const address = `terminal:@${terminalPerson()}`;
   const byBot = "bot" in maker;
@@ -95,6 +95,10 @@ export function firstWake(bot: { id: string; about?: string }, maker: Maker, oth
   lines.push(
     `Do the setup's work yourself, also in the browser on this computer, with the sign-ins it has: that ${them} chose an app is their consent, so you allow and approve what it asks of them. Ask ${them} only for what needs them, such as a sign-in you cannot do or a code that comes to their phone. When a step waits on ${them}, or they stop answering, and nothing happens for a while, remind them once${byBot ? `, through ${maker.name}` : " in your terminal channel"}: which step waits on them${byBot ? "" : page ? `, and that pots chat ${page === "local" ? "--browser" : "--link"} (or pots chat) brings them back` : ", and that pots chat brings them back"}. When they come back, go on from that step.`,
   );
+  if (options.lingerCommand)
+    lines.push(
+      `Pots stops, and you with it, when ${userInfo().username} logs out of this computer, as when they close SSH, and it does not start at boot: lingering is off for that account. This command, run once with an administrator's password, turns it on: ${options.lingerCommand}. Ask ${them} for it in your hello, and tell them that you stay on once you see that it is on.`,
+    );
   lines.push(
     `1. Screen access. Check that you can see and use this computer's screen. If something that only ${them} can do stands in the way, such as a permission the system asks for, help them do it now, step by step${byBot || (page && page !== "local") ? "" : ": they are at the computer now, and may not be later"}. If there is no desktop, tell them, and work without one until you need a screen.`,
   );

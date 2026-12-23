@@ -115,6 +115,9 @@ export interface Words {
   linkFailed: (error: string) => string;
   useLan: string;
   pageWaiting: string;
+  pageWaitingOpen: string;
+  stopsAtLogout: (command: string) => string;
+  staysOn: string;
   pageMade: (name: string) => string;
   pageEnded: string;
   chatOnDevice: string;
@@ -240,6 +243,9 @@ const en: Words = {
   linkFailed: (error) => `Pots cannot make a link for another device: ${error}`,
   useLan: "Use a link on this network instead (plain HTTP: only on a network that you trust)?",
   pageWaiting: "Waiting for the setup on the page. You can close this terminal: the page does not need it.",
+  pageWaitingOpen: "Waiting for the setup on the page. Keep this terminal open, and use another one for the command below.",
+  stopsAtLogout: (command) => `Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once, with an administrator's password:\n  ${command}`,
+  staysOn: "Pots now stays on when you log out. You can close this terminal: the page does not need it.",
   pageMade: (name) => `${name} is made and runs. It talks with you on the page; pots chat shows the same chat here.`,
   pageEnded: "The setup link ended. For a new one, run pots init again.",
   chatOnDevice: "Open this link on your phone or another computer. Do not share it:",
@@ -361,6 +367,9 @@ const zh: Words = {
   linkFailed: (error) => `Pots 没法生成给其他设备用的链接：${error}`,
   useLan: "改用这个网络里的链接吗？（普通 HTTP，只在你信任的网络里用）",
   pageWaiting: "正在等你在页面上完成设置。可以关掉这个终端：页面不需要它。",
+  pageWaitingOpen: "正在等你在页面上完成设置。先别关这个终端，在另一个终端里运行下面的命令。",
+  stopsAtLogout: (command) => `你一退出这台电脑的登录（比如断开 SSH），Pots 就会停。要让它一直运行，请运行一次这条命令，要用管理员密码：\n  ${command}`,
+  staysOn: "现在你退出登录后，Pots 也会一直运行。可以关掉这个终端：页面不需要它。",
   pageMade: (name) => `${name} 建好了，正在运行。它在页面上和你聊；pots chat 在这里显示同一个聊天。`,
   pageEnded: "设置链接已失效。要新的，请再运行 pots init。",
   chatOnDevice: "在手机或另一台电脑上打开这个链接。不要分享给别人：",
@@ -486,6 +495,9 @@ const pt: Words = {
   linkFailed: (error) => `O Pots não consegue fazer um link para outro dispositivo: ${error}`,
   useLan: "Usar um link nesta rede (HTTP simples: só em uma rede em que você confia)?",
   pageWaiting: "Esperando a configuração na página. Você pode fechar este terminal: a página não precisa dele.",
+  pageWaitingOpen: "Esperando a configuração na página. Deixe este terminal aberto e use outro para o comando abaixo.",
+  stopsAtLogout: (command) => `O Pots para quando você sai da sua conta neste computador, como ao fechar o SSH. Para ele continuar rodando, execute isto uma vez, com a senha de um administrador:\n  ${command}`,
+  staysOn: "Agora o Pots continua rodando quando você sai da sua conta. Você pode fechar este terminal: a página não precisa dele.",
   pageMade: (name) => `${name} foi criado e está rodando. Ele fala com você na página; pots chat mostra a mesma conversa aqui.`,
   pageEnded: "O link de configuração terminou. Para um novo, execute pots init de novo.",
   chatOnDevice: "Abra este link no celular ou em outro computador. Não o compartilhe:",

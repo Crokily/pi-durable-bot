@@ -37,10 +37,14 @@ const start = Command.make("start", {}, () =>
 const status = Command.make("status", {}, () =>
   Effect.gen(function* () {
     const service = yield* ServiceLayer.Service;
-    const pid = runningGateway();
+    const askBots = Effect.forEach(listBots(), (id) => Effect.map(Effect.exit(control(id, "GET", "/status")), (status) => ({ id, status })));
+    const found = runningGateway();
+    const askedFirst = found === undefined ? yield* askBots : undefined;
+    const pid = found ?? runningGateway();
     yield* Console.log(`home: ${POTS_HOME}`);
     yield* Console.log(`gateway: ${pid === undefined ? "not running" : `running (process ${pid})`}`);
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
+    yield* ServiceLayer.sayIfItStopsAtLogout;
     yield* Console.log(yield* pageServerLine(pid !== undefined));
     if (pid !== undefined) {
       const answer = yield* gatewayCall("GET", "/version").pipe(Effect.timeoutOption(2_000));
@@ -51,8 +55,8 @@ const status = Command.make("status", {}, () =>
     }
     type Held = { model: string; all: boolean; since: number; why: string; until?: number; next?: number; checksEnd?: number; unchecked: boolean; passive: boolean; error: string; children: string[] };
     const held = new Map<string, Held>();
-    for (const id of listBots()) {
-      const line = yield* control(id, "GET", "/status").pipe(
+    for (const { id, status } of askedFirst ?? (yield* askBots)) {
+      const line = yield* status.pipe(
         Effect.map((result) => {
           const bot = result as {
             name: string;
@@ -127,6 +131,7 @@ const serviceInstall = Command.make(
       const before = ServiceLayer.beforeRestart();
       yield* service.install(input);
       yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
+      yield* ServiceLayer.sayIfItStopsAtLogout;
     }),
 ).pipe(Command.withDescription("Run the gateway in the background, and again at every login. Restarts it when installed, and says what runs once it is up."));
 

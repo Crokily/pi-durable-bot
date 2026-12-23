@@ -10,5 +10,5 @@
   // Not imported, but pinned to the version effect needs; see 0.3.1 in CHANGELOG.md.
   "ignoreDependencies": ["@effect/platform-node-shared"],
   // Commands of the operating system, not of npm packages (flock, ffmpeg and file: verify-pots on a Linux desktop).
-  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run", "flock", "ffmpeg", "file"]
+  "ignoreBinaries": ["tasklist", "schtasks", "where", "systemd-run", "loginctl", "flock", "ffmpeg", "file"]
 }

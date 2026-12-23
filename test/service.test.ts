@@ -12,6 +12,7 @@ const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
 const { launchdManager, notYours, run, systemdManager, windowsManager } = await import("../src/cli/service.ts");
 const { BIN_DIR, PID_FILE, runningGateway } = await import("../src/core/home.ts");
+const { lingerCommand, USER_UNIT } = await import("../src/core/linger.ts");
 const { userError } = await import("../src/cli/control.ts");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
@@ -99,6 +100,30 @@ describe("the systemd service", () => {
     await Effect.runPromise(manager.restart());
     expect(readFileSync(files.user, "utf8")).toBe(own);
     expect(commands).toEqual(["systemctl --user restart pots.service", "systemctl --user restart pots.service"]);
+  });
+
+  it.runIf(process.platform === "linux")("gives the command that turns lingering on, for the program that this computer has, only while the user service needs it", () => {
+    const bin = mkdtempSync(join(home, "linger-"));
+    const { PATH } = process.env;
+    const { username } = userInfo();
+    const linger = (value: string) => writeFileSync(join(bin, "loginctl"), `#!/bin/sh\n[ "$*" = "show-user ${username} --property=Linger --value" ] && echo ${value}\n`, { mode: 0o755 });
+    process.env.PATH = bin;
+    try {
+      linger("no");
+      expect(lingerCommand()).toBeUndefined();
+      mkdirSync(join(USER_UNIT, ".."), { recursive: true });
+      writeFileSync(USER_UNIT, "");
+      expect(lingerCommand()).toBe(`su -c "loginctl enable-linger ${username}"`);
+      writeFileSync(join(bin, "sudo"), "");
+      expect(lingerCommand()).toBe(`sudo loginctl enable-linger ${username}`);
+      linger("yes");
+      expect(lingerCommand()).toBeUndefined();
+      rmSync(join(bin, "loginctl"));
+      expect(lingerCommand()).toBe(`sudo loginctl enable-linger ${username}`);
+    } finally {
+      process.env.PATH = PATH;
+      rmSync(USER_UNIT, { force: true });
+    }
   });
 
   it("writes no unit where systemd's user manager does not answer, and takes back a new unit that did not start", async () => {
@@ -567,7 +592,7 @@ describe("pots service install", () => {
       '#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\n[ "$*" = "--user restart pots.service" ] || exit 0\npid=$(cat "$POTS_HOME/gateway.pid")\nkill -TERM "$pid"\nwhile kill -0 "$pid" 2>/dev/null; do sleep 0.1; done\n',
       { mode: 0o755 },
     );
-    writeFileSync(join(bin, "loginctl"), '#!/bin/sh\necho "loginctl $*" >> "$(dirname "$0")/calls"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "loginctl"), '#!/bin/sh\n[ "$1" = show-user ] && exec echo yes\necho "loginctl $*" >> "$(dirname "$0")/calls"\n', { mode: 0o755 });
     writeFileSync(join(bin, "sudo"), '#!/bin/sh\necho "sudo $*" >> "$(dirname "$0")/calls"\nexit 1\n', { mode: 0o755 });
     const model = await startFakeModel();
     const gateway = new TestGateway({ model });

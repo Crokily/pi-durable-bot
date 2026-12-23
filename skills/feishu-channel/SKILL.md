@@ -19,8 +19,8 @@ Written for a bot that connects itself; a person can follow it too. The bot gets
 2. The app works once a tenant admin approves its first version. On the person's own tenant, they are the admin, and their signed-in browser approves it too: approve it yourself in the admin console (Workplace → App review, 工作台 → 应用审核). Ask the person only when the admin is someone else. Then only the person who made it can DM you; the admin adds other people to the app's availability range (可用范围). You cannot DM someone outside it (code 230013) or add them to a group (232024), but a person in the group can add them, and you hear them there.
 3. If the script cannot be used, make the app in the developer console in the signed-in browser (https://open.feishu.cn/app, or https://open.larksuite.com/app for Lark): a custom app (企业自建应用) with the Bot feature, these scopes, these events and this callback. Keep its App ID and App Secret out of messages: read them from the page into the env file, or, when a person copies them, ask for them with ask-secret in the terminal channel:
    `call <terminal channel id> ask-secret {"text": "…", "file": "feishu-<your bot ID>.env", "keys": ["FEISHU_APP_ID", "FEISHU_APP_SECRET"]}`.
-   - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.group_msg.include_bot:read` (other bots' messages in groups), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `im:chat:create` and `im:chat.members:write_only` (make groups and add people and bots to them), `contact:user.base:readonly`.
-   - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`.
+   - Scopes (tenant): `im:message`, `im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message.group_msg` (all messages in groups; a sensitive scope), `im:message.group_msg.include_bot:read` (other bots' messages in groups), `im:message.reactions:read`, `im:resource`, `im:chat:readonly`, `im:chat.members:read`, `im:chat:create` and `im:chat.members:write_only` (make groups and add people and bots to them), `contact:user.base:readonly`, `docs:document.comment:read` (comments in cloud documents, which is how a person mentions the bot in a document). To name a document it answers in, the app also needs the read-only scope of that kind, as [Document comments](#document-comments) says.
+   - Events: `im.message.receive_v1`, `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`, `drive.notice.comment_add_v1` (a comment or a reply in a cloud document reached the bot).
      An event of any other type you subscribe to, such as a comment on a document or an approval, comes as an `other` event: its text is Feishu's event type, its raw data the `event` object that Feishu sent, without the `header` beside it, and the wake shows both. Act on it with `call`. `im.message.message_read_v1` gives a `receipt` when a person reads your message in a DM.
    - Callback: `card.action.trigger`.
    - Under Events & Callbacks, the subscription mode for events and for callbacks is **long connection** (使用长连接接收). The console saves this only while the bot is connected, so add the channel (step 4) first.
@@ -44,6 +44,29 @@ Do not put the secret in a chat message, a log or any other file.
 - Send to a message to reply to it. A reply to a message in a topic (话题) stays in the topic; a reply to another message quotes it. To start a topic under a message, reply with `call`: `POST /open-apis/im/v1/messages/om_…/reply` with `"reply_in_thread": true`.
 - Your Markdown goes as a rich text post (`md`), which shows headings, lists, code, links and tables. Each line break stays a line break.
 - `<feishu:@ou_…>` in your text mentions that person.
+
+## Document comments
+
+Someone who mentions the bot in a comment on a cloud document (文档), spreadsheet or bitable, or who replies in one of its comment threads, wakes it. Feishu sends `drive.notice.comment_add_v1`, whose body says who wrote it, in which document, and on which comment and reply, but not what was written: Pots reads the text with the comments API and gives the bot a `message` event with that text, the text the comment is on as its `quote` ("第 3 行：上线日期"), and "mentions you" when the comment or the reply names the bot. A comment it cannot read still wakes it, and its text says how to read the comment with `call`.
+
+The addresses are:
+
+| address | is |
+|---|---|
+| `feishu:doc/<file type>/<file token>` | the document, a place (`file type` is `docx`, `doc`, `sheet`, `bitable`, `file`, `slides` or `apps`) |
+| `feishu:doc/<file type>/<file token>/<comment ID>` | the comment, a thread, and the message of the comment that started it |
+| `feishu:doc/<file type>/<file token>/<comment ID>/<reply ID>` | one reply in that comment's thread |
+
+Send to a comment, or to any reply in it, to answer in that thread: `send feishu:doc/docx/doxcn…/7000… "<the answer>"`. `<feishu:@ou_…>` in that text mentions the person in the comment, and they are notified. The reply is a list of text and people, not Markdown: a heading or a table shows as its characters.
+
+Feishu notifies the bot of a document's comments only when the app may read that document, so add it to the document's collaborators in the document's Share menu (分享 → 添加协作者), by the app's name, or share the document with the tenant. A document whose title the app may not read is named by its file token: `docx:document:readonly`, `sheets:spreadsheet:readonly` or `bitable:app:readonly` lets it be named.
+
+To read comments again, or other comments of the same document:
+
+| method | params | does |
+|---|---|---|
+| `GET /open-apis/drive/v1/files/<file token>/comments` | `{"file_type": "docx", "user_id_type": "open_id"}` | a document's comments, with each `quote` and `reply_list` |
+| `GET /open-apis/drive/v1/files/<file token>/comments/<comment ID>` | `{"file_type": "docx"}` | one comment; whole-document comments only, a comment on a paragraph or a cell comes only in the list |
 
 ## call
 

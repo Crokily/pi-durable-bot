@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { EventDispatcher, type HttpInstance, type HttpRequestOptions, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
-import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, type MissedMessages, NotSent, type PersonInfo, type PlaceInfo, type SavedStarts, type SentMessage, Unclear } from "../../core/channel.ts";
+import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, type MissedMessages, NotSent, type PersonInfo, type PlaceInfo, type SavedStarts, type SentMessage, Unclear, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks } from "../markdown.ts";
@@ -15,7 +15,8 @@ import { notConnected } from "../../core/not-connected.ts";
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
   | { source: "history"; message: ApiMessage }
-  | { source: "sent"; sendId?: string; message: ApiMessage };
+  | { source: "sent"; sendId?: string; message: ApiMessage }
+  | { source: "doc"; sendId: string; target: DocCommentAddress; text: string; reply?: CommentReply };
 
 interface PushedEvent {
   schema?: string;
@@ -69,6 +70,80 @@ interface EventMessage {
   mentions?: { key?: string; id?: UserId; name?: string; mentioned_type?: string }[];
 }
 
+/**
+ * A comment lives in a document: the document is the place, the comment is a thread and each of its replies is a
+ * message. A comment that starts a thread has its own address as the thread. https://open.feishu.cn/api-explorer?project=drive&resource=file.comment&apiName=list&version=v1
+ */
+interface DocFile {
+  fileType: string;
+  fileToken: string;
+}
+
+interface DocCommentAddress extends DocFile {
+  commentId: string;
+  replyId?: string;
+}
+
+interface CommentElement {
+  type?: "text_run" | "docs_link" | "person";
+  text_run?: { text?: string };
+  docs_link?: { url?: string };
+  person?: { user_id?: string };
+}
+
+interface CommentReply {
+  reply_id?: string;
+  user_id?: string;
+  create_time?: number | string;
+  update_time?: number | string;
+  content?: { elements?: CommentElement[] };
+}
+
+interface DocComment {
+  comment_id?: string;
+  user_id?: string;
+  create_time?: number | string;
+  is_whole?: boolean;
+  quote?: string;
+  reply_list?: { replies?: CommentReply[] };
+}
+
+interface CommentEvent {
+  file_token?: string;
+  file_type?: string;
+  comment_id?: string;
+  reply_id?: string;
+  is_mentioned?: boolean;
+  from_open_id?: string;
+  to_open_id?: string;
+  notice_type?: string;
+  tenant_key?: string;
+  /** Feishu sends the document of a comment notice here rather than at the top, next to the comment it belongs to: https://open.feishu.cn/document/server-docs/docs/drive-v1/event/comment-notice */
+  notice_meta?: {
+    file_token?: string;
+    file_type?: string;
+    notice_type?: string;
+    from_open_id?: string;
+    /** Feishu sends the commenter here as an object, not as the flat `from_open_id` the notice also documents: https://open.feishu.cn/document/server-docs/docs/drive-v1/event/comment-notice */
+    from_user_id?: { open_id?: string; union_id?: string; user_id?: string | null };
+    to_open_id?: string;
+    to_user_id?: string;
+  };
+  visibility?: string;
+}
+
+/** A comment notice carries the document at the top of its event or inside notice_meta: https://open.feishu.cn/document/server-docs/docs/drive-v1/event/comment-notice */
+function commentFileOf(comment: CommentEvent): { fileType: string; fileToken: string } | undefined {
+  const fileToken = comment.file_token ?? comment.notice_meta?.file_token;
+  if (!fileToken) return undefined;
+  return { fileType: comment.file_type ?? comment.notice_meta?.file_type ?? "docx", fileToken };
+}
+
+function commentWhoOf(comment: CommentEvent): string | undefined {
+  // The notice carries the commenter twice: flat fields on some events, and `notice_meta.from_user_id.open_id` on the ones Feishu actually sends today — read that one first or every comment wake names nobody: https://open.feishu.cn/document/server-docs/docs/drive-v1/event/comment-notice
+  return comment.notice_meta?.from_user_id?.open_id ?? comment.from_open_id ?? comment.notice_meta?.from_open_id;
+}
+
 interface Message {
   id: string;
   chat: string;
@@ -89,6 +164,7 @@ interface Message {
 
 interface State {
   chats: Record<string, { name?: string; kind?: string; topics?: boolean; description?: string; checked?: number }>;
+  docs: Record<string, { name?: string; checked?: number }>;
   people: Record<string, { name?: string; bot?: boolean; checked?: number }>;
   dms: Record<string, string>;
   messages: Record<string, string>;
@@ -99,6 +175,10 @@ const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark
 /** Feishu's limit for the request body of a post or a card; a text's is 150 KB: https://open.feishu.cn/document/server-docs/im-v1/message/create */
 const MAX_POST_BYTES = 30 * 1024;
 const REMEMBER_MESSAGES = 20_000;
+const COMMENT_PAGES = 3;
+/** The reaction the bot puts on a message it works on, since Feishu shows no typing indicator: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce */
+const WORKING_EMOJI = "Typing";
+const COMMENT_TEXT_UNREAD = "(the comment's text could not be read: GET /open-apis/drive/v1/files/<file token>/comments?file_type=<file type> with call gives it)";
 const REMEMBER_REACTIONS = 5_000;
 const NAME_RETRY_MS = 24 * 60 * 60_000;
 const BACKFILL_THREADS = 20;
@@ -336,6 +416,11 @@ export class FeishuChannel implements ChannelAdapter {
       }
       case "card.action.trigger":
         return { id: `card:${header.event_id}`, raw: { source: "event", event } };
+      case "drive.notice.comment_add_v1": {
+        const comment = e as CommentEvent;
+        if (!commentFileOf(comment) || !comment.comment_id) return { id: `${type}:${header.event_id}`, raw: { source: "event", event } };
+        return { id: `comment:${comment.comment_id}:${comment.reply_id ?? ""}`, raw: { source: "event", event } };
+      }
       case "im.chat.member.bot.added_v1":
       case "im.chat.member.bot.deleted_v1":
       case "im.chat.member.user.added_v1":
@@ -376,7 +461,8 @@ export class FeishuChannel implements ChannelAdapter {
 
   placeOf(address: Address): Address | undefined {
     const parsed = this.#parse(address);
-    return "chat" in parsed ? this.place(parsed.chat) : undefined;
+    if ("chat" in parsed) return this.place(parsed.chat);
+    return "doc" in parsed ? this.docPlace(parsed.doc) : undefined;
   }
 
   place(chat: string): Address {
@@ -387,17 +473,36 @@ export class FeishuChannel implements ChannelAdapter {
     return `${this.id}:#${chat}/${message}`;
   }
 
+  docPlace(file: DocFile): Address {
+    return `${this.id}:doc/${file.fileType}/${file.fileToken}`;
+  }
+
+  docThread(file: DocFile, commentId: string): Address {
+    return `${this.docPlace(file)}/${commentId}`;
+  }
+
+  docComment(file: DocFile, comment: { commentId: string; replyId?: string }): Address {
+    const thread = this.docThread(file, comment.commentId);
+    return comment.replyId ? `${thread}/${comment.replyId}` : thread;
+  }
+
   person(id: string): Address {
     return `${this.id}:@${id}`;
   }
 
-  #parse(address: Address): { chat: string; message?: string } | { user: string } {
+  #parse(address: Address): { chat: string; message?: string } | { user: string } | { doc: DocFile; comment?: { commentId: string; replyId?: string } } {
     if (!this.owns(address)) throw new Error(`not a ${this.id} address: ${address}`);
     const rest = address.slice(this.id.length + 1);
     const place = /^#(oc_[\w-]+)(?:\/(om_[\w-]+))?$/.exec(rest);
     if (place) return { chat: place[1]!, ...(place[2] ? { message: place[2] } : {}) };
     const person = /^@((?:ou|cli|on)_[\w-]+)$/.exec(rest);
     if (person) return { user: person[1]! };
+    const doc = /^doc\/([a-z]+)\/([\w-]+)(?:\/([\w-]+))?(?:\/([\w-]+))?$/.exec(rest);
+    if (doc) {
+      const file = { fileType: doc[1]!, fileToken: doc[2]! };
+      if (!doc[3]) return { doc: file };
+      return { doc: file, comment: { commentId: doc[3], ...(doc[4] ? { replyId: doc[4] } : {}) } };
+    }
     throw new Error(`bad ${this.id} address: ${address}`);
   }
 
@@ -434,6 +539,7 @@ export class FeishuChannel implements ChannelAdapter {
       const message = fromApi(raw.message, receivedAt);
       return [await this.#message(message.updated ? "edit" : "message", message, raw.message, raw.sendId)];
     }
+    if (raw.source === "doc") return [await this.#ownComment(raw)];
     const { header, event: e = {} } = raw.event;
     const at = msOf(header.create_time) ?? receivedAt;
     switch (header.event_type) {
@@ -543,6 +649,10 @@ export class FeishuChannel implements ChannelAdapter {
           raw: id ? { ...e, message_id_list: [id] } : e,
         }));
       }
+      case "drive.notice.comment_add_v1": {
+        const comment = await this.#comment(e as CommentEvent, at);
+        return comment ? [comment] : [await this.#other(header.event_type, e, at)];
+      }
       default:
         return [await this.#other(header.event_type, e, at)];
     }
@@ -600,6 +710,104 @@ export class FeishuChannel implements ChannelAdapter {
     const names = new Map(m.mentions.map((each) => [each.key, each.name ?? each.id ?? each.key]));
     const named = (text: string) => text.replace(/@_user_\d+|@_all/g, (key) => (key === "@_all" ? "@all" : names.has(key) ? `@${names.get(key)}` : key));
     return named(messageText(m.type, content, (id) => this.#state.people[id]?.name));
+  }
+
+  /**
+   * A notice says who commented, in which document and on which comment or reply, not what was written: the text is
+   * read with the comments API afterwards. A comment whose text cannot be read still wakes the bot, with a line that
+   * says where to read it, so that a missing scope does not make the bot deaf.
+   * https://open.feishu.cn/api-explorer?project=drive&resource=file.comment&apiName=list&version=v1
+   */
+  async #comment(e: CommentEvent, at: number): Promise<Happening | undefined> {
+    const file = commentFileOf(e);
+    if (!file || !e.comment_id) return undefined;
+    const comment = { commentId: e.comment_id, ...(e.reply_id ? { replyId: e.reply_id } : {}) };
+    const found = await this.#commentOf(file, comment);
+    const who = commentWhoOf(e);
+    const by = who ? await this.#personInfo(who) : undefined;
+    const thread = this.docThread(file, comment.commentId);
+    if (comment.replyId && by !== undefined && by.address !== this.me?.address) this.#lastWakeReply.set(thread, comment.replyId);
+    return {
+      kind: "message",
+      at: millis(found?.reply?.create_time) ?? at,
+      place: await this.#docPlaceInfo(file),
+      message: this.docComment(file, comment),
+      ...(comment.replyId ? { thread, threadRoot: thread } : {}),
+      ...(by ? { person: by } : {}),
+      fromMe: by !== undefined && by.address === this.me?.address,
+      mentionsMe: e.is_mentioned === true || (e.to_open_id !== undefined && e.to_open_id === this.#bot?.openId),
+      text: found?.reply ? commentText(found.reply, (id) => this.#personName(id)) : COMMENT_TEXT_UNREAD,
+      ...(found?.comment?.quote ? { quote: { text: found.comment.quote } } : {}),
+      raw: e,
+    };
+  }
+
+  async #ownComment(raw: Extract<Raw, { source: "doc" }>): Promise<Happening> {
+    const thread = this.docThread(raw.target, raw.target.commentId);
+    return {
+      kind: "message",
+      at: millis(raw.reply?.create_time) ?? Date.now(),
+      place: await this.#docPlaceInfo(raw.target),
+      message: this.docComment(raw.target, raw.target),
+      thread,
+      threadRoot: thread,
+      ...(this.me ? { person: this.me } : {}),
+      fromMe: true,
+      sendId: raw.sendId,
+      text: raw.reply ? commentText(raw.reply, (id) => this.#personName(id)) : raw.text,
+      raw: raw.reply ?? raw,
+    };
+  }
+
+  async #commentOf(file: DocFile, wanted: { commentId: string; replyId?: string }): Promise<{ comment?: DocComment; reply?: CommentReply }> {
+    const path = `/drive/v1/files/${encodeURIComponent(file.fileToken)}/comments`;
+    const query = { file_type: file.fileType, page_size: PAGE_SIZE, user_id_type: "open_id" };
+    let comment: DocComment | undefined;
+    try {
+      for (let page = 0, token = ""; page < COMMENT_PAGES; page++) {
+        const data = (await this.#api("GET", path, token ? { ...query, page_token: token } : query)) as { items?: DocComment[]; has_more?: boolean; page_token?: string };
+        comment = (data.items ?? []).find((each) => each.comment_id === wanted.commentId);
+        if (comment || data.has_more !== true || !data.page_token) break;
+        token = data.page_token;
+      }
+    } catch (error) {
+      this.#sink?.log("document comment not read", { file: file.fileToken, comment: wanted.commentId, error: String(error) });
+      return {};
+    }
+    if (!comment) {
+      this.#sink?.log("document comment not found", { file: file.fileToken, comment: wanted.commentId });
+      return {};
+    }
+    const replies = comment.reply_list?.replies ?? [];
+    const reply = wanted.replyId ? replies.find((each) => each.reply_id === wanted.replyId) : replies[0];
+    return { comment, ...(reply ? { reply } : {}) };
+  }
+
+  async #docPlaceInfo(file: DocFile): Promise<PlaceInfo> {
+    const known = (this.#state.docs[`${file.fileType}/${file.fileToken}`] ??= {});
+    if (known.name === undefined && !(known.checked && Date.now() - known.checked < NAME_RETRY_MS)) {
+      const title = await this.#docTitle(file);
+      if (title) known.name = title;
+      known.checked = Date.now();
+      this.#save();
+    }
+    return { address: this.docPlace(file), kind: "channel", ...(known.name ? { name: known.name } : {}) };
+  }
+
+  async #docTitle(file: DocFile): Promise<string | undefined> {
+    const token = encodeURIComponent(file.fileToken);
+    try {
+      if (file.fileType === "docx") return ((await this.#api("GET", `/docx/v1/documents/${token}`)) as { document?: { title?: string } }).document?.title;
+      if (file.fileType === "sheet") return ((await this.#api("GET", `/sheets/v3/spreadsheets/${token}`)) as { spreadsheet?: { title?: string } }).spreadsheet?.title;
+      if (file.fileType === "bitable") return ((await this.#api("GET", `/bitable/v1/apps/${token}`)) as { app?: { name?: string } }).app?.name;
+    } catch (error) {
+      this.#sink?.log("document's title not read", { file: file.fileToken, type: file.fileType, error: String(error) });
+    }
+    return undefined;
+  }
+
+  #personName(id: string): string | undefined {
+    return id === this.#bot?.openId ? this.#bot?.name : this.#state.people[id]?.name;
   }
 
   async #interaction(e: any, at: number): Promise<Happening> {
@@ -885,6 +1093,18 @@ export class FeishuChannel implements ChannelAdapter {
     const uuid = createHash("sha256").update(sendId).digest("base64url").slice(0, 40);
     const parsed = this.#parse(to);
     let message: ApiMessage;
+    if ("doc" in parsed) {
+      const { doc, comment } = parsed;
+      if (!comment) throw new Error(`${to} is a document, not a comment: reply to ${this.docPlace(doc)}/<the comment's ID>`);
+      await this.#sink?.sending(this.docPlace(doc));
+      /** A reply's content is a list of text, links and people, not Markdown: https://open.feishu.cn/api-explorer?project=drive&resource=file.comment.reply&apiName=create&version=v1 */
+      const reply = (await this.#api("POST", `/drive/v1/files/${encodeURIComponent(doc.fileToken)}/comments/${encodeURIComponent(comment.commentId)}/replies`, { file_type: doc.fileType, user_id_type: "open_id" }, {
+        body: { content: { elements: commentElements(text, this.#mentionPattern()) } },
+      })) as CommentReply;
+      if (typeof reply.reply_id !== "string" || !reply.reply_id) throw new Error("Feishu's answer to the comment reply has no reply ID");
+      const target = { ...doc, commentId: comment.commentId, replyId: reply.reply_id };
+      return { message: this.docComment(doc, target), place: this.docPlace(doc), raw: { source: "doc", sendId, target, text, reply } satisfies Raw };
+    }
     if ("user" in parsed) {
       if (!parsed.user.startsWith("ou_")) throw new NotSent(`${to} is an app: a message goes to a person (an open ID, ou_…) or a chat`);
       const dm = this.#state.dms[parsed.user];
@@ -910,14 +1130,98 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   #postBody(text: string): { msg_type: "post"; content: string } {
-    const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const mentioned = text.replace(new RegExp(`<@?${prefix}:@((?:ou|on)_[\\w-]+)>`, "g"), (_whole, id: string) => `<at user_id="${id}">${escapeHtml(this.#state.people[id]?.name ?? "")}</at>`);
+    const mentioned = text.replace(this.#mentionPattern(), (_whole, id: string) => `<at user_id="${id}">${escapeHtml(this.#state.people[id]?.name ?? "")}</at>`);
     const content = { zh_cn: { content: [[{ tag: "md", text: keepLineBreaks(mentioned) }]] } };
     return { msg_type: "post", content: JSON.stringify(content) };
   }
 
   /** Feishu drops a repeat of a uuid for an hour (https://open.feishu.cn/document/server-docs/im-v1/message/create), less the time a request may take. */
   readonly repeatsDroppedFor = 55 * 60_000;
+
+  #mentionPattern(): RegExp {
+    const prefix = this.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`<@?${prefix}:@((?:ou|on)_[\\w-]+)>`, "g");
+  }
+
+  async findSent(): Promise<SentMessage | undefined> {
+    return undefined;
+  }
+
+  /**
+   * A person sees a bot working by the Typing reaction on the message it answers, which goes away when it is done:
+   * Feishu has no typing indicator of its own, and a reaction is what a person would use anyway.
+   * https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create
+   */
+  readonly #workingOn = new Map<Address, string>();
+  /** The reply whose comment notice woke the bot, by the comment's thread, which is the reply a person waits on: https://open.feishu.cn/document/server-docs/docs/drive-v1/comment/list-reply */
+  readonly #lastWakeReply = new Map<Address, string>();
+
+  readonly working: WorkingSign = {
+    every: 60_000,
+    show: async (at: Address): Promise<void> => {
+      if (this.#isMessage(at)) await this.react(at, WORKING_EMOJI, false);
+      else await this.#reactToComment(at, false);
+    },
+    stop: async (at: Address): Promise<void> => {
+      if (this.#isMessage(at)) await this.react(at, WORKING_EMOJI, true);
+      else await this.#reactToComment(at, true);
+    },
+  };
+
+  /**
+   * A comment takes a reaction on the reply that carries it, which is what says the bot is working there: the same
+   * sign as on a message, in the one place a comment puts it. The API is v2, unlike the v1 the comments use:
+   * https://open.feishu.cn/document/server-docs/docs/drive-v1/comment/reaction
+   */
+  async #reactToComment(at: Address, remove: boolean): Promise<void> {
+    let parsed: { chat: string; message?: string } | { user: string } | { doc: DocFile; comment?: { commentId: string; replyId?: string } };
+    try {
+      parsed = this.#parse(at);
+    } catch {
+      return;
+    }
+    if (!("doc" in parsed) || !parsed.comment) return;
+    const { doc, comment } = parsed;
+    const on = this.#workingOn.get(at);
+    if (remove && on === undefined) return;
+    const replyId = on ?? comment.replyId ?? this.#lastWakeReply.get(this.docThread(doc, comment.commentId)) ?? (await this.#newestReplyOf(doc, comment.commentId));
+    if (!replyId) return;
+    if (remove) this.#workingOn.delete(at);
+    else this.#workingOn.set(at, replyId);
+    await this.#api("POST", `/drive/v2/files/${encodeURIComponent(doc.fileToken)}/comments/reaction`, { file_type: doc.fileType }, {
+      body: { action: remove ? "delete" : "add", reaction_type: WORKING_EMOJI, reply_id: replyId },
+    });
+  }
+
+  /**
+   * The reply a comment's reaction goes on: the one that was written last, the one whose writer waits for the bot, and
+   * the one a person looks at: https://open.feishu.cn/document/server-docs/docs/drive-v1/comment/list-reply
+   */
+  async #newestReplyOf(file: DocFile, commentId: string): Promise<string | undefined> {
+    let newest: string | undefined;
+    for (let page = 0, token = ""; page < COMMENT_PAGES; page++) {
+      const query = { file_type: file.fileType, page_size: PAGE_SIZE, ...(token ? { page_token: token } : {}) };
+      const data = (await this.#api("GET", `/drive/v1/files/${encodeURIComponent(file.fileToken)}/comments/${encodeURIComponent(commentId)}/replies`, query)) as {
+        items?: CommentReply[];
+        has_more?: boolean;
+        page_token?: string;
+      };
+      const last = data.items?.at(-1)?.reply_id;
+      if (typeof last === "string" && last) newest = last;
+      if (data.has_more !== true || !data.page_token) break;
+      token = data.page_token;
+    }
+    return newest;
+  }
+
+  #isMessage(address: Address): boolean {
+    try {
+      const parsed = this.#parse(address);
+      return "chat" in parsed && parsed.message !== undefined;
+    } catch {
+      return false;
+    }
+  }
 
   async react(message: Address, emoji: string, remove: boolean): Promise<void> {
     const parsed = this.#parse(message);
@@ -1548,6 +1852,41 @@ function editId(message: ApiMessage): string {
   return `edit:${message.message_id}:${message.update_time ?? message.create_time ?? ""}`;
 }
 
+/**
+ * A reply's text with its links and the names of the people it mentions, as one line.
+ * https://open.feishu.cn/api-explorer?project=drive&resource=file.comment&apiName=list&version=v1
+ */
+function commentText(reply: CommentReply, name: (id: string) => string | undefined): string {
+  return (reply.content?.elements ?? [])
+    .map((element) => {
+      if (element.person?.user_id) {
+        const id = element.person.user_id;
+        return `@${name(id) ?? id}`;
+      }
+      if (element.docs_link?.url) return element.docs_link.url;
+      return element.text_run?.text ?? "";
+    })
+    .join("");
+}
+
+function commentElements(text: string, mention: RegExp): CommentElement[] {
+  const elements: CommentElement[] = [];
+  let at = 0;
+  for (const found of text.matchAll(mention)) {
+    if (found.index > at) elements.push({ type: "text_run", text_run: { text: text.slice(at, found.index) } });
+    elements.push({ type: "person", person: { user_id: found[1]! } });
+    at = found.index + found[0].length;
+  }
+  if (at < text.length) elements.push({ type: "text_run", text_run: { text: text.slice(at) } });
+  return elements.length ? elements : [{ type: "text_run", text_run: { text } }];
+}
+
+/** A time of a comment or reply, which Feishu gives in milliseconds, sometimes as text: https://open.feishu.cn/api-explorer?project=drive&resource=file.comment&apiName=list&version=v1 */
+function millis(value: unknown): number | undefined {
+  const time = Number(value);
+  return Number.isFinite(time) && time >= 1e11 ? Math.floor(time) : undefined;
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -1644,13 +1983,14 @@ function readState(file: string): State {
     const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
     return {
       chats: value.chats ?? {},
+      docs: value.docs ?? {},
       people: value.people ?? {},
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
     };
   } catch {
-    return { chats: {}, people: {}, dms: {}, messages: {}, reactions: {} };
+    return { chats: {}, docs: {}, people: {}, dms: {}, messages: {}, reactions: {} };
   }
 }
 

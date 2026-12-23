@@ -27,6 +27,7 @@ const SCOPES = [
   "im:chat:create",
   "im:chat.members:write_only",
   "contact:user.base:readonly",
+  "docs:document.comment:read",
 ];
 const EVENTS = [
   "im.message.receive_v1",
@@ -40,6 +41,7 @@ const EVENTS = [
   "im.chat.member.user.withdrawn_v1",
   "im.chat.updated_v1",
   "im.chat.disbanded_v1",
+  "drive.notice.comment_add_v1",
 ];
 const CALLBACKS = ["card.action.trigger"];
 

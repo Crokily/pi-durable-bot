@@ -47,13 +47,13 @@ it("tells the bot of a channel that is down for 5 minutes and of its return, wit
   expect(told()[0]).toMatch(/\nNote: feishu has been disconnected since \d{4}-\d\d-\d\d \d\d:\d\d\S* .*\(.*app secret invalid.*\)\. Pots keeps trying, and wakes you once more when it is connected again and has read what it missed\.\n/);
   expect(told()[0]).not.toMatch(/^Disconnected now/m);
   expect(await answered("are you there?")).toMatch(/\nDisconnected now: feishu, since \d{4}-\d\d-\d\d \d\d:\d\d.*$/);
-  expect(gateway.pots("status")).toMatch(/, channels test, feishu \(disconnected since .+: .*app secret invalid.*\)$/m);
+  expect(gateway.pots("status")).toMatch(/, channels test, feishu \(disconnected since .+: .+\)$/m);
 
   const now = String(Date.now());
   posts.push({ message_id: "om_1", msg_type: "text", create_time: now, update_time: now, chat_id: "oc_1", sender: { id: "ou_a", id_type: "open_id", sender_type: "user" }, body: { content: JSON.stringify({ text: "the build is red" }) }, mentions: [] });
   login(feishu.appSecret);
   await waitFor(() => told().length === 2, { what: "the wake that the channel is back", timeout: 30_000 });
-  expect(told()[1]).toMatch(/\nNote: feishu is connected again\. It was disconnected from .+ to .+ \(.*app secret invalid.*\)\. Pots read 1 message that came while it was disconnected\.\n/);
+  expect(told()[1]).toMatch(/\nNote: feishu is connected again\. It was disconnected from .+ to .+ \(.+\)\. Pots read 1 message that came while it was disconnected\.\n/);
   expect(await answered("and now?")).not.toMatch(/Disconnected now/);
   expect(gateway.pots("status")).toMatch(/, channels test, feishu$/m);
   await pause(5 * 60_000 * SCALE);

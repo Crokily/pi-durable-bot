@@ -102,6 +102,7 @@ function memorySink(
       if (options.fail?.(id)) throw new Error("database is locked");
       if (!events.some((event) => event.id === id)) events.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
     },
+    store: (id, raw) => sink.receive(id, raw) as Promise<void>,
     connection: (change) => void changes.push(change),
     firstStart: true,
     logged: async (message) => (options.log?.has(message) ? [options.log.get(message)] : []),
@@ -979,6 +980,41 @@ describe("Discord channel", () => {
     await channel.stop();
     await channel.send("discord:#20", "still here", "tool:1");
     expect(fake.requested("POST", "/channels/20/messages")).toHaveLength(1);
+  });
+
+  it("does not say that it is back when the connection is lost again before what it missed is stored", { timeout: 20_000 }, async () => {
+    const { fake, sink, events, changes } = await connect();
+    const { receive } = sink;
+    const storing = Promise.withResolvers<void>();
+    sink.receive = async (id, raw) => {
+      await storing.promise;
+      return receive(id, raw);
+    };
+    fake.cut();
+    fake.dispatch("MESSAGE_CREATE", message({ id: "601" }));
+    await until(() => fake.resumes === 1, 10_000);
+    fake.refusesHandshakes = Number.POSITIVE_INFINITY;
+    fake.cut();
+    await until(() => fake.open === 0 && changes.length === 2);
+    storing.resolve();
+    await until(() => events.length === 1);
+    await sleep(100);
+    expect(changes.map(({ state }) => state)).toEqual(["dropped", "dropped"]);
+    fake.refusesHandshakes = 0;
+    await until(() => changes.length === 3, 10_000);
+    expect(changes.at(-1)).toEqual({ state: "back", replayed: true });
+  });
+
+  it("leaves no connection when its start failed", async () => {
+    const { fake, channel, sink } = await connect();
+    await channel.stop();
+    fake.refusesHandshakes = 1;
+    const before = fake.identifies;
+    await expect(channel.start(sink)).rejects.toThrow();
+    await channel.stop();
+    await sleep(1_500);
+    expect(fake.open).toBe(0);
+    expect(fake.identifies).toBe(before);
   });
 
   it("leaves no connection when it is stopped while it waits to connect again", async () => {

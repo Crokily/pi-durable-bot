@@ -167,18 +167,35 @@ export function createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAd
   return new DiscordChannel(config.id, secretsFile(config), env);
 }
 
-/** destroy() leaves a shard that waits to connect again, and one that is not made yet, and they connect after it: https://github.com/discordjs/discord.js/blob/%40discordjs/ws%401.2.3/packages/ws/src/ws/WebSocketShard.ts */
-class OwnShards extends SimpleShardingStrategy {
-  #ended = false;
+interface Shard {
+  internalConnect(): Promise<void>;
+  readonly connection: { readonly readyState: number; on(event: "error", listener: () => void): void; terminate(): void } | null;
+}
 
-  end(): void {
-    this.#ended = true;
-    for (const shard of (this as unknown as { shards: Map<number, object> }).shards.values()) Object.assign(shard, { internalConnect: async () => {} });
+/**
+ * destroy() leaves a shard that waits to connect again, and one that is not made yet, and they connect after it.
+ * It closes only an open socket, and takes the error listener off any other: https://github.com/discordjs/discord.js/blob/%40discordjs/ws%401.2.3/packages/ws/src/ws/WebSocketShard.ts
+ */
+class OwnShards extends SimpleShardingStrategy {
+  readonly #stopped: () => boolean;
+
+  constructor(manager: ConstructorParameters<typeof SimpleShardingStrategy>[0], stopped: () => boolean) {
+    super(manager);
+    this.#stopped = stopped;
   }
 
   override async connect(): Promise<void> {
-    if (this.#ended) throw new Error("the channel stopped");
+    if (this.#stopped()) throw new Error("the channel stopped");
     await super.connect();
+  }
+
+  override async destroy(options?: Parameters<SimpleShardingStrategy["destroy"]>[0]): Promise<void> {
+    for (const shard of (this as unknown as { shards: Map<number, Shard> }).shards.values()) {
+      shard.internalConnect = async () => {};
+      shard.connection?.on("error", () => {});
+      if (shard.connection?.readyState !== WebSocket.OPEN) shard.connection?.terminate();
+    }
+    await super.destroy(options);
   }
 }
 
@@ -188,7 +205,6 @@ export class DiscordChannel implements ChannelAdapter {
   readonly #env: ChannelEnv;
   readonly #api: string;
   #client?: Client;
-  #shards?: OwnShards;
   #requests?: REST;
   #typingRest?: REST;
   #sink?: ChannelSink;
@@ -224,8 +240,7 @@ export class DiscordChannel implements ChannelAdapter {
     // login() takes a "Bot " prefix off the token, and the REST client adds its own: https://github.com/discordjs/discord.js/blob/14.28.1/packages/discord.js/src/client/Client.js#L218 https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/utils/constants.ts#L20 https://github.com/discordjs/discord.js/blob/%40discordjs/rest%402.6.3/packages/rest/src/lib/REST.ts#L316
     const token = readSecrets(this.#secrets, SECRET_KEYS).DISCORD_BOT_TOKEN!.replace(/^(Bot|Bearer)\s*/i, "");
     this.#running = new AbortController();
-    let shards: OwnShards | undefined;
-    const client = new Client({
+    const client: Client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
@@ -235,17 +250,24 @@ export class DiscordChannel implements ChannelAdapter {
         GatewayIntentBits.DirectMessageReactions,
       ],
       rest: { api: this.#api },
-      ws: { buildStrategy: (manager) => (this.#shards = shards = new OwnShards(manager)) },
+      ws: { buildStrategy: (manager) => new OwnShards(manager, () => this.#client !== client) },
     });
-    let connected: boolean | undefined;
+    let connection: object | undefined;
+    let connectedOnce = false;
+    let replayed = true;
     let problem: string | undefined;
     (client as unknown as EventEmitter).on(Events.Raw, (packet: { t: string | null; s: number | null; d: any }) => {
       this.#receive(sink, packet);
       if (packet.t !== "READY" && packet.t !== "RESUMED") return;
-      const replayed = packet.t === "RESUMED";
-      if (connected !== undefined) this.#storing = this.#storing.then(() => sink.connection({ state: "back", replayed }));
-      connected = true;
+      const opened = (connection = {});
       problem = undefined;
+      if (!connectedOnce) return void (connectedOnce = true);
+      if (packet.t === "READY") replayed = false;
+      this.#storing = this.#storing.then(() => {
+        if (connection !== opened) return;
+        sink.connection({ state: "back", replayed });
+        replayed = true;
+      });
     });
     client.on(Events.Error, (error) => sink.log("discord.js error", { error: String(error) }));
     client.on(Events.ShardError, (error) => {
@@ -253,11 +275,11 @@ export class DiscordChannel implements ChannelAdapter {
       sink.log("gateway error", { error: String(error) });
     });
     client.on(Events.ShardReconnecting, () => {
-      if (connected) sink.connection({ state: "dropped", reason: problem ?? "the connection closed" });
-      if (connected) connected = false;
+      if (connection) sink.connection({ state: "dropped", reason: problem ?? "the connection closed" });
+      connection = undefined;
     });
     client.on(Events.ShardDisconnect, ({ code }) => {
-      if (connected !== undefined) sink.connection({ state: "gave up", reason: `Discord closed the connection with code ${code}, ${GatewayCloseCodes[code] ?? "unknown"}` });
+      if (connectedOnce) sink.connection({ state: "gave up", reason: `Discord closed the connection with code ${code}, ${GatewayCloseCodes[code] ?? "unknown"}` });
     });
     this.#client = client;
     this.#sink = sink;
@@ -270,8 +292,6 @@ export class DiscordChannel implements ChannelAdapter {
         throw new Error("Discord refused the Message Content intent: turn it on in the Developer Portal, under Bot, Privileged Gateway Intents");
       }
       throw error;
-    } finally {
-      if (this.#client !== client) shards?.end();
     }
     if (this.#client !== client) throw new Error(`channel ${this.id} stopped while it started`);
     this.#botUserId ??= client.user?.id;
@@ -282,7 +302,6 @@ export class DiscordChannel implements ChannelAdapter {
     const client = this.#client;
     const running = this.#running;
     this.#client = undefined;
-    this.#shards?.end();
     await client?.destroy().catch(() => {});
     running.abort();
     await this.#storing;
@@ -421,7 +440,7 @@ export class DiscordChannel implements ChannelAdapter {
         sink.log("form not opened", { form: raw.form!.name, error: text });
         const { modal: _modal, opened: _opened, ...form } = raw.form!;
         const failed: Raw = { source: "form-failed", at: Date.now(), d: raw.d, ...(raw.parent ? { parent: raw.parent } : {}), form, error: text };
-        this.#store(sink, `form-failed:${interaction.id}`, failed);
+        this.#store({ ...sink, receive: sink.store }, `form-failed:${interaction.id}`, failed);
       }
     }
     const type =

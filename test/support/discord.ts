@@ -33,6 +33,7 @@ export class FakeDiscord {
   guilds: string[] = [];
   onReady?: () => void;
   resumes = 0;
+  refusesHandshakes = 0;
   readonly #routes: { method: string; path: RegExp; answer: Answer }[] = [];
   readonly #server: Server;
   readonly #gateway: WebSocketServer;
@@ -42,7 +43,7 @@ export class FakeDiscord {
 
   private constructor(server: Server) {
     this.#server = server;
-    this.#gateway = new WebSocketServer({ server, path: "/gateway" });
+    this.#gateway = new WebSocketServer({ server, path: "/gateway", verifyClient: () => this.refusesHandshakes-- <= 0 });
     this.#gateway.on("connection", (socket) => this.#connected(socket));
   }
 

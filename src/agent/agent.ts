@@ -73,7 +73,7 @@ import {
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
+import { Availability, CHECK_GAP_MS, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -701,7 +701,10 @@ export class Agent {
           get retry() {
             const now = Date.now();
             const next = availability.nextEnd(now);
-            const gap = next === undefined ? MAX_GAP_MS : Math.min(MAX_GAP_MS, Math.max(1_000 * TIME_SCALE, next - now + 1_000));
+            const main = agent ? agent.#model : modelRef(options.model);
+            const own = availability.waitFor(main.provider, main.modelId, now);
+            const most = own !== undefined && own - now <= MAX_GAP_MS ? CHECK_GAP_MS : MAX_GAP_MS;
+            const gap = next === undefined ? MAX_GAP_MS : Math.min(most, Math.max(1_000 * TIME_SCALE, next - now + 1_000));
             return { enabled: true, maxRetries: Number.MAX_SAFE_INTEGER, baseDelayMs: FIRST_GAP_MS, maxAgentDelayMs: Math.round(gap) };
           },
           get compaction() {

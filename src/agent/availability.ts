@@ -15,7 +15,7 @@ export const COSTLY_MS = Math.max(1_000, MINUTE);
 const LONGEST_WAIT_MS = 8 * 24 * 60 * 60_000;
 export const PING_MS = 5 * MINUTE;
 export const CHECKS_MS = 6 * 60 * MINUTE;
-const CHECK_GAP_MS = MINUTE;
+export const CHECK_GAP_MS = MINUTE;
 const PING_TIMEOUT_MS = Math.max(10_000, 2 * MINUTE);
 const LOGINS_MS = 30_000 * TIME_SCALE;
 
@@ -165,6 +165,8 @@ interface Wait {
   until: number;
   status: number;
   all: boolean;
+  sent: number;
+  asked: boolean;
 }
 
 interface Named {
@@ -411,10 +413,16 @@ export class Availability {
 
   allowTry(provider: string, modelId: string): void {
     const now = this.#now();
-    const hold = this.#holds.get(provider) ?? this.#holds.get(`${provider}/${modelId}`);
-    if (hold?.until === undefined || hold.until <= now) return;
-    hold.askedAt ??= now;
-    this.#arm();
+    const model = { provider, id: modelId };
+    const hold = this.#holdOf(model);
+    if (hold && !hold.passive) {
+      if (hold.until === undefined || hold.until <= now) return;
+      hold.askedAt ??= now;
+      this.#arm();
+      return;
+    }
+    const wait = this.#holding(model, now);
+    if (wait) wait.asked = true;
   }
 
   watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
@@ -486,11 +494,13 @@ export class Availability {
     if (this.#holdOf(model) || this.#holding(model, now)) this.checkLogins();
     const hold = this.#holdOf(model);
     const check = hold !== undefined && !hold.passive;
-    const asked = hold?.askedAt !== undefined;
-    if (hold && !hold.passive) {
-      if ((!asked && hold.until !== undefined && hold.until > now) || now - hold.checked < CHECK_GAP_MS) {
+    const asked = check && hold.askedAt !== undefined;
+    if (check) {
+      const until = hold.until !== undefined && hold.until > now ? hold.until : undefined;
+      const last = until === undefined ? hold.checked : Math.max(hold.checked, hold.pinged);
+      if ((!asked && until !== undefined) || now - last < CHECK_GAP_MS) {
         if (kept) kept.stopped = true;
-        return failed(model, stopText(model, hold.cause, hold.until !== undefined && hold.until > now ? hold.until : undefined), now);
+        return failed(model, stopText(model, hold.cause, until), now);
       }
       hold.checked = now;
     }
@@ -498,7 +508,9 @@ export class Availability {
       this.#hold(models, model, { cause: "slow", error: announced.error, since: announced.since, checksFrom: announced.unknownSince });
       return failed(model, stopText(model, "slow"), now);
     }
-    const wait = asked ? undefined : this.#holding(model, now);
+    const named = asked ? undefined : this.#holding(model, now);
+    const tries = named !== undefined && named.asked && now - named.sent >= CHECK_GAP_MS;
+    const wait = tries ? undefined : named;
     if (wait && wait.until - now > SHORT_WAIT_MS) {
       if (kept) kept.stopped = true;
       const cause = wait.status === 429 ? "limit" : "overloaded";
@@ -513,16 +525,20 @@ export class Availability {
       return failed(model, held(wait), now);
     }
     if (asked) delete hold.askedAt;
-    let named: Named | undefined;
+    if (tries) {
+      named.asked = false;
+      named.sent = now;
+    }
+    let learned: Named | undefined;
     const send = () =>
       models.streamSimple(model, context, {
         ...options,
         onResponse: async (response, responder) => {
-          named = this.#learn(model, response);
+          learned = this.#learn(model, response);
           await options?.onResponse?.(response, responder);
         },
       }) as AssistantMessageEventStream;
-    return relay(model, async () => send(), (message) => this.#settle(models, model, message, named, announced, loose, check));
+    return relay(model, async () => send(), (message) => this.#settle(models, model, message, learned, announced, loose, check));
   }
 
   async #classify(models: Models, model: Parameters<Models["classify"]>[0], context: Parameters<Models["classify"]>[1], options: Parameters<Models["classify"]>[2]) {
@@ -545,19 +561,20 @@ export class Availability {
     return result;
   }
 
-  #holding(model: Model<Api>, now: number): Wait | undefined {
+  #holding(model: Pick<Model<Api>, "provider" | "id">, now: number): Wait | undefined {
     const waits = [this.#waits.get(model.provider), this.#waits.get(`${model.provider}/${model.id}`)].filter((wait): wait is Wait => wait !== undefined && wait.until > now);
     return waits.sort((a, b) => b.until - a.until)[0];
   }
 
-  #holdOf(model: Model<Api>): Hold | undefined {
+  #holdOf(model: Pick<Model<Api>, "provider" | "id">): Hold | undefined {
     return this.#holds.get(model.provider) ?? this.#holds.get(`${model.provider}/${model.id}`);
   }
 
   #learn(model: Model<Api>, response: ProviderResponse): Named | undefined {
     if (response.status < 400) return undefined;
-    const wait = waitOf(response, this.#now());
-    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status, all: wait.all });
+    const now = this.#now();
+    const wait = waitOf(response, now);
+    if (wait) this.#waits.set(wait.all ? model.provider : `${model.provider}/${model.id}`, { until: wait.until, status: response.status, all: wait.all, sent: now, asked: false });
     return wait;
   }
 

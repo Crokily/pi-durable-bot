@@ -163,12 +163,11 @@ Apply ==
 
 \* The waker's timer fires: the whole batch is decided, with a reason. Reading its text, waiting for the images the judge
 \* may see, asking the judge and waiting for its files come before RecordWake and change nothing the model tracks (saved
-\* files are not in it); a crash in that time leaves the events undecided. In a call, a wake also takes the waiting edits
-\* of the messages it shows, and leaves the rest of the batch, so it can be any part of it.
+\* files are not in it); a crash in that time leaves the events undecided.
 Flush ==
-    /\ \E taken \in (SUBSET batch) \ {{}}, r \in Reasons :
-        /\ deciding' = deciding \cup {[events |-> taken, reason |-> r, id |-> <<>>, step |-> "record"]}
-        /\ batch' = batch \ taken
+    /\ batch # {}
+    /\ \E r \in Reasons : deciding' = deciding \cup {[events |-> batch, reason |-> r, id |-> <<>>, step |-> "record"]}
+    /\ batch' = {}
     /\ UNCHANGED <<acked, repeats, receiving, inbox, received, logged, row, nextRow, decided, pending, text, wakes, woken, queue, crashes>>
 
 \* The wake ID is "<reason>:<place>:<row ID of the last event>".

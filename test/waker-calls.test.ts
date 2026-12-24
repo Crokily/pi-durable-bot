@@ -116,28 +116,6 @@ describe("a live call", () => {
     );
   });
 
-  it.effect("a wake shows what a message has become while the judge decided, and those words do not wake again", () => {
-    let answer = (_: JudgeAnswer) => {};
-    let asked = 0;
-    const judge = { judge: async () => (++asked === 1 ? new Promise<JudgeAnswer>((resolve) => (answer = resolve)) : YES) };
-    const first = message("call-1", "could you open");
-    return inCall({ judge }, (recorder) =>
-      Effect.gen(function* () {
-        yield* say(first);
-        yield* say(goesOn(first, "could you open the plan?"));
-        yield* say(message("call-1", "and close the door", { person: "ann" }));
-        answer(YES);
-        yield* advance(0);
-        yield* advance(0);
-        const told = () => recorder.wakes.map(({ wake }) => wake.events.map((event) => event.text));
-        assert.deepStrictEqual(told(), [["could you open the plan?"], ["and close the door"]]);
-        assert.isUndefined(recorder.wakes[0]!.wake.since);
-        yield* say(goesOn(first, "could you open the plan? no, the other one"));
-        assert.deepStrictEqual(told().slice(2), [["could you open the plan? no, the other one"]]);
-      }),
-    );
-  });
-
   it.effect("without a judge, the bot's own model judges a call; other places wake as before", () => {
     const callJudge = answers(NO);
     return inCall({ callJudge }, (recorder) =>

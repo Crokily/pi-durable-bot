@@ -11,9 +11,9 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
   let soundAt;
   let captionAt = 0;
   let lostTo = 0;
-  const start = /^[\s。．.，,、？?！!；;：:]+/u;
+  const start = /^[\s。．.…，,、？?！!；;：:]+/u;
   const digit = /\p{Nd}/u;
-  const counts = (text, at) => !/[\s。．.，,、？?！!；;：:]/u.test(text[at]) || (digit.test(text[at - 1] ?? "") && digit.test(text[at + 1] ?? ""));
+  const counts = (text, at) => !/[\s。．.…，,、？?！!；;：:]/u.test(text[at]) || (digit.test(text[at - 1] ?? "") && digit.test(text[at + 1] ?? ""));
   const bare = (text) => text.split("").filter((_, at) => counts(text, at)).join("").toLowerCase();
   const common = (a, b) => {
     let at = 0;

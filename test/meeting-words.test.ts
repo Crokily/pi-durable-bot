@@ -51,7 +51,7 @@ describe("what is said is cut into messages", () => {
   test("a sign that Meet adds at the end of the words does not go out again, and one inside a number does", () => {
     const corrected = (from: string, to: string) =>
       run([[0, 1_000, "sound"], [900, 900, "text", "ann", from], [3_000, 3_000, "text", "ann", to]], 6_000).map(({ e, text }) => [e, text]);
-    expect(corrected("we take 15", "We take 15.")).toEqual([["message", "we take 15"]]);
+    for (const sign of [".", "?", "…", "……"]) expect(corrected("we take 15", `We take 15${sign}`)).toEqual([["message", "we take 15"]]);
     expect(corrected("we take 15", "We take 1.5")).toEqual([["message", "we take 15"], ["edit", "We take 1.5"]]);
     expect(corrected("well move", "We'll move")).toEqual([["message", "well move"], ["edit", "We'll move"]]);
     expect(corrected("it costs 3,000 now", "it costs 3,000 now and then")).toEqual([["message", "it costs 3,000 now"], ["edit", "it costs 3,000 now and then"]]);

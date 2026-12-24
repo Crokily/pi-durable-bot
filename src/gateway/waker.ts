@@ -147,6 +147,7 @@ export class Waker extends Context.Service<
             ? { address: first.place, kind: first.place_kind ?? "channel", ...(first.place_name ? { name: first.place_name } : {}) }
             : { address: `${first.channel}:`, kind: "channel", name: first.channel };
           const ids = all.map((event) => event.id);
+          const id = (reason: string) => `${reason}:${place.address}:${ids.at(-1)}`;
           yield* Effect.annotateCurrentSpan({ place: place.address, events: ids.join(",") });
 
           const deliver = (reason: PlaceWakeReason, decision: string, judged?: PlaceWake["judged"]) =>
@@ -157,10 +158,9 @@ export class Waker extends Context.Service<
                 decision = "steer";
                 judged = undefined;
               }
-              const shown = [...ids, ...(call ? takeWaitingEdits(place.address, events) : [])];
-              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, shown) : Effect.succeed({})], { concurrency: "unbounded" });
-              const wake: PlaceWake = { id: `${reason}:${place.address}:${shown.at(-1)}`, reason, place, ...content, ...(judged ? { judged } : {}), ...now };
-              yield* log.recordWake(wake, shown, decision);
+              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
+              const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}), ...now };
+              yield* log.recordWake(wake, ids, decision);
               yield* handOver(bot, wake);
             });
 
@@ -199,16 +199,6 @@ export class Waker extends Context.Service<
           Effect.ensuring(Effect.forEach(events, (event) => attachments.drop(event), { discard: true })),
           Effect.withSpan("wake", { root: true, links: batch.spans.map((span) => ({ span, attributes: { [LINK]: "event" } })) }),
         );
-      };
-
-      const takeWaitingEdits = (key: string, shown: readonly UndecidedEvent[]): number[] => {
-        const batch = batches.get(key);
-        if (!batch) return [];
-        const taken = batch.events.filter((event) => event.kind === "edit" && shown.some(({ message }) => message === event.message));
-        const events = batch.events.filter((event) => !taken.includes(event));
-        if (events.length) batches.set(key, { ...batch, events });
-        else batches.delete(key);
-        return taken.map((event) => event.id);
       };
 
       const gathersFor = (key: string, batch: Batch, now: number): number => {

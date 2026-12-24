@@ -55,30 +55,34 @@
     return bytes instanceof Uint8Array ? fields(bytes) : undefined;
   };
   const string = (bytes) => (bytes instanceof Uint8Array ? new TextDecoder().decode(bytes) : undefined);
-  const unzipped = async (bytes) => {
-    for (let at = 0; at < 40 && at < bytes.length - 3; at++) {
-      if (bytes[at] !== 0x1f || bytes[at + 1] !== 0x8b || bytes[at + 2] !== 8) continue;
-      return new Uint8Array(await new Response(new Blob([bytes.subarray(at)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-    }
-    return bytes;
+  const unzipped = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  // A message has the caption in field 1. From about 300 bytes on, some 70 Chinese characters, it has the same thing
+  // zipped in field 2.
+  const captionIn = async (bytes) => {
+    const message = fields(bytes);
+    const zipped = field(message, 2);
+    return inner(zipped instanceof Uint8Array ? fields(await unzipped(zipped)) : inner(message, 1), 1);
   };
   const device = (path) => (path || "").split("/").pop();
   let reading = Promise.resolve();
+  // Meet also sends the language and its settings here, in up to 28 bytes.
+  const WITHOUT_WORDS = 64;
   const captions = (channel) => {
     if (channel.label !== "captions_v2") return;
     channel.addEventListener("message", ({ data }) => {
       reading = reading
         .then(async () => {
           const bytes = new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : (data.buffer ?? data));
-          const caption = inner(inner(fields(await unzipped(bytes)), 1), 1);
+          const caption = await captionIn(bytes);
           const body = inner(caption, 3);
           const said = string(field(body, 3));
           const who = device(string(field(body, 6)));
           // Meet writes captions of a video that someone shows, too.
           const shown = presentations.has(who) && (seat.sharing() ? { mine: true, name: "What you present" } : { name: "What someone presents" });
           if (said !== undefined) seat.caption({ id: field(caption, 1), who, text: said, ...shown });
+          else if (bytes.length > WITHOUT_WORDS) seat.unread(`${bytes.length} bytes without words`);
         })
-        .catch(() => {});
+        .catch((error) => seat.unread(String(error)));
     });
   };
   const Peer = window.RTCPeerConnection;
@@ -361,8 +365,10 @@
   // While the page still loads, the window with the choice of language can come late, or come again after it was closed.
   let settled = Infinity;
   const LATE = 15_000;
-  const languageBox = () => [...document.querySelectorAll('[role=combobox][aria-label="Meeting language"]')].find(seen);
-  const closesSoon = (box) => Date.now() < settled + LATE && box.contains(languageBox() ?? null);
+  const LANGUAGE = '[role=combobox][aria-label="Meeting language"]';
+  const languageBox = () => [...document.querySelectorAll(LANGUAGE)].find(seen);
+  // The window can stand at another of its pages, where the choice of language is there and not seen.
+  const closesSoon = (box) => Date.now() < settled + LATE && box.querySelector(LANGUAGE) !== null;
   setInterval(() => {
     if (Date.now() > settled && Date.now() < settled + LATE && languageBox()) find(/^Close dialog/i)?.click();
   }, 500);

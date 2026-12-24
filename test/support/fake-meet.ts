@@ -65,7 +65,9 @@ const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 1
 const part = (field, value) => (typeof value === "number" ? [field << 3, ...varint(value)] : [(field << 3) | 2, ...varint(value.length), ...value]);
 const string = (text) => [...new TextEncoder().encode(text)];
 const channel = new RTCPeerConnection().createDataChannel("captions_v2");
-fake.caption = (id, device, text) => { if (el("captions").hidden) return; const body = bytes(part(3, string(text)), part(6, string("spaces/x/devices/" + device))); channel.dispatchEvent(new MessageEvent("message", { data: new Uint8Array(part(1, part(1, bytes(part(1, id), part(2, 1), part(3, body))))).buffer })); };
+const zipped = async (list) => [...new Uint8Array(await new Response(new Blob([new Uint8Array(list)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer())];
+fake.sends = (list) => channel.dispatchEvent(new MessageEvent("message", { data: new Uint8Array(list).buffer }));
+fake.caption = async (id, device, text) => { if (el("captions").hidden) return; const body = bytes(part(3, string(text)), part(6, string("spaces/x/devices/" + device))); const caption = part(1, bytes(part(1, id), part(2, 1), part(3, body))); fake.sends(caption.length > 290 ? part(2, await zipped(caption)) : part(1, caption)); };
 fake.speaks = (device, ms) => { const bars = document.querySelector('[data-participant-id$="/' + device + '"] .bars'); let n = 0; const timer = setInterval(() => (bars.className = "bars " + (n++ % 2 ? "a" : "b")), 60); setTimeout(clearInterval, ms, timer); };
 fake.says = async (device, text) => { const id = ++fake.ids; const words = text.split(" "); fake.speaks(device, words.length * 120); for (let n = 1; n <= words.length; n++) { fake.caption(id, device, words.slice(0, n).join(" ")); await new Promise((r) => setTimeout(r, 120)); } return id; };
 </script></body></html>`;

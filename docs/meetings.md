@@ -20,7 +20,7 @@ Meet's captions grow while a person speaks. A message goes to the bot half a sec
 
 Whether someone speaks is what Meet writes, not what makes a sound: a noise wakes nobody. When there is sound and no words come, the bot is told once in a call, because then the captions can be off or in the wrong language: after 8 seconds when none have come yet, else after 5 minutes.
 
-What wakes nobody is in the next wake, under "Since you last looked", in one line of time with what the bot itself said, who came and went, and what Meet announced. Every wake brings a picture of the call. The older ones leave the bot's context, and stay as files for a day.
+What wakes nobody is in the next wake, under "Since you last looked", in one line of time with what the bot itself said, who came and went, and what Meet announced. A wake brings a picture of the call, at most 1280 pixels wide, or says why it has none, for example that a busy computer took longer than 1.2 s. `look` gives a picture as large as the window, only while the call is recorded: after `record {"on": false}` it gives none, and the wakes still bring theirs. When the model takes several wakes in one step, only the newest has a picture. The older pictures leave the bot's context, and stay as files for a day.
 
 ## The script for a site
 
@@ -47,6 +47,7 @@ It tells what happens with these:
 | Call | When |
 |---|---|
 | `potsSeat.caption({id, who, text})` | a caption is new or has changed. `text` is all of it so far. For a shown video, `name` says what speaks, and `mine: true` that the bot shows it |
+| `potsSeat.unread(why)` | a caption came that the script cannot read |
 | `potsSeat.voice(who)` | the page marks this person as speaking |
 | `potsSeat.typed({id, name, text})` | someone else typed in the chat |
 | `potsSeat.asks(text)` | a window that only the bot sees and can answer, such as the question whether it is still there. Every window that the script does not know goes here, with its words and buttons |

@@ -4,6 +4,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { imageSize } from "../src/agent/judge-images.ts";
 import { Browser, startChrome } from "../src/channels/meeting/chrome.ts";
 import { createChannel } from "../src/channels/meeting/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
@@ -136,6 +137,30 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(happened.filter((each) => each.text?.includes("second line"))).toEqual([]);
     await channel.call("leave", {});
     expect(await channel.live!.scene(place)).toMatchObject({ inside: false });
+  });
+
+  test("a long caption comes whole, and one that cannot be read is told", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    const long = "他主要是默默倾听平时不说话，".repeat(12) + "需要他的时候叫他。";
+    await inPage(channel, `(async () => { for (const end of [20, 60, 80, ${long.length}]) { await fake.caption(7, 2, ${JSON.stringify(long)}.slice(0, end)); await new Promise((r) => setTimeout(r, 150)); } })(), 1`);
+    await until(() => said(long));
+    expect(happened.filter((each) => each.mentionsMe && each.text?.includes("cannot read"))).toEqual([]);
+    await inPage(channel, "fake.sends([0x12, 0x50, ...Array(80).fill(7)]), fake.sends([0x12, 0x50, ...Array(80).fill(7)]), 1");
+    await until(() => happened.find((each) => each.mentionsMe && each.text?.includes("cannot read")));
+    await sleep(500);
+    expect(happened.filter((each) => each.text?.includes("cannot read"))).toHaveLength(1);
+  });
+
+  test("a page that a busy computer holds up still knows when the last sound was", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    await inPage(channel, `(async () => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await fake.caption(7, 2, "the plan costs twenty"); await wait(1000); fake.soundEnds = Date.now() + 250; o.stop(c.currentTime + 0.25); for (const end = Date.now() + 550; Date.now() < end; ); })(), 1`);
+    const at = (await until(() => said("the plan costs twenty"))).at - ((await inPage(channel, "fake.soundEnds")) as number);
+    expect(at).toBeGreaterThan(440);
+    expect(at).toBeLessThan(900);
   });
 
   test("a person whose tile the page folds away is still in the call, until the page counts one less", async () => {
@@ -556,6 +581,8 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await channel.call("press", { button: "Not now" })).toMatchObject({ done: true });
     await inPage(channel, `(() => { const box = document.createElement("div"); box.id = "settings"; box.setAttribute("role", "dialog"); box.innerHTML = 'Settings <span role="combobox" aria-label="Meeting language">Chinese</span><button aria-label="Close dialog" onclick="this.parentElement.remove()">x</button>'; document.body.append(box); return 1; })()`);
     await until(() => inPage(channel, "!document.getElementById('settings')"));
+    await inPage(channel, `(() => { const box = document.createElement("div"); box.setAttribute("role", "dialog"); box.innerHTML = 'Settings Microphone <span role="combobox" aria-label="Meeting language" hidden>Chinese</span><button>Studio sound</button><button>Close dialog</button>'; document.body.append(box); setTimeout(() => box.remove(), 2_500); return 1; })()`);
+    await sleep(2_600);
     await window_("This call is being recorded", "Leave", "Join now");
     expect(await until(() => happened.find((each) => each.text?.startsWith("This call is being recorded")))).toMatchObject({ kind: "system", text: 'This call is being recorded (its buttons: Leave, Join now) "Join now" was pressed' });
     expect(await inPage(channel, "fake.pressed")).toBe("Join now");
@@ -683,6 +710,16 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(channel.live!.picture(scene!.picture!)).toBeUndefined();
   });
 
+  test("what the second ear still works on when the bot leaves reaches the bot", async () => {
+    useMeetScript();
+    const channel = await open({ transcribe: `node -e "process.stdin.resume().on('end',()=>setTimeout(()=>console.log('and close the recorder'),2500))"` });
+    await join_(channel);
+    await inPage(channel, "(() => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime + 1.5); })(), fake.says(2, 'leave the call'), 1");
+    await until(() => said("Captions: leave the call\nSecond ear: (has not finished)"));
+    await channel.call("leave", {});
+    expect(said("Captions: leave the call\nSecond ear: and close the recorder")).toBeDefined();
+  });
+
   test("Meet asks whether someone is still there: the bot is asked, and nobody answers for it", async () => {
     useMeetScript();
     const channel = await open();
@@ -717,6 +754,16 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
       bytes.push(readFileSync((await channel.live!.scene(place))!.picture!));
     }
     expect(bytes[0]!.equals(bytes[1]!)).toBe(false);
+  });
+
+  test("a wake shows a large window 1280 wide, and look as large as it is", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await channel.call("Emulation.setDeviceMetricsOverride", { width: 1_280, height: 720, deviceScaleFactor: 2, mobile: false });
+    const looked = (await channel.call("look", {})) as { picture: string };
+    expect(imageSize(readFileSync(looked.picture))).toEqual({ width: 2_560, height: 1_440 });
+    expect(imageSize(readFileSync((await channel.live!.scene(place))!.picture!))).toEqual({ width: 1_280, height: 720 });
   });
 
   test("its picture is the bot's to move or to draw, until it is done with its work; a drawing that fails gives the usual one back", async () => {

@@ -115,6 +115,17 @@ function add(out: string[], text: string): void {
   else out.push(part);
 }
 
+const comparable = (words: string) =>
+  words
+    .toLowerCase()
+    .replace(/[.,!?;:…]+(?=\s|$)/gu, "")
+    .replace(/(?<!\p{Nd})[，。！？、；：…]+|[，。！？、；：…]+(?!\p{Nd})/gu, "")
+    .replace(/\s+/gu, " ")
+    .replace(/(?<=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}]) | (?=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])/gu, "")
+    .trim();
+
+export const sameWords = (a: string, b: string): boolean => comparable(a) === comparable(b);
+
 export function sentences(text: string): string[] {
   const spoken = text
     .replace(/```(\w*\n)?/g, " ")

@@ -29,6 +29,7 @@ const wakeWith = (picture: string): PlaceWake => ({
   },
 });
 const wokenBy = (picture: string): Message => ({ role: "user", content: renderPlaceWake(wakeWith(picture), STATUS), timestamp: at });
+const ANSWER = { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: at } as unknown as Message;
 const picturesIn = (messages: readonly Message[] | undefined) => (messages ?? []).map((message) => (typeof message.content === "string" ? 0 : message.content.filter((part) => part.type === "image").length));
 
 const from = { folder, unkept: (name: string) => (name === "seen.jpg" ? Buffer.from("jpeg") : undefined) };
@@ -59,15 +60,24 @@ describe("a wake from a call", () => {
 
   it("shows a picture that is not kept as a file, and says that there is none", async () => {
     expect(wokenBy("seen.jpg").content).toContain("The call right now: seen.jpg (no file: sound and picture of this call are not kept)");
-    expect(picturesIn(await withCallPictures([wokenBy("seen.jpg"), wokenBy("gone.jpg")], from))).toEqual([1, 0]);
+    expect(picturesIn(await withCallPictures([wokenBy("seen.jpg"), ANSWER, wokenBy("gone.jpg")], from))).toEqual([1, 0, 0]);
   });
 
   it("shows no file from outside the folder of the calls, and only the newest pictures of a long call", async () => {
     const picture = join(folder, "one.jpg");
     writeFileSync(picture, "jpeg");
-    expect(picturesIn(await withCallPictures([wokenBy("/etc/one.jpg"), wokenBy(join(folder, "..", "one.jpg"))], from)).reduce((a, b) => a + b, 0)).toBe(0);
-    const shown = picturesIn(await withCallPictures(Array.from({ length: 65 }, () => wokenBy(picture)), from));
-    expect(shown.slice(0, 60)).toEqual(Array(60).fill(0));
-    expect(shown.slice(60)).toEqual(Array(5).fill(1));
+    expect(picturesIn(await withCallPictures([wokenBy("/etc/one.jpg"), ANSWER, wokenBy(join(folder, "..", "one.jpg"))], from)).reduce((a, b) => a + b, 0)).toBe(0);
+    const wakes = (count: number) => Array.from({ length: count }, () => [wokenBy(picture), ANSWER]).flat();
+    const shown = async (count: number) => picturesIn(await withCallPictures(wakes(count), from)).filter((_, index) => index % 2 === 0);
+    expect(await shown(79)).toEqual(Array(79).fill(1));
+    expect(await shown(125)).toEqual([...Array(80).fill(0), ...Array(45).fill(1)]);
+  });
+
+  it("of the wakes that one step of the model takes together shows the newest picture only", async () => {
+    const picture = join(folder, "two.jpg");
+    writeFileSync(picture, "jpeg");
+    const { picture: _, ...scene } = wakeWith("x").scene!;
+    const without: Message = { role: "user", content: renderPlaceWake({ ...wakeWith("x"), scene: { ...scene, noPicture: "it took too long" } }, STATUS), timestamp: at };
+    expect(picturesIn(await withCallPictures([wokenBy(picture), wokenBy(picture), without, ANSWER, wokenBy(picture)], from))).toEqual([0, 1, 0, 0, 1]);
   });
 });

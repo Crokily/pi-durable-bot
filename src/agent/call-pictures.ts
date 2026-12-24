@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import type { ImageContent, Message, UserMessage } from "@earendil-works/pi-ai";
 
-const NEWEST = 5;
+const NEWEST = 40;
 
 const MARK = /^The call right now: (.+?\.jpg)(?: \(no file.*\))?$/m;
 
@@ -24,6 +24,11 @@ function pictureOf(message: Message): string | undefined {
   return undefined;
 }
 
+function hasNewerInSameStep(messages: readonly Message[], index: number): boolean {
+  for (let next = index + 1; next < messages.length && messages[next]!.role !== "assistant"; next++) if (pictureOf(messages[next]!)) return true;
+  return false;
+}
+
 async function bytesOf(picture: string, { folder, unkept }: CallPictures): Promise<Uint8Array | undefined> {
   if (!isAbsolute(picture)) return unkept(picture);
   const inside = relative(folder, picture);
@@ -31,7 +36,7 @@ async function bytesOf(picture: string, { folder, unkept }: CallPictures): Promi
 }
 
 export async function withCallPictures(messages: readonly Message[], from: CallPictures): Promise<readonly Message[] | undefined> {
-  const pictures = messages.map((message) => pictureOf(message));
+  const pictures = messages.map((message, index) => (hasNewerInSameStep(messages, index) ? undefined : pictureOf(message)));
   const count = pictures.filter((picture) => picture !== undefined).length;
   if (count === 0) return undefined;
   const hidden = Math.max(0, Math.floor(count / NEWEST) - 1) * NEWEST;

@@ -24,14 +24,16 @@ import { expandHome } from "../../core/env-file.ts";
 import { Browser, SHOWN_MARK, startChrome, type Tab } from "./chrome.ts";
 import { keepPicture, picturePath, Recorder } from "./recordings.ts";
 import { siteScripts, tileOf } from "./scripts.ts";
-import { sentences, transcribed, type Voice, voiceOf } from "./voice.ts";
+import { sameWords, sentences, transcribed, type Voice, voiceOf } from "./voice.ts";
 
 const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
 const FRESH_PICTURE_MS = 3_000;
 const PICTURE_MS = 1_200;
+const WAKE_PICTURE_WIDTH = 1_280;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
+const LAST_WORDS_MS = 10_000;
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
@@ -139,7 +141,7 @@ interface Room {
   pageWork: Promise<unknown>;
   voiceWork: Promise<void>;
   readonly stretches: Map<Address, Stretch>;
-  readonly listening: Set<Address>;
+  readonly listening: Map<Address, Promise<void>>;
   earFails: boolean;
 }
 
@@ -151,11 +153,9 @@ const others = (room: Room) => room.people.filter((person) => !person.me);
 
 const typed = (call: Call, to: Address) => to.startsWith(`${call.place}/chat`);
 
-const bare = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-
 function earsText({ captions, second, heard }: Ears): string {
   if (!second) return captions || "(Meet took these words back)";
-  if ((second === "done" || second === "none") && captions && heard && bare(captions) === bare(heard)) return `Captions and second ear: ${captions}`;
+  if ((second === "done" || second === "none") && captions && heard && sameWords(captions, heard)) return `Captions and second ear: ${captions}`;
   const rest = heard
     ? { works: "(up to here; it has not finished the rest)", done: "", none: "(up to here; it heard no words after that)", failed: "(up to here; it failed on the rest)" }[second]
     : { works: "(has not finished)", done: "", none: "(heard no words)", failed: "(failed)" }[second];
@@ -452,7 +452,7 @@ class MeetingChannel implements ChannelAdapter {
 
   async #enter(call: Call, browser: Browser, tab: Tab, shared: Tab | undefined): Promise<Room> {
     const nothing = Promise.resolve();
-    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, stretches: new Map(), listening: new Set(), earFails: false };
+    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, stretches: new Map(), listening: new Map(), earFails: false };
     this.#room = room;
     browser.onEvent = (method, params, sessionId) => {
       if (method === "Runtime.bindingCalled" && params.name === "toPots" && sessionId === tab.session) void this.#read(JSON.parse(String(params.payload)) as PageLine);
@@ -534,12 +534,14 @@ class MeetingChannel implements ChannelAdapter {
         const ears: Ears = { ...before.ears, captions: line.text!, ...(hears ? { second: "works" as const } : {}) };
         room.stretches.set(message, { ...before, to: line.to!, ears });
         await receive({ message, ears, ...(person ? { person } : {}) });
-        if (hears && !room.listening.has(message)) void this.#listen(room, message, person);
+        if (hears && !room.listening.has(message)) room.listening.set(message, this.#listen(room, message, person));
         return;
       }
       case "lost":
-        if (this.#transcribe) void this.#listenToLost(room, line, person);
-        else await receive(person ? { person } : {});
+        if (this.#transcribe) {
+          const lost = `lost-${line.n}`;
+          room.listening.set(lost, this.#listenToLost(room, line, person).finally(() => room.listening.delete(lost)));
+        } else await receive(person ? { person } : {});
         return;
       case "typed": {
         void this.#pictureNow(room, 300);
@@ -693,9 +695,13 @@ class MeetingChannel implements ChannelAdapter {
       sends: this.#sends(place),
       ...(saying ? { saying } : {}),
       ...(waiting.length ? { waiting } : {}),
-      ...("data" in shot ? { picture: await this.#given(room, shot.data) } : { noPicture: shot.why }),
+      ...("data" in shot ? { picture: await this.#given(room, await this.#smaller(room, shot.data)) } : { noPicture: shot.why }),
       recordings: room.recorder?.recordings ?? [],
     };
+  }
+
+  #smaller(room: Room, data: string): Promise<string> {
+    return room.tab.run<string>(`potsSeat.smaller("${data}", ${WAKE_PICTURE_WIDTH})`).catch(() => data);
   }
 
   async #given(room: Room, data: string): Promise<string> {
@@ -805,7 +811,6 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #listen(room: Room, message: Address, person: PersonInfo | undefined): Promise<void> {
-    room.listening.add(message);
     for (let now = room.stretches.get(message)!; now.ears.second === "works"; now = room.stretches.get(message)!) {
       const to = now.to + AROUND_WORDS_MS;
       const words = await this.#heard(room, now.unheardFrom, to);
@@ -822,7 +827,7 @@ class MeetingChannel implements ChannelAdapter {
         place: this.#place(room.call),
         message,
         ears,
-        sameWords: !words || bare(heard) === bare(ears.captions ?? ""),
+        sameWords: !words || sameWords(heard, ears.captions ?? ""),
         ...(person ? { person } : {}),
       } satisfies Raw);
     }
@@ -932,6 +937,7 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #close(room: Room): Promise<void> {
+    await Promise.race([Promise.allSettled(room.listening.values()), sleep(LAST_WORDS_MS, undefined, { ref: false })]);
     if (this.#room !== room) return;
     this.#room = undefined;
     await room.recorder?.stop(true);
@@ -1050,6 +1056,8 @@ function happenings(raw: Raw): Happening[] {
       return [told(`What you drew in your picture failed, so the usual one is back: ${raw.text}`)];
     case "deaf":
       return [told(`There is sound in the call, but no captions come. If people are speaking, the captions are off, or set to another language than theirs. ${raw.secondEar ? "Your second ear listens all the same." : "Until that changes you hear nothing."} You are told this once in a call.`)];
+    case "unread":
+      return [told(`Some captions came in a form that the script of this site cannot read (${raw.text}), so you may miss words. The picture of the call shows them. You are told this once in a call.`)];
     case "leash":
       return [told("Pots was away for 5 minutes, so you left the call. join goes back in.")];
     case "notice":

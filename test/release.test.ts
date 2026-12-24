@@ -150,8 +150,9 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
       known.resolve();
       await waitFor(() => gateway!.output.some((line) => line.message === "newest release on npm"), { what: "the release check" });
       childFails.resolve();
-      await waitFor(() => failure()?.status === "queued", { what: "the child's failure waiting for the main agent" });
-      expect(gateway.query<{ text: string }>("SELECT text FROM bot_wakes WHERE reason = 'child'")[0]?.text).not.toContain(notice);
+      const failureWake = () => gateway!.query<{ text: string }>("SELECT text FROM bot_wakes WHERE reason = 'child'")[0];
+      await waitFor(() => failure()?.status === "queued" && failureWake() !== undefined, { what: "the child's failure waiting for the main agent" });
+      expect(failureWake()!.text).not.toContain(notice);
       await gateway.command("children", "--stop", "c1");
       await waitFor(() => failure()?.status === "unanswered", { what: "the withdrawn wake" });
       mainGoesOn.resolve();

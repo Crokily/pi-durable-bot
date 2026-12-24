@@ -411,10 +411,9 @@ describe("children", { timeout: 90_000 }, () => {
     expect(gateway.pots("status")).toMatch(/\nmodel fake\/helper: held, .+ \(my model's usage limit is reached\); next check .+; last error: 429: .*weekly usage limit.*; children stopped for it: coworker\/c1/);
 
     const results = () => agentRequests(model).flatMap((request) => (request.messages.at(-1)?.role === "tool" ? [request.messages.at(-1)!.content] : []));
-    const before = results().length;
     gateway.say("general", "alice", `@${ME} please research on fake/helper`);
-    await waitFor(() => results().length > before, { what: "the refusal" });
-    expect(results().at(-1)).toBe("Not started: Pots stopped asking fake/helper: its usage limit is reached.");
+    await waitFor(() => results().some((result) => result.startsWith("Not started")), { what: "the refusal" });
+    expect(results()).toContain("Not started: Pots stopped asking fake/helper: its usage limit is reached.");
     expect(model.requests.filter(isChild)).toHaveLength(1);
 
     helperSpent = false;

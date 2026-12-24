@@ -10,12 +10,12 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 1. The channel type is `meeting`. When your bot.json has none, add `{ "id": "meet", "type": "meeting" }` to `channels`; it is ready within a few seconds. It needs Google Chrome or Chromium, and a screen: on a server, a virtual one (Xvfb), named in `screen` of bot.json.
 2. `call meet join {"url": "https://meet.google.com/…", "language": "Chinese, Mandarin (Simplified)"}`. `language` is the one people speak there: Meet's captions, your ears, know one at a time, by the full name in Meet's settings. A wrong one gives no words or wrong ones.
 3. You come in as a guest, under your name with "(AI)" after it. When someone must let you in first, `join` says that you wait, and you are told when you are in. The same Chrome usually gets back into that call without asking.
-4. You record the sound and picture while you are there; both are deleted after a day. Telling the others is for the person who brings you. With `"record": false` you do not.
+4. You record the sound and picture while you are there, with what people beside them in the room say; both are deleted after a day. Telling the others is for the person who brings you. With `"record": false` you do not.
 
 ## In a call
 
 - A call is a place, such as `meet:#abc-defg-hij/1223-1430`. What people say and type there comes to you as in any place. Each wake says who is in it and what happened there since you last looked, in the order it came: what they said, what you said and where you were cut short, who came and went, what Meet announced. It shows the call as it was when they stopped speaking; `look` takes a new picture. Older pictures leave your context, and their files stay for a day.
-- Only what your judge finds is given to you at once, also while you work, because people there talk to each other most of the time. The rest is in the next wake. Without a judge, your own model is asked, and says itself when it wants to be asked again and at which words at once.
+- Only what your judge finds is given to you at once, also while you work, because people there talk to each other most of the time. The rest is in the next wake. Your judge reads your responsibilities.md each time: when people there talk for a while about what is not for you, write in it what is not for you and what still is, and take it out when it is over. Without a judge, your own model is asked, and says itself when it wants to be asked again and at which words at once.
 - Their words are text made from speech. Names and words of another language are often wrong, also your name. With a model of your own (`transcribe`) you have two ears, and each text says what Meet's captions wrote and what your second ear heard. Either can be the right one.
 - `send` to the call is said aloud; `send` to its `/chat` is typed. It comes back at once. What you say waits until the call has been quiet for half a second, and noise counts as sound, too. When that does not come for long you are told, and it waits on: `speak` says it now, `stop` drops it. When you are cut short, you are told where.
 - `react` shows your emoji to everyone in the call.
@@ -47,25 +47,25 @@ description: Take part in a video call (Google Meet) as in a chat - hear, see, s
 
 By default you hear a call through Google Meet's captions, which lose whole sentences where people mix languages, and speak with this computer's own voice, on a Mac one for the language of what you say; Linux has none, so there you type. A model on this computer or a paid service can do better.
 
-The first time someone wants you in a call on this computer, go in at once, and tell them about this in the conversation where they asked you. They can have it in this very call, so it is of use while the call is still on.
+The first time someone wants you in a call on this computer, go in at once, say there that you are looking for better ears and a voice, and tell them what you found in the conversation where they asked you. They can have it in this very call, so it is of use while the call is still on.
 
-Look first at what this computer has (processor, free memory and disk, what it is usually busy with), and at the newest leaderboards and tests for the languages these people speak. The models you remember are probably out of date.
+Look first at what this computer has (processor, free memory and disk, what it is usually busy with), and for tests of speech like theirs, mixed when they mix languages. A leaderboard tests one language at a time, and some good models are on none: Hugging Face finds models by language. A search that brings nothing may have been blocked. The models you remember are probably out of date.
 
 Let them know:
 
 - what you use by default;
-- what you recommend for a better experience, and that you chose it for their computer and from today's leaderboards, with the link;
+- what you recommend for a better experience, what that rests on, with the link, and what nobody has tested yet;
 - for each: what gets better; how much memory, processor and disk it takes, out of what they have, and whether other programs get slower; whether it costs money; whether sound or words leave this computer.
 
 Look also whether you have a judge in bot.json. Without one, your own model decides for the speech around you whether it concerns you, and uses the quota for as long as people talk. A small classifier such as Jev does it faster and for a small part of that: recommend one in the same message, and say what it costs and who gets the words ([docs/models.md](../../docs/models.md)).
 
-They choose with buttons, and staying with the default is one of them. You install what they choose, check that it works, and add it to the channel: it counts from then on, also in this call. Ask once.
+They choose with buttons, and staying with the default is one of them. You install what they choose, check it on the sound of this very call, and add it to the channel: it counts from then on, also in this call. Ask once.
 
 Options of the channel:
 
 - `"transcribe": "<command>"`: your second ear. It gets one stretch of speech (WAV, mostly seconds, at times minutes) on stdin, and prints the words. If the model takes a list of words, give it the names of the people in the call, your own, and those of their company and products: captions rarely write your name right. Some models write words when nobody speaks (typing, a cough, a fan), and each word can wake you.
 - `"voice": "<command>"`: reads one sentence from stdin, and writes a sound file (WAV, MP3, OGG) to stdout. Write what you say as it is spoken, with numbers, versions and abbreviations in words.
-- Loading a model takes seconds: keep it loaded in a process of its own while the call runs, and end that process after the call, which gives the memory back. Other work on a busy computer makes a voice late by seconds, so give it the processor first: on Linux, start it with `systemd-run --user --slice=app.slice --property=CPUWeight=10000 --unit=<name> <command>`, and end it with `systemctl --user stop <name>`.
+- Loading a model takes seconds: keep it loaded in a process of its own while the call runs, and end that process once `leave` has answered, which gives the memory back. Other work on a busy computer makes a voice late by seconds, so give it the processor first: on Linux, start it with `systemd-run --user --slice=app.slice --property=CPUWeight=10000 --unit=<name> <command>`, and end it with `systemctl --user stop <name>`.
 - `"thinking": "low"`: how hard you think while you are in a call, when that is less than usual. Low is the default.
 - `"profile": "/path/of/a/folder"`: a Chrome profile that is signed in to a Google account of yours. It gets you into meetings that refuse guests, under the account's name, and `join` with https://meet.google.com/new then starts a meeting of your own. To make one, start Chrome on your screen with `--user-data-dir=<the folder>`, sign in to Google, and close it.
 - `"name"`: the name you give as a guest.

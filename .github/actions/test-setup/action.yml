@@ -1,5 +1,7 @@
 # What `npm test` needs on a runner, the same for every workflow that runs it: Node.js, the dependencies, and on Linux
-# and macOS the browsers of the browser tests. Pair it with POTS_TEST_BROWSERS, as ci.yml does.
+# and macOS the browsers of the browser tests. Pair it with POTS_TEST_BROWSERS, as ci.yml does. On Windows the temporary
+# folder moves to the runner's fast disk: each commit of a bot's database waits for the disk, and one write to C: took
+# up to 1.7 s there while the tests ran, one to D: 0.5 s (run 51560033258; 95 of 100 took up to 96 and 1.3 ms).
 name: Test setup
 runs:
   using: composite
@@ -11,6 +13,11 @@ runs:
 
     - run: npm ci
       shell: bash
+
+    - if: runner.os == 'Windows'
+      run: |
+        "TEMP=$env:RUNNER_TEMP", "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      shell: pwsh
 
     - uses: actions/cache@v6
       if: runner.os != 'Windows'

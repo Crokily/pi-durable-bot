@@ -145,8 +145,12 @@ export interface Compaction {
 
 export type Database = SqliteDatabase;
 
-export function openDatabase(path: string): Promise<Database> {
-  return openNodeSqliteDatabase(path);
+export async function openDatabase(path: string): Promise<Database> {
+  const database = await openNodeSqliteDatabase(path);
+  // pi's setting, NORMAL, can lose the newest commits when the power goes: https://www.sqlite.org/pragma.html#pragma_synchronous
+  // On macOS, fsync leaves them in the drive's cache: https://www.sqlite.org/pragma.html#pragma_fullfsync
+  await database.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON");
+  return database;
 }
 
 export interface AgentOptions {

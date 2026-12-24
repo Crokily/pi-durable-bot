@@ -245,7 +245,8 @@ export class Waker extends Context.Service<
           const deliver = (reason: PlaceWakeReason, decision: string, judged?: PlaceWake["judged"]) =>
             Effect.gen(function* () {
               const waits = call ? yield* takeHeld(place.address) : undefined;
-              const came = [...(waits?.batch.events ?? []), ...all];
+              const shown = [...(waits?.batch.events ?? []), ...all];
+              const came = call ? [...shown, ...takeWaitingEdits(place.address, shown)] : shown;
               const events = call ? newestOfEach(came) : came;
               const ids = came.map((event) => event.id);
               const files = yield* Effect.forEach(events, (event) => attachments.files(event), { concurrency: "unbounded" });
@@ -316,6 +317,16 @@ export class Waker extends Context.Service<
           Effect.ensuring(Effect.forEach(events, (event) => attachments.drop(event), { discard: true })),
           Effect.withSpan("wake", { root: true, links: batch.spans.map((span) => ({ span, attributes: { [LINK]: "event" } })) }),
         );
+      };
+
+      const takeWaitingEdits = (key: string, shown: readonly UndecidedEvent[]): UndecidedEvent[] => {
+        const batch = batches.get(key);
+        if (!batch) return [];
+        const taken = batch.events.filter((event) => event.kind === "edit" && shown.some(({ message }) => message === event.message));
+        const events = batch.events.filter((event) => !taken.includes(event));
+        if (events.length) batches.set(key, { ...batch, events });
+        else batches.delete(key);
+        return taken;
       };
 
       const gathersFor = (key: string, batch: Batch, now: number): number => {

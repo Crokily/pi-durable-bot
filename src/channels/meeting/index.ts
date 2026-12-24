@@ -1050,6 +1050,8 @@ function happenings(raw: Raw): Happening[] {
       return [told(`What you drew in your picture failed, so the usual one is back: ${raw.text}`)];
     case "deaf":
       return [told(`There is sound in the call, but no captions come. If people are speaking, the captions are off, or set to another language than theirs. ${raw.secondEar ? "Your second ear listens all the same." : "Until that changes you hear nothing."} You are told this once in a call.`)];
+    case "unread":
+      return [told(`Some captions came in a form that the script of this site cannot read (${raw.text}), so you may miss words. The picture of the call shows them. You are told this once in a call.`)];
     case "leash":
       return [told("Pots was away for 5 minutes, so you left the call. join goes back in.")];
     case "notice":

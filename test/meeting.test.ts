@@ -138,6 +138,20 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await channel.live!.scene(place)).toMatchObject({ inside: false });
   });
 
+  test("a long caption comes whole, and one that cannot be read is told", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    const long = "他主要是默默倾听平时不说话，".repeat(12) + "需要他的时候叫他。";
+    await inPage(channel, `(async () => { for (const end of [20, 60, 80, ${long.length}]) { await fake.caption(7, 2, ${JSON.stringify(long)}.slice(0, end)); await new Promise((r) => setTimeout(r, 150)); } })(), 1`);
+    await until(() => said(long));
+    expect(happened.filter((each) => each.mentionsMe && each.text?.includes("cannot read"))).toEqual([]);
+    await inPage(channel, "fake.sends([0x12, 0x50, ...Array(80).fill(7)]), fake.sends([0x12, 0x50, ...Array(80).fill(7)]), 1");
+    await until(() => happened.find((each) => each.mentionsMe && each.text?.includes("cannot read")));
+    await sleep(500);
+    expect(happened.filter((each) => each.text?.includes("cannot read"))).toHaveLength(1);
+  });
+
   test("a person whose tile the page folds away is still in the call, until the page counts one less", async () => {
     useMeetScript();
     const channel = await open();

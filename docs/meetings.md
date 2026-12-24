@@ -47,6 +47,7 @@ It tells what happens with these:
 | Call | When |
 |---|---|
 | `potsSeat.caption({id, who, text})` | a caption is new or has changed. `text` is all of it so far. For a shown video, `name` says what speaks, and `mine: true` that the bot shows it |
+| `potsSeat.unread(why)` | a caption came that the script cannot read |
 | `potsSeat.voice(who)` | the page marks this person as speaking |
 | `potsSeat.typed({id, name, text})` | someone else typed in the chat |
 | `potsSeat.asks(text)` | a window that only the bot sees and can answer, such as the question whether it is still there. Every window that the script does not know goes here, with its words and buttons |

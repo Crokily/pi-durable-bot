@@ -636,6 +636,11 @@
   // Before the bot is in, the page announces its devices, not what happens in the call.
   seat.notice = (text, always) => (always || state === "in") && emit({ e: "notice", text });
   seat.asks = (text) => emit({ e: "asks", text });
+  let toldUnread = false;
+  seat.unread = (why) => {
+    if (!toldUnread) emit({ e: "unread", text: why });
+    toldUnread = true;
+  };
 
   let state = "";
   let present = [];

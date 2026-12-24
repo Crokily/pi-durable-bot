@@ -30,8 +30,10 @@ const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
 const FRESH_PICTURE_MS = 3_000;
 const PICTURE_MS = 1_200;
+const WAKE_PICTURE_WIDTH = 1_280;
 const TAKE_TRIES = 5;
 const AROUND_WORDS_MS = 300;
+const LAST_WORDS_MS = 10_000;
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
@@ -139,7 +141,7 @@ interface Room {
   pageWork: Promise<unknown>;
   voiceWork: Promise<void>;
   readonly stretches: Map<Address, Stretch>;
-  readonly listening: Set<Address>;
+  readonly listening: Map<Address, Promise<void>>;
   earFails: boolean;
 }
 
@@ -452,7 +454,7 @@ class MeetingChannel implements ChannelAdapter {
 
   async #enter(call: Call, browser: Browser, tab: Tab, shared: Tab | undefined): Promise<Room> {
     const nothing = Promise.resolve();
-    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, stretches: new Map(), listening: new Set(), earFails: false };
+    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, stretches: new Map(), listening: new Map(), earFails: false };
     this.#room = room;
     browser.onEvent = (method, params, sessionId) => {
       if (method === "Runtime.bindingCalled" && params.name === "toPots" && sessionId === tab.session) void this.#read(JSON.parse(String(params.payload)) as PageLine);
@@ -529,17 +531,20 @@ class MeetingChannel implements ChannelAdapter {
       case "edit": {
         void this.#pictureNow(room, 300);
         const message = `${call.place}/${call.epoch}-${id}`;
-        const before = room.stretches.get(message) ?? { unheardFrom: line.from! - AROUND_WORDS_MS, to: 0, ears: {} };
+        const known = room.stretches.get(message);
+        const before = known ?? { unheardFrom: line.from! - AROUND_WORDS_MS, to: 0, ears: {} };
         const hears = this.#transcribe !== undefined && !line.mine && line.to! > before.to;
         const ears: Ears = { ...before.ears, captions: line.text!, ...(hears ? { second: "works" as const } : {}) };
         room.stretches.set(message, { ...before, to: line.to!, ears });
-        await receive({ message, ears, ...(person ? { person } : {}) });
-        if (hears && !room.listening.has(message)) void this.#listen(room, message, person);
+        await receive({ message, ears, ...(known && bare(known.ears.captions ?? "") === bare(line.text!) ? { sameWords: true } : {}), ...(person ? { person } : {}) });
+        if (hears && !room.listening.has(message)) room.listening.set(message, this.#listen(room, message, person));
         return;
       }
       case "lost":
-        if (this.#transcribe) void this.#listenToLost(room, line, person);
-        else await receive(person ? { person } : {});
+        if (this.#transcribe) {
+          const lost = `lost-${line.n}`;
+          room.listening.set(lost, this.#listenToLost(room, line, person).finally(() => room.listening.delete(lost)));
+        } else await receive(person ? { person } : {});
         return;
       case "typed": {
         void this.#pictureNow(room, 300);
@@ -693,9 +698,13 @@ class MeetingChannel implements ChannelAdapter {
       sends: this.#sends(place),
       ...(saying ? { saying } : {}),
       ...(waiting.length ? { waiting } : {}),
-      ...("data" in shot ? { picture: await this.#given(room, shot.data) } : { noPicture: shot.why }),
+      ...("data" in shot ? { picture: await this.#given(room, await this.#smaller(room, shot.data)) } : { noPicture: shot.why }),
       recordings: room.recorder?.recordings ?? [],
     };
+  }
+
+  #smaller(room: Room, data: string): Promise<string> {
+    return room.tab.run<string>(`potsSeat.smaller("${data}", ${WAKE_PICTURE_WIDTH})`).catch(() => data);
   }
 
   async #given(room: Room, data: string): Promise<string> {
@@ -805,7 +814,6 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #listen(room: Room, message: Address, person: PersonInfo | undefined): Promise<void> {
-    room.listening.add(message);
     for (let now = room.stretches.get(message)!; now.ears.second === "works"; now = room.stretches.get(message)!) {
       const to = now.to + AROUND_WORDS_MS;
       const words = await this.#heard(room, now.unheardFrom, to);
@@ -932,6 +940,7 @@ class MeetingChannel implements ChannelAdapter {
   }
 
   async #close(room: Room): Promise<void> {
+    await Promise.race([Promise.allSettled(room.listening.values()), sleep(LAST_WORDS_MS, undefined, { ref: false })]);
     if (this.#room !== room) return;
     this.#room = undefined;
     await room.recorder?.stop(true);

@@ -27,6 +27,15 @@
     for (let at = 0; at < bytes.length; at += 32_768) text += String.fromCharCode(...bytes.subarray(at, at + 32_768));
     return btoa(text);
   };
+  seat.smaller = async (jpeg, width) => {
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(jpeg), (letter) => letter.charCodeAt(0))]));
+    if (picture.width <= width) return jpeg;
+    const canvas = new OffscreenCanvas(width, Math.round((picture.height * width) / picture.width));
+    const paper = canvas.getContext("2d");
+    paper.imageSmoothingQuality = "high";
+    paper.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    return base64(new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 })).arrayBuffer()));
+  };
 
   const connect = AudioNode.prototype.connect;
   const own = new WeakSet();

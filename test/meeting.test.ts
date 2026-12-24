@@ -4,6 +4,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { imageSize } from "../src/agent/judge-images.ts";
 import { Browser, startChrome } from "../src/channels/meeting/chrome.ts";
 import { createChannel } from "../src/channels/meeting/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
@@ -709,6 +710,28 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(channel.live!.picture(scene!.picture!)).toBeUndefined();
   });
 
+  test("words that only got other punctuation wake nobody again", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    await inPage(channel, "fake.says(2, 'can you see it'), 1");
+    expect(await until(() => said("can you see it"))).not.toHaveProperty("past");
+    await inPage(channel, "fake.caption(fake.ids, 2, 'Can you see it?')");
+    expect(await until(() => said("Can you see it?"))).toMatchObject({ kind: "edit", past: true });
+    await inPage(channel, "fake.caption(fake.ids, 2, 'Can you see it now?')");
+    expect(await until(() => said("Can you see it now?"))).not.toHaveProperty("past");
+  });
+
+  test("what the second ear still works on when the bot leaves reaches the bot", async () => {
+    useMeetScript();
+    const channel = await open({ transcribe: `node -e "process.stdin.resume().on('end',()=>setTimeout(()=>console.log('and close the recorder'),2500))"` });
+    await join_(channel);
+    await inPage(channel, "(() => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime + 1.5); })(), fake.says(2, 'leave the call'), 1");
+    await until(() => said("Captions: leave the call\nSecond ear: (has not finished)"));
+    await channel.call("leave", {});
+    expect(said("Captions: leave the call\nSecond ear: and close the recorder")).toBeDefined();
+  });
+
   test("Meet asks whether someone is still there: the bot is asked, and nobody answers for it", async () => {
     useMeetScript();
     const channel = await open();
@@ -743,6 +766,16 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
       bytes.push(readFileSync((await channel.live!.scene(place))!.picture!));
     }
     expect(bytes[0]!.equals(bytes[1]!)).toBe(false);
+  });
+
+  test("a wake shows a large window 1280 wide, and look as large as it is", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await channel.call("Emulation.setDeviceMetricsOverride", { width: 1_280, height: 720, deviceScaleFactor: 2, mobile: false });
+    const looked = (await channel.call("look", {})) as { picture: string };
+    expect(imageSize(readFileSync(looked.picture))).toEqual({ width: 2_560, height: 1_440 });
+    expect(imageSize(readFileSync((await channel.live!.scene(place))!.picture!))).toEqual({ width: 1_280, height: 720 });
   });
 
   test("its picture is the bot's to move or to draw, until it is done with its work; a drawing that fails gives the usual one back", async () => {

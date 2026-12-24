@@ -41,3 +41,16 @@ it("adds a missing column once when two processes open the same file at once", {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps what it wrote when the power goes: SQLite waits for the disk at each commit, on macOS for the drive's own cache too", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pots-sql-"));
+  try {
+    const sql = await openDatabase(join(dir, "bot.sqlite"));
+    const FULL = 2;
+    expect(await sql.get("PRAGMA synchronous")).toEqual({ synchronous: FULL });
+    expect(await sql.get("PRAGMA fullfsync")).toEqual({ fullfsync: 1 });
+    await sql.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

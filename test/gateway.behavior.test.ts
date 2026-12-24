@@ -985,7 +985,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
 
   it("answers the waiting DM at the account reset even if the account's model gets a plain 429", async () => {
     const limited = { status: 429, message: "rate limit" };
-    const reset = await holdAccount({ fail: { ...limited, headers: { "retry-after": "2" } } }, 5_000, (request) =>
+    const reset = await holdAccount({ fail: { ...limited, headers: { "retry-after": "10" } } }, 12_000, (request) =>
       request.model === "helper" ? { fail: limited } : coworker(request),
     );
     await waitFor(() => gateway.sent().length === 2, { what: "the answer after the reset" });

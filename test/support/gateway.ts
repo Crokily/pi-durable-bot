@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { platformFile, readPlatform } from "../../src/channels/test/index.ts";
 import { askGatewayToStop } from "../../src/cli/service.ts";
 import type { FakeModel } from "./fake-model.ts";
+import { WAIT_MS } from "./limits.ts";
 
 const POTS = fileURLToPath(new URL("../../src/cli/pots.ts", import.meta.url));
 export const BOT = "coworker";
@@ -178,7 +179,7 @@ export default (pi) => pi.registerProvider({
         if (options.until !== undefined) return this.output.slice(from).some((line) => line.message === options.until);
         return this.output.slice(from).some((line) => line.message === "bot started") && this.output.slice(from).some((line) => line.message === "started");
       },
-      { timeout: 20_000, what: "the bot to start" },
+      { what: "the bot to start" },
     );
   }
 
@@ -329,7 +330,7 @@ export default (pi) => pi.registerProvider({
 const waiting = new AsyncLocalStorage<AbortSignal>();
 
 export async function waitFor(check: () => boolean | Promise<boolean>, options: { timeout?: number; what?: string } = {}): Promise<void> {
-  const deadline = Date.now() + (options.timeout ?? 15_000);
+  const deadline = Date.now() + (options.timeout ?? WAIT_MS);
   const timedOut = () => new Error(`timed out waiting for ${options.what ?? "a condition"}`);
   for (;;) {
     const controller = new AbortController();

@@ -360,10 +360,9 @@ describe("memory", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model });
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
-    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    await waitFor(() => gateway.sent().length === 1 && Number(state("memory_cursor")) > 0, { what: "the reply, and what the run left to remember" });
     await pause(1_000);
     expect(model.requests.filter((request) => isMemoryPass(request) || isTidy(request))).toEqual([]);
-    expect(Number(state("memory_cursor"))).toBeGreaterThan(0);
     const system = agentRequests(model).at(-1)!.system;
     expect(system).toContain("# Memory\n\nYour memory is at");
     expect(system).toContain("source: <who said or showed it, where, when>");

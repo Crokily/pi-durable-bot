@@ -414,6 +414,10 @@
   };
 
   // What the page would play goes to the recording and the meter, and not to the speakers of this computer.
+  // A meter holds the newest 0.7 s, so a look that a busy computer makes late still finds what was loud before it.
+  const SEEN = 32_768;
+  const PIECE = 2_048;
+  const LOUD = 0.012;
   const meters = new Map();
   const hear = (node) => {
     own.add(node);
@@ -424,8 +428,8 @@
     let ear = meters.get(c);
     if (!ear) {
       const meter = c.createAnalyser();
-      meter.fftSize = 2048;
-      meters.set(c, (ear = { meter, samples: new Float32Array(2048) }));
+      meter.fftSize = SEEN;
+      meters.set(c, (ear = { meter, samples: new Float32Array(SEEN) }));
       if (c === audio()) connect.call(meter, room);
       else {
         const out = c.createMediaStreamDestination();
@@ -452,15 +456,22 @@
       this.volume = 0;
     },
   });
-  seat.level = () => {
-    let top = 0;
-    for (const { meter, samples } of meters.values()) {
+  // For how many ms it has been quiet, or null when nothing was loud in the time since the last look.
+  seat.quietFor = (since) => {
+    let quiet = null;
+    for (const [{ sampleRate }, { meter, samples }] of meters) {
       meter.getFloatTimeDomainData(samples);
-      let sum = 0;
-      for (const x of samples) sum += x * x;
-      top = Math.max(top, Math.sqrt(sum / samples.length));
+      const from = Math.max(0, SEEN - Math.max(PIECE, (since / 1000) * sampleRate));
+      for (let end = SEEN; end - PIECE >= from; end -= PIECE) {
+        let sum = 0;
+        for (let i = end - PIECE; i < end; i++) sum += samples[i] ** 2;
+        if (Math.sqrt(sum / PIECE) <= LOUD) continue;
+        const ms = ((SEEN - end) / sampleRate) * 1000;
+        quiet = quiet === null ? ms : Math.min(quiet, ms);
+        break;
+      }
     }
-    return top;
+    return quiet;
   };
 
   // The last five minutes of what the others say, for a command of the bot that turns speech into text.
@@ -694,13 +705,16 @@
     waiting: [...new Set(queue.map((x) => x.id))].filter((id) => id !== speaking?.id),
   });
 
+  let lookedAt = Date.now();
   setInterval(() => {
     const now = Date.now();
-    const loud = state === "in" && seat.level() > 0.012;
+    const quiet = state === "in" ? seat.quietFor(now - lookedAt) : null;
+    const loud = quiet !== null;
+    lookedAt = now;
     if (loud) {
-      loudAt = now;
+      loudAt = now - quiet;
       stirred();
-      utterances.sound(now);
+      utterances.sound(loudAt);
     }
     utterances.tick(now);
     speak();

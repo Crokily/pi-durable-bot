@@ -152,6 +152,16 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(happened.filter((each) => each.text?.includes("cannot read"))).toHaveLength(1);
   });
 
+  test("a page that a busy computer holds up still knows when the last sound was", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    await inPage(channel, `(async () => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); const wait = (ms) => new Promise((r) => setTimeout(r, ms)); await fake.caption(7, 2, "the plan costs twenty"); await wait(1000); fake.soundEnds = Date.now() + 250; o.stop(c.currentTime + 0.25); for (const end = Date.now() + 550; Date.now() < end; ); })(), 1`);
+    const at = (await until(() => said("the plan costs twenty"))).at - ((await inPage(channel, "fake.soundEnds")) as number);
+    expect(at).toBeGreaterThan(440);
+    expect(at).toBeLessThan(900);
+  });
+
   test("a person whose tile the page folds away is still in the call, until the page counts one less", async () => {
     useMeetScript();
     const channel = await open();
@@ -570,6 +580,8 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await channel.call("press", { button: "Not now" })).toMatchObject({ done: true });
     await inPage(channel, `(() => { const box = document.createElement("div"); box.id = "settings"; box.setAttribute("role", "dialog"); box.innerHTML = 'Settings <span role="combobox" aria-label="Meeting language">Chinese</span><button aria-label="Close dialog" onclick="this.parentElement.remove()">x</button>'; document.body.append(box); return 1; })()`);
     await until(() => inPage(channel, "!document.getElementById('settings')"));
+    await inPage(channel, `(() => { const box = document.createElement("div"); box.setAttribute("role", "dialog"); box.innerHTML = 'Settings Microphone <span role="combobox" aria-label="Meeting language" hidden>Chinese</span><button>Studio sound</button><button>Close dialog</button>'; document.body.append(box); setTimeout(() => box.remove(), 2_500); return 1; })()`);
+    await sleep(2_600);
     await window_("This call is being recorded", "Leave", "Join now");
     expect(await until(() => happened.find((each) => each.text?.startsWith("This call is being recorded")))).toMatchObject({ kind: "system", text: 'This call is being recorded (its buttons: Leave, Join now) "Join now" was pressed' });
     expect(await inPage(channel, "fake.pressed")).toBe("Join now");

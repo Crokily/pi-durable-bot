@@ -365,8 +365,10 @@
   // While the page still loads, the window with the choice of language can come late, or come again after it was closed.
   let settled = Infinity;
   const LATE = 15_000;
-  const languageBox = () => [...document.querySelectorAll('[role=combobox][aria-label="Meeting language"]')].find(seen);
-  const closesSoon = (box) => Date.now() < settled + LATE && box.contains(languageBox() ?? null);
+  const LANGUAGE = '[role=combobox][aria-label="Meeting language"]';
+  const languageBox = () => [...document.querySelectorAll(LANGUAGE)].find(seen);
+  // The window can stand at another of its pages, where the choice of language is there and not seen.
+  const closesSoon = (box) => Date.now() < settled + LATE && box.querySelector(LANGUAGE) !== null;
   setInterval(() => {
     if (Date.now() > settled && Date.now() < settled + LATE && languageBox()) find(/^Close dialog/i)?.click();
   }, 500);

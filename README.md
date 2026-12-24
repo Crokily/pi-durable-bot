@@ -39,7 +39,7 @@ Ask from your phone, and it only bothers you when it has to. 30+ companies use i
 
 ## The chat apps you already use
 
-Slack, Discord, Telegram, Feishu/Lark and WeChat, with Microsoft Teams and WhatsApp as previews; QQ is next. It also gets an email address of its own. [What works where](#channels).
+Slack, Discord, Telegram, Feishu/Lark and WeChat, with Microsoft Teams and WhatsApp as previews; QQ is next. It also gets an email address of its own, and takes part in Google Meet calls. [What works where](#channels).
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="Tell it which app. It sets itself up there: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (preview) and WhatsApp (preview). One bot in several apps at once, one memory across all of them."></p>
 
@@ -87,7 +87,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag and Meta Muse are closed products
 | **Source code** | Open, MIT | Closed | Closed | Closed | Closed | Closed |
 | **Where it runs** | Your server, your VM, your office box | SpaceXSI's cloud; your desktop if you allow | OpenAI's cloud; your computer optional | Anthropic's cloud; the Mac app can use apps you allow | Anthropic's cloud; optional self-hosted runners, the service stays hosted | Meta's cloud; the Mac app can use what you allow |
 | **Model** | Any: your subscription login, 40+ providers, or a local model | SpaceXSI picks per task; no model picker | OpenAI's | Claude | Claude | Meta's |
-| **Where you talk to it** | Slack, Discord, Telegram, Feishu and Lark, personal WeChat, email (its own address), Microsoft Teams and WhatsApp (previews); QQ next ([Channels](#channels)) | Desktop and mobile apps, Apple Watch, X; Slack and Teams for team bots | ChatGPT, Slack, email; texting in beta | Its own app (iOS, Android, Mac) and the web | Slack | Muse app, WhatsApp, Instagram, Messenger, Facebook |
+| **Where you talk to it** | Slack, Discord, Telegram, Feishu and Lark, personal WeChat, email (its own address), Microsoft Teams, WhatsApp and Google Meet calls (previews); QQ next ([Channels](#channels)) | Desktop and mobile apps, Apple Watch, X; Slack and Teams for team bots | ChatGPT, Slack, email; texting in beta | Its own app (iOS, Android, Mac) and the web | Slack | Muse app, WhatsApp, Instagram, Messenger, Facebook |
 | **Your data** | Stays on your machine, in each bot's folder | Sent to SpaceXSI | Sent to OpenAI | Sent to Anthropic | Sent to Anthropic | Sent to Meta |
 | **Custom work** | Anything. Change the code, add tools, connect your own systems | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows | What the vendor allows |
 
@@ -195,6 +195,8 @@ One bot can be in several chat apps at once, with one memory. Tell it which app 
 **Best for a team: Slack, Discord, and Feishu and Lark.** There the bot reads every message of a group, anyone on the team can talk to it, and bots hear each other, so several can work together in one group. Telegram works for groups, but its bots hear each other only once Telegram's Bot-to-Bot Communication Mode is on. Personal WeChat is for one person and one bot. WhatsApp is a business number that each person talks with apart.
 
 **Email.** The bot gets an email address of its own, like a new coworker: a free one from AgentMail, or one on your own domain. Forward it an email to work on, or copy it when you set a meeting time with someone, and it answers everyone. It wakes only for the people you allow.
+
+**Google Meet** (preview). Send the bot the link of a call and it takes part: it hears who says what, sees the call, speaks, types, reacts and presents. [Meetings](docs/meetings.md).
 
 The bot also talks with you on its computer, in a terminal (`pots chat`) or in a browser (`pots chat --browser`, or `--link` for another device). QQ is next. Want another app? [Open an issue](https://github.com/Crokily/pi-durable-bot/issues/new). Each app is one adapter in [`src/channels/`](src/channels); the core stays the same.
 

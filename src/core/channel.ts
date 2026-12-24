@@ -2,7 +2,7 @@ import { Schema } from "effect";
 
 export type Address = string;
 
-export const PlaceKind = Schema.Literals(["channel", "dm", "group", "forum", "document"]);
+export const PlaceKind = Schema.Literals(["channel", "dm", "group", "forum", "document", "call"]);
 export type PlaceKind = typeof PlaceKind.Type;
 
 export const PlaceInfo = Schema.Struct({
@@ -165,6 +165,33 @@ export interface AutomaticLine {
   readonly answering: Address;
 }
 
+export const CALL_FILES = { folder: "calls", days: 1 } as const;
+
+export interface Recording {
+  readonly of: "sound" | "picture";
+  readonly since: number;
+  readonly until?: number;
+  readonly path: string;
+}
+
+export interface Scene {
+  readonly inside: boolean;
+  readonly people: readonly string[];
+  readonly sends: string;
+  readonly saying?: { readonly text: string; readonly soFar: string };
+  readonly waiting?: readonly string[];
+  readonly picture?: string;
+  readonly noPicture?: string;
+  readonly recordings: readonly Recording[];
+}
+
+export interface LiveCalls {
+  thinking(): string | undefined;
+  scene(place: Address): Promise<Scene | undefined>;
+  picture(name: string): Uint8Array | undefined;
+  leave(): Promise<void>;
+}
+
 export interface ChannelAdapter {
   readonly id: string;
   readonly me: PersonInfo | undefined;
@@ -185,11 +212,13 @@ export interface ChannelAdapter {
   call(method: string, params: Record<string, unknown>): Promise<unknown>;
   fetchFile?(file: FileInfo, signal: AbortSignal): Promise<Uint8Array | AsyncIterable<Uint8Array>>;
   readonly working?: WorkingSign;
+  readonly live?: LiveCalls;
 }
 
 export interface WorkingSign {
   readonly every: number;
   readonly on?: "message";
+  readonly whileWorking?: true;
   show(at: Address, signal?: AbortSignal): Promise<void>;
   stop?(at: Address): Promise<void>;
 }
@@ -209,6 +238,8 @@ export interface ChannelEnv {
   readonly botDir: string;
   readonly botName: string;
   readonly http?: ChannelHttp;
+  readonly screen?: Readonly<Record<string, string>>;
+  readonly outliving?: (argv: readonly string[]) => readonly string[];
   log(message: string, data?: Record<string, unknown>): void;
 }
 

@@ -23,9 +23,9 @@ export function localMinute(ms: number): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
-export function formatClock(ms: number, now = Date.now()): string {
+export function formatClock(ms: number, now = Date.now(), seconds = false): string {
   const parts = Object.fromEntries(TIME_FORMAT.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
   const today = Object.fromEntries(TIME_FORMAT.formatToParts(new Date(now)).map((part) => [part.type, part.value]));
   const day = parts.year === today.year && parts.month === today.month && parts.day === today.day ? "" : `${parts.year}-${parts.month}-${parts.day} `;
-  return `${day}${parts.hour}:${parts.minute} (${parts.timeZoneName})`;
+  return `${day}${parts.hour}:${parts.minute}${seconds ? `:${parts.second}` : ""} (${parts.timeZoneName})`;
 }

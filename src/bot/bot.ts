@@ -11,7 +11,7 @@ import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
-import { type ChildFailure, type ChildInfo, describeChild, failureRequestId } from "../agent/children.ts";
+import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
 import { type Codemode, createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
@@ -22,7 +22,7 @@ import { createJudge } from "../agent/judge.ts";
 import { Mcp, type Seen } from "../agent/mcp.ts";
 import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
-import { CommandScopes, scopeSupport } from "../agent/scopes.ts";
+import { CommandScopes, outlivingCommand, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
 import { loadChannel, validateChannel } from "../channels/load.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
@@ -153,6 +153,11 @@ const NO_SKILLS = "Skills: none found.";
 const WORKING_MIN_RESPOND = 0.8;
 const CONTEXT_SECTION_NAME = "memory";
 
+function callThinking(own: BotDefinition["thinking"], call: ChannelAdapter["live"]): BotDefinition["thinking"] {
+  const asked = THINKING_LEVELS.find((level) => level === call?.thinking());
+  return asked && THINKING_LEVELS.indexOf(asked) < THINKING_LEVELS.indexOf(own) ? asked : own;
+}
+
 function liveModel(definition: BotDefinition): string {
   return JSON.stringify([definition.model, definition.thinking]);
 }
@@ -164,6 +169,8 @@ function liveChannel(channel: ChannelConfig, botName: string): string {
 function wakeFromSets(definition: BotDefinition): Map<string, ReadonlySet<Address>> {
   return new Map(definition.channels.flatMap((channel) => (Array.isArray(channel.wakeFrom) ? [[channel.id, new Set(channel.wakeFrom as readonly string[])] as const] : [])));
 }
+
+const showsWork = ({ channels }: Gateway, place: Address) => channels.find((channel) => channel.owns(place))?.working?.whileWorking === true;
 
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
   const answers = (event: WakeEvent) => ANSWER_KINDS.has(event.kind);
@@ -310,6 +317,9 @@ export class Bot implements WakeTarget {
         return this.#tellEnded(ran, error, endedAt);
       });
     });
+    this.#agent.onChildrenChange(() => {
+      for (const place of this.#working.places) if (showsWork(this.#gateway, place)) this.#showNewest(place);
+    });
     this.#agent.onRetryChange((retry) => {
       if (retry) this.#tellStuck();
     });
@@ -359,6 +369,7 @@ export class Bot implements WakeTarget {
     const current = () => (bot ? bot.#definition : definition);
     const settings = () => current().settings;
     const judge = createJudge(definition.judge, env.models, () => current().model);
+    const ownJudge = createJudge("main", env.models, () => current().model)!;
     let startLists: Map<string, ReadonlySet<Address>> | undefined;
     const without = new Set<string>([...SCREEN_VARIABLES, "POTS_FROM", "POTS_CHILD"]);
     const shellEnv: Record<string, string> = {
@@ -385,6 +396,7 @@ export class Bot implements WakeTarget {
     const gateway = await Gateway.open(sql, {
       bot: id,
       judge: () => (bot ? bot.#judge : judge),
+      callJudge: () => ownJudge,
       settings,
       wakeFrom: (channel) => (bot ? bot.#wakeFrom : (startLists ??= wakeFromSets(definition))).get(channel),
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
@@ -487,6 +499,7 @@ export class Bot implements WakeTarget {
     const indexes = async () => ({ own: await loadIndex(folders.own), shared: await loadIndex(folders.shared) });
     const notes: MemoryNote[] = [];
     const agent = await Agent.open({
+      callPictures: { folder: paths.files, unkept: (name) => gateway.channels.map((channel) => channel.live?.picture(name)).find((bytes) => bytes !== undefined) },
       database: sql,
       secrets,
       models: env.models,
@@ -740,6 +753,7 @@ export class Bot implements WakeTarget {
       if (desired.has(id)) continue;
       await attempt(async () => {
         live.delete(id);
+        await this.#gateway.channels.find((channel) => channel.id === id)?.live?.leave();
         await this.#gateway.removeChannel(id);
       });
     }
@@ -763,10 +777,16 @@ export class Bot implements WakeTarget {
   }
 
   #loadChannel(config: ChannelConfig, botName = this.#definition.name): Promise<ChannelAdapter> {
+    const scopes = this.#scopes?.support;
+    const screen = () => screenOf(this.#definition.screen, process.env).env;
     return loadChannel(config, {
       botDir: this.paths.dir,
       botName,
       http: this.#env.pages.channelHttp(this.id, config.id),
+      get screen() {
+        return screen();
+      },
+      ...(scopes ? { outliving: (argv: readonly string[]) => outlivingCommand(scopes, this.id, argv) } : {}),
       log: (message, data) => this.#print(`${config.id}: ${message}`, data),
     });
   }
@@ -806,6 +826,7 @@ export class Bot implements WakeTarget {
     const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
     const text = renderPlaceWake(wake, await this.#agent.contextStatus(), channel?.me, children, this.#agent.backgroundCommands());
     const event = waitedOn(wake);
+    const shows = event ?? (showsWork(this.#gateway, wake.place.address) ? wake.events.at(-1) : undefined);
     const about = event ?? wake.events.at(-1);
     const at = channel?.working?.on === "message" ? (about?.message ?? about?.thread) : (about?.thread ?? about?.message);
     const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
@@ -817,9 +838,11 @@ export class Bot implements WakeTarget {
       await this.#sql
         .run("UPDATE bot_wakes SET waited = 1 WHERE id = ?", wake.id)
         .catch((error: unknown) => this.#print("could not keep that people wait on a wake", { error: String(error) }));
+    }
+    if (shows) {
       const waiting = this.#agent.retry !== undefined;
-      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, event.at, !waiting);
-      if (waiting) this.#tellStuck();
+      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, shows.at, !waiting);
+      if (event && waiting) this.#tellStuck();
     }
     return delivered;
   }
@@ -883,6 +906,8 @@ export class Bot implements WakeTarget {
     more: { person?: boolean; command?: string; dm?: boolean; told?: string } = {},
   ): Promise<Delivered> {
     const again = await this.#agent.submitted(id);
+    const channel = place === undefined ? undefined : this.#gateway.channels.find((each) => each.owns(place));
+    await this.#configureModel({ ...this.#definition, thinking: callThinking(this.#definition.thinking, channel?.live) });
     const down = this.#gateway.downChannels.filter((channel) => channel.reason !== undefined && channel.id !== more.told);
     if (down.length > 0) text = `${text}\n${renderDisconnected(down)}`;
     const notes = again ? [] : this.#notes.splice(0);
@@ -1110,16 +1135,17 @@ export class Bot implements WakeTarget {
     const started = Date.now();
     const sent = await this.#gateway.send(sendId, to, text, this.#agent.runInputs ?? [], trace);
     this.#touch(sent.place);
-    if (sent.place) this.#answered(sent.place, (typing) => typing.wanted <= started);
+    if (sent.place && !showsWork(this.#gateway, sent.place)) this.#answered(sent.place, (typing) => typing.wanted <= started);
     return sent;
   }
 
   async beforeSend(place: Address): Promise<void> {
     this.#postedAt.set(place, Date.now());
-    await this.#working.beforeSend(place);
+    if (!showsWork(this.#gateway, place)) await this.#working.beforeSend(place);
   }
 
   ownMessage(place: Address, at: number): void {
+    if (showsWork(this.#gateway, place)) return;
     const posted = this.#postedAt.get(place) ?? -Infinity;
     this.#answered(place, (typing) => typing.eventAt < at || typing.wanted <= posted);
   }
@@ -1205,7 +1231,7 @@ export class Bot implements WakeTarget {
     let newest: Typing | undefined;
     for (const typing of this.#typing.values()) if (typing.place === place && typing.shown && (!newest || later(typing, newest))) newest = typing;
     if (newest) this.#working.start(place, newest.at, newest.since);
-    else this.#working.stop(place);
+    else if (!showsWork(this.#gateway, place) || this.#workingChildren(place).length === 0) this.#working.stop(place);
   }
 
   #followRun(inputs: readonly string[] | undefined): void {

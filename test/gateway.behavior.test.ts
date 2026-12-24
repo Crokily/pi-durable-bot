@@ -219,7 +219,7 @@ describe("system messages", { timeout: 60_000 }, () => {
 });
 
 describe("saved files", { timeout: 60_000 }, () => {
-  it("deletes what is in files/tmp/ 30 days after it was saved, and nothing outside it", async () => {
+  it("deletes what is in files/tmp/ 30 days after it was saved, the sound and picture of a call after a day, and nothing outside it", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });
     const tmp = join(gateway.botDir, "files", "tmp");
@@ -231,11 +231,15 @@ describe("saved files", { timeout: 60_000 }, () => {
     };
     file(join(tmp, "test_general_m-1", "1", "old.txt"), 31);
     file(join(tmp, "test_general_m-2", "1", "recent.txt"), 29);
+    file(join(tmp, "calls", "abc_1222-0900", "sound-090000.webm"), 1.1);
+    file(join(tmp, "calls", "abc_1222-0900", "picture-090000.mp4"), 0.9);
     file(join(gateway.botDir, "files", "kept.txt"), 31);
     file(join(gateway.botDir, "workspace", "kept.txt"), 31);
 
     await gateway.start();
     await waitFor(() => !existsSync(join(tmp, "test_general_m-1")), { what: "the old file's folder to be deleted" });
+    await waitFor(() => !existsSync(join(tmp, "calls", "abc_1222-0900", "sound-090000.webm")), { what: "the old sound of a call to be deleted" });
+    expect(existsSync(join(tmp, "calls", "abc_1222-0900", "picture-090000.mp4"))).toBe(true);
     expect(existsSync(join(tmp, "test_general_m-2", "1", "recent.txt"))).toBe(true);
     expect(existsSync(join(gateway.botDir, "files", "kept.txt"))).toBe(true);
     expect(existsSync(join(gateway.botDir, "workspace", "kept.txt"))).toBe(true);

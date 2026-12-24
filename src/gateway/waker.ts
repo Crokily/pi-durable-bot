@@ -1,7 +1,7 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
 import type { Address, FileInfo, Happening, PlaceInfo } from "../core/channel.ts";
-import { type Judge, JudgeRefused } from "../core/judge.ts";
-import type { MessageShown, OwnMessage, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
+import { type Judge, type JudgeAnswer, JudgeRefused } from "../core/judge.ts";
+import type { MessageShown, OwnMessage, Happened, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
@@ -25,6 +25,14 @@ const DATA_CHARS = 4_000;
 const RECEIPT_MESSAGES = 5;
 
 const JUDGE_RETRY_MS = [2_000, 8_000] as const;
+
+const CALL_JUDGE_MS = 8_000;
+
+const SINCE_IN_CALL = 200;
+
+const CALL_CONTEXT_MESSAGES = 100;
+
+const JUDGE_REST_MS = 30_000;
 
 export const DELIVER_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 
@@ -51,6 +59,11 @@ export interface WakerHooks {
 interface WaitedImage {
   readonly info: FileInfo;
   readonly image: NewImage;
+}
+
+interface AskAgain {
+  readonly at: number;
+  readonly words: readonly string[];
 }
 
 interface Batch {
@@ -83,6 +96,8 @@ export class Waker extends Context.Service<
       const batches = new Map<string, Batch>();
       const lastDecision = new Map<string, Fiber.Fiber<void>>();
       const timers = yield* FiberMap.make<string>();
+      const askAgain = new Map<string, AskAgain>();
+      let judgeFailed: { readonly at: number; readonly error: string } | undefined;
       const deciding = yield* FiberSet.make();
       let target: WakeTarget | undefined;
       let stopped = false;
@@ -120,15 +135,18 @@ export class Waker extends Context.Service<
           config.print("wake", { reason: wake.reason, place: wake.place.address, events: wake.events.length });
         });
 
-      const decide = (events: UndecidedEvent[], links: readonly Tracer.AnySpan[]) =>
-        Effect.gen(function* () {
+      const decide = (batch: Batch) => {
+        const all = batch.events;
+        const call = all[0]!.place_kind === "call";
+        const events = call ? newestOfEach(all) : all;
+        return Effect.gen(function* () {
           if (!target) return yield* Effect.fail(new NoWakeTarget({ message: "no wake target" }));
           const bot = target;
           const first = events[0]!;
           const place: PlaceInfo = first.place
             ? { address: first.place, kind: first.place_kind ?? "channel", ...(first.place_name ? { name: first.place_name } : {}) }
             : { address: `${first.channel}:`, kind: "channel", name: first.channel };
-          const ids = events.map((event) => event.id);
+          const ids = all.map((event) => event.id);
           const id = (reason: string) => `${reason}:${place.address}:${ids.at(-1)}`;
           yield* Effect.annotateCurrentSpan({ place: place.address, events: ids.join(",") });
 
@@ -140,35 +158,74 @@ export class Waker extends Context.Service<
                 decision = "steer";
                 judged = undefined;
               }
-              const content = yield* withContent(events, files);
-              const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}) };
+              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
+              const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}), ...now };
               yield* log.recordWake(wake, ids, decision);
               yield* handOver(bot, wake);
             });
 
-          if (bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
+          if (!call && bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
           if (place.kind === "dm" && events.some(known)) return yield* deliver("dm", "dm");
           if (events.some((event) => event.mentions_me)) return yield* deliver("mention", "mention");
           if (events.some(answersMe)) return yield* deliver("interaction", "interaction");
 
-          const judge = config.judge();
-          if (!judge) return yield* deliver("heard", "heard");
           const settings = config.settings();
-          const answer = yield* Effect.result(askJudge(judge, bot, place, events, settings));
-          if (Result.isFailure(answer)) {
-            config.print("judge failed", { place: place.address, error: failureText(answer.failure) });
-            return yield* deliver("relevant", "relevant", { error: failureText(answer.failure) });
-          }
+          const ask = (judge: Judge) =>
+            askJudge(judge, bot, place, events, settings).pipe(
+              Effect.tapError((failure) => Effect.sync(() => config.print("judge failed", { place: place.address, error: failureText(failure) }))),
+              Effect.result,
+            );
+          const now = yield* Clock.currentTimeMillis;
+          const set = config.judge();
+          const judge = call && judgeFailed && now < judgeFailed.at + JUDGE_REST_MS ? undefined : set;
+          let answer = judge && (yield* ask(judge));
+          if (answer && Result.isSuccess(answer)) judgeFailed = undefined;
+          else if (answer && call) judgeFailed = { at: now, error: failureText(answer.failure) };
+          const own = call && (!answer || Result.isFailure(answer)) ? config.callJudge?.() : undefined;
+          if (own) answer = yield* ask(own);
+          const again = answer && Result.isSuccess(answer) ? answer.success.again : undefined;
+          if (again) askAgain.set(place.address, { at: now + again.inMs, words: again.words });
+          else askAgain.delete(place.address);
+          if (!answer) return yield* deliver("heard", "heard");
+          if (Result.isFailure(answer)) return yield* deliver("relevant", "relevant", { error: failureText(answer.failure) });
           const { related, respond } = answer.success;
           config.print("judge", { place: place.address, events: ids.length, related, respond });
-          if (related >= settings.judgeThreshold && respond >= settings.judgeThreshold) return yield* deliver("relevant", "relevant", answer.success);
-          if (bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
+          const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
+          if (wanted(answer.success, settings)) return yield* deliver("relevant", "relevant", { ...answer.success, ...by });
+          if (!call && bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
           yield* log.setWake(ids, "judge_no");
           yield* Effect.annotateCurrentSpan({ reason: "judge_no" });
         }).pipe(
           Effect.ensuring(Effect.forEach(events, (event) => attachments.drop(event), { discard: true })),
-          Effect.withSpan("wake", { root: true, links: links.map((span) => ({ span, attributes: { [LINK]: "event" } })) }),
+          Effect.withSpan("wake", { root: true, links: batch.spans.map((span) => ({ span, attributes: { [LINK]: "event" } })) }),
         );
+      };
+
+      const gathersFor = (key: string, batch: Batch, now: number): number => {
+        const again = askAgain.get(key);
+        if (!again) return 0;
+        const said = (event: UndecidedEvent, word: string) => event.text?.toLowerCase().includes(word.toLowerCase());
+        if (batch.events.some((event) => atOnce(event) || again.words.some((word) => said(event, word)))) return 0;
+        return Math.max(0, again.at - now);
+      };
+
+      const callNow = (place: Address, ids: readonly number[]) =>
+        Effect.gen(function* () {
+          const live = channels.list().find((channel) => channel.owns(place))?.live;
+          const [scene, { count, newest }] = yield* Effect.all(
+            [Effect.promise(async () => live?.scene(place).catch(() => undefined)), log.sinceLastWake(place, ids, SINCE_IN_CALL)],
+            { concurrency: "unbounded" },
+          );
+          const happened = newest.map((event): Happened => ({
+            kind: event.kind,
+            at: event.at,
+            fromMe: event.from_me === 1,
+            ...(event.person ? { person: { address: event.person, ...(event.person_name ? { name: event.person_name } : {}) } } : {}),
+            ...(event.text !== null ? { text: event.text } : {}),
+            ...(event.changed ? { changed: true as const } : {}),
+          }));
+          return { ...(scene ? { scene } : {}), ...(count ? { since: { count, newest: happened } } : {}) };
+        });
 
       const askJudge = (judge: Judge, bot: WakeTarget, place: PlaceInfo, events: UndecidedEvent[], settings: WakerSettings) =>
         Effect.gen(function* () {
@@ -176,7 +233,7 @@ export class Waker extends Context.Service<
           const waited = yield* judgeImages(judge, events, yield* describeAll);
           const latest: NewEvent[] = yield* describeAll;
           const images = stillThere(waited, latest);
-          const limit = settings.judgeContextMessages;
+          const limit = place.kind === "call" ? Math.max(CALL_CONTEXT_MESSAGES, settings.judgeContextMessages) : settings.judgeContextMessages;
           const forum = place.kind === "forum";
           const newest = latest.reduce((a, b) => (b.at > a.at || (b.at === a.at && (b.message?.seq ?? 0) > (a.message?.seq ?? 0)) ? b : a));
           const end = { at: newest.at, seq: newest.kind === "message" && newest.message ? newest.message.seq : Number.MAX_SAFE_INTEGER };
@@ -261,11 +318,15 @@ export class Waker extends Context.Service<
               input = build(history, withImages);
             }
           }
-          const waits: number[] = [...JUDGE_RETRY_MS];
+          const call = place.kind === "call";
+          const waits: number[] = call ? [] : [...JUDGE_RETRY_MS];
           for (;;) {
             const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan));
             const judged = input;
-            const result = yield* Effect.result(Effect.tryPromise({ try: () => judge.judge(judged, span && telemetry.view(span)), catch: (cause) => cause }));
+            const ask = Effect.tryPromise({ try: () => judge.judge(judged, span && telemetry.view(span)), catch: (cause) => cause });
+            const result = yield* Effect.result(
+              call ? Effect.timeoutOrElse(ask, { duration: CALL_JUDGE_MS, orElse: () => Effect.fail<unknown>(new Error(`the judge did not answer within ${CALL_JUDGE_MS / 1_000} s`)) }) : ask,
+            );
             if (Result.isSuccess(result)) {
               yield* Effect.annotateCurrentSpan({ related: result.success.related, respond: result.success.respond, history, images: withImages ? images.length : 0 });
               return result.success;
@@ -400,19 +461,27 @@ export class Waker extends Context.Service<
           Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => config.print("wake decision failed", { place, error: failureText(Cause.squash(cause)) })),
         );
 
-      const flush = (key: string) =>
+      const flush = (key: string): Effect.Effect<void> =>
         Effect.uninterruptible(
           Effect.suspend(() => {
             const batch = batches.get(key);
             if (!batch) return Effect.void;
-            batches.delete(key);
+            const call = batch.events[0]!.place_kind === "call";
+            if (!call) batches.delete(key);
             const previous = lastDecision.get(key);
             const decision = Effect.gen(function* () {
               if (previous) {
                 yield* Fiber.await(previous);
                 if (stopped) return;
               }
-              yield* decide(batch.events, batch.spans);
+              if (!call) return yield* decide(batch);
+              const newest = batches.get(key);
+              if (!newest) return;
+              const wait = gathersFor(key, newest, yield* Clock.currentTimeMillis);
+              if (wait > 0) return void (yield* FiberMap.run(timers, key, Effect.andThen(Effect.sleep(wait), flush(key))));
+              yield* FiberMap.remove(timers, key);
+              batches.delete(key);
+              yield* decide(newest);
             }).pipe(reportFailure(key));
             return Effect.map(FiberSet.run(deciding, decision), (fiber) => void lastDecision.set(key, fiber));
           }),
@@ -449,6 +518,7 @@ export class Waker extends Context.Service<
         },
         ownMessage: (place, at) =>
           Effect.sync(() => {
+            askAgain.delete(place);
             try {
               target?.ownMessage?.(place, at);
             } catch (error) {
@@ -468,6 +538,7 @@ export class Waker extends Context.Service<
             batch.events.push(event);
             batch.ids.add(event.id);
             if (Option.isSome(span)) batch.spans.push(span.value);
+            if (event.place_kind === "call") return yield* flush(key);
             if (atOnce(event) && channels.running(event.channel)) {
               yield* FiberMap.remove(timers, key);
               return yield* flush(key);
@@ -480,6 +551,7 @@ export class Waker extends Context.Service<
           yield* Deferred.succeed(stopping, undefined);
           yield* FiberMap.clear(timers);
           batches.clear();
+          askAgain.clear();
           yield* attachments.stop;
           yield* FiberSet.awaitEmpty(deciding);
           lastDecision.clear();
@@ -488,6 +560,12 @@ export class Waker extends Context.Service<
     }),
   );
 }
+
+function newestOfEach(events: readonly UndecidedEvent[]): UndecidedEvent[] {
+  return events.filter((event, index) => event.message === null || !events.some((other, at) => at > index && other.message === event.message));
+}
+
+const wanted = ({ related, respond }: JudgeAnswer, { judgeThreshold }: WakerSettings) => related >= judgeThreshold && respond >= judgeThreshold;
 
 const MESSAGE_KINDS = new Set(["message", "edit", "update"]);
 

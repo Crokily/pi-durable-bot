@@ -7,6 +7,7 @@ import {
   getSupportedThinkingLevels,
   isContextOverflow,
   type JsonObject,
+  type Message,
   type Model,
   type Models,
   type ProviderResponse,
@@ -53,8 +54,37 @@ export function createJudge(setting: JudgeSetting, models: Models, mainModel: ()
 const CHAT_JUDGE_PROMPT = `You judge events in a team chat for one team member. The user message is JSON: "state" has the team member, what they are responsible for, the time now, the place, the place as people see it in the chat app (its main view, and the open thread) with the new messages marked, and the new events; "questions" has two yes-or-no questions about the new events. Images of the new messages, if any, follow the JSON in order.
 For each question, give the probability from 0 to 1 that the answer is yes. Answer with only this JSON: {"related": <probability>, "respond": <probability>}`;
 
+const CALL_JUDGE_PROMPT = `
+
+This place is a live call. Each later user message has only what is new since the one before, with IDs of its own; the two questions stay the same.
+People there talk all the time, mostly with each other, and each question to you uses the team member's quota. So say also when you want to be asked again: "again": {"in_seconds": <seconds>, "words": [<words>]}. With the next question you get all that was said until then. in_seconds is how long someone who speaks to the team member may have to wait before it even hears them: people in a call expect an answer within a few seconds, and nobody waits half a minute. A question too many costs a little; a person who gets no answer thinks that it is broken.
+At a word that you name you are asked at once. Give the words with which people there call it, or would come back to what concerns it, as the captions of this call write them, wrong spellings too. They do not catch all: the captions write a name in ways nobody foresees (Probe became Chrome, GoPro and "to"), and people say "show that again" without any name. 0 seconds means at the next thing anyone says.`;
+
+const chatJudgePrompt = (input: JudgeInput) => (input.place.kind === "call" ? CHAT_JUDGE_PROMPT + CALL_JUDGE_PROMPT : CHAT_JUDGE_PROMPT);
+
+interface QuestionsSoFar {
+  readonly messages: readonly Message[];
+  readonly shown: ReadonlySet<string>;
+  readonly state: JsonObject;
+  readonly text: string;
+  readonly first: number;
+}
+
+const itemKey = ({ id: _id, new: _new, unread: _unread, ...item }: JsonObject) => JSON.stringify(item);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const viewOf = (state: JsonObject) => state.place_view as JsonObject[];
+
+function onlyNew(asked: QuestionsSoFar | undefined, state: JsonObject): string | undefined {
+  if (!asked || asked.text.length > 2 * asked.first || !viewOf(state).some((item) => asked.shown.has(itemKey(item)))) return undefined;
+  const fields = Object.entries(state).filter(([name, value]) => !same(value, asked.state[name]));
+  const events = state.new_events as JsonObject[];
+  const place_view = viewOf(state).filter((item) => !asked.shown.has(itemKey(item)) || (item.id !== undefined && events.some((event) => event.message === item.id)));
+  return JSON.stringify({ state: { ...Object.fromEntries(fields), place_view, new_events: events } }, null, 1);
+}
+
 function chatJudge(models: Models, mainModel: () => string): Judge {
   const chatModel = () => requireModel(models, mainModel(), (provider, id) => models.getModel(provider, id));
+  let asked: QuestionsSoFar | undefined;
   return {
     takesImages: async () => (await chatModel()).input.includes("image"),
     async fits(input) {
@@ -62,18 +92,21 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
       const limits = chatLimits(model);
       const { request, images } = await withImages(input, limits);
       const text = JSON.stringify(request, null, 1);
-      return fitsModel(CHAT_JUDGE_PROMPT + text, images, model.contextWindow) && fitsRequest(text, images, limits);
+      return fitsModel(chatJudgePrompt(input) + text, images, model.contextWindow) && fitsRequest(text, images, limits);
     },
     async judge(input, trace) {
       const model = await chatModel();
       const levels = getSupportedThinkingLevels(model);
       const reasoning = (["minimal", "low"] as const).find((level) => levels.includes(level));
       const { request, images } = await withImages(input, chatLimits(model));
-      const text = JSON.stringify(request, null, 1);
+      const more = input.place.kind === "call" ? onlyNew(asked, request.state) : undefined;
+      const before = more !== undefined && fitsModel(chatJudgePrompt(input) + asked!.text + more, images, model.contextWindow) ? asked : undefined;
+      const text = before ? more! : JSON.stringify(request, null, 1);
+      const messages: Message[] = [...(before?.messages ?? []), { role: "user", content: images.length ? [{ type: "text", text }, ...images.map((each) => each.image)] : text, timestamp: Date.now() }];
       const responses: ProviderResponse[] = [];
       const reply = await models.completeSimple(
         model,
-        { systemPrompt: CHAT_JUDGE_PROMPT, messages: [{ role: "user", content: images.length ? [{ type: "text", text }, ...images.map((each) => each.image)] : text, timestamp: Date.now() }] },
+        { systemPrompt: chatJudgePrompt(input), messages },
         // With no retention named, PI_CACHE_RETENTION=long gives the long cache entry: https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/api/anthropic-messages.ts#L84-L92
         {
           cacheRetention: "short",
@@ -86,7 +119,12 @@ function chatJudge(models: Models, mainModel: () => string): Judge {
         throw failure(reply.errorMessage ?? reply.stopReason, isContextOverflow(reply, model.contextWindow), responses.at(-1));
       }
       const answer = reply.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-      return parseAnswer(answer);
+      const parsed = parseAnswer(answer);
+      if (input.place.kind === "call") {
+        const shown = new Set([...(before?.shown ?? []), ...viewOf(request.state).map(itemKey)]);
+        asked = { messages: [...messages, reply], shown, state: request.state, text: (before?.text ?? "") + text + answer, first: before?.first ?? text.length };
+      }
+      return parsed;
     },
   };
 }
@@ -176,7 +214,7 @@ function failure(message: string, overflow: boolean, last: ProviderResponse | un
   return tooLong || refused ? new JudgeRefused(message, tooLong) : new Error(message);
 }
 
-export function judgeRequest(input: JudgeInput, imageNumbers: ReadonlyMap<number, number> = new Map()): { state: JsonObject; questions: Record<keyof JudgeAnswer, ClassifierQuestion> } {
+export function judgeRequest(input: JudgeInput, imageNumbers: ReadonlyMap<number, number> = new Map()): { state: JsonObject; questions: Record<Question, ClassifierQuestion> } {
   return { state: judgeState(input, imageNumbers), questions: judgeQuestions(input.name) };
 }
 
@@ -248,7 +286,9 @@ function judgeState(input: JudgeInput, imageNumbers: ReadonlyMap<number, number>
   };
 }
 
-function judgeQuestions(name: string): Record<keyof JudgeAnswer, ClassifierQuestion> {
+type Question = "related" | "respond";
+
+function judgeQuestions(name: string): Record<Question, ClassifierQuestion> {
   return {
     related: {
       type: "bool",
@@ -273,8 +313,10 @@ function probability(answer: ClassifierAnswer | undefined): number {
 
 function parseAnswer(text: string): JudgeAnswer {
   const json = /\{[\s\S]*\}/.exec(text)?.[0];
-  const value = json ? (JSON.parse(json) as Partial<Record<keyof JudgeAnswer, unknown>>) : undefined;
+  const value = json ? (JSON.parse(json) as { related?: unknown; respond?: unknown; again?: { in_seconds?: unknown; words?: unknown } }) : undefined;
   const valid = (n: unknown): n is number => typeof n === "number" && n >= 0 && n <= 1;
   if (!value || !valid(value.related) || !valid(value.respond)) throw new Error(`the judge did not answer with two probabilities: ${text.slice(0, 200)}`);
-  return { related: value.related, respond: value.respond };
+  const { in_seconds: seconds, words } = value.again ?? {};
+  const again = typeof seconds === "number" && seconds > 0 ? { inMs: seconds * 1_000, words: Array.isArray(words) ? words.filter((word) => typeof word === "string" && word.trim() !== "") : [] } : undefined;
+  return { related: value.related, respond: value.respond, ...(again ? { again } : {}) };
 }

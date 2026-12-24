@@ -89,6 +89,7 @@ export interface JudgeInput {
 export interface JudgeAnswer {
   readonly related: number;
   readonly respond: number;
+  readonly again?: { readonly inMs: number; readonly words: readonly string[] };
 }
 
 export class JudgeRefused extends Error {

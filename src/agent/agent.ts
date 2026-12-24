@@ -70,6 +70,7 @@ import {
   personWaits,
   WaitInterrupted,
 } from "./children.ts";
+import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
@@ -149,7 +150,17 @@ export function openDatabase(path: string): Promise<Database> {
   return openNodeSqliteDatabase(path);
 }
 
+const callPictures = (from: CallPictures) =>
+  hook(GenerationTask, {
+    beforeRequest: async (request, api) => {
+      if (api.conversationId !== ROOT_CONVERSATION_ID) return undefined;
+      const messages = await withCallPictures(request.messages, from);
+      return messages && { messages };
+    },
+  });
+
 export interface AgentOptions {
+  callPictures?: CallPictures;
   database: Database;
   secrets?: KnownSecrets;
   models: Models;
@@ -241,6 +252,7 @@ export class Agent {
   #runSince: number | undefined;
   #runSeen = false;
   readonly #runListeners = new Set<(inputs: readonly string[] | undefined) => void>();
+  readonly #childrenListeners = new Set<() => void>();
   #retry: { at: number; error: string } | undefined;
   readonly #retryListeners = new Set<(retry: { at: number; error: string } | undefined) => void>();
   #disposeView?: () => void;
@@ -497,7 +509,7 @@ export class Agent {
       name: "bot",
       tools: [...channelTools, screenTool],
       sections: options.sections.map((part) => section(part.name, render(part), { tag: false })),
-      hooks: [recordRefresh],
+      hooks: [recordRefresh, ...(options.callPictures ? [callPictures(options.callPictures)] : [])],
     });
     const firstText = async (conversation: ConversationId, name: string, context: Context) => {
       const page = await (await harness?.conversation(conversation, context))?.entries({ order: "ascending" }, 10, undefined, context);
@@ -916,6 +928,7 @@ export class Agent {
         .sort((a, b) => a.startedAt - b.startedAt);
       this.#children = list;
       changed(list);
+      for (const listener of this.#childrenListeners) listener();
     });
   }
 
@@ -1263,6 +1276,10 @@ export class Agent {
       if (error instanceof ConversationBusy) return false;
       throw error;
     }
+  }
+
+  onChildrenChange(listener: () => void): void {
+    this.#childrenListeners.add(listener);
   }
 
   onRunChange(listener: (inputs: readonly string[] | undefined) => void): void {

@@ -99,6 +99,7 @@ export class Recorder {
 export interface CoreOptions {
   readonly settings?: Partial<WakerSettings>;
   readonly judge?: Judge;
+  readonly callJudge?: Judge;
   readonly wakeFrom?: Readonly<Record<string, readonly string[]>>;
   readonly failTimer?: (timer: DueTimer) => boolean;
   readonly holdTimer?: (timer: DueTimer) => Promise<void> | undefined;
@@ -118,6 +119,7 @@ export const withCore = <A, E, R>(options: CoreOptions, body: (recorder: Recorde
     const gatewayOptions: GatewayOptions = {
       bot: "coworker",
       judge: () => options.judge,
+      ...(options.callJudge ? { callJudge: () => options.callJudge! } : {}),
       settings: () => ({ ...SETTINGS, ...options.settings }),
       wakeFrom: (channel) => {
         const list = options.wakeFrom?.[channel];
@@ -160,7 +162,7 @@ export function message(place: string, text: string, options: { person?: string;
   return {
     kind: "message",
     at: options.at ?? 0,
-    place: { address: `mem:#${place}`, name: place, kind: place.startsWith("dm-") ? "dm" : "channel" },
+    place: { address: `mem:#${place}`, name: place, kind: place.startsWith("dm-") ? "dm" : place.startsWith("call-") ? "call" : "channel" },
     message: `mem:#${place}/${id}`,
     person: { address: `mem:@${options.person ?? "alice"}`, name: options.person ?? "alice" },
     fromMe: options.fromMe ?? false,
@@ -183,6 +185,7 @@ export class MemoryChannel implements ChannelAdapter {
   failBeforeSend = false;
   fetchFile?: ChannelAdapter["fetchFile"];
   checkText?: ChannelAdapter["checkText"];
+  live?: ChannelAdapter["live"];
   sink: ChannelSink | undefined;
   #ids = 0;
 

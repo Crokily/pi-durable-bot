@@ -60,6 +60,7 @@ Keep implementation details out. Name only user paths, stable handles, required 
 | [children.md](children.md) | Linux with the fake model | a real model choosing children's models |
 | [model-outage.md](model-outage.md) | fake model failures, lines on test channel, terminal, Slack | real provider limits and headers |
 | [pages.md](pages.md) | five pages in headless browsers, loopback or Quick Tunnel; desktop on a run-owned Xvnc | real phone, subscription sign-in, shared desktop, macOS and Windows VNC |
+| [meetings.md](meetings.md) | a real Google Meet call with a real model: in, hear, see, speak, present, stop, restart, retention | a Google Workspace's own rules; the voices of macOS and Windows |
 | [memory.md](memory.md) | memory files, index, tidy, extraction, turn page with model scripts | a real model's choice of what to keep |
 | [wake-judge.md](wake-judge.md) | `judge: main` and `wakeFrom` on the test channel, Slack | real classifiers (Jev, OpenCode, llama.cpp) |
 | [service.md](service.md) | `pots status`, gateway stop, crash, restart, upgrade on one home, the release notice, `pots admin` refusing on Linux | `pots service` here, the bot's own update, launchd, Task Scheduler, systemd `--system` (CI), `pots admin` on Windows |

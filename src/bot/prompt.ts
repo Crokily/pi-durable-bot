@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { CacheEntry, CacheUse, ContextStatus } from "../agent/agent.ts";
 import type { Failing } from "../agent/availability.ts";
 import type { CommandRecord, RunningCommand } from "../agent/background.ts";
+import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
@@ -10,7 +11,7 @@ import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
 import { changelogAt } from "../core/version.ts";
-import type { MessageShown, OwnMessage, PlaceWake, Receipt, WakeEvent, WakeFile } from "../core/wake.ts";
+import type { Happened, MessageShown, OwnMessage, PlaceWake, Receipt, WakeEvent, WakeFile } from "../core/wake.ts";
 import { FILE_DAYS, MAX_FILE_BYTES } from "../gateway/files.ts";
 import { LOG_SCHEMA } from "../gateway/log.ts";
 import { describeSchedule, describeWork, formatDuration, isLate, MAX_DUE_TIMES, type RoutineDue } from "../gateway/routines.ts";
@@ -405,7 +406,7 @@ const KINDS: Record<string, string> = {
   other: "other event",
 };
 
-const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum", document: "document" } as const;
+const PLACE_KINDS = { channel: "channel", dm: "DM", group: "group chat", forum: "forum", document: "document", call: "live call" } as const;
 
 function block(label: string, text: string): string {
   return `  ${label}: ${text.replace(/\r?\n/g, "\n    ")}`;
@@ -424,12 +425,12 @@ function renderFile(file: WakeFile): string {
   return `  File: ${name}, not saved: ${file.error ?? "unknown"}${file.url ? `. URL: ${file.url}` : ""}`;
 }
 
-function renderEvent(event: WakeEvent): string {
+function renderEvent(event: WakeEvent, inCall: boolean): string {
   const parts = [`${formatTime(event.at)} ${KINDS[event.kind] ?? event.kind}`];
   if (event.person) parts.push(`${event.person.name ?? "?"} (${event.person.address})`);
   if (event.message) parts.push(`message ${event.message}`);
   if (event.thread && event.thread !== event.message) parts.push(`thread ${event.thread}${event.threadName !== undefined ? ` "${event.threadName}"` : ""}`);
-  if (event.mentionsMe) parts.push("mentions you");
+  if (event.mentionsMe && !inCall) parts.push("mentions you");
   if (event.edited) parts.push("edited since");
   if (event.deleted) parts.push("deleted since");
   const lines = [`- ${parts.join(", ")}`];
@@ -449,6 +450,21 @@ function renderEvent(event: WakeEvent): string {
 }
 
 const renderReceipts = (receipts: readonly Receipt[]) => receipts.map(({ status, at }) => `${status} ${formatClock(at)}`).join(", ");
+
+const listed = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+const inside = (text: string) => text.replace(/\r?\n/g, "\n  ");
+
+function renderHappened({ kind, at, person, fromMe, text = "", changed }: Happened): string {
+  const who = fromMe ? "You" : (person?.name ?? person?.address ?? "Someone");
+  const what =
+    kind === "join" ? `${who} came in`
+    : kind === "leave" ? `${who} left`
+    : kind === "reaction_added" ? `${who} reacted with ${text}`
+    : kind === "system" ? text
+    : `${who}${changed ? " (you had this before, it reads now)" : ""}: ${text}`;
+  return `- ${formatClock(at, undefined, true)} ${inside(what)}`;
+}
 
 const OWN_TEXT_CHARS = 200;
 
@@ -536,11 +552,16 @@ export function renderCommandEnded(
   return lines.join("\n");
 }
 
+function judgedBy(judged: Exclude<PlaceWake["judged"], { error: string }>): string {
+  if (judged?.by !== "own model") return "The judge";
+  return judged.judgeError ? `The judge could not decide this time (${judged.judgeError}), so your own model judges this call. It` : "Your own model, which judges this call because you have no judge set,";
+}
+
 export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: PersonInfo, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
   let why: string;
   switch (wake.reason) {
     case "mention":
-      why = "someone mentioned you";
+      why = wake.place.kind === "call" ? "something in the call that concerns you" : "someone mentioned you";
       break;
     case "dm":
       why = "DM";
@@ -552,7 +573,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
       why =
         wake.judged && "error" in wake.judged
           ? `no mention. The judge could not decide this time (${wake.judged.error}), so it comes to you`
-          : `no mention. The judge found that it is about what you are responsible for and may need you (related ${wake.judged?.related.toFixed(2)}, respond ${wake.judged?.respond.toFixed(2)})`;
+          : `no mention. ${judgedBy(wake.judged)} found that it is about what you are responsible for and may need you (related ${wake.judged?.related.toFixed(2)}, respond ${wake.judged?.respond.toFixed(2)})`;
       break;
     case "heard":
       why = "no mention. You have no judge set, so every message comes to you";
@@ -562,13 +583,21 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
       break;
   }
   const place = wake.place;
+  const { scene, since } = wake;
   const lines = [
     `${wake.reason === "steer" ? "[new events]" : "[wake]"} ${why}`,
     `Now: ${formatTime(Date.now())}`,
     `Place: ${place.name ?? "?"} (${place.address}, ${PLACE_KINDS[place.kind]})`,
     ...(me ? [`You here: ${me.address}`] : []),
+    ...(scene ? [scene.inside ? `In it now: ${listed([...scene.people, "you"])}` : "You are not in it now.", scene.sends] : []),
+    ...(scene?.saying ? [`You are saying: "${inside(scene.saying.text)}" Heard of it so far: "${scene.saying.soFar}"`] : []),
+    ...(scene?.waiting ?? []).map((text) => `This of yours still waits to be said: "${inside(text)}"`),
+    ...(since ? [`Since you last looked (${since.count}${since.count > since.newest.length ? `; here are the newest ${since.newest.length}, the others are in gw_events` : ""}):`, ...since.newest.map(renderHappened)] : []),
     `New events (${wake.events.length}):`,
-    ...wake.events.map(renderEvent),
+    ...wake.events.map((event) => renderEvent(event, place.kind === "call")),
+    ...(scene?.picture ? [callPictureLine(scene.picture)] : []),
+    ...(scene?.noPicture ? [`No picture of the call: ${scene.noPicture}`] : []),
+    ...(scene?.recordings ?? []).map(({ of, since, until, path }) => `Its ${of} ${until ? "from" : "since"} ${formatClock(since, undefined, true)}${until ? ` until ${formatClock(until, undefined, true)}, no longer recorded` : ""}: ${path}`),
     ...renderOwnMessages(wake.receipts),
     ...renderChildren(children, "Your children working for this place"),
     ...renderCommands(commands),

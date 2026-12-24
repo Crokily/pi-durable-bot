@@ -19,6 +19,7 @@ export type RunCommand = (
 export interface GatewayOptions {
   readonly bot: string;
   readonly judge: () => Judge | undefined;
+  readonly callJudge?: () => Judge;
   readonly settings: () => WakerSettings;
   readonly wakeFrom?: (channel: string) => ReadonlySet<Address> | undefined;
   readonly fireTimer: (timer: DueTimer, caller?: TelemetrySpan) => Promise<Delivered>;

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Context, Effect, Exit, Fiber, FiberSet, Layer } from "effect";
-import type { ChannelAdapter, FileInfo } from "../core/channel.ts";
+import { CALL_FILES, type ChannelAdapter, type FileInfo } from "../core/channel.ts";
 import { portableFileName } from "../core/file-name.ts";
 import type { WakeFile } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -17,6 +17,7 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const FILE_WAIT_MS = 10_000;
 export const FILE_DAYS = 30;
 const DAY_MS = 86_400_000;
+const CALLS_CLEAN_MS = 10 * 60_000;
 
 const KINDS = new Set(["message", "edit", "update"]);
 
@@ -38,19 +39,22 @@ export class Attachments extends Context.Service<
       const saving = new Map<number, Saving>();
 
       let skipped = false;
-      const clean = () =>
-        void removeOld(config.filesDir, Date.now() - FILE_DAYS * DAY_MS).then(
+      const clean = (dir: string, days: number) => () =>
+        void removeOld(dir, Date.now() - days * DAY_MS).then(
           (result) => {
             if (result === "not a folder") {
-              if (!skipped) config.print("files cleanup skipped: the files folder is a symbolic link or not a folder", { dir: config.filesDir });
+              if (!skipped) config.print("files cleanup skipped: the files folder is a symbolic link or not a folder", { dir });
               skipped = true;
             } else if (result) config.print("files cleanup failed", result);
           },
           (error: unknown) => config.print("files cleanup failed", { error: message(error) }),
         );
-      clean();
-      const cleaning = setInterval(clean, DAY_MS).unref();
-      yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(cleaning)));
+      const every = (ms: number, work: () => void) => {
+        work();
+        return setInterval(work, ms).unref();
+      };
+      const cleaning = [every(DAY_MS, clean(config.filesDir, FILE_DAYS)), every(CALLS_CLEAN_MS, clean(join(config.filesDir, CALL_FILES.folder), CALL_FILES.days))];
+      yield* Effect.addFinalizer(() => Effect.sync(() => cleaning.forEach(clearInterval)));
 
       const start = (event: UndecidedEvent) =>
         Effect.gen(function* () {

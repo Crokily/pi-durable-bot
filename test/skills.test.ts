@@ -12,7 +12,7 @@ import { folderSection, logSection, type PromptFacts, workSection } from "../src
 import { findShell } from "../src/windows/admin.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const SKILLS = ["desktop-page", "discord-channel", "email-channel", "feishu-channel", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel", "whatsapp-channel"];
+const SKILLS = ["desktop-page", "discord-channel", "email-channel", "feishu-channel", "meetings", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel", "whatsapp-channel"];
 const PI_SKILLS = ["pots-setup"];
 const work = realpathSync(mkdtempSync(join(tmpdir(), "pots-skills-")));
 

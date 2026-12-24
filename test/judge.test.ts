@@ -45,6 +45,52 @@ describe("a judge that fails", () => {
   });
 });
 
+describe("the bot's own model as the judge of a call", () => {
+  const asked: Context[] = [];
+  const judge = (reply: string) => {
+    const model = { type: "chat", id: "claude", provider: "anthropic", api: "x", input: ["text"], contextWindow: 200_000 };
+    const models = { getModel: () => model, refresh: async () => {}, completeSimple: async (_: unknown, context: Context) => (asked.push(context), { content: [{ type: "text", text: reply }], stopReason: "stop" }) } as unknown as Models;
+    return createJudge("main", models, () => "anthropic/claude")!;
+  };
+  const call: JudgeInput = { ...INPUT, place: { name: "plan", kind: "call" } };
+
+  it("says when it wants to be asked again and at which words, and is asked for that only in a call", async () => {
+    const answer = '{"related": 0.1, "respond": 0, "again": {"in_seconds": 20, "words": ["Pots", "抛弃", ""]}}';
+    expect(await judge(answer).judge(call)).toEqual({ related: 0.1, respond: 0, again: { inMs: 20_000, words: ["Pots", "抛弃"] } });
+    expect(await judge('{"related": 0.1, "respond": 0}').judge(INPUT)).toEqual({ related: 0.1, respond: 0 });
+    expect(asked.map((each) => /asked again/.test((each as unknown as { systemPrompt: string }).systemPrompt))).toEqual([true, false]);
+  });
+
+  it("goes on in one conversation in a call: a later question has only what is new, until it is twice as long as the first", async () => {
+    const own = judge('{"related": 0.1, "respond": 0}');
+    const line = (n: number, extra = {}) => ({ id: `m${n}`, time: "2026-12-24 10:00", author: "Ann", text: `line ${n}`, ...extra });
+    const ask = async (input: Partial<JudgeInput>) => {
+      await own.judge({ ...call, ...input });
+      const { messages } = asked.at(-1)!;
+      return { messages: messages.length, last: JSON.parse(messages.at(-1)!.content as string) };
+    };
+    const view = Array.from({ length: 20 }, (_, n) => line(n));
+    const first = await ask({ placeView: view });
+    expect(first).toMatchObject({ messages: 1, last: { state: { team_member: "Probe", place_view: { length: 20 } }, questions: {} } });
+    const second = await ask({ now: "2026-12-24 10:01", placeView: [...view.slice(1), line(20)].map((each, n) => ({ ...each, id: `m${n}`, ...(n === 19 ? { new: true } : {}) })) });
+    expect(second).toEqual({ messages: 3, last: { state: { now: "2026-12-24 10:01", place_view: [{ id: "m19", new: true, time: "2026-12-24 10:00", author: "Ann", text: "line 20" }], new_events: [] } } });
+    const changed = await ask({ now: "2026-12-24 10:01", place: { ...call.place, description: "In it now: Ann and Bo" }, placeView: [...view.slice(2), line(20, { text: "line 20, no", edited: true })] });
+    expect(changed).toMatchObject({ messages: 5, last: { state: { place: { description: "In it now: Ann and Bo" }, place_view: [{ text: "line 20, no", edited: true }] } } });
+    expect(changed.last.state).not.toHaveProperty("what_this_team_member_is_responsible_for");
+    const back = await ask({ placeView: [...view.slice(2), line(20)], events: [{ what: "edited a message", message: "m20", where: "", author: "Ann", time: "2026-12-24 10:01" }] });
+    expect(back.last.state).toMatchObject({ place: call.place, place_view: [{ id: "m20", text: "line 20" }], new_events: [{ message: "m20" }] });
+    await ask({ placeView: [...view.slice(3), line(21, { text: "x".repeat(6_000) })] });
+    expect((await ask({ placeView: view.slice(4) })).messages).toBe(1);
+    expect((await ask({ placeView: [line(99)] })).messages).toBe(1);
+    await own.judge(INPUT);
+    expect(asked.at(-1)!.messages).toHaveLength(1);
+  });
+
+  it("is asked at the next thing said when it gives no time", async () => {
+    for (const again of ['"again": {"in_seconds": 0, "words": []}', '"again": "later"', '"again": null']) expect(await judge(`{"related": 0.1, "respond": 0, ${again}}`).judge(call)).toEqual({ related: 0.1, respond: 0 });
+  });
+});
+
 function png(width: number, height: number): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const length = Buffer.alloc(4);

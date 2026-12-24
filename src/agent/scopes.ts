@@ -240,6 +240,12 @@ class ScopedExecutionEnv extends NodeExecutionEnv {
   }
 }
 
+const callUnit = (key: string) => `pots-call-${key}-`;
+
+export function outlivingCommand({ systemdRun, key }: ScopeSupport, bot: string, argv: readonly string[]): string[] {
+  return [systemdRun, ...SCOPE_OPTIONS, "--slice=app.slice", "--property=CPUWeight=10000", `--unit=${callUnit(key)}${bot}-${Date.now()}`, `--description=Call of Pots bot ${bot}`, "--", ...argv];
+}
+
 export async function stoppingOnPurpose(support: ScopeSupport | undefined): Promise<boolean> {
   if (!support?.service) return false;
   try {
@@ -258,5 +264,5 @@ export async function stoppingOnPurpose(support: ScopeSupport | undefined): Prom
 }
 
 export async function stopAllScopes(support: ScopeSupport): Promise<void> {
-  await systemctl(["stop", "--no-block", "--", support.slice]).catch(() => {});
+  await systemctl(["stop", "--no-block", "--", support.slice, `${callUnit(support.key)}*.scope`]).catch(() => {});
 }

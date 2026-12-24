@@ -143,7 +143,7 @@ export const LOG_SCHEMA = `Times are Unix ms. Columns that hold an address (plac
 - gw_messages(address, channel, place, thread, person, from_me, mentions_me, text, mentions, files, at, edited_at, deleted_at, send_id, raw, reply_to, also_in_place, quote, forwarded_from, previews, deleted_text)
   One row per message with its current text. thread: the thread the message is in; the first message of a thread has its own address there. reply_to: the message it answers, where the platform marks a reply (Discord, Telegram, Teams chats). also_in_place = 1: a reply in a thread that the place shows too (Slack's "Also send to channel"). quote: the line the app draws above a reply, as the reply carries it, or the passage that a comment in a document is on (JSON: author, text). forwarded_from: set for a forwarded message, to where it comes from ('' when the platform does not say). previews: link previews (JSON: site, title, text, url).
   deleted_at is set for deleted messages; the text stays. deleted_text: the line the platform shows in a deleted message's place, if any. mentions and files are JSON.
-- gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group, forum (a list of threads, such as a Discord forum or a Telegram group with topics) or document (each comment in it is a thread). description: what the place is for, as the platform shows it.
+- gw_places(address, channel, name, kind, description): kind is channel, dm (one-to-one), group, forum (a list of threads, such as a Discord forum or a Telegram group with topics), document (each comment in it is a thread) or call (a video call; its messages are what people said, as text made from speech, and what they typed). description: what the place is for, as the platform shows it.
 - gw_people(address, channel, name, real_name, bot): bot = 1 for a bot or an app, 0 for a person, NULL when the platform did not say.
 - gw_threads(address, channel, name): the names of threads that have one, such as a Discord thread or a Telegram topic.
 - gw_outbox(send_id, to_address, text, state, message, created_at, sent_at, answering): what you sent with send, and Pots' own lines while your model could not answer (answering: the message the line answers). state: sent, unsent (it did not go out), or sending (on its way, or it is not known whether it went out).
@@ -298,6 +298,7 @@ export class MessageLog extends Context.Service<
     replies(threads: readonly Address[], end: ViewEnd): Effect.Effect<LoggedMessage[], LogError>;
     notices(place: Address, from: number, to: number, except: readonly number[]): Effect.Effect<LoggedNotice[], LogError>;
     unseen(place: Address, before: EventAt, to: EventAt): Effect.Effect<Address[], LogError>;
+    sinceLastWake(place: Address, except: readonly number[], newest: number): Effect.Effect<{ count: number; newest: (UndecidedEvent & { changed: number })[] }, LogError>;
     threadNames(threads: readonly Address[]): Effect.Effect<Map<Address, string>, LogError>;
     lineId(notice: OutageNotice, lineOf: (address: Address) => Address): Effect.Effect<string | undefined, LogError>;
     outbox(sendId: string): Effect.Effect<OutboxRecord | undefined, LogError>;
@@ -606,6 +607,24 @@ function makeLog(sql: Sql): MessageLog["Service"] {
           to.id,
         );
         return rows.map((row) => row.message);
+      }),
+
+    sinceLastWake: (place, except, limit) =>
+      db(async () => {
+        const rows = await sql.all<UndecidedEvent & { changed: number }>(
+          `WITH last AS (SELECT coalesce(max(id), 0) AS id FROM gw_events WHERE place = ? AND wake IN ${HANDED_OVER}), now AS (SELECT value AS id FROM json_each(?))
+           SELECT u.*, EXISTS (SELECT 1 FROM gw_events b, last WHERE b.message = u.message AND b.id <= last.id AND b.kind IN ('message', 'edit')) AS changed
+           FROM (${UNDECIDED_SELECT}) u WHERE u.id IN (
+             SELECT max(e.id) FROM gw_events e, last WHERE e.place = ? AND e.id > last.id AND e.wake IN ('judge_no', 'log', 'self')
+               AND e.kind IN ('message', 'edit', 'join', 'leave', 'system', 'reaction_added') AND e.id NOT IN (SELECT id FROM now)
+               AND (e.message IS NULL OR e.kind = 'reaction_added' OR e.message NOT IN (SELECT n.message FROM gw_events n WHERE n.id IN (SELECT id FROM now) AND n.message IS NOT NULL))
+             GROUP BY CASE WHEN e.kind IN ('message', 'edit') THEN e.message ELSE e.id END)
+           ORDER BY u.id`,
+          place,
+          JSON.stringify(except),
+          place,
+        );
+        return { count: rows.length, newest: rows.slice(-limit) };
       }),
 
     lineId: ({ sendId, place, text, since, answering }, lineOf) =>

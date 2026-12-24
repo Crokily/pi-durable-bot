@@ -4,8 +4,12 @@
 (* Quiet after the last event, but never longer than Max after the first,  *)
 (* then decides on the whole group at once. An event that mentions the bot,*)
 (* is in a DM, or answers the bot (its button, menu, command or form was   *)
-(* used) ends the wait when it comes, with itself in the group. An event   *)
+(* used) ends the wait when it comes, with itself in the group. So does    *)
+(* every event in a call, which people speak in. An event                  *)
 (* Pots has no word for, in a DM, waits as others do.                      *)
+(* In a call that the bot's own model judges, a group waits as long as     *)
+(* that model said, unless it has a word that it named. The bot's own      *)
+(* words end that. This model does not show that wait.                     *)
 (* Time is in whole seconds.                                               *)
 (*                                                                         *)
 (* Assumptions: a timer fires when it is due (a busy process can fire it a *)
@@ -59,7 +63,7 @@ Arrive(p) ==
     /\ UNCHANGED <<now, lastWake, decided>>
 
 \* Waker.add, for an event that mentions the bot, is in a DM and is not one Pots has no word for, or answers the bot (its
-\* button, menu, command or form was used): it joins the waiting group, or starts one, and the whole group is decided now.
+\* button, menu, command or form was used), or is in a call: it joins the waiting group, or starts one, and the whole group is decided now.
 ArriveAtOnce(p) ==
     /\ arrived < MaxEvents
     /\ now <= LastArrival

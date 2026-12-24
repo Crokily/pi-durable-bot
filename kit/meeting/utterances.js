@@ -1,0 +1,102 @@
+// Cuts captions into messages. A caption grows and is corrected while its speaker talks; what is new goes out as soon as
+// the room is quiet and the text has settled, or the text alone has stood still for longer. New words are a message, or
+// an edit while the same speaker goes on; when Meet corrects words that went out, they go out again, corrected.
+// It takes times and gives events, so a recording of a call can be run through it again.
+globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000, together = 12_000, lost = 800 } = {}) => {
+  const captions = new Map();
+  const voices = new Map();
+  const wrote = new Map();
+  let last;
+  let count = 0;
+  let soundAt;
+  let captionAt = 0;
+  let lostTo = 0;
+  const start = /^[\s。．.，,、？?！!；;：:]+/u;
+  const bare = (text) => text.replace(/[\s。．.，,、？?！!；;：:]/gu, "").toLowerCase();
+  const common = (a, b) => {
+    let at = 0;
+    while (at < a.length && a[at] === b[at]) at++;
+    return at;
+  };
+  // Where in the text its nth letter is: punctuation comes and goes in what Meet wrote before.
+  const letter = (text, n) => {
+    let at = 0;
+    for (; at < text.length; at++) if (bare(text[at]) && n-- === 0) break;
+    return at;
+  };
+
+  const voice = (who, at) => {
+    const v = voices.get(who) ?? { from: at, at };
+    if (at - v.at > 1_200) v.from = at;
+    v.at = at;
+    voices.set(who, v);
+  };
+
+  const sound = (at) => void (soundAt = at);
+
+  const caption = ({ id, who, text }, at) => {
+    let c = captions.get(id);
+    if (!c) {
+      const v = voices.get(who);
+      // When he goes on speaking in a new caption, the sound of the one before is not a part of it.
+      c = { id, who, text: "", changed: at, from: Math.max(v && at - v.at < 2_000 ? v.from : at - 600, (wrote.get(who) ?? 0) - 600), given: "", parts: [], open: false };
+      captions.set(id, c);
+      if (captions.size > 200) captions.delete(captions.keys().next().value);
+    }
+    c.who = who || c.who;
+    if (bare(text) !== bare(c.text)) {
+      captionAt = at;
+      wrote.set(c.who, at);
+      c.changed = at;
+      c.open = true;
+    }
+    c.text = text;
+  };
+
+  const over = (c, now) => {
+    const still = now - c.changed;
+    return still >= unheard || (soundAt !== undefined && still >= settled && now - soundAt >= quiet);
+  };
+
+  const tick = (now) => {
+    // Someone spoke and nobody's words came. The marks of who speaks also light up for others, so the longest one counts.
+    for (const [who, v] of [...voices].sort(([, a], [, b]) => b.at - b.from - (a.at - a.from))) {
+      if (v.told === v.from || now - v.at < unheard) continue;
+      if ([...voices.values()].some((other) => now - other.at < unheard && other.from < v.at)) continue;
+      v.told = v.from;
+      if (v.at - v.from < lost || captionAt >= v.from || lostTo > v.from || !(soundAt >= v.from)) continue;
+      lostTo = v.at;
+      const alone = ![...voices].some(([other, o]) => other !== who && o.at > v.from && o.from < v.at);
+      emit({ e: "lost", ...(alone ? { who } : {}), from: v.from, to: v.at, at: now });
+    }
+    for (const c of captions.values()) {
+      if (!c.open || !over(c, now)) continue;
+      c.open = false;
+      const [was, is] = [bare(c.given), bare(c.text)];
+      c.given = c.text;
+      if (was === is) continue;
+      const v = voices.get(c.who);
+      const heard = Math.max(c.changed, Math.min(soundAt ?? 0, c.changed + unheard));
+      const same = common(was, is);
+      const after = common([...was.slice(same)].reverse(), [...is.slice(same)].reverse());
+      // Each message of this caption begins at a letter, which moves when a correction before it is longer or shorter.
+      for (const part of c.parts) if (part.start > same) part.start = after && part.start >= was.length - after ? part.start + is.length - was.length : Math.min(part.start, is.length);
+      const before = c.parts.at(-1);
+      const goesOn = before && last === before && now - before.at < together;
+      if (!before || (!goesOn && same === was.length)) c.parts.push((last = { id: ++count, start: was.length, text: "", at: now, heard, from: before ? Math.max(before.heard, v?.from ?? c.changed) : c.from }));
+      else if (is.length > was.length) Object.assign(before, { at: now, heard });
+      c.parts.forEach((part, at) => {
+        const text = c.text.slice(letter(c.text, part.start), at + 1 < c.parts.length ? letter(c.text, c.parts[at + 1].start) : undefined).replace(start, "").trim();
+        if (bare(text) === bare(part.text)) return;
+        const e = part.out ? "edit" : "message";
+        Object.assign(part, { text, out: true });
+        emit({ e, id: part.id, who: c.who, text, from: part.from, to: part.heard, at: now });
+      });
+    }
+  };
+
+  // A message of another kind (typed, or our own speech) came between: what follows is a new message.
+  const between = () => void (last = undefined);
+  const speaks = (now, within, but) => [...voices].some(([who, v]) => who !== but && now - v.at < within);
+  return { voice, sound, caption, tick, between, speaks };
+};

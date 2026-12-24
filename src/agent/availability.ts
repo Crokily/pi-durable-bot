@@ -718,6 +718,7 @@ export class Availability {
 
   async #probe(hold: Hold): Promise<void> {
     const now = this.#now();
+    const slept = now - hold.pinged >= 2 * PING_MS;
     hold.pinging = true;
     hold.pinged = now;
     delete hold.askedAt;
@@ -725,6 +726,7 @@ export class Availability {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;
     }
+    const last = !slept && this.#checksOver(hold, now);
     const named = await this.#ping(hold.models, hold.model);
     hold.pinging = false;
     if (this.#holds.get(hold.key) !== hold) return;
@@ -736,7 +738,7 @@ export class Availability {
         this.#holds.set(hold.key, hold);
       }
     }
-    if (this.#checksOver(hold, this.#now()) && !this.#checkingAccount(hold)) this.#stopChecking(hold);
+    if (last && hold.until === undefined && !this.#checkingAccount(hold)) this.#stopChecking(hold);
     this.#arm();
   }
 

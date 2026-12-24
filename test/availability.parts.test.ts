@@ -162,7 +162,7 @@ describe("why a request failed", () => {
   });
 });
 
-function provider(...answers: { status: number; headers?: Record<string, string>; message: Partial<AssistantMessage> }[]) {
+function provider(...answers: { status: number; headers?: Record<string, string>; message: Partial<AssistantMessage>; after?: Promise<void> }[]) {
   const requests: string[] = [];
   const pings: { context: unknown; maxTokens?: number }[] = [];
   const models = {
@@ -172,6 +172,7 @@ function provider(...answers: { status: number; headers?: Record<string, string>
       const next = answers.shift() ?? { status: 200, message: { stopReason: "stop" } };
       const stream = new AssistantMessageEventStream();
       void (async () => {
+        await next.after;
         await options?.onResponse?.({ status: next.status, headers: next.headers ?? {} }, model);
         const message = answer(next.message.stopReason ?? "error", { timestamp: Date.now(), ...next.message });
         if (message.stopReason === "error") stream.push({ type: "error", reason: "error", error: message });
@@ -523,26 +524,55 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
-  it.each([
-    ["the 9 tries of a run", CHECKS_MS, 0],
-    ["the checks", 8 * MINUTE, 10 * 60 * MINUTE],
-  ])("asks the model once more before it stops checking when the computer slept the 6 hours through during %s", async (_, tried, slept) => {
-    const down = { status: 503, message: { errorMessage: "503 overloaded" } };
-    const wakesUp = async (...replies: Parameters<typeof provider>) => {
-      const { models, requests } = provider(down, ...replies);
-      const availability = new Availability({ now: clock });
-      const told: string[] = [];
-      availability.onUnchecked(() => told.push("stopped checking"));
-      availability.onWorks(() => told.push("works"));
-      const since = now - tried;
-      await run(availability, availability.wrap(models), model("opus"), failingOf({ since, unknownSince: since, failures: 8, sent: 8 }));
-      now += slept + PING_MS;
+  const overloaded = { status: 503, message: { errorMessage: "503 overloaded" } };
+  const heldSince = async (since: number, ...pings: Parameters<typeof provider>) => {
+    const { models, requests } = provider(overloaded, ...pings);
+    const availability = new Availability({ now: clock });
+    const told: string[] = [];
+    availability.onUnchecked(() => told.push("stopped checking"));
+    availability.onWorks(() => told.push("works"));
+    await run(availability, availability.wrap(models), model("opus"), failingOf({ since, unknownSince: since, failures: 8, sent: 8 }));
+    const check = async (later: number) => {
+      now += later;
       await availability.checkHolds();
-      return { requests, told };
     };
-    const asked = ["anthropic/opus", "ping anthropic/opus"];
-    expect(await wakesUp()).toEqual({ requests: asked, told: ["works"] });
-    expect(await wakesUp(down)).toEqual({ requests: asked, told: ["stopped checking"] });
+    return { check, told, pings: () => requests.length - 1 };
+  };
+
+  it("asks the model once before it stops checking when the 9 tries of a run took the 6 hours", async () => {
+    const works = await heldSince(now - CHECKS_MS);
+    await works.check(PING_MS);
+    expect(works.told).toEqual(["works"]);
+    const down = await heldSince(now - CHECKS_MS, overloaded);
+    await down.check(PING_MS);
+    expect(down.told).toEqual(["stopped checking"]);
+    expect(down.pings()).toBe(1);
+  });
+
+  it("asks the model again when the computer wakes after the 6 hours, and once more 5 minutes later before it stops checking", async () => {
+    const works = await heldSince(now - 8 * MINUTE, overloaded);
+    await works.check(10 * 60 * MINUTE);
+    expect(works.told).toEqual([]);
+    await works.check(PING_MS);
+    expect(works.told).toEqual(["works"]);
+    const down = await heldSince(now - 8 * MINUTE, overloaded, overloaded);
+    await down.check(10 * 60 * MINUTE);
+    await down.check(PING_MS);
+    expect(down.told).toEqual(["stopped checking"]);
+    expect(down.pings()).toBe(2);
+  });
+
+  it("does not take a ping that was out while the computer slept for the last one", async () => {
+    const wake = Promise.withResolvers<void>();
+    const { check, told, pings } = await heldSince(now - 8 * MINUTE, { ...overloaded, after: wake.promise });
+    const out = check(PING_MS);
+    now += 10 * 60 * MINUTE;
+    wake.resolve();
+    await out;
+    expect(told).toEqual([]);
+    await check(0);
+    expect(told).toEqual(["works"]);
+    expect(pings()).toBe(2);
   });
 
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, relative } from "node:path";
 import type { ImageContent, Message, UserMessage } from "@earendil-works/pi-ai";
 
-const NEWEST = 5;
+const NEWEST = 20;
 
 const MARK = /^The call right now: (.+?\.jpg)(?: \(no file.*\))?$/m;
 

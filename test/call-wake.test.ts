@@ -67,7 +67,7 @@ describe("a wake from a call", () => {
     writeFileSync(picture, "jpeg");
     expect(picturesIn(await withCallPictures([wokenBy("/etc/one.jpg"), wokenBy(join(folder, "..", "one.jpg"))], from)).reduce((a, b) => a + b, 0)).toBe(0);
     const shown = picturesIn(await withCallPictures(Array.from({ length: 65 }, () => wokenBy(picture)), from));
-    expect(shown.slice(0, 60)).toEqual(Array(60).fill(0));
-    expect(shown.slice(60)).toEqual(Array(5).fill(1));
+    expect(shown.slice(0, 40)).toEqual(Array(40).fill(0));
+    expect(shown.slice(40)).toEqual(Array(25).fill(1));
   });
 });

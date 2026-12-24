@@ -685,28 +685,35 @@ export class Availability {
     for (const hold of [...this.#holds.values()]) {
       const due = hold.pinging ? undefined : this.#due(hold);
       if (due === undefined || due > now) continue;
-      const account = this.#holds.get(hold.model.provider);
-      const accountChecks = account !== undefined && account !== hold && !account.unchecked;
-      const checksOver = hold.until === undefined && now >= hold.checksEnd;
-      if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
+      const account = this.#checkingAccount(hold);
+      if (account && (this.#checksOver(hold, now) || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         delete hold.askedAt;
-        continue;
-      }
-      if (checksOver) {
-        hold.unchecked = true;
-        for (const listener of this.#unchecked) {
-          try {
-            listener(hold.model.provider, hold.model.id);
-          } catch {
-          }
-        }
         continue;
       }
       pings.push(this.#probe(hold));
     }
     this.#arm();
     await Promise.all(pings);
+  }
+
+  #checkingAccount(hold: Hold): Hold | undefined {
+    const account = this.#holds.get(hold.model.provider);
+    return account === hold || account?.unchecked ? undefined : account;
+  }
+
+  #checksOver(hold: Hold, now: number): boolean {
+    return hold.until === undefined && now >= hold.checksEnd;
+  }
+
+  #stopChecking(hold: Hold): void {
+    hold.unchecked = true;
+    for (const listener of this.#unchecked) {
+      try {
+        listener(hold.model.provider, hold.model.id);
+      } catch {
+      }
+    }
   }
 
   async #probe(hold: Hold): Promise<void> {
@@ -729,6 +736,7 @@ export class Availability {
         this.#holds.set(hold.key, hold);
       }
     }
+    if (this.#checksOver(hold, this.#now()) && !this.#checkingAccount(hold)) this.#stopChecking(hold);
     this.#arm();
   }
 

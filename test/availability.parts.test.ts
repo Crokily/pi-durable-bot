@@ -507,7 +507,7 @@ describe("Pots' watch on model requests", () => {
       await availability.checkHolds();
     }
     const pinged = requests.filter((each) => each.startsWith("ping")).length;
-    expect(pinged).toBe(Math.floor((CHECKS_MS - 8 * MINUTE) / PING_MS));
+    expect(pinged).toBe(Math.ceil((CHECKS_MS - 8 * MINUTE) / PING_MS));
     expect(unchecked).toEqual(["anthropic/opus"]);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: true });
     expect(availability.held("anthropic", "opus")?.next).toBeUndefined();
@@ -523,10 +523,32 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
+  it.each([
+    ["the 9 tries of a run", CHECKS_MS, 0],
+    ["the checks", 8 * MINUTE, 10 * 60 * MINUTE],
+  ])("asks the model once more before it stops checking when the computer slept the 6 hours through during %s", async (_, tried, slept) => {
+    const down = { status: 503, message: { errorMessage: "503 overloaded" } };
+    const wakesUp = async (...replies: Parameters<typeof provider>) => {
+      const { models, requests } = provider(down, ...replies);
+      const availability = new Availability({ now: clock });
+      const told: string[] = [];
+      availability.onUnchecked(() => told.push("stopped checking"));
+      availability.onWorks(() => told.push("works"));
+      const since = now - tried;
+      await run(availability, availability.wrap(models), model("opus"), failingOf({ since, unknownSince: since, failures: 8, sent: 8 }));
+      now += slept + PING_MS;
+      await availability.checkHolds();
+      return { requests, told };
+    };
+    const asked = ["anthropic/opus", "ping anthropic/opus"];
+    expect(await wakesUp()).toEqual({ requests: asked, told: ["works"] });
+    expect(await wakesUp(down)).toEqual({ requests: asked, told: ["stopped checking"] });
+  });
+
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {
     const down = { status: 503, message: { errorMessage: "503 overloaded" } };
     const named = { status: 503, headers: { "retry-after": "3600" }, message: { errorMessage: "503 overloaded" } };
-    const { models, requests } = provider(...Array.from({ length: 71 }, () => down), named, down, down);
+    const { models, requests } = provider(...Array.from({ length: 72 }, () => down), named, down, down);
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
     const since = now - 8 * MINUTE;
@@ -535,7 +557,7 @@ describe("Pots' watch on model requests", () => {
       now += PING_MS;
       await availability.checkHolds();
     }
-    expect(requests).toHaveLength(71);
+    expect(requests).toHaveLength(72);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: true });
     now += MINUTE;
     await run(availability, watched, model("opus"), failingOf({ since, failures: 9, sent: 8, stopped: true }));
@@ -545,7 +567,7 @@ describe("Pots' watch on model requests", () => {
     await availability.checkHolds();
     now += PING_MS;
     await availability.checkHolds();
-    expect(requests.slice(72)).toEqual(["ping anthropic/opus", "ping anthropic/opus"]);
+    expect(requests.slice(73)).toEqual(["ping anthropic/opus", "ping anthropic/opus"]);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: false, next: now + PING_MS });
   });
 
@@ -676,7 +698,7 @@ describe("Pots' watch on model requests", () => {
       await run(availability, watched, model("opus"), failingOf({ failures: 9, sent: 8, stopped: true, stopError: "Pots stopped asking anthropic/opus: its provider kept failing." }));
       await availability.checkHolds();
     }
-    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(Math.floor(CHECKS_MS / PING_MS) - 1);
+    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(Math.floor(CHECKS_MS / PING_MS));
     expect(unchecked).toEqual(["anthropic/opus"]);
     const reset = now / 1000 + PING_MS / 1000 + 3_600;
     const account = provider(

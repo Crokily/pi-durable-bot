@@ -1,6 +1,6 @@
 import "../kit/meeting/utterances.js";
 import { describe, expect, test } from "vitest";
-import { sentences, voiceOf } from "../src/channels/meeting/voice.ts";
+import { sameWords, sentences, voiceOf } from "../src/channels/meeting/voice.ts";
 
 interface Out {
   readonly e: string;
@@ -46,6 +46,15 @@ describe("what is said is cut into messages", () => {
   test("while the room is loud, a text that has stood still for two seconds is a message", () => {
     const out = run([[0, 9_000, "sound"], [1_000, 1_000, "text", "ann", "we start on Friday"]], 6_000);
     expect(out).toMatchObject([{ e: "message", text: "we start on Friday", at: 3_000 }]);
+  });
+
+  test("a sign that Meet adds at the end of the words does not go out again, and one inside a number does", () => {
+    const corrected = (from: string, to: string) =>
+      run([[0, 1_000, "sound"], [900, 900, "text", "ann", from], [3_000, 3_000, "text", "ann", to]], 6_000).map(({ e, text }) => [e, text]);
+    expect(corrected("we take 15", "We take 15.")).toEqual([["message", "we take 15"]]);
+    expect(corrected("we take 15", "We take 1.5")).toEqual([["message", "we take 15"], ["edit", "We take 1.5"]]);
+    expect(corrected("well move", "We'll move")).toEqual([["message", "well move"], ["edit", "We'll move"]]);
+    expect(corrected("it costs 3,000 now", "it costs 3,000 now and then")).toEqual([["message", "it costs 3,000 now"], ["edit", "it costs 3,000 now and then"]]);
   });
 
   test("what someone says after the bot has answered is a new message", () => {
@@ -190,3 +199,20 @@ test("speech is made in pieces, the first one short, so that people hear the sta
   expect(sentences("It costs 3.5 dollars. See **the plan** at [our page](https://pots.example/plan).")).toEqual(["It costs 3.5 dollars.", "See the plan at our page."]);
   expect(sentences("Run this:\n```bash\nnpm install\n```")).toEqual(["Run this:", "npm install"]);
 });
+
+test.each([
+  ["can you see it", "Can you see it?"],
+  ["好的 我们开始吧", "好的，我们开始吧。"],
+  ["用AI做", "用 AI 做。"],
+  ["it costs 1.5", "It costs 1.5."],
+])("%s and %s are the same words", (a, b) => expect(sameWords(a, b)).toBe(true));
+
+test.each([
+  ["Well move", "We'll move"],
+  ["it costs 15", "it costs 1.5"],
+  ["on 3：15", "on 315"],
+  ["第1、2点", "第12点"],
+  ["5 percent, 5", "5 percent, 5%"],
+  ["it is a part", "it is apart"],
+  ["it is 5", "it is -5"],
+])("%s and %s are not the same words", (a, b) => expect(sameWords(a, b)).toBe(false));

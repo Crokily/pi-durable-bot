@@ -24,7 +24,7 @@ import { expandHome } from "../../core/env-file.ts";
 import { Browser, SHOWN_MARK, startChrome, type Tab } from "./chrome.ts";
 import { keepPicture, picturePath, Recorder } from "./recordings.ts";
 import { siteScripts, tileOf } from "./scripts.ts";
-import { sentences, transcribed, type Voice, voiceOf } from "./voice.ts";
+import { sameWords, sentences, transcribed, type Voice, voiceOf } from "./voice.ts";
 
 const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
@@ -153,11 +153,9 @@ const others = (room: Room) => room.people.filter((person) => !person.me);
 
 const typed = (call: Call, to: Address) => to.startsWith(`${call.place}/chat`);
 
-const bare = (words: string) => words.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-
 function earsText({ captions, second, heard }: Ears): string {
   if (!second) return captions || "(Meet took these words back)";
-  if ((second === "done" || second === "none") && captions && heard && bare(captions) === bare(heard)) return `Captions and second ear: ${captions}`;
+  if ((second === "done" || second === "none") && captions && heard && sameWords(captions, heard)) return `Captions and second ear: ${captions}`;
   const rest = heard
     ? { works: "(up to here; it has not finished the rest)", done: "", none: "(up to here; it heard no words after that)", failed: "(up to here; it failed on the rest)" }[second]
     : { works: "(has not finished)", done: "", none: "(heard no words)", failed: "(failed)" }[second];
@@ -531,12 +529,11 @@ class MeetingChannel implements ChannelAdapter {
       case "edit": {
         void this.#pictureNow(room, 300);
         const message = `${call.place}/${call.epoch}-${id}`;
-        const known = room.stretches.get(message);
-        const before = known ?? { unheardFrom: line.from! - AROUND_WORDS_MS, to: 0, ears: {} };
+        const before = room.stretches.get(message) ?? { unheardFrom: line.from! - AROUND_WORDS_MS, to: 0, ears: {} };
         const hears = this.#transcribe !== undefined && !line.mine && line.to! > before.to;
         const ears: Ears = { ...before.ears, captions: line.text!, ...(hears ? { second: "works" as const } : {}) };
         room.stretches.set(message, { ...before, to: line.to!, ears });
-        await receive({ message, ears, ...(known && bare(known.ears.captions ?? "") === bare(line.text!) ? { sameWords: true } : {}), ...(person ? { person } : {}) });
+        await receive({ message, ears, ...(person ? { person } : {}) });
         if (hears && !room.listening.has(message)) room.listening.set(message, this.#listen(room, message, person));
         return;
       }
@@ -830,7 +827,7 @@ class MeetingChannel implements ChannelAdapter {
         place: this.#place(room.call),
         message,
         ears,
-        sameWords: !words || bare(heard) === bare(ears.captions ?? ""),
+        sameWords: !words || sameWords(heard, ears.captions ?? ""),
         ...(person ? { person } : {}),
       } satisfies Raw);
     }

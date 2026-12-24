@@ -710,18 +710,6 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(channel.live!.picture(scene!.picture!)).toBeUndefined();
   });
 
-  test("words that only got other punctuation wake nobody again", async () => {
-    useMeetScript();
-    const channel = await open();
-    await join_(channel);
-    await inPage(channel, "fake.says(2, 'can you see it'), 1");
-    expect(await until(() => said("can you see it"))).not.toHaveProperty("past");
-    await inPage(channel, "fake.caption(fake.ids, 2, 'Can you see it?')");
-    expect(await until(() => said("Can you see it?"))).toMatchObject({ kind: "edit", past: true });
-    await inPage(channel, "fake.caption(fake.ids, 2, 'Can you see it now?')");
-    expect(await until(() => said("Can you see it now?"))).not.toHaveProperty("past");
-  });
-
   test("what the second ear still works on when the bot leaves reaches the bot", async () => {
     useMeetScript();
     const channel = await open({ transcribe: `node -e "process.stdin.resume().on('end',()=>setTimeout(()=>console.log('and close the recorder'),2500))"` });

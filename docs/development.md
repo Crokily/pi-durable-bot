@@ -16,9 +16,18 @@ npm run tla                                # all TLA+ models: CI runs affected m
 
 The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, the last step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
 
-Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
+Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to GitHub (`mode=full` below). The tests your change touches can be most of the suite too: `npx vitest list --filesOnly --changed origin/main` names them. Then run the ones closest to your change and leave the rest to the pull request.
 
-Pull requests run `npm run check` and the related Vitest files on Linux, macOS and Windows. Vitest compares GitHub's merge commit with its first parent, the PR's actual base. Documentation and media that no code reads skip these jobs. TLC checks the models the change touches. Vitest follows imports and runs all files when a shared input such as the package manifest, its lockfile or Vitest's configuration changes. For a file only read at runtime, check that Vitest picks the right file and run it directly if needed.
+Pull requests run `npm run check` and the test files the change touches on Linux, macOS and Windows. Documentation and media that no code reads skip these jobs. TLC checks the models the change touches.
+
+Which test files a change touches is the same in CI and with `--changed` on your computer; CI compares GitHub's merge commit with its first parent, the pull request's actual base:
+
+- Those that import a changed file, also through other files.
+- Those that use it in another way, which `test/support/related.ts` tells Vitest. A test uses each file or folder it names with `new URL("…", import.meta.url)`; when that is code, such as `src/cli/pots.ts`, also what that code loads; and the channels its bot has (`type: "slack"`). So a change of the code that every bot runs, such as `src/bot/bot.ts`, runs all the tests that start `pots`: about 40 of the 88 files, and most of the suite's time.
+- A sentence of the prompt does not run the tests that start `pots`, only those that import the prompt. That holds for text in `src/bot/prompt.ts` and `src/bot/model-notes.ts`, as long as their code stays the same, and for skills, which run the tests that read them.
+- All of them, when `package.json`, `package-lock.json`, Vitest's configuration or a file that every test loads changes.
+
+Name what a new test starts or reads the same way, with `new URL`, or a change of it runs without that test.
 
 The PR does not run the real installs. Run them before merging a change that can affect packaging, install, update or service startup. Use either of these commands from the repo; the branch must be pushed to GitHub:
 

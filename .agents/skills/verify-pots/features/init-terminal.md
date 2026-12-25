@@ -2,7 +2,7 @@
 
 `pots init --terminal`, or `pots init` when the person chooses this terminal, asks in the terminal. The person accepts that the bot gets full control of the computer, chooses the AI (the ones ready on this computer first, then subscriptions, a key or a local server), and names the bot. It tries the model, makes the bot, starts it (in the gateway that runs, else as the background service) and opens `pots chat`. Flags answer the questions for scripts and AI agents. They are `--yes`, `--name`, `--model`, `--judge`, `--about`, `--no-chat`, `--no-service`, `--system`, `--link`. A second `pots init` names the bots already there and adds another.
 
-**Surfaces.** Verifiable here: Linux, with flags or in a pseudo-terminal (tmux), with the fake model and the run's gateway up. Not reachable: the step that installs or restarts the service, `--system` (sudo), Windows' admin prompt, subscription sign-ins. GitHub CI runs `pots init` with the service in `scripts/install-test.ts` on Linux, macOS and Windows.
+**Surfaces.** Verifiable here: Linux, with flags or in a pseudo-terminal (tmux), with the fake model and the run's gateway up. Not reachable: the step that installs or restarts the service, `--system` (sudo), Windows' admin prompt, subscription sign-ins. GitHub CI runs `pots init` with the service on request ([README](README.md#proof-and-skip-reporting)), in `scripts/install-test.ts` on Linux, macOS and Windows.
 
 ## Sub-features
 

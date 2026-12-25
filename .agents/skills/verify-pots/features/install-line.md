@@ -2,7 +2,7 @@
 
 A person pastes one line, `curl -fsSL https://pots.sh/install.sh | sh` on macOS or Linux or `irm https://pots.sh/install.ps1 | iex` in PowerShell. When the computer has no Node.js 24 that npm can install into without sudo, the script puts one in `~/.pots/node`, only for Pots (and on Windows also Git for Windows). It installs Pots, puts `pots` in `~/.pots/bin` on PATH for new shells, then starts `pots init`. Run again on a computer with bots, it updates Pots and restarts the service, and makes no second bot. `--no-init` (or `POTS_NO_INIT=1`) only installs.
 
-**Surfaces.** Verifiable here: `scripts/install.sh --no-init` on Linux arm64 in a throwaway HOME. Not reachable: the line that goes on to `pots init` and the service, the update run, macOS, Windows and `install.ps1`. GitHub CI runs those in `scripts/install-script-test.ts` on Linux, macOS and Windows.
+**Surfaces.** Verifiable here: `scripts/install.sh --no-init` on Linux arm64 in a throwaway HOME. Not reachable: the line that goes on to `pots init` and the service, the update run, macOS, Windows and `install.ps1`. GitHub CI runs those on request ([README](README.md#proof-and-skip-reporting)), in `scripts/install-script-test.ts` on Linux, macOS and Windows.
 
 ## Sub-features
 
@@ -40,6 +40,6 @@ Preconditions:
 
 - Never run the line, the checkout's script or `https://pots.sh/install.sh` with the real HOME or POTS_HOME. With bots in `~/.pots` it updates the person's Pots and restarts their live `pots.service`. Without `--no-init` it starts `pots init`, which installs the service.
 - With a Node.js 24 on PATH whose npm installs without sudo, as mise's does, the script installs into that Node.js's global folder, over the person's own `pots`. Keep PATH at `/usr/bin:/bin`.
-- `install-init`, `install-update` and `install-windows` write `~/.pots`, startup files and a service, so `scripts/install-script-test.ts` runs only where `CI` is set. Report them as not reached here and point at the `install-script` job of `.github/workflows/ci.yml`.
+- `install-init`, `install-update` and `install-windows` write `~/.pots`, startup files and a service, so `scripts/install-script-test.ts` runs only where `CI` is set. Report them as not reached here and point at a run of the `install-script` job of `.github/workflows/ci.yml`, which starts on request.
 - `https://pots.sh/install.sh` is the released script, not the checkout's. Verify a change with `scripts/install.sh`.
 - The script downloads Node.js and npm packages. It needs the network and takes minutes.

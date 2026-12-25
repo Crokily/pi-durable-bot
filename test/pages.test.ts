@@ -394,7 +394,7 @@ describe("pages", { timeout: 120_000 }, () => {
       }
     }
 
-    const skill = readFileSync(join(import.meta.dirname, "..", "skills", "pages", "SKILL.md"), "utf8");
+    const skill = readFileSync(new URL("../skills/pages/SKILL.md", import.meta.url), "utf8");
     const answer = /```html\r?\n([\s\S]*?)```/.exec(skill.slice(skill.indexOf("## Answer pages")))![1]!;
     writePage("keep/deploy", { "index.html": answer, "page.css": "body { margin: 2rem; }" });
     const link = await potsJson<Link>("page", "link", "keep/deploy");

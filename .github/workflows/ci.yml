@@ -72,7 +72,9 @@ jobs:
       - name: Run the tests related to the pull request
         if: github.event_name == 'pull_request'
         shell: bash
-        run: npm test -- --changed "$(git rev-parse HEAD^1)" --passWithNoTests
+        run: |
+          base=$(git rev-parse --verify HEAD^1)
+          npm test -- --changed "$base" --passWithNoTests
 
       - name: Run the full Vitest suite
         if: github.event_name != 'pull_request'

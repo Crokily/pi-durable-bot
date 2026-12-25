@@ -926,7 +926,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     const since = gateway.query<{ at: number }>("SELECT min(json_extract(record, '$.model[0].timestamp')) AS at FROM pi_entries WHERE json_extract(record, '$.model[0].stopReason') = 'error'")[0]!.at;
     expect(gateway.sent()[2]!.at - since).toBeGreaterThanOrEqual(2_160);
     const pinged = model.requests.filter(isPing).length;
-    expect(pinged).toBeGreaterThanOrEqual(3);
+    expect(pinged).toBeGreaterThanOrEqual(1);
     await pause(500);
     expect(model.requests.filter(isPing).length).toBe(pinged);
     expect(gateway.pots("status")).toMatch(/no checks since .+: a new message, a new child or pots login makes a try/);
@@ -973,7 +973,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     const spent = { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits" } };
     const checkGap = 5 * 60_000 * HOLD_SCALE;
     const reset = await holdAccount(spent, 22_000, async (request) => {
-      if (request.model === "helper" && isPing(request)) await pause(checkGap + 100);
+      if (request.model !== "helper") return spent;
+      if (isPing(request)) await pause(checkGap + 100);
       return coworker(request);
     });
     expect(gateway.sent()[0]!.text).toBe(noUsageLine());

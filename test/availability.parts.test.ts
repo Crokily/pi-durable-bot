@@ -162,7 +162,7 @@ describe("why a request failed", () => {
   });
 });
 
-function provider(...answers: { status: number; headers?: Record<string, string>; message: Partial<AssistantMessage> }[]) {
+function provider(...answers: { status: number; headers?: Record<string, string>; message: Partial<AssistantMessage>; after?: Promise<void> }[]) {
   const requests: string[] = [];
   const pings: { context: unknown; maxTokens?: number }[] = [];
   const models = {
@@ -172,6 +172,7 @@ function provider(...answers: { status: number; headers?: Record<string, string>
       const next = answers.shift() ?? { status: 200, message: { stopReason: "stop" } };
       const stream = new AssistantMessageEventStream();
       void (async () => {
+        await next.after;
         await options?.onResponse?.({ status: next.status, headers: next.headers ?? {} }, model);
         const message = answer(next.message.stopReason ?? "error", { timestamp: Date.now(), ...next.message });
         if (message.stopReason === "error") stream.push({ type: "error", reason: "error", error: message });
@@ -507,7 +508,7 @@ describe("Pots' watch on model requests", () => {
       await availability.checkHolds();
     }
     const pinged = requests.filter((each) => each.startsWith("ping")).length;
-    expect(pinged).toBe(Math.floor((CHECKS_MS - 8 * MINUTE) / PING_MS));
+    expect(pinged).toBe(Math.ceil((CHECKS_MS - 8 * MINUTE) / PING_MS));
     expect(unchecked).toEqual(["anthropic/opus"]);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: true });
     expect(availability.held("anthropic", "opus")?.next).toBeUndefined();
@@ -523,10 +524,61 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
+  const overloaded = { status: 503, message: { errorMessage: "503 overloaded" } };
+  const heldSince = async (since: number, ...pings: Parameters<typeof provider>) => {
+    const { models, requests } = provider(overloaded, ...pings);
+    const availability = new Availability({ now: clock });
+    const told: string[] = [];
+    availability.onUnchecked(() => told.push("stopped checking"));
+    availability.onWorks(() => told.push("works"));
+    await run(availability, availability.wrap(models), model("opus"), failingOf({ since, unknownSince: since, failures: 8, sent: 8 }));
+    const check = async (later: number) => {
+      now += later;
+      await availability.checkHolds();
+    };
+    return { check, told, pings: () => requests.length - 1 };
+  };
+
+  it("asks the model once before it stops checking when the 9 tries of a run took the 6 hours", async () => {
+    const works = await heldSince(now - CHECKS_MS);
+    await works.check(PING_MS);
+    expect(works.told).toEqual(["works"]);
+    const down = await heldSince(now - CHECKS_MS, overloaded);
+    await down.check(PING_MS);
+    expect(down.told).toEqual(["stopped checking"]);
+    expect(down.pings()).toBe(1);
+  });
+
+  it("asks the model again when the computer wakes after the 6 hours, and once more 5 minutes later before it stops checking", async () => {
+    const works = await heldSince(now - 8 * MINUTE, overloaded);
+    await works.check(10 * 60 * MINUTE);
+    expect(works.told).toEqual([]);
+    await works.check(PING_MS);
+    expect(works.told).toEqual(["works"]);
+    const down = await heldSince(now - 8 * MINUTE, overloaded, overloaded);
+    await down.check(10 * 60 * MINUTE);
+    await down.check(PING_MS);
+    expect(down.told).toEqual(["stopped checking"]);
+    expect(down.pings()).toBe(2);
+  });
+
+  it("does not take a ping that was out while the computer slept for the last one", async () => {
+    const wake = Promise.withResolvers<void>();
+    const { check, told, pings } = await heldSince(now - 8 * MINUTE, { ...overloaded, after: wake.promise });
+    const out = check(PING_MS);
+    now += 10 * 60 * MINUTE;
+    wake.resolve();
+    await out;
+    expect(told).toEqual([]);
+    await check(0);
+    expect(told).toEqual(["works"]);
+    expect(pings()).toBe(2);
+  });
+
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {
     const down = { status: 503, message: { errorMessage: "503 overloaded" } };
     const named = { status: 503, headers: { "retry-after": "3600" }, message: { errorMessage: "503 overloaded" } };
-    const { models, requests } = provider(...Array.from({ length: 71 }, () => down), named, down, down);
+    const { models, requests } = provider(...Array.from({ length: 72 }, () => down), named, down, down);
     const availability = new Availability({ now: clock });
     const watched = availability.wrap(models);
     const since = now - 8 * MINUTE;
@@ -535,7 +587,7 @@ describe("Pots' watch on model requests", () => {
       now += PING_MS;
       await availability.checkHolds();
     }
-    expect(requests).toHaveLength(71);
+    expect(requests).toHaveLength(72);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: true });
     now += MINUTE;
     await run(availability, watched, model("opus"), failingOf({ since, failures: 9, sent: 8, stopped: true }));
@@ -545,7 +597,7 @@ describe("Pots' watch on model requests", () => {
     await availability.checkHolds();
     now += PING_MS;
     await availability.checkHolds();
-    expect(requests.slice(72)).toEqual(["ping anthropic/opus", "ping anthropic/opus"]);
+    expect(requests.slice(73)).toEqual(["ping anthropic/opus", "ping anthropic/opus"]);
     expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: false, next: now + PING_MS });
   });
 
@@ -676,7 +728,7 @@ describe("Pots' watch on model requests", () => {
       await run(availability, watched, model("opus"), failingOf({ failures: 9, sent: 8, stopped: true, stopError: "Pots stopped asking anthropic/opus: its provider kept failing." }));
       await availability.checkHolds();
     }
-    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(Math.floor(CHECKS_MS / PING_MS) - 1);
+    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(Math.floor(CHECKS_MS / PING_MS));
     expect(unchecked).toEqual(["anthropic/opus"]);
     const reset = now / 1000 + PING_MS / 1000 + 3_600;
     const account = provider(

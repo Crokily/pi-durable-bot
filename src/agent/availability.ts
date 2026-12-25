@@ -685,22 +685,10 @@ export class Availability {
     for (const hold of [...this.#holds.values()]) {
       const due = hold.pinging ? undefined : this.#due(hold);
       if (due === undefined || due > now) continue;
-      const account = this.#holds.get(hold.model.provider);
-      const accountChecks = account !== undefined && account !== hold && !account.unchecked;
-      const checksOver = hold.until === undefined && now >= hold.checksEnd;
-      if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
+      const account = this.#checkingAccount(hold);
+      if (account && (this.#checksOver(hold, now) || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         delete hold.askedAt;
-        continue;
-      }
-      if (checksOver) {
-        hold.unchecked = true;
-        for (const listener of this.#unchecked) {
-          try {
-            listener(hold.model.provider, hold.model.id);
-          } catch {
-          }
-        }
         continue;
       }
       pings.push(this.#probe(hold));
@@ -709,8 +697,28 @@ export class Availability {
     await Promise.all(pings);
   }
 
+  #checkingAccount(hold: Hold): Hold | undefined {
+    const account = this.#holds.get(hold.model.provider);
+    return account === hold || account?.unchecked ? undefined : account;
+  }
+
+  #checksOver(hold: Hold, now: number): boolean {
+    return hold.until === undefined && now >= hold.checksEnd;
+  }
+
+  #stopChecking(hold: Hold): void {
+    hold.unchecked = true;
+    for (const listener of this.#unchecked) {
+      try {
+        listener(hold.model.provider, hold.model.id);
+      } catch {
+      }
+    }
+  }
+
   async #probe(hold: Hold): Promise<void> {
     const now = this.#now();
+    const slept = now - hold.pinged >= 2 * PING_MS;
     hold.pinging = true;
     hold.pinged = now;
     delete hold.askedAt;
@@ -718,6 +726,7 @@ export class Availability {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;
     }
+    const last = !slept && this.#checksOver(hold, now);
     const named = await this.#ping(hold.models, hold.model);
     hold.pinging = false;
     if (this.#holds.get(hold.key) !== hold) return;
@@ -729,6 +738,7 @@ export class Availability {
         this.#holds.set(hold.key, hold);
       }
     }
+    if (last && hold.until === undefined && !this.#checkingAccount(hold)) this.#stopChecking(hold);
     this.#arm();
   }
 

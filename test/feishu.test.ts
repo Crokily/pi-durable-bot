@@ -693,7 +693,7 @@ describe("Feishu channel: document comments", () => {
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
   }, 15_000);
 
-  it("puts Typing on the reply it works on and takes it away, and never on a chat message", async () => {
+  it("puts Typing on the reply it works on and takes it away, and on the chat message it works on too", async () => {
     const { docs, fake, channel, dir } = await connectDocs();
     const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
     const at = `${DOC_PLACE}/${comment}/${reply}`;
@@ -708,10 +708,19 @@ describe("Feishu channel: document comments", () => {
     expect(docs.reactions(reply)).toEqual([]);
     expect(kept()).toEqual([]);
 
-    const before = fake.requests.length;
-    await channel.working!.show(`feishu:#${GROUP}/om_7`);
-    await channel.working!.stop!(`feishu:#${GROUP}/om_7`);
-    expect(fake.requests).toHaveLength(before);
+    fake.route("POST", "/im/v1/messages/(om_\\w+)/reactions", (request) => ({
+      reaction_id: "r-typing",
+      operator: { operator_id: fake.appId, operator_type: "app" },
+      reaction_type: request.body.reaction_type,
+    }));
+    fake.route("DELETE", "/im/v1/messages/(om_\\w+)/reactions/(\\w+)", () => ({}));
+    const chat = `feishu:#${GROUP}/om_7`;
+    await channel.working!.show(chat);
+    expect(fake.requested("POST", "/im/v1/messages/om_7/reactions")[0]!.body).toEqual({ reaction_type: { emoji_type: "Typing" } });
+    expect(kept()).toEqual([chat]);
+    await channel.working!.stop!(chat);
+    expect(fake.requested("DELETE", "/im/v1/messages/om_7/reactions/r-typing")).toHaveLength(1);
+    expect(kept()).toEqual([]);
 
     docs.scopes = new Set(["docs:document.comment:read"]);
     await expect(channel.working!.show(at)).rejects.toThrow(/docs:document\.comment:create/);

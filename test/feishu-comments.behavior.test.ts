@@ -171,7 +171,7 @@ describe("a comment on a Feishu document", () => {
   });
 });
 
-it("a Feishu chat message whose outcome is not known is not posted again an hour later, and shows no reaction", { timeout: 60_000 }, async () => {
+it("a Feishu chat message whose outcome is not known is not posted again an hour later, and shows only the Typing it works on it", { timeout: 60_000 }, async () => {
   await setUp({ script: (request) => (request.messages.at(-1)!.role === "user" ? { call: { name: "send", arguments: { to: "feishu:#oc_lab", text: "Friday." } } } : { text: "done" }) });
   feishu.route("GET", "/im/v1/chats/oc_lab", () => ({ name: "Lab", chat_mode: "group", group_message_type: "chat" }));
   feishu.route("POST", "/im/v1/messages", () => new Reply(504, { msg: "gateway timeout" }));
@@ -193,5 +193,5 @@ it("a Feishu chat message whose outcome is not known is not posted again an hour
   const again = await gateway.run(["send", "--id", sendId, "feishu:#oc_lab", "Friday."]);
   expect(again.stderr).toContain("so it was not sent again");
   expect(feishu.requested("POST", "/im/v1/messages")).toHaveLength(1);
-  expect(feishu.requests.filter((request) => request.path.includes("reaction"))).toEqual([]);
+  expect(feishu.requests.filter((request) => request.path.includes("reaction") && !request.path.includes("/im/v1/messages/om_1/reactions"))).toEqual([]);
 });

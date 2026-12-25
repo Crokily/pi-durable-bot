@@ -1107,11 +1107,12 @@ export class FeishuChannel implements ChannelAdapter {
     every: 60_000,
     on: "message",
     show: async (at) => {
-      if (!this.#replyAt(at) || this.#state.typing.includes(at)) return;
+      if (!this.#replyAt(at) && !this.#chatMessage(at)) return;
+      if (this.#state.typing.includes(at)) return;
       this.#state.typing.push(at);
       this.#flushState();
       try {
-        await this.#reactToReply(at, TYPING, false);
+        await this.#placeTyping(at, false);
       } catch (error) {
         await this.#endTyping(at).catch(() => {});
         throw error;
@@ -1131,13 +1132,26 @@ export class FeishuChannel implements ChannelAdapter {
   };
 
   async #endTyping(at: Address, signal?: AbortSignal): Promise<void> {
-    await this.#reactToReply(at, TYPING, true, signal).catch((error: unknown) => {
+    await this.#placeTyping(at, true, signal).catch((error: unknown) => {
       const passes = !(error instanceof FeishuError) || error.status === 429 || error.code === RATE_CODE || error.code === QUOTA_CODE;
       if (passes) throw error;
       this.#env.log("Typing reaction not removed", { at, error: error.message });
     });
     this.#state.typing = this.#state.typing.filter((each) => each !== at);
     this.#flushState();
+  }
+
+  #chatMessage(address: Address): { message: string } | undefined {
+    const parsed = this.#parse(address);
+    return "chat" in parsed && parsed.message ? { message: parsed.message } : undefined;
+  }
+
+  /** A doc comment takes the drive reaction; a chat message the im one: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create */
+
+  async #placeTyping(address: Address, remove: boolean, signal?: AbortSignal): Promise<void> {
+    if (this.#replyAt(address)) return this.#reactToReply(address, TYPING, remove, signal);
+    if (!this.#chatMessage(address)) throw new Error(`not a message address: ${address}`);
+    await this.react(address, TYPING, remove);
   }
 
   #replyAt(address: Address): { file: DocFile; reply: string } | undefined {

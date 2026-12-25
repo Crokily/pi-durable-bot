@@ -32,6 +32,7 @@ import { noForm, onceId, parseFormId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
 import { notConnected } from "../../core/not-connected.ts";
+import { download } from "../../core/request.ts";
 
 type Raw =
   | { source: "gateway"; at: number; t: string; d: any; parent?: string; form?: FormClick }
@@ -1103,7 +1104,7 @@ export class DiscordChannel implements ChannelAdapter {
   async fetchFile(file: FileInfo, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
     const url = new URL(file.url ?? "");
     if (url.protocol !== "https:" || !CDN_HOSTS.has(url.hostname)) throw new Error(`not a Discord file URL: ${url.origin}`);
-    const response = await fetch(url, { signal });
+    const response = await download("Discord", url, 30_000, { signal });
     if (!response.ok || !response.body) throw new Error(`Discord answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }

@@ -11,6 +11,7 @@ import type { SocketHandlers } from "../src/channels/teams/sdk.ts";
 import type { ChannelHttp, ChannelRequest, ChannelResponse, ChannelSink, ConnectionChange, Happening } from "../src/core/channel.ts";
 import { DROPPED, FakeTeams, NO_ANSWER, Reply } from "./support/teams.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 import { type Unreachable, unreachable } from "./support/unreachable.ts";
 
@@ -149,8 +150,8 @@ function postWithHost(url: string, host: string, body: unknown): Promise<number>
   });
 }
 
-async function until(check: () => boolean, ms = 5000): Promise<void> {
-  for (const end = Date.now() + ms; !check(); await sleep(10)) {
+async function until(check: () => boolean): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) {
     if (Date.now() > end) throw new Error("timed out");
   }
 }
@@ -488,11 +489,11 @@ describe("Teams: what each activity becomes", () => {
 
     fake.route("GET", "/files/image-1", () => new Uint8Array([1, 2, 3]));
     const chunks: Uint8Array[] = [];
-    for await (const chunk of await channel.fetchFile(dm!.files![1]!, AbortSignal.timeout(5000))) chunks.push(chunk);
+    for await (const chunk of await channel.fetchFile(dm!.files![1]!, AbortSignal.timeout(WAIT_MS))) chunks.push(chunk);
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3]));
     expect(fake.requested("GET", "/files/image-1")[0]!.auth).toMatch(/^Bearer /);
-    await expect(channel.fetchFile(post!.files![0]!, AbortSignal.timeout(5000))).rejects.toThrow(/SharePoint links; reading them needs Graph file permissions/);
-    await expect(channel.fetchFile({ url: "https://example.com/x" }, AbortSignal.timeout(5000))).rejects.toThrow(/not a Teams file URL/);
+    await expect(channel.fetchFile(post!.files![0]!, AbortSignal.timeout(WAIT_MS))).rejects.toThrow(/SharePoint links; reading them needs Graph file permissions/);
+    await expect(channel.fetchFile({ url: "https://example.com/x" }, AbortSignal.timeout(WAIT_MS))).rejects.toThrow(/not a Teams file URL/);
   });
 
   it("gives the bot token only to the Bot Connector's address that Teams' events gave, never to another Traffic Manager host", async () => {
@@ -508,7 +509,7 @@ describe("Teams: what each activity becomes", () => {
     cleanup.push(async () => {
       vi.restoreAllMocks();
     });
-    const attempt = channel.fetchFile({ url: "https://contoso-bots.trafficmanager.net/v3/attachments/a1/views/original" }, AbortSignal.timeout(5000));
+    const attempt = channel.fetchFile({ url: "https://contoso-bots.trafficmanager.net/v3/attachments/a1/views/original" }, AbortSignal.timeout(WAIT_MS));
     await expect(attempt).rejects.toThrow(/not a Teams file URL/);
     expect(reached.filter((each) => each.auth !== null)).toEqual([]);
   });
@@ -1145,7 +1146,7 @@ describe("Teams: backfill", () => {
     await expect(channel.fetchFile(file, AbortSignal.abort(new Error("the reader went away")))).rejects.toThrow(/the reader went away/);
     expect(gettings).toBe(already);
     await channel.stop();
-    await expect(channel.fetchFile(file, AbortSignal.timeout(5000))).rejects.toThrow(/stopped/);
+    await expect(channel.fetchFile(file, AbortSignal.timeout(WAIT_MS))).rejects.toThrow(/stopped/);
     await sleep(100);
     expect(gettings).toBe(already);
     expect(unobserved).toEqual([]);

@@ -7,6 +7,7 @@ import { DiscordChannel } from "../src/channels/discord/index.ts";
 import { type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
 import { FakeDiscord, Reply } from "./support/discord.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const BOT = { id: "100", username: "pots", global_name: "Pots", discriminator: "0", avatar: null, bot: true };
@@ -120,8 +121,8 @@ function memorySink(
 const DISCORD_EPOCH = 1420070400000n;
 const snowflake = (ms: number) => String((BigInt(ms) - DISCORD_EPOCH) << 22n);
 
-async function until(check: () => boolean, ms = 5000): Promise<void> {
-  for (const end = Date.now() + ms; !check(); await sleep(10)) {
+async function until(check: () => boolean): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) {
     if (Date.now() > end) throw new Error("timed out");
   }
 }
@@ -804,7 +805,7 @@ describe("Discord channel", () => {
     expect(String(unclear)).toContain("Missing Access");
     expect(unclear).not.toBeInstanceOf(NotSent);
     await fake.close();
-    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent), { timeout: 10_000 });
+    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent));
   });
 
   it("sends with a nonce from the send ID, and replies as Discord replies", async () => {
@@ -993,16 +994,16 @@ describe("Discord channel", () => {
     };
     fake.cut();
     for (const id of ["601", "602"]) fake.dispatch("MESSAGE_CREATE", message({ id }));
-    await until(() => changes.length === 2, 10_000);
+    await until(() => changes.length === 2);
     expect(changes).toEqual([{ state: "dropped", reason: "the connection closed" }, { state: "back", replayed: true }]);
     expect(storedAtBack).toEqual([2]);
     expect(fake).toMatchObject({ identifies: 1, resumes: 1 });
   });
 
-  it("says that Discord did not send again what it missed when a new session starts", { timeout: 20_000 }, async () => {
+  it("says that Discord did not send again what it missed when a new session starts", async () => {
     const { fake, changes } = await connect();
     fake.invalidSession();
-    await until(() => changes.length === 2, 15_000);
+    await until(() => changes.length === 2);
     expect(changes).toEqual([{ state: "dropped", reason: "the connection closed" }, { state: "back", replayed: false }]);
     expect(fake.identifies).toBe(2);
   });
@@ -1017,7 +1018,7 @@ describe("Discord channel", () => {
     expect(fake.requested("POST", "/channels/20/messages")).toHaveLength(1);
   });
 
-  it("does not say that it is back when the connection is lost again before what it missed is stored", { timeout: 20_000 }, async () => {
+  it("does not say that it is back when the connection is lost again before what it missed is stored", async () => {
     const { fake, sink, events, changes } = await connect();
     const { receive } = sink;
     const storing = Promise.withResolvers<void>();
@@ -1027,7 +1028,7 @@ describe("Discord channel", () => {
     };
     fake.cut();
     fake.dispatch("MESSAGE_CREATE", message({ id: "601" }));
-    await until(() => fake.resumes === 1, 10_000);
+    await until(() => fake.resumes === 1);
     fake.refusesHandshakes = Number.POSITIVE_INFINITY;
     fake.cut();
     await until(() => fake.open === 0 && changes.length === 2);
@@ -1036,7 +1037,7 @@ describe("Discord channel", () => {
     await sleep(100);
     expect(changes.map(({ state }) => state)).toEqual(["dropped", "dropped"]);
     fake.refusesHandshakes = 0;
-    await until(() => changes.length === 3, 10_000);
+    await until(() => changes.length === 3);
     expect(changes.at(-1)).toEqual({ state: "back", replayed: true });
   });
 

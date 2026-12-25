@@ -14,6 +14,7 @@ import { renderChatPage } from "../src/pages/chat-page.ts";
 import { renderLoginPage } from "../src/pages/login-page.ts";
 import { renderSetupPage } from "../src/pages/setup-page.ts";
 import { BotPages } from "../src/pages/store.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { recordWakes } from "./support/wakes.ts";
 
 const PUBLIC = "https://pages.example.test";
@@ -60,7 +61,7 @@ interface State {
 }
 
 async function waitUntil(check: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + WAIT_MS;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error("timed out");
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -415,7 +416,7 @@ describe("the setup link", () => {
     expect((await http(f, "GET", `/g/${other.login}/state`, { at: LAN_IP, origin: null })).status).toBe(404);
     expect((await http(f, "GET", "/__pots/kit/init/init.js", { at: LAN_IP, origin: null })).status).toBe(200);
     await http(f, "POST", `${path}cancel`, { body: {}, cookie: cookieOf(start), at: LAN_IP, origin });
-    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0), { timeout: 5_000, interval: 50 });
+    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(0), { interval: 50 });
   });
 
   it.runIf(process.platform === "linux")("listens on the LAN address again after a restart while a LAN link lives", async () => {
@@ -423,7 +424,7 @@ describe("the setup link", () => {
     const path = new URL(made.url).pathname;
     await close(f);
     f = await open(f.dir, f.state);
-    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(200), { timeout: 5_000, interval: 50 });
+    await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(200), { interval: 50 });
   });
 
   it("never keeps or shows a key the person typed in a reason, nor raw JSON", async () => {

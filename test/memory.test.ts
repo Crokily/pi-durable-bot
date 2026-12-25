@@ -8,6 +8,7 @@ import { cutIndex, indexStatus, listMemoryFiles, loadIndex, today } from "../src
 import { type PromptFacts, renderExtraction, renderTidy } from "../src/bot/prompt.ts";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, isTidy, isMemoryPass, lastUser, startFakeModel, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const DAY = 86_400_000;
 let model: FakeModel;
@@ -33,7 +34,7 @@ const state = (key: string) => gateway.query<{ value: string }>("SELECT value FR
 const write = (path: string, content: string): FakeReply => ({ call: { name: "write", arguments: { path, content } } });
 const tidied = () => gateway.output.filter((line) => line.message === "memory tidy");
 const setState = (key: string, value: string) => {
-  const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+  const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: WAIT_MS });
   db.prepare("INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
   db.close();
 };

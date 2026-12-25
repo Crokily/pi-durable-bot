@@ -39,7 +39,7 @@ Peça pelo celular. Ele só te chama quando precisa. Mais de 30 empresas também
 
 ## Nos apps de conversa que você já usa
 
-Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams e WhatsApp estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio. [Veja o que funciona em cada app](#channels).
+Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams e WhatsApp estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="Diga qual app você quer usar. O bot se configura lá: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (prévia) e WhatsApp (prévia). Um só bot em vários apps ao mesmo tempo, com a mesma memória em todos."></p>
 
@@ -89,7 +89,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag e Meta Muse são produtos fechado
 | **Código-fonte** | Aberto, MIT | Fechado | Fechado | Fechado | Fechado | Fechado |
 | **Onde roda** | No seu servidor, na sua VM ou no PC do escritório | Nuvem da SpaceXSI; seu desktop, se você permitir | Nuvem da OpenAI; seu computador é opcional | Nuvem da Anthropic; o app de Mac usa os apps que você permitir | Nuvem da Anthropic; runners próprios opcionais, o serviço continua hospedado | Nuvem da Meta; o app de Mac usa o que você permitir |
 | **Modelo** | Qualquer um: sua assinatura, mais de 40 provedores ou um modelo local | A SpaceXSI escolhe por tarefa; sem seletor de modelo | Modelos da OpenAI | Claude | Claude | Modelos da Meta |
-| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams e WhatsApp (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X; Slack e Teams para bots de equipe | ChatGPT, Slack, e-mail; mensagens por iMessage e RCS em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
+| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams, WhatsApp e chamadas do Google Meet (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X; Slack e Teams para bots de equipe | ChatGPT, Slack, e-mail; mensagens de texto em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
 | **Seus dados** | Ficam na sua máquina, na pasta de cada bot | Enviados à SpaceXSI | Enviados à OpenAI | Enviados à Anthropic | Enviados à Anthropic | Enviados à Meta |
 | **Personalização** | O que você quiser. Altere o código, adicione ferramentas e conecte seus sistemas | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite |
 
@@ -144,7 +144,7 @@ Mais em [docs/computer.md](docs/computer.md): `grep` e `find`, a tela e quem a c
 
 ### 👥 Agentes auxiliares
 
-Tarefas demoradas não impedem o bot de conversar. Com a ferramenta `task`, ele cria **agentes filhos**: trabalham em segundo plano com `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` e `task`, sem as ações de canal, e recebem as instruções que o bot escreve para eles. Primeiro ele responde à pessoa, depois delega a tarefa e fica livre para a próxima mensagem.
+Tarefas demoradas não impedem o bot de conversar. Com a ferramenta `task`, ele cria **agentes filhos**: trabalham em segundo plano com `read`, `write`, `edit`, `bash`, `grep`, `find`, `screen`, `codemode` e `task`, sem as ações de canal, e recebem as instruções que o bot escreve para eles. Primeiro ele responde à pessoa, depois delega a tarefa e fica livre para a próxima mensagem. Quando ele mesmo executa um comando demorado, a mensagem de uma pessoa ainda chega até ele: depois de 10 segundos, o comando passa para segundo plano e continua rodando, e o bot fica sabendo quando termina.
 
 Ele funciona como uma sessão do [pi](https://github.com/earendil-works/pi): lê `AGENTS.md` e usa [Agent Skills](https://agentskills.io) dos mesmos locais que o pi. Assim, o bot também pode usar as habilidades que você dá ao pi. Como no pi, capturas de tela e fotos são reduzidas para caber no modelo.
 
@@ -160,7 +160,7 @@ Nem tudo cabe numa mensagem de chat. Para um plano, relatório ou painel, o bot 
 
 - **Botões e formulários no chat.** No Slack e no Discord, o bot usa os botões, menus e formulários da plataforma; no Telegram, botões na própria mensagem; no Teams, Adaptive Cards; no Feishu e no Lark, cartões com botões e formulários.
 - **Página para senhas e outros segredos.** Quando precisa de uma chave de API, o bot manda um link de uso único para uma página do Pots. Você digita a chave lá. Ela vai para um arquivo na pasta de segredos, nunca para o chat, o registro de mensagens ou um rastro de execução.
-- **Uma página com a tela para etapas que só você pode concluir.** Quando um login, um CAPTCHA ou uma aprovação precisa de você, o bot envia um link de uso único. No celular ou no computador, você vê a tela inteira dele, conclui a etapa e toca em Done. O bot é acionado com a sua nota e segue em frente.
+- **Uma página com a tela para etapas que só você pode concluir.** Quando um login, um CAPTCHA ou uma aprovação precisa de você, o bot envia um link de uso único. Você controla a área de trabalho inteira. No celular, comece pelo campo que o bot marcou ou escolha um ponto na prévia. Toque em Done para devolver o controle; o bot é acionado com a sua nota e segue em frente.
 - **Página de login dos modelos.** Quando a sessão de um modelo expira ou você quer adicionar outro modelo ou avaliador, o bot manda um link de uso único.
 - **Não precisa de endereço público.** O primeiro link abre um Cloudflare Quick Tunnel para as páginas funcionarem mesmo num notebook atrás do roteador de casa.
 
@@ -199,6 +199,8 @@ Um bot pode estar em vários apps de conversa ao mesmo tempo, com a mesma memór
 **Melhores opções para equipes: Slack, Discord, Feishu e Lark.** Neles, o bot lê todas as mensagens do grupo, qualquer pessoa da equipe pode falar com ele e os bots leem as mensagens uns dos outros. Assim, vários bots podem trabalhar juntos no mesmo grupo. O Telegram funciona em grupos, mas os bots só leem as mensagens uns dos outros quando o modo Bot-to-Bot Communication está ativado. O WeChat pessoal é para uma pessoa e um bot. No WhatsApp, cada pessoa conversa separadamente com um número comercial.
 
 **E-mail.** O bot ganha um endereço de e-mail próprio, como um colega novo: um grátis do AgentMail ou um no seu domínio. Encaminhe um e-mail para ele resolver, ou copie o bot quando marcar um horário com alguém, e ele responde a todos. Ele só acorda com e-mails das pessoas que você permitir.
+
+**Google Meet** (prévia). Mande ao bot o link de uma chamada e ele participa: ouve quem diz o quê, vê a chamada, fala, digita, reage e apresenta. [Reuniões](docs/meetings.md).
 
 O bot também conversa com você no computador dele, num terminal (`pots chat`) ou num navegador (`pots chat --browser`, ou `--link` para outro dispositivo). QQ é o próximo. Quer outro app? [Abra uma issue](https://github.com/Crokily/pi-durable-bot/issues/new). Cada app tem um adaptador em [`src/channels/`](src/channels); o núcleo não muda.
 
@@ -255,7 +257,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode `pots update`. Se o `pots` não rodar, ou for antigo demais para ter esse comando, rode a linha de instalação de novo.
+Para atualizar, rode `pots update`. Ele monta a versão nova ao lado da antiga, que fica até a nova estar completa. Se uma atualização for interrompida, rode de novo. Se o `pots` não rodar, ou for antigo demais para ter esse comando, rode a linha de instalação de novo.
 
 Uma vez por dia, o Pots consulta o npm. O pedido leva só o nome do pacote. Se o Pots encontrar uma atualização, ela aparece em `pots status`. O primeiro bot com quem você conversar em particular pode mencionar a novidade se ela for útil para você. Com a sua aprovação, ele atualiza o Pots e reinicia todos os bots neste computador. Se você disser "agora não" ou não responder, ele não insiste, mesmo que saiam outras versões. O Pots só volta a sugerir uma atualização depois que você atualizar e passar pelo menos uma semana desde a última sugestão.
 
@@ -364,8 +366,8 @@ flowchart LR
 
 | Camada | Função |
 |---|---|
-| Adaptador de canal | Um por conta em cada canal. Traduz os eventos que entram e as ações que saem, além de recuperar o que perdeu. Os detalhes de cada plataforma ficam nessa camada. |
-| Núcleo do gateway | Caixa de entrada, registro de mensagens, acionador e caixa de saída. Igual em todas as plataformas. |
+| Adaptador de canal | Um por conta em cada canal. Traduz os eventos que entram e as ações que saem, informa quando a conexão cai e quando volta, e lê o que perdeu. Os detalhes de cada plataforma ficam nessa camada. |
+| Núcleo do gateway | Caixa de entrada, registro de mensagens, acionador, caixa de saída e as conexões dos canais. Igual em todas as plataformas. |
 | Bot | Identidade, personalidade, responsabilidades, notas, agendamentos, espaço de trabalho e uma conversa contínua. |
 | Agente | [pi-durable](https://github.com/earendil-works/pi): executa o modelo, registra cada etapa e controla as ferramentas. |
 

@@ -88,7 +88,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
 
     gateway.say("general", "alice", `@${ME} still there before fixing the definition?`);
-    await waitFor(() => gateway.sent().length === 1, { timeout: 5_000, what: "the reply with the previous definition" });
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply with the previous definition" });
     expect(lastPrompt()).toContain("You are Coworker.");
     expect(agentRequests(model).at(-1)!.model).toBe("coworker");
     expect(gateway.output.filter((line) => line.message === "channel connected")).toHaveLength(1);
@@ -125,7 +125,6 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
         ],
       }));
       await waitFor(() => existsSync(errorFile) && gateway.output.some((line) => line.message === "applying bot.json failed"), {
-        timeout: 10_000,
         what: "the connection error in bot.json.error",
       });
       expect(readFileSync(errorFile, "utf8")).toContain("EADDRINUSE");

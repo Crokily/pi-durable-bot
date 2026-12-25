@@ -15,6 +15,7 @@ import { readDefinition } from "../src/bot/definition.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
 import { localMinute } from "../src/core/time.ts";
 import { advance, FILES_DIR, logHappening, MemoryChannel, message, type Recorder, settle, withCore } from "./support/core.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const arrive = (place: string, text: string) =>
   Effect.gen(function* () {
@@ -27,7 +28,7 @@ const arrive = (place: string, text: string) =>
 
 const settleUntil = (done: () => boolean) =>
   Effect.gen(function* () {
-    const end = Date.now() + 5_000;
+    const end = Date.now() + WAIT_MS;
     while (!done() && Date.now() < end) yield* settle;
   });
 

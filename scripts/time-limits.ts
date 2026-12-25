@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Comment, parseSync } from "oxc-parser";
+import { TEST_MS, WAIT_MS } from "../test/support/limits.ts";
 import { checkedFiles } from "./comment-rules.ts";
 
 type Node = { readonly type: string; readonly start: number; readonly end: number } & Record<string, any>;
@@ -51,6 +52,94 @@ function requestsWithoutLimit(program: unknown, text: string, comments: readonly
   return found;
 }
 
+const OF_A_TEST = /^(?:it|test|describe|suite|layer|(?:before|after|around)(?:All|Each)|onTest(?:Finished|Failed))$/;
+const OF_A_WAIT = /wait|until|poll|eventually/i;
+const OF_A_PROCESS = /^(?:spawn|exec|execFile)(?:Sync)?$|^fork$/;
+const TIMEOUT = /^(?:test|hook)?timeout(?:ms)?$/i;
+const TIMER = /^(?:sleep|pause|delay|setTimeout)$/;
+
+const rootOf = (node: Node): string => (node.type === "MemberExpression" ? rootOf(node.object) : node.type === "CallExpression" ? rootOf(node.callee) : (node.name ?? ""));
+const nameOf = (node: Node): string => (node.type === "MemberExpression" ? (node.property.name ?? "") : (node.name ?? ""));
+const readsClock = (node: Node): boolean => node.type === "CallExpression" && nameOf(node.callee) === "now" && /^(?:Date|performance)$/.test(rootOf(node.callee));
+const within = (node: unknown, wanted: (node: Node) => boolean): Node[] => {
+  const found: Node[] = [];
+  walk(node, (each) => void (wanted(each) && found.push(each)));
+  return found;
+};
+
+class Values {
+  readonly #named = new Map<string, { start: number; value: Node | undefined }[]>();
+
+  constructor(program: unknown) {
+    walk(program, (node) => {
+      if (node.type === "VariableDeclarator") this.#name(node.id, node.init);
+      for (const param of Array.isArray(node.params) ? node.params : []) param.type === "AssignmentPattern" ? this.#name(param.left, param.right) : this.#name(param, undefined);
+    });
+  }
+
+  #name(id: Node, value: Node | undefined): void {
+    if (id.type === "Identifier") this.#named.set(id.name, [...(this.#named.get(id.name) ?? []), { start: id.start, value }]);
+  }
+
+  resolve(node: Node): Node {
+    const value = node.type === "Identifier" ? this.#named.get(node.name)?.findLast((each) => each.start < node.start)?.value : undefined;
+    return value ? this.resolve(value) : node;
+  }
+
+  ms(given: Node): number | undefined {
+    const node = this.resolve(given);
+    if (node.type === "Literal") return typeof node.value === "number" ? node.value : undefined;
+    if (node.type === "Identifier") return { WAIT_MS, TEST_MS }[node.name as string];
+    if (node.type !== "BinaryExpression") return undefined;
+    const [left, right] = [this.ms(node.left), this.ms(node.right)];
+    if (left === undefined || right === undefined) return undefined;
+    return { "+": left + right, "-": left - right, "*": left * right, "/": left / right }[node.operator as string];
+  }
+}
+
+function limitOfCall(call: Node, values: Values): { name: string; least: "WAIT_MS" | "TEST_MS"; given: Node[] } | undefined {
+  const name = nameOf(call.callee) || rootOf(call.callee);
+  const least = name === "setConfig" || OF_A_TEST.test(rootOf(call.callee)) ? "TEST_MS" : OF_A_WAIT.test(name) || OF_A_PROCESS.test(name) ? "WAIT_MS" : undefined;
+  if (!least) return undefined;
+  const options = call.arguments.flatMap((argument: Node) => values.resolve(argument).properties ?? []);
+  return { name, least, given: [...options.filter((each: Node) => TIMEOUT.test(each.key?.name ?? "")).map((each: Node) => each.value), ...call.arguments.slice(1).slice(-1)] };
+}
+
+function limitOfLoop(loop: Node, values: Values): number | undefined {
+  const timers = within([loop.body, loop.update], (node) => node.type === "CallExpression" && TIMER.test(nameOf(node.callee)));
+  const givesUp = loop.test?.type === "LogicalExpression" || within(loop.body, (node) => /^(?:Break|Return|Throw)Statement$/.test(node.type)).length > 0;
+  if (!timers.length || !givesUp) return undefined;
+  const counted = within(loop, (node) => node.type === "UpdateExpression").map((node) => node.argument.name);
+  for (const { left, right } of within(loop, (node) => node.type === "BinaryExpression" && /^[<>]=?$/.test(node.operator))) {
+    const other = readsClock(left) ? right : left;
+    const deadline = readsClock(left) || readsClock(right) ? values.resolve(other) : undefined;
+    if (deadline?.type === "BinaryExpression" && deadline.operator === "+" && readsClock(deadline.left)) return values.ms(deadline.right);
+    const pause = timers[0]!.arguments.map((argument: Node) => values.ms(argument)).find((ms: number | undefined) => ms !== undefined);
+    const tries = counted.includes(left.name) ? values.ms(right) : undefined;
+    if (tries !== undefined && pause !== undefined) return tries * pause;
+  }
+  return undefined;
+}
+
+function shortTestLimits(program: unknown): Problem[] {
+  const values = new Values(program);
+  const found: Problem[] = [];
+  walk(program, (node) => {
+    if (node.type === "CallExpression") {
+      const { name, least, given } = limitOfCall(node, values) ?? {};
+      for (const limit of given ?? []) {
+        const ms = values.ms(limit);
+        if (ms && ms < { WAIT_MS, TEST_MS }[least!]) found.push([limit.start, `${ms} ms for ${name}, less than ${least}`]);
+      }
+    }
+    if (/^(?:For|While|DoWhile)Statement$/.test(node.type)) {
+      const ms = limitOfLoop(node, values);
+      if (ms !== undefined && ms < WAIT_MS) found.push([node.start, `${ms} ms for a loop that waits, less than WAIT_MS`]);
+    }
+  });
+  return found;
+}
+
 const RULES = [
   {
     covers: (file: string) => /^src\/(?:channels|core)\//.test(file) && file !== REQUEST_MODULE,
@@ -58,6 +147,13 @@ const RULES = [
     advice:
       `A chat app that does not answer holds up every later send to that place. Use request() of ${REQUEST_MODULE}: its signal must hold a time limit, within(ms) or either(within(ms), signal).` +
       " For a file use its download(), which limits the wait for the answer to begin.",
+  },
+  {
+    covers: (file: string) => file.startsWith("test/"),
+    problems: shortTestLimits,
+    advice:
+      "A limit on a test, a hook, a process or a wait is there to end one that hangs, and a slow computer needs the time. Leave it out: test/support/patience.ts gives WAIT_MS or TEST_MS of test/support/limits.ts." +
+      " Give a process WAIT_MS, and wait with vi.waitFor or with waitFor of test/support/gateway.ts, not with a loop. If the time is what the test checks, assert the order of what happens, or a lower bound from the schedule.",
   },
 ];
 

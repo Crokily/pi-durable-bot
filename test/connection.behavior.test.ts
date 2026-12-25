@@ -42,7 +42,7 @@ it("tells the bot of a channel that is down for 5 minutes and of its return, wit
 
   const started = Date.now();
   await gateway.start();
-  await waitFor(() => told().length === 1, { what: "the wake that the channel is down", timeout: 20_000 });
+  await waitFor(() => told().length === 1, { what: "the wake that the channel is down" });
   expect(Date.now() - started).toBeGreaterThanOrEqual(5 * 60_000 * SCALE);
   expect(told()[0]).toMatch(/\nNote: feishu has been disconnected since \d{4}-\d\d-\d\d \d\d:\d\d\S* .*\(.*app secret invalid.*\)\. Pots keeps trying, and wakes you once more when it is connected again and has read what it missed\.\n/);
   expect(told()[0]).not.toMatch(/^Disconnected now/m);

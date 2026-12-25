@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 import { TerminalDm } from "../src/channels/terminal/dm.ts";
 import { terminalDir } from "../src/channels/terminal/index.ts";
@@ -122,7 +123,7 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
     await setUp({ settings: { debounceMs: 20_000, debounceMaxMs: 30_000 } });
     gateway.say("dm-alice", "alice", "ping");
     gateway.say("general", "bob", `@${ME} ping`);
-    await waitFor(() => gateway.sent().length === 2, { what: "both replies", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "both replies" });
     expect(gateway.sent().map((record) => record.place).sort()).toEqual(["dm-alice", "general"]);
   });
 
@@ -446,7 +447,7 @@ describe("routines", { timeout: 60_000 }, () => {
   };
   const wakesFrom = (start: string) => wakes(model).filter((wake) => wake.startsWith(start));
   const node = `"${process.execPath.replaceAll("\\", "/")}"`;
-  const stay = (file: string) => `${node} -e "require('fs').appendFileSync('${file}', process.pid + '\\n'); setTimeout(() => {}, 20000)"`;
+  const stay = (file: string) => `${node} -e "require('fs').appendFileSync('${file}', process.pid + '\\n'); setTimeout(() => {}, ${2 * WAIT_MS})"`;
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0);
@@ -513,7 +514,7 @@ describe("routines", { timeout: 60_000 }, () => {
     expect(wakesFrom("[wake] routine slow failed")[0]).toMatch(/^\[wake\] routine slow failed: it ran past its timeout of 1s, so Pots stopped it and the processes it started\n/);
     expect(pids("slow.pid").length).toBeGreaterThan(0);
     await waitFor(() => gateway.query("SELECT 1 FROM bot_routine_runs WHERE routine = 'slow' AND result = 'running'").length === 0, { what: "the last run to end" });
-    await waitFor(() => pids("slow.pid").every((pid) => !alive(pid)), { what: "the processes to end", timeout: 5_000 });
+    await waitFor(() => pids("slow.pid").every((pid) => !alive(pid)), { what: "the processes to end" });
     expect(gateway.query<{ result: string }>("SELECT DISTINCT result FROM bot_routine_runs WHERE routine = 'slow' AND result != 'skipped'")).toEqual([{ result: "timeout" }]);
   });
 
@@ -522,7 +523,7 @@ describe("routines", { timeout: 60_000 }, () => {
     await potsOk("routine", "add", "long", "--every", "1s", "--run", stay("long.pid"));
     await waitFor(() => pids("long.pid").length === 1, { what: "the command to start" });
     await gateway.stop();
-    await waitFor(() => !alive(pids("long.pid")[0]!), { what: "the process to end", timeout: 5_000 });
+    await waitFor(() => !alive(pids("long.pid")[0]!), { what: "the process to end" });
     expect(gateway.query<{ result: string }>("SELECT result FROM bot_routine_runs WHERE routine = 'long'")).toEqual([{ result: "stopped" }]);
   });
 });
@@ -661,9 +662,11 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
 
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]).toMatchObject({ place: "dm-alice", text: STUCK_LINE });
     expect(gateway.sent()[0]!.at - agentRequests(model)[0]!.at).toBeGreaterThanOrEqual(minute - 50);
+    const requestsInFourMinutes = 7;
+    expect(agentRequests(model).filter((request) => request.at < gateway.sent()[0]!.at).length).toBeLessThanOrEqual(requestsInFourMinutes);
     expect(gateway.pots("status")).toMatch(/waiting for its model since .+ \(my model's provider is overloaded or failing\), (next try .+|trying now); last error: .*temporarily unavailable/);
 
     gateway.say("dm-alice", "alice", "hello??");
@@ -674,7 +677,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
     await pause(minute / 2);
     expect(gateway.sent()).toHaveLength(1);
-    await waitFor(() => agentRequests(model).some((request) => request.at > restarted), { what: "a try after the start", timeout: 20_000 });
+    await waitFor(() => agentRequests(model).some((request) => request.at > restarted), { what: "a try after the start" });
     const gaps = agentRequests(model)
       .map((request, index, list) => (index === 0 ? 0 : request.at - list[index - 1]!.at))
       .slice(1);
@@ -735,7 +738,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: "0.001" }, slowPosts: { [STUCK_LINE]: 3_000 } });
     await gateway.start();
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 3, { what: "both lines and the reply", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 3, { what: "both lines and the reply" });
     forget();
     expect(gateway.sent().map((line) => line.text)).toEqual([STUCK_LINE, stoppedLine("my model's provider is overloaded or failing"), "ack: [wake] your model answers again"]);
   });
@@ -746,15 +749,15 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
     await gateway.start();
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 1, { what: "the stuck line", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 1, { what: "the stuck line" });
     await gateway.kill();
     reply = { fail: { status: 401, message: "the login expired" } };
     await gateway.start();
-    await waitFor(() => gateway.sent().length === 2, { what: "the login line after the start", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the login line after the start" });
     expect(gateway.sent()[1]!.text).toBe(LOGIN_LINE);
     reply = undefined;
     signIn();
-    await waitFor(() => gateway.sent().length === 3, { what: "the answer after the new login", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer after the new login" });
     expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
     forget();
   });
@@ -765,7 +768,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway = new TestGateway({ model, env: { POTS_TEST_TIME_SCALE: String(SCALE) } });
     await gateway.start();
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
 
     gateway.crashAfterNextModelBack();
     down = false;
@@ -804,7 +807,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     gateway.say("dm-alice", "alice", "hello");
     await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(`I am stuck: my model's usage limit is reached. I will carry on by myself at about ${formatClock(reset * 1000)}.`);
-    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit" });
     const requests = agentRequests(model);
     expect(requests[0]!.at).toBeLessThan(reset * 1000);
     expect(requests[1]!.at).toBeGreaterThanOrEqual(reset * 1000);
@@ -835,7 +838,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.command("wake", "--note", "look in");
     await waitFor(() => failedRuns() === 2, { what: "the second run's stop" });
     expect(gateway.pots("status")).toMatch(/model fake\/coworker and the other models of its provider: held, .+; until .+ as its provider said, one check then; a new message makes a try before it; last error: 429/);
-    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit", timeout: 20_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the limit" });
     expect(model.requests.filter((request) => request.at < reset * 1000).filter((request) => !isPing(request))).toHaveLength(1);
     const ping = model.requests.find(isPing)!;
     expect(ping.at).toBeGreaterThanOrEqual(reset * 1000);
@@ -862,7 +865,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await pause(1.5 * MINUTE);
     expect(model.requests).toHaveLength(1);
 
-    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    const people = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: WAIT_MS });
     expect(people.prepare("UPDATE gw_people SET bot = 1 WHERE address = ?").run(`${CHANNEL}:@alice`).changes).toBe(1);
     people.close();
     gateway.say("dm-alice", "alice", "I added usage");
@@ -881,7 +884,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
 
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 1, { what: "the line", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 1, { what: "the line" });
     expect(gateway.sent()[0]!.text).toBe(noUsageLine());
     expect(agentRequests(model)).toHaveLength(1);
     await waitFor(() => failedRuns() === 1, { what: "the failed run" });
@@ -892,7 +895,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(gateway.sent()).toHaveLength(1);
 
     spent = false;
-    await waitFor(() => gateway.sent().length === 2, { what: "the answer", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
     expect(wakes(model).at(-1)).toMatch(/: its usage limit was reached\. 1 request failed; the last error: Pots stopped asking fake\/coworker: its usage limit is reached\..*\nA run ended without an answer: .+ \(Pots stopped asking fake\/coworker: its usage limit is reached\)\./s);
     forget();
@@ -911,7 +914,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
 
     const asked = gateway.say("dm-alice", "alice", "are you there?");
     await waitFor(() => gateway.sent().length >= 2, { what: "the stuck and stopped lines", timeout: 30_000 });
-    const write = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: 5_000 });
+    const write = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: WAIT_MS });
     write.prepare(`INSERT INTO gw_messages (address, channel, place, from_me, at)
       SELECT ?, ?, to_address, 1, created_at - 1 FROM gw_outbox WHERE send_id LIKE 'ended:%'`).run(`${CHANNEL}:#dm-alice/earlier`, CHANNEL);
     write.prepare("INSERT INTO gw_outbox (send_id, to_address, text, state, message, created_at, sent_at) VALUES ('ended:task-43', ?, 'hello', 'sent', ?, ?, ?)").run(`${CHANNEL}:#general`, `${CHANNEL}:#general/x`, Date.now(), Date.now());
@@ -940,7 +943,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     down = false;
     await pause(100);
     gateway.say("dm-alice", "alice", "now?");
-    await waitFor(() => gateway.sent().length === 4, { what: "the answer", timeout: 10_000 });
+    await waitFor(() => gateway.sent().length === 4, { what: "the answer" });
     forget();
   });
 
@@ -1011,13 +1014,13 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
 
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => gateway.sent().length === 2, { what: "the lines", timeout: 20_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the lines" });
     expect(gateway.sent().map((line) => line.text)).toEqual([SLOW_LINE, stoppedLine("my model's provider does not answer in time")]);
     expect(agentRequests(model)).toHaveLength(3);
     await waitFor(() => failedRuns() === 1, { what: "the failed run" });
 
     down = false;
-    await waitFor(() => gateway.sent().length === 3, { what: "the answer", timeout: 20_000 });
+    await waitFor(() => gateway.sent().length === 3, { what: "the answer" });
     expect(agentRequests(model)[3]!.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again\n/);
     expect(gateway.sent()[2]!.text).toBe("ack: [wake] your model answers again");
     expect(wakes(model).at(-1)).toMatch(/\(Pots stopped asking fake\/coworker: 3 requests got no answer in time, and each may have cost money\)/);
@@ -1031,13 +1034,13 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await gateway.start();
 
     gateway.say("dm-alice", "alice", "are you there?");
-    await waitFor(() => agentRequests(model).length >= 5, { what: "the requests after the third", timeout: 20_000 });
+    await waitFor(() => agentRequests(model).length >= 5, { what: "the requests after the third" });
     expect(gateway.sent().map((line) => line.text)).toEqual([SLOW_LINE]);
     expect(model.requests.filter(isPing)).toHaveLength(0);
     expect(failedRuns()).toBe(0);
 
     down = false;
-    await waitFor(() => gateway.sent().length === 2, { what: "the answer", timeout: 15_000 });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
 });

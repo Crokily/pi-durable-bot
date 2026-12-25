@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { WAIT_MS } from "./support/limits.ts";
+import { TEST_MS, WAIT_MS } from "./support/limits.ts";
 
 const CLI = fileURLToPath(new URL("../scripts/time-limits.ts", import.meta.url));
 
@@ -82,5 +82,77 @@ describe("a request in a channel's code", () => {
       ),
     ).toEqual({ status: 0, lines: [], err: "" });
     expect(check({ "src/core/request.ts": "export const request = () => fetch('x');\n", "src/agent/models.ts": "export const a = () => fetch('x');\n" }).status).toBe(0);
+  });
+});
+
+describe("a limit that a test gives a slow computer", () => {
+  const inTest = (...lines: string[]) => check({ "test/kit.browser.test.ts": `${lines.join("\n")}\n` });
+
+  it("fails the limits that made CI red, and says to leave them out", () => {
+    const { status, lines, err } = inTest(
+      'describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () => {',
+      "  beforeAll(async () => {",
+      "    chrome = await startChrome(path);",
+      "  }, 30_000);",
+      '  it("draws a line chart of 50,000 rows", { timeout: 20_000 }, async () => {',
+      '    await vi.waitFor(() => expect(stored).toContain("update:1003"), { timeout: 5_000 });',
+      '    await waitFor(() => !running(left.pid!), { what: "the left tunnel to stop", timeout: 5_000 });',
+      "  });",
+      "});",
+    );
+    expect(status).toBe(1);
+    expect(lines).toEqual([
+      "test/kit.browser.test.ts:1: 15000 ms for describe, less than TEST_MS",
+      "test/kit.browser.test.ts:4: 30000 ms for beforeAll, less than TEST_MS",
+      "test/kit.browser.test.ts:5: 20000 ms for it, less than TEST_MS",
+      "test/kit.browser.test.ts:6: 5000 ms for waitFor, less than WAIT_MS",
+      "test/kit.browser.test.ts:7: 5000 ms for waitFor, less than WAIT_MS",
+    ]);
+    expect(err).toContain("Leave it out: test/support/patience.ts gives WAIT_MS or TEST_MS of test/support/limits.ts.");
+  });
+
+  it("fails the same limit under a name, in a sum, in options kept apart, for all tests of a file and for a process", () => {
+    for (const text of [
+      "const SOON = 5 * 1_000;\nit('x', async () => {}, SOON);",
+      "const options = { timeout: 5_000 };\nit('x', options, async () => {});",
+      "it.each([1])('x', async () => {}, 5_000);",
+      "vi.setConfig({ hookTimeout: 5_000 });",
+      "await vi.waitUntil(() => done, 5_000);",
+      "await expect.poll(() => done, { timeout: 5_000 }).toBe(true);",
+      "await until(() => done, WAIT_MS / 2);",
+      "execFileSync('systemctl', ['stop'], { timeout: 10_000 });",
+    ]) {
+      expect(inTest(text), text).toMatchObject({ status: 1, lines: [expect.stringMatching(/, less than (?:TEST|WAIT)_MS$/)] });
+    }
+  });
+
+  it("fails a loop of the test's own that gives up sooner than a wait, by the clock or by its tries", () => {
+    for (const text of [
+      "async function until(check, ms = 5000) {\n  for (const end = Date.now() + ms; !check(); await sleep(10)) {\n    if (Date.now() > end) throw new Error('timed out');\n  }\n}",
+      "const deadline = Date.now() + 5_000;\nwhile (!check()) {\n  if (Date.now() > deadline) throw new Error('timed out');\n  await new Promise((resolve) => setTimeout(resolve, 10));\n}",
+      "for (let tries = 0; tries < 50 && !check(); tries++) await pause(20);",
+      "for (let tries = 0; !check(); tries++) {\n  if (tries > 200) throw new Error('timed out');\n  await sleep(25);\n}",
+    ]) {
+      expect(inTest(text), text).toMatchObject({ status: 1, lines: [expect.stringMatching(/ ms for a loop that waits, less than WAIT_MS$/)] });
+    }
+  });
+
+  it("passes a wait as long as the shared one, and what is no limit on the test", () => {
+    expect(
+      inTest(
+        "it('x', { timeout: 120_000 }, async () => {});",
+        "it('y', { timeout: 0, retry: 2 }, async () => {});",
+        "await waitFor(() => done, { what: 'the end', timeout: WAIT_MS });",
+        "await clock.until(connected, 5, 'the first connection');",
+        "await connect({ timeout: 300 });",
+        "for (let i = 0; i < 3; i++) await pause(100);",
+        "for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) if (Date.now() > end) throw new Error('timed out');",
+      ),
+    ).toEqual({ status: 0, lines: [], err: "" });
+  });
+
+  it("is the shared one where a test names none, for its hooks and polls too", ({ task }) => {
+    const { config } = (globalThis as unknown as { __vitest_worker__: { config: { hookTimeout: number; expect: { poll?: { timeout?: number } } } } }).__vitest_worker__;
+    expect({ test: task.timeout, hook: config.hookTimeout, poll: config.expect.poll?.timeout }).toEqual({ test: TEST_MS, hook: TEST_MS, poll: WAIT_MS });
   });
 });

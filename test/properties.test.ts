@@ -1,7 +1,7 @@
 import { Effect, Exit, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import fc from "fast-check";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Address, ChannelSink, SentMessage } from "../src/core/channel.ts";
 import { Channels } from "../src/gateway/channels.ts";
 import { Inbox } from "../src/gateway/inbox.ts";
@@ -13,8 +13,6 @@ import { advance, logHappening, MemoryChannel, message, SETTINGS, settle, withCo
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect.pipe(Effect.provide(Layer.mergeAll(TestClock.layer()))));
 const RUNS = { numRuns: 60 };
-vi.setConfig({ testTimeout: 30_000 });
-
 const sink: ChannelSink = {
   receive: async () => {},
   store: async () => {},

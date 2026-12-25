@@ -12,6 +12,7 @@ import { BotPages } from "../src/pages/store.ts";
 import { Availability } from "../src/agent/availability.ts";
 import { KeyRefused, tryingKeys } from "../src/agent/models.ts";
 import { waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { recordWakes } from "./support/wakes.ts";
 
 const PUBLIC = "https://pages.example.test";
@@ -228,7 +229,7 @@ const stateOf = async (f: Fixture, path: string, cookie: string, after?: number)
 
 async function until(f: Fixture, path: string, cookie: string, check: (state: LoginState) => boolean, what: string): Promise<LoginState> {
   let state = await stateOf(f, path, cookie);
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + WAIT_MS;
   while (!check(state)) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(state)}`);
     state = await stateOf(f, path, cookie, state.version);
@@ -716,10 +717,7 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     expect((await http(f, "POST", `${path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie })).json).toEqual({ ok: true });
     const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "secret", "the key question");
     await http(f, "POST", `${path}answer`, { body: { question: asked.login!.question!.id, value: "sk-slow" }, cookie });
-    for (const deadline = Date.now() + 10_000; (await f.sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins"))!.n === 0; ) {
-      if (Date.now() > deadline) throw new Error("timed out waiting for the login's row");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await waitFor(async () => (await f.sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins"))!.n > 0, { what: "the login's row" });
     f.state.now += LOGIN_MINUTES * 60_000 + 1;
     await f.pages.login.checkExpiry();
     expect(f.woke.map((wake) => wake.note).join("\n")).not.toContain("nobody signed in");
@@ -754,10 +752,7 @@ describe("login pages under load and with odd keys", { timeout: 60_000 }, () => 
     expect((await http(f, "POST", `${path}login`, { body: { provider: "fake-key", way: "api_key" }, cookie })).json).toEqual({ ok: true });
     const asked = await until(f, path, cookie, (state) => state.login?.question?.type === "secret", "the key question");
     await http(f, "POST", `${path}answer`, { body: { question: asked.login!.question!.id, value: "sk-listed-later" }, cookie });
-    for (const deadline = Date.now() + 3_000; (await f.sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins"))!.n === 0; ) {
-      if (Date.now() > deadline) throw new Error("timed out waiting for the login's row while pi lists");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await waitFor(async () => (await f.sql.get<{ n: number }>("SELECT COUNT(*) AS n FROM bot_logins"))!.n > 0, { what: "the login's row while pi lists" });
     expect(saved).toBe(true);
     f.state.now += LOGIN_MINUTES * 60_000 + 1;
     await f.pages.login.checkExpiry();

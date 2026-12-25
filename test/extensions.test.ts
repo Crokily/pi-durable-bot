@@ -124,16 +124,15 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
       const settings = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
       writeFileSync(file, JSON.stringify({ ...settings, extensions: ["./extensions/late.ts"] }));
       await waitFor(() => gateway.output.some((line) => line.message === "pi extension loaded" && JSON.stringify(line.providers) === JSON.stringify(["late-ext"])), {
-        timeout: 20_000,
         what: "the gateway to load the extension",
       });
 
       const definition = join(gateway.botDir, "bot.json");
       writeFileSync(definition, JSON.stringify({ ...JSON.parse(readFileSync(definition, "utf8")), model: "late-ext/m1" }, null, 2));
-      await waitFor(() => gateway.output.some((line) => line.bot === BOT && line.message === "definition applied" && line.model === "late-ext/m1"), { timeout: 20_000, what: "the new model" });
+      await waitFor(() => gateway.output.some((line) => line.bot === BOT && line.message === "definition applied" && line.model === "late-ext/m1"), { what: "the new model" });
       expect(gateway.output.some((line) => line.message === "applying bot.json failed")).toBe(false);
       gateway.say("general", "alice", "are you there?");
-      await waitFor(() => gateway.sent().some((record) => record.text?.startsWith("ack:") === true), { timeout: 20_000, what: "the answer" });
+      await waitFor(() => gateway.sent().some((record) => record.text?.startsWith("ack:") === true), { what: "the answer" });
       expect(model.requests.some((request) => request.model === "m1")).toBe(true);
     } finally {
       await gateway.dispose();

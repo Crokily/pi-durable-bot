@@ -10,6 +10,7 @@ import type { ChannelAdapter, ChannelSink, ConnectionChange, Happening } from ".
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, TOKEN, fakeTelegram, updates } from "./support/telegram.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 let dir: string;
 let telegram: Awaited<ReturnType<typeof fakeTelegram>>;
@@ -57,7 +58,7 @@ describe("receiving", () => {
     expect(failed).not.toContain(TOKEN);
   });
 
-  it("stores each update before it asks Telegram for the ones after it, so one not stored comes again", { timeout: 10_000 }, async () => {
+  it("stores each update before it asks Telegram for the ones after it, so one not stored comes again", async () => {
     const stored: string[] = [];
     let failed = false;
     const logs: string[] = [];
@@ -71,8 +72,8 @@ describe("receiving", () => {
         stored.push(eventId);
       }, logs),
     );
-    await vi.waitFor(() => expect(stored).toContain("update:1003"), { timeout: 5_000 });
-    await vi.waitFor(() => expect(methods("getUpdates").length).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+    await vi.waitFor(() => expect(stored).toContain("update:1003"));
+    await vi.waitFor(() => expect(methods("getUpdates").length).toBeGreaterThanOrEqual(3));
     expect(telegram.calls[1]).toMatchObject({ method: "deleteWebhook", params: { drop_pending_updates: false } });
     const polls = methods("getUpdates").map((call) => call.params);
     expect(polls.slice(0, 3).map((params) => params.offset)).toEqual([undefined, 1002, 1004]);
@@ -87,7 +88,7 @@ describe("receiving", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  it("answers a button press as soon as it is stored, with no text, and names the button", { timeout: 10_000 }, async () => {
+  it("answers a button press as soon as it is stored, with no text, and names the button", async () => {
     const stored: { id: string; raw: unknown }[] = [];
     let answersBefore = -1;
     const team = { id: -100200, title: "Team", type: "supergroup" };
@@ -109,7 +110,7 @@ describe("receiving", () => {
         stored.push({ id, raw: JSON.parse(JSON.stringify(raw)) });
       }),
     );
-    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1));
     expect(stored.map((event) => event.id)).toEqual(["update:1030"]);
     expect(answersBefore).toBe(0);
     expect(methods("answerCallbackQuery")).toEqual([{ method: "answerCallbackQuery", params: { callback_query_id: "4382bfdwdsb323b2d9" }, files: {} }]);
@@ -128,7 +129,7 @@ describe("receiving", () => {
     expect((await channel.translate(stored[0]!.raw, receivedAt))[0]!.at).toBe(receivedAt);
   });
 
-  it("keeps the selected one-shot button and removes the prefix from the click", { timeout: 10_000 }, async () => {
+  it("keeps the selected one-shot button and removes the prefix from the click", async () => {
     const stored: unknown[] = [];
     const press = {
       update_id: 1040,
@@ -145,8 +146,8 @@ describe("receiving", () => {
     };
     telegram.push(press);
     await channel.start(sink(async (_id, raw) => { stored.push(raw); }));
-    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1), { timeout: 5_000 });
-    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1));
     expect(methods("answerCallbackQuery")[0]!.params).toEqual({ callback_query_id: "once-first" });
     expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({
       chat_id: -100200,
@@ -161,7 +162,7 @@ describe("receiving", () => {
     })]);
   });
 
-  it("clears a one-shot keyboard when the selected label is missing", { timeout: 10_000 }, async () => {
+  it("clears a one-shot keyboard when the selected label is missing", async () => {
     const press = {
       update_id: 1041,
       callback_query: {
@@ -174,11 +175,11 @@ describe("receiving", () => {
     };
     telegram.push(press);
     await channel.start(sink());
-    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
     expect(methods("editMessageReplyMarkup")[0]!.params).toEqual({ chat_id: -100200, message_id: 41, reply_markup: { inline_keyboard: [] } });
   });
 
-  it("stores and answers a second one-shot press in flight without changing the keyboard again", { timeout: 10_000 }, async () => {
+  it("stores and answers a second one-shot press in flight without changing the keyboard again", async () => {
     const stored: string[] = [];
     const query = {
       id: "once-first",
@@ -194,13 +195,13 @@ describe("receiving", () => {
     const second = { update_id: 1051, callback_query: { ...query, id: "once-second", data: "once:deploy:prod" } };
     telegram.push(first, second);
     await channel.start(sink(async (id, _raw, once) => { stored.push(`${id} ${once?.message}`); }));
-    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(2), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(2));
     expect(stored).toEqual(["update:1050 telegram:#-100200/40", "update:1051 telegram:#-100200/40"]);
     expect(methods("answerCallbackQuery").map((call) => call.params.callback_query_id).sort()).toEqual(["once-first", "once-second"]);
     await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
   });
 
-  it("retries a one-shot press when storing it fails", { timeout: 10_000 }, async () => {
+  it("retries a one-shot press when storing it fails", async () => {
     let attempts = 0;
     const stored: string[] = [];
     const press = {
@@ -222,13 +223,13 @@ describe("receiving", () => {
       if (attempts === 1) throw new Error("disk full");
       stored.push(id);
     }));
-    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(methods("answerCallbackQuery")).toHaveLength(1));
     expect(attempts).toBe(2);
     expect(stored).toEqual(["update:1060"]);
     await vi.waitFor(() => expect(methods("editMessageReplyMarkup")).toHaveLength(1));
   });
 
-  it("says so when another process polls with the same token", { timeout: 10_000 }, async () => {
+  it("says so when another process polls with the same token", async () => {
     const logs: string[] = [];
     const changes: ConnectionChange[] = [];
     telegram.script("getUpdates", { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running" });
@@ -237,23 +238,23 @@ describe("receiving", () => {
     expect(changes).toEqual([{ state: "dropped", reason: "another process gets this bot's updates with the same token, and only one can: stop it, or give this bot its own token" }]);
   });
 
-  it("reports once that Telegram is out of reach, and that it is back when the updates that waited are stored", { timeout: 15_000 }, async () => {
+  it("reports once that Telegram is out of reach, and that it is back when the updates that waited are stored", async () => {
     const changes: ConnectionChange[] = [];
     const stored: string[] = [];
     const down = { ok: false, error_code: 502, description: "Bad Gateway" } as const;
     telegram.script("getUpdates", down, down);
     await channel.start(sink(async (id) => void stored.push(id), [], undefined, { push: (change) => changes.push(change) && stored.push(change.state) } as ConnectionChange[]));
     telegram.push(updates.dm);
-    await vi.waitFor(() => expect(changes).toHaveLength(2), { timeout: 10_000 });
+    await vi.waitFor(() => expect(changes).toHaveLength(2));
     expect(changes).toEqual([{ state: "dropped", reason: "Telegram getUpdates: Bad Gateway" }, { state: "back", replayed: true }]);
     expect(stored).toEqual(["dropped", "update:1001", "back"]);
   });
 
-  it("asks at once again after a failure, without the wait for a new update that would hide that it is back", { timeout: 15_000 }, async () => {
+  it("asks at once again after a failure, without the wait for a new update that would hide that it is back", async () => {
     const changes: ConnectionChange[] = [];
     telegram.script("getUpdates", { ok: false, error_code: 502, description: "Bad Gateway" });
     await channel.start(sink(undefined, [], undefined, changes));
-    await vi.waitFor(() => expect(changes.at(-1)).toEqual({ state: "back", replayed: true }), { timeout: 10_000 });
+    await vi.waitFor(() => expect(changes.at(-1)).toEqual({ state: "back", replayed: true }));
     await vi.waitFor(() => expect(methods("getUpdates").map((call) => call.params.timeout)).toEqual([50, 0, 50]));
   });
 });
@@ -378,7 +379,7 @@ describe("translate", () => {
     const content = new TextEncoder().encode("jpeg bytes");
     telegram.files.set("photos/AgAC-large.jpg", content);
     const chunks: Uint8Array[] = [];
-    for await (const chunk of (await channel.fetchFile!(happenings[0]!.files![0]!, AbortSignal.timeout(5_000))) as AsyncIterable<Uint8Array>) chunks.push(chunk);
+    for await (const chunk of (await channel.fetchFile!(happenings[0]!.files![0]!, AbortSignal.timeout(WAIT_MS))) as AsyncIterable<Uint8Array>) chunks.push(chunk);
     expect(Buffer.concat(chunks).toString()).toBe("jpeg bytes");
     expect(methods("getFile").map((call) => call.params)).toEqual([{ file_id: "AgAC-large" }]);
   });

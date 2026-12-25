@@ -6,6 +6,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, coworker, type FakeModel, type FakeRequest, isMemoryPass, startFakeModel } from "./support/fake-model.ts";
 import { ME, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 let model: FakeModel;
 let gateway: TestGateway;
@@ -155,7 +156,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     // pi warms a cache entry at 90% of its lifetime, at least 10 seconds before it ends (https://github.com/earendil-works/pi/blob/v1.10.0/packages/ai/src/cache-warming.ts#L46-L48).
-    await waitFor(() => warms().length >= 2, { timeout: 20_000, what: "two warms" });
+    await waitFor(() => warms().length > WAIT_MS / 12_000, { what: "more warms than entries that expire in the wait" });
     const real = agentRequests(model).filter((request) => request.maxTokens !== 1);
     expect(real.at(-1)!.cacheRetention).toBe("24h");
     for (const warm of warms()) expect(body(warm)).toEqual(body(real.at(-1)!));
@@ -180,7 +181,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     const failedRuns = () => gateway.output.filter((line) => line.message === "agent run failed").length;
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    await waitFor(() => warms().length >= 1, { timeout: 20_000, what: "a warm" });
+    await waitFor(() => warms().length >= 1, { what: "a warm" });
 
     down = true;
     gateway.say("general", "alice", `@${ME} and now?`);
@@ -223,7 +224,7 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     const last = agentRequests(model).at(-1)!;
-    await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
+    await waitFor(() => idleWakes().length === 1, { what: "the idle cache wake" });
     const wake = idleWakes()[0]!;
     expect(wake.at - last.at).toBeGreaterThanOrEqual(9_500);
     expect(wake.at - last.at).toBeLessThan(12_000);
@@ -241,7 +242,7 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
 
     gateway.say("general", "alice", `@${ME} and now?`);
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
-    await waitFor(() => idleWakes().length === 2, { timeout: 20_000, what: "the second idle cache wake" });
+    await waitFor(() => idleWakes().length === 2, { what: "the second idle cache wake" });
     expect(rows()).toHaveLength(2);
   });
 
@@ -266,7 +267,7 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
     tokens = 200_000;
     gateway.say("general", "alice", `@${ME} more`);
     await waitFor(() => gateway.sent().length === 2, { what: "the second reply" });
-    await waitFor(() => idleWakes().length === 1, { timeout: 20_000, what: "the idle cache wake" });
+    await waitFor(() => idleWakes().length === 1, { what: "the idle cache wake" });
     expect(idleWakes()[0]!.messages.at(-1)!.content).toContain("its context is about 200k tokens");
   });
 });

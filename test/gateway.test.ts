@@ -13,13 +13,13 @@ import { CONNECT_WAIT_MS } from "../src/gateway/channels.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
 import type { ChannelSink } from "../src/core/channel.ts";
 import { FILES_DIR, MemoryChannel, SETTINGS } from "./support/core.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const target: WakeTarget = { name: "Coworker", isWorkingOn: () => false, deliver: async () => ({ submission: "submission" }), responsibilities: async () => "" };
 
 async function until(check: () => boolean): Promise<void> {
-  for (let tries = 0; !check(); tries++) {
-    if (tries > 200) throw new Error("timed out");
-    await sleep(25);
+  for (const end = Date.now() + WAIT_MS; !check(); await sleep(25)) {
+    if (Date.now() > end) throw new Error("timed out");
   }
 }
 
@@ -37,7 +37,7 @@ async function openGateway(file = ":memory:") {
   return { sql, gateway, prints };
 }
 
-describe("Gateway", { timeout: 30_000 }, () => {
+describe("Gateway", () => {
   it("wakes the bot once for each terminal message left before its first start and between starts", async () => {
     const botDir = mkdtempSync(join(tmpdir(), "pots-terminal-"));
     const dm = new TerminalDm(terminalDir(botDir), "alice");

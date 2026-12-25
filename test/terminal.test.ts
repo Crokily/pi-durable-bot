@@ -514,7 +514,7 @@ describe.runIf(process.platform === "darwin")("pots opens a page on macOS", () =
     vi.stubEnv("BROWSER", `${join(home, "missing")}:${recorder("browser")} --new-window`);
     const url = "https://auth.example.com/authorize?a=1&b=2";
     openBrowser(url);
-    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`browser --new-window ${url}\n`), { timeout: 3_000 });
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`browser --new-window ${url}\n`));
   });
 });
 
@@ -530,7 +530,7 @@ describe.runIf(process.platform !== "win32")("pots opens a page link", () => {
     const token = "AbCdEfGhIjKlMnOpQrStUvWx";
     const url = `https://example.trycloudflare.com/i/${token}/`;
     const file = openLink(url, home);
-    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${pathToFileURL(file).href}\n`), { timeout: 3_000 });
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${pathToFileURL(file).href}\n`));
     expect(readFileSync(opened, "utf8")).not.toContain(token);
     expect(readFileSync(file, "utf8")).toContain(`url=${url}"`);
   });
@@ -588,7 +588,7 @@ describe("the commands that open a page", () => {
     writeFileSync(browser, `@echo off\r\n>"${opened}" echo %1\r\n`);
     const reasons: string[] = [];
     openWithFirst(browserCommands(url, { ...process.env, BROWSER: browser }, "win32").commands, (reason) => reasons.push(reason));
-    await vi.waitFor(() => expect(readFileSync(opened, "utf8").trim()).toBe(`"${url}"`), { timeout: 10_000 });
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8").trim()).toBe(`"${url}"`));
     expect(reasons).toEqual([]);
   });
 
@@ -598,10 +598,10 @@ describe("the commands that open a page", () => {
     const refused = { command: join(home, "browser"), args: ["a\0b"] };
     const reasons: string[] = [];
     openWithFirst([refused, { command: join(home, "browser"), args: [url] }], (reason) => reasons.push(reason));
-    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${url}\n`), { timeout: 3_000 });
+    await vi.waitFor(() => expect(readFileSync(opened, "utf8")).toBe(`${url}\n`));
     openWithFirst([refused], (reason) => reasons.push(reason));
     openWithFirst([{ command: join(home, "missing"), args: [url] }], (reason) => reasons.push(reason));
-    await vi.waitFor(() => expect(reasons).toHaveLength(2), { timeout: 3_000 });
+    await vi.waitFor(() => expect(reasons).toHaveLength(2));
     expect(reasons[0]).toMatch(/null bytes/);
     expect(reasons[1]).toMatch(/ENOENT/);
   });

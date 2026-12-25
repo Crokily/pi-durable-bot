@@ -204,6 +204,29 @@ describe("what a wake gives", { timeout: 60_000 }, () => {
   });
 });
 
+describe("a full context", { timeout: 60_000 }, () => {
+  it("is compacted with a summary as long as the model may write, so a model that thinks at length does not end the run", async () => {
+    const SUMMARY_WITH_ITS_THINKING = 40_000;
+    const isSummary = (request: FakeRequest) => request.system.startsWith("You are a context summarization assistant");
+    model = await startFakeModel(
+      (request) =>
+        !isSummary(request) ? coworker(request) : (request.maxTokens ?? Infinity) < SUMMARY_WITH_ITS_THINKING ? { text: "## Go", finish: "length" } : { text: "## Goal\nMove the shop to Lisbon" },
+      { promptTokens: 110_000 },
+    );
+    gateway = new TestGateway({ model, maxTokens: 64_000, settings: { compaction: { keepRecentTokens: 200 } } });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", `we move the shop to Lisbon ${"soon ".repeat(400)}`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the first answer" });
+    gateway.say("dm-alice", "alice", `where do we move? ${"really ".repeat(400)}`);
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the compaction" });
+
+    expect(model.requests.filter(isSummary)).not.toEqual([]);
+    expect(agentRequests(model).at(-1)!.messages[0]!.content).toContain("Move the shop to Lisbon");
+    expect(gateway.sent().at(-1)!.text).toMatch(/^ack: /);
+  });
+});
+
 describe("system messages", { timeout: 60_000 }, () => {
   it("gives a system message's text in the wake, with the message it is about", async () => {
     await setUp();

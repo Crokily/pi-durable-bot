@@ -123,7 +123,7 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     await model?.close();
   });
 
-  it("gives the model and the log [secret] for a secret in a command's output, also split across chunks, in a script's result and in a routine's", async () => {
+  it("gives the model and the log [secret] for a secret in a command's output, also split across chunks, in a script's result, short or long, and in a routine's", async () => {
     const SECRET = "sk-live-0123456789ABCDEFghij";
     const CHAT_TOKEN = "chat-token-0123456789";
     const VNC = "testpw12";
@@ -135,6 +135,10 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
       if (last?.role !== "user") return { text: "done" };
       if (last.content.includes("please cat")) return { call: { name: "bash", arguments: { command: `cat '${file}'; printf 'sk-live-01234'; sleep 0.5; printf '56789ABCDEFghij\\n'` } } };
       if (last.content.includes("please look")) return { call: { name: "bash", arguments: { command: `grep -o 'chat-[a-z0-9-]*' '${chat}'; printf 'vnc ${VNC.slice(0, 6)}'; printf '${VNC.slice(6)}\\n'` } } };
+      if (last.content.includes("please read it all")) {
+        const command = `cat '${file}'; head -c 200000 /dev/zero | tr '\\0' x`;
+        return { call: { name: "codemode", arguments: { code: `const { output } = await tools.bash({ command: ${JSON.stringify(command)} }); return "script read " + output.length + ": " + output.slice(0, 60);` } } };
+      }
       if (last.content.includes("please script")) {
         return { call: { name: "codemode", arguments: { code: `const r = await tools.bash({ command: ${JSON.stringify(`cat '${file}'`)} }); return "script saw " + JSON.stringify(r);` } } };
       }
@@ -162,6 +166,11 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     const scripted = () => agentRequests(model!).flatMap(results).find((text) => text.includes("script saw"));
     await waitFor(() => scripted() !== undefined, { what: "the script's result" });
     expect(scripted()).toContain(`SHOP_API_KEY=${MASK}`);
+
+    gateway.say("general", "alice", `@${ME} please read it all`);
+    const read = () => agentRequests(model!).flatMap(results).find((text) => text.includes("script read"));
+    await waitFor(() => read() !== undefined, { what: "the result of the script with a long output" });
+    expect(read()).toMatch(new RegExp(`script read 2000\\d\\d: SHOP_API_KEY=\\[secret\\]\\nx+`));
 
     gateway.say("general", "alice", `@${ME} please look`);
     const looked = () => agentRequests(model!).flatMap(results).find((text) => text.includes("vnc "));

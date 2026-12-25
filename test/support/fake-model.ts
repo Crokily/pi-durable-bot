@@ -17,7 +17,7 @@ export interface FakeRequest {
 }
 
 export type FakeReply =
-  | { readonly text: string }
+  | { readonly text: string; readonly finish?: string }
   | { readonly call: { readonly name: string; readonly arguments: Record<string, unknown> }; readonly finish?: string }
   | { readonly calls: readonly { readonly name: string; readonly arguments: Record<string, unknown> }[] }
   | { readonly fail: { readonly status: number; readonly message: string; readonly headers?: Record<string, string> } };
@@ -72,7 +72,7 @@ export async function startFakeModel(
               function: { name: call.name, arguments: JSON.stringify(call.arguments) },
             })),
           };
-      const finish = "text" in reply ? "stop" : "call" in reply ? (reply.finish ?? "tool_calls") : "tool_calls";
+      const finish = "text" in reply ? (reply.finish ?? "stop") : "call" in reply ? (reply.finish ?? "tool_calls") : "tool_calls";
       const prompt = (typeof options.promptTokens === "function" ? options.promptTokens() : options.promptTokens) ?? 100;
       const usage = { prompt_tokens: prompt, completion_tokens: 10, total_tokens: prompt + 10, prompt_tokens_details: { cached_tokens: (prompt * 4) / 5 } };
       if (body.stream === false) {

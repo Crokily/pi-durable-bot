@@ -61,25 +61,30 @@ export function withoutSentences(code: string): string {
   return sentences.sort((a, b) => b.start - a.start).reduce((left, { start, end }) => left.slice(0, start) + left.slice(end), code);
 }
 
-function promptCodeChanged(since: string): boolean {
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+interface Change {
+  readonly files: Set<string>;
+  readonly promptCode: boolean;
+}
+
+function changeSince(since: string): Change {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const base = git("merge-base", since, "HEAD").trim();
   const code = (text: string) => withoutSentences(text.replaceAll("\r\n", "\n"));
-  try {
-    const base = git("merge-base", since, "HEAD").trim();
-    return PROMPT.some((file) => code(git("show", `${base}:${file}`)) !== code(read(file)));
-  } catch {
-    return true;
-  }
+  const onlySentencesDiffer = (file: string) => {
+    try {
+      return code(git("show", `${base}:${file}`)) === code(read(file));
+    } catch {
+      return false;
+    }
+  };
+  const files = [git("diff", "--name-only", "--no-renames", "-z", base), git("ls-files", "--others", "--exclude-standard", "-z")].flatMap((list) => list.split("\0"));
+  return { files: new Set(files), promptCode: PROMPT.some((file) => files.includes(file) && !onlySentencesDiffer(file)) };
 }
 
 export function relatedToWhatTestsUse(): Plugin {
-  let since: string | undefined;
-  let promptIsText: boolean | undefined;
+  let change: Change | undefined;
   const loaded = new Map<string, string[]>();
-  const isTextForTheModel = (file: string) => {
-    if (!PROMPT.includes(file)) return TEXT_FOR_THE_MODEL.test(file);
-    return (promptIsText ??= since !== undefined && !promptCodeChanged(since));
-  };
+  const isTextForTheModel = (file: string) => TEXT_FOR_THE_MODEL.test(file) || (change !== undefined && !change.promptCode && PROMPT.includes(file));
   const load = (entry: string) => {
     const known = loaded.get(entry) ?? [...loadedBy(entry)].filter((file) => file === entry || !isTextForTheModel(file));
     loaded.set(entry, known);
@@ -88,15 +93,16 @@ export function relatedToWhatTestsUse(): Plugin {
   return {
     name: "related-to-what-tests-use",
     enforce: "pre",
-    configureVitest({ vitest }) {
+    configureVitest({ vitest, defineCacheKeyGenerator }) {
       const { changed } = vitest.config;
-      if (changed) since = changed === true ? "HEAD" : changed;
+      if (changed) change = changeSince(changed === true ? "HEAD" : changed);
+      defineCacheKeyGenerator(({ sourceCode }) => (sourceCode.search(PATH) < 0 && sourceCode.search(CHANNEL) < 0 ? undefined : false));
     },
     transform(text, id) {
       const module = inRepo(id.replace(/\?.*$/, ""));
       if (!/^(?:src|test)\//.test(module)) return;
       const used = [...namedByPath(module, text), ...(module.startsWith("test/") ? channelsOfBots(text) : [])];
-      for (const file of new Set(used.flatMap(load))) this.addWatchFile(join(root, file).replaceAll("\\", "/"));
+      for (const file of new Set(used.flatMap(load))) if (!change || change.files.has(file)) this.addWatchFile(join(root, file).replaceAll("\\", "/"));
     },
   };
 }

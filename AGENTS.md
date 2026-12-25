@@ -34,13 +34,13 @@ A rule that a check enforces is here, with the past mistake the check catches. W
 
 | Rule | Check | Past mistake it catches |
 |---|---|---|
-| Keep each TLA+ model in step with the code it names | CI workflow `Spec`, `scripts/spec.ts`. When a `src/….ts` path that a `.tla` names changes and that model does not, the pull request's description needs a line of text `Spec-unchanged: <path>: <why>`, with the exact path; one in code or an HTML comment does not count. A `.tla` names each `.ts` file by its path from the repository root at least once. A `.cfg` change runs TLC but does not update a model. | #183 `6815794` and #232 `48cc3d0` changed `src/gateway/timers.ts` without `spec/Timers.tla` |
-| The TLA+ models hold | CI job `tla`: TLC on each configuration of a model whose spec or code changed | none yet: TLC did not run in CI before |
-| A new test fails on the old code, or the reviewer knows why it does not | CI job `fails-on-base`, `scripts/fails-on-base.ts`, on Linux: the job summary and the artifact `fails-on-base` give each new case's result on the old code, with the old code's dependencies, or say why there is none. The reviewer, who did not write the change, accounts for each case not shown to fail. | #241 `d181f35`: the report lists "does not wake for a small context" as passed on the old code, with the whole feature absent |
+| Each TLA+ model holds, and keeps in step with the code it names | CI job `tla` on each model whose spec or code changed; CI workflow `Spec`, `scripts/spec.ts`, which asks for a line `Spec-unchanged: <path>: <why>` when the model stays | #183 `6815794` and #232 `48cc3d0` changed `src/gateway/timers.ts` without `spec/Timers.tla` |
+| A new test fails on the old code, or the reviewer knows why it does not | CI job `fails-on-base` reports each new case's result there; the reviewer, who did not write the change, accounts for each case not shown to fail | #241 `d181f35`: "does not wake for a small context" passed with the whole feature absent |
 | Tests pass on Linux, macOS and Windows | CI job `test` on the three systems | #194 `a7a0e6f^` (a path split on `/`, run 49103438426), #228 `69151a1^` (`/bin/sh` with `ulimit`, run 49100901148) |
-| A test leaves no command of its bot running on Windows, where one can keep the test's home from being removed | `TestGateway.dispose` ends the gateway's process tree; `test/test-gateway.test.ts`, on Windows | `dispose` at `b3b42c7` left the command running in 5 of 5 runs (run 50427570325). Removing the home failed with EPERM in nesting runs 49660036491 and 50217274266, and 6 more |
-| Code in `src/`, `scripts/` and `test/` has a comment only when it links its source; say the rest with a name, a type or a test | `npm run check`, `scripts/comments.ts`. An exception goes on the comment's first line, with an expiry date and who approved it | `b3b42c7` had 6,737 comments; `src/agent/codemode.ts` from it fails with 9 |
-| A pull request that changes only documentation that no code reads does not wait for the tests | CI job `changes` gives `tests=false` for pages and media outside the test and runtime inputs | #239 `6897ff8` changed only the READMEs |
+| A test leaves no command of its bot running on Windows | `TestGateway.dispose` ends the gateway's process tree; `test/test-gateway.test.ts` | `b3b42c7` left one in 5 of 5 runs (run 50427570325); runs 49660036491, 50217274266 and 6 more failed on it |
+| Code in `src/`, `scripts/` and `test/` has a comment only when it links its source; say the rest with a name, a type or a test | `npm run check`, `scripts/comments.ts` | `b3b42c7` had 6,737 comments |
+| A pull request that changes only documentation that no code reads does not wait for the tests | CI job `changes` | #239 `6897ff8` changed only the READMEs |
+| README.zh-CN.md and README.pt-BR.md say what README.md says | `npm run check` and CI job `changes`, `scripts/docs.ts` | #249 `26f34af`, #344 `fcbb918` and 4 more changed README.md alone |
 
 ## Code Review Rules
 
@@ -50,6 +50,6 @@ These need judgment: no check enforces them. Report as P1 a change that:
 - keeps an event out of the log (at least who, where and when), or decides in code what the agent should judge, such as whether, where or when to speak (rule 3);
 - adds a tool or a `pots` command for what the agent already does with `bash` and code mode (rule 4);
 - keeps a copy of what pi-durable keeps in Pots' own tables (rule 7);
-- gives a `Spec-unchanged` reason that does not hold for each model the check names;
-- adds a test that passes or is skipped on the old code (the `fails-on-base` report) where it should fail there, such as the test of a fix. A test that does not load on the old code because the module it tests is new is expected;
-- has a test assert a ratio of two measured times, or an upper bound on one: a busy computer makes a wait longer, never shorter. Assert a lower bound from the schedule instead. Past failures: `gateway.behavior.test.ts` "asks its model again" on #241, #242 and #265, run 50296848076.
+- gives a `Spec-unchanged` or `Translations-unchanged` reason that does not hold;
+- adds a test that passes or is skipped on the old code (the `fails-on-base` report) where it should fail there, such as the test of a fix. A test of a new module does not load there;
+- has a test assert a ratio of two measured times, or an upper bound on one: a busy computer makes a wait longer, never shorter. Assert a lower bound from the schedule (#241, #242, #265, run 50296848076);

@@ -39,9 +39,7 @@
 
 ## 你已经在用的聊天软件
 
-就在你 chat 里，不需要装新的 app，0 上手成本。
-
-Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams 和 WhatsApp 是预览版；下一个是 QQ。它还有一个自己的邮箱地址。[各软件能做什么](#channels)。
+就在你 chat 里，不需要装新的 app，0 上手成本。Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams 和 WhatsApp 是预览版；下一个是 QQ。它还有一个自己的邮箱地址，也能参加 Google Meet 会议。[各软件能做什么](#channels)。
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="告诉它用哪个软件，它自己去那里装好：Slack、Discord、Telegram、飞书/Lark、微信、Teams（预览）和 WhatsApp（预览）。一个 bot 可以同时在几个软件里，所有软件共用一份记忆。"></p>
 
@@ -62,9 +60,7 @@ Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams �
 
 ## 群聊里的同事
 
-它不是机械的聊天机器人，它能像真实同事一样在群里，会倾听并只在合适的时候发言，聪明，只做该做的事。
-
-设了 [judge](#how-it-decides-to-act) 的话，群里聊得再热闹，也几乎不占你的额度。在 Slack、Discord 和飞书/Lark 上，bot 之间也能互相听到。
+它不是机械的聊天机器人，它能像真实同事一样在群里，会倾听并只在合适的时候发言，聪明，只做该做的事。设了 [judge](#how-it-decides-to-act) 的话，群里聊得再热闹，也几乎不占你的额度。在 Slack、Discord 和飞书/Lark 上，bot 之间也能互相听到。
 
 <p align="center"><img src="docs/media/group-chats.webp" width="900" alt="一个 Slack 频道里有两个人和两个 bot：管开发的 Rex 和管市场的 Ivy。Maya 说手机上注册坏了：Rex 被唤醒，修好并部署。Leo 问午饭吃什么：谁也没被唤醒。Leo 要一篇更新日志的帖子：Ivy 被唤醒，写好草稿，等人点头。旁边写着：一个又小又快的模型读每条消息，只唤醒该管这件事的 bot；我们的一个 bot 一周里收到 58 条消息，有 54 条没有唤醒它。"></p>
 
@@ -93,7 +89,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **源代码** | 开源，MIT | 闭源 | 闭源 | 闭源 | 闭源 | 闭源 |
 | **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云；你允许时也用你的电脑 | OpenAI 的云；可选用你的电脑 | Anthropic 的云；Mac app 能用你允许的 app | Anthropic 的云；可选自托管 runner，服务本身仍在云上 | Meta 的云；Mac app 能用你允许的内容 |
 | **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | SpaceXSI 按任务选，不能自己选 | OpenAI 的 | Claude | Claude | Meta 的 |
-| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams 和 WhatsApp（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、邮件；iMessage 和 RCS 消息测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
+| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams、WhatsApp 和 Google Meet 会议（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、邮件；短信测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
@@ -148,7 +144,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 ### 👥 自己的助手
 
-长一点的活不会耽误它说话。用 `task` 工具，bot 会启动**子 agent**（children）：在后台干活的 agent，有 `read`、`write`、`edit`、`bash`、`grep`、`find`、`screen`、`codemode` 和 `task`，没有渠道动作，按 bot 给它写的任务说明干活。bot 先回复对方，把活交给子 agent，然后空出来接下一条消息。
+长一点的活不会耽误它说话。用 `task` 工具，bot 会启动**子 agent**（children）：在后台干活的 agent，有 `read`、`write`、`edit`、`bash`、`grep`、`find`、`screen`、`codemode` 和 `task`，没有渠道动作，按 bot 给它写的任务说明干活。bot 先回复对方，把活交给子 agent，然后空出来接下一条消息。它自己在跑一条很长的命令时，人发来的消息也能送到它那里：10 秒后，命令转到后台继续跑，跑完了 bot 会知道。
 
 它像一个 [pi](https://github.com/earendil-works/pi) 会话那样工作：和 pi 从同样的地方读 `AGENTS.md`、加载 [Agent Skills](https://agentskills.io)，所以你给 pi 的 skill，bot 也能用。截图和照片会像在 pi 里一样，缩到适合模型的大小。
 
@@ -164,7 +160,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 - **聊天里的按钮和表单。** 在 Slack 和 Discord 上，bot 发平台自带的按钮、菜单和表单；在 Telegram 上是 inline 按钮；在 Teams 上是 Adaptive Cards；在飞书和 Lark 上是带按钮和表单的卡片。
 - **密码页，用来传密钥。** bot 需要你的 API key 时，会发一个一次性链接，打开是 Pots 自己的页面。你在那里输入 key，它会存进 secrets 文件夹里的一个文件，不会进聊天、日志或 trace。
-- **远程桌面页，用于只有你能做的步骤。** 登录、验证码或审批需要你时，bot 会发一个一次性链接。你在手机或电脑上能看到它的整个屏幕，做完这一步，点「完成」；bot 带着你的留言被唤醒，接着做。
+- **远程桌面页，用于只有你能做的步骤。** 登录、验证码或审批需要你时，bot 会发一个一次性链接。整个桌面都由你操作。在手机上，可以从 bot 标出的输入框开始，也可以在预览图上选一个位置。点「完成」就交还给它；bot 带着你的留言被唤醒，接着做。
 - **模型登录页。** 模型登录过期了，或者你想加一个模型或 judge，bot 会发一个一次性链接。
 - **不需要公网地址。** 第一个链接会启动一个 Cloudflare Quick Tunnel，所以家里路由器后面的笔记本也能用这些页面。
 
@@ -203,6 +199,8 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 **团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。
 
 **邮件。** bot 有自己的邮箱地址，就像新来的同事：可以用 AgentMail 免费的，也可以用你自己域名的。把邮件转给它去办，或者跟别人约时间时抄送它，它会回复所有人。只有你允许的人发来的信，才会叫醒它。
+
+**Google Meet**（预览）。把会议链接发给 bot，它就来参加：它能听到谁说了什么，看到会议画面，能说话、打字、发表情回应，也能共享画面做演示。[Meetings](docs/meetings.md)（英文）。
 
 bot 也能在它那台电脑上跟你聊：在终端里（`pots chat`），或者在浏览器里（`pots chat --browser`，别的设备用 `--link`）。下一个是 QQ。想要别的软件？[提个 issue](https://github.com/Crokily/pi-durable-bot/issues/new)。每个软件就是 [`src/channels/`](src/channels) 里的一个 adapter，核心不变。
 
@@ -370,8 +368,8 @@ flowchart LR
 
 | 层 | 作用 |
 |---|---|
-| 渠道 adapter | 每个渠道账号一个。把进来的事件和出去的动作翻译过来，补上漏掉的内容。平台的概念不会离开这一层。 |
-| 网关核心 | 收件箱、消息日志、唤醒器和发件箱。所有平台都一样。 |
+| 渠道 adapter | 每个渠道账号一个。把进来的事件和出去的动作翻译过来，连接断开和恢复时会报告，并把漏掉的内容读回来。平台的概念不会离开这一层。 |
+| 网关核心 | 收件箱、消息日志、唤醒器、发件箱，以及各渠道的连接。所有平台都一样。 |
 | Bot | 身份、人设、职责、笔记、定时器、工作目录，以及一段长对话。 |
 | Agent | [pi-durable](https://github.com/earendil-works/pi)：调用模型，每一步都记进 journal，管理工具。 |
 

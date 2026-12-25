@@ -1,0 +1,87 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+const README = "README.md";
+const TRANSLATIONS = ["README.zh-CN.md", "README.pt-BR.md"];
+const ENGLISH_ONLY = /^Translations-unchanged, approved by [^:\s][^:]*: \S/m;
+
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+const before = (base: string, path: string) => (git("ls-tree", "--name-only", base, "--", path) ? git("show", `${base}:${path}`) : "");
+
+interface Line {
+  readonly at: number;
+  readonly text: string;
+  readonly inCode: boolean;
+}
+
+function sections(markdown: string): Line[][] {
+  const found: Line[][] = [[]];
+  let inCode = false;
+  for (const [index, raw] of markdown.split("\n").entries()) {
+    const text = raw.replace(/<!--.*?-->|\s+/g, " ").trim();
+    if (!text || /^<a id="[^"]*"><\/a>$/.test(text)) continue;
+    if (text.startsWith("```")) inCode = !inCode;
+    else if (!inCode && /^#{1,6} /.test(text)) found.push([]);
+    found.at(-1)!.push({ at: index + 1, text, inCode });
+  }
+  return found;
+}
+
+const level = (section: Line[] | undefined) => /^#+ /.exec(section?.[0]?.text ?? "")?.[0];
+const place = (file: string, section: Line[] | undefined) => (section?.[0] ? `${file}:${section[0].at} "${section[0].text}"` : file);
+
+function isCopiedProse(translated: Line, source: Line): boolean {
+  if (translated.text !== source.text || source.inCode) return false;
+  return /\p{L}{2,}(?:[\s,.;:]+\p{L}{2,}){2,}/u.test(source.text.replace(/`[^`]*`|!\[[^\]]*\]|https?:\S+|\]\([^)]*\)/g, "|"));
+}
+
+function translationProblems(base: string | undefined): string[] {
+  const source = sections(readFileSync(README, "utf8"));
+  const old = new Set(base === undefined ? [] : sections(before(base, README)).flat().map(({ text }) => text));
+  return TRANSLATIONS.flatMap((path) => {
+    const translation = sections(readFileSync(path, "utf8"));
+    const stray = Array.from({ length: Math.max(source.length, translation.length) }).findIndex((_, i) => level(source[i]) !== level(translation[i]));
+    if (stray >= 0) return [`The headings part at ${place(path, translation[stray])} and ${place(README, source[stray])}: give ${path} the headings of ${README}, in the same order.`];
+    const same = new Set(sections(base === undefined ? "" : before(base, path)).flat().map(({ text }) => text));
+    return source.flatMap((section, i) => {
+      const translated = translation[i]!;
+      if (section.length !== translated.length) {
+        return [`${place(path, translated)} has ${translated.length} lines with text, and ${place(README, section)} has ${section.length}: bring over what is new, and take out what is gone.`];
+      }
+      if (base === undefined) return [];
+      return section.flatMap((line, j) => {
+        const now = translated[j]!;
+        if (old.has(line.text)) return [];
+        const what = isCopiedProse(now, line) ? "is still in English" : same.has(now.text) && now.text !== line.text ? "is as it was" : undefined;
+        return what ? [`${path}:${now.at} ${what}, and ${README}:${line.at} changed: say there what it says now: ${line.text.slice(0, 100)}`] : [];
+      });
+    });
+  });
+}
+
+function baseCommit(): string | undefined {
+  const against = process.argv[2] ?? "origin/main";
+  if (!process.argv[2] && git("rev-parse", "--is-shallow-repository").trim() === "true") {
+    console.log("This clone has no history to compare the documents with. CI's job `changes` compares them.");
+    return undefined;
+  }
+  try {
+    return git("merge-base", against, "HEAD").trim();
+  } catch (error) {
+    throw new Error(`There is no ${against} to compare the documents with. Run \`git fetch origin main\`, or name the commit your change starts from: node scripts/docs.ts <commit>`, { cause: error });
+  }
+}
+
+function report(problems: string[], whatToDo: string): void {
+  if (!problems.length) return;
+  console.error(`${problems.join("\n")}\n\n${whatToDo}\n`);
+  process.exitCode = 1;
+}
+
+const base = baseCommit();
+const approved = base !== undefined && ENGLISH_ONLY.test(git("log", "--format=%B", `${base}..HEAD`));
+report(
+  translationProblems(approved ? undefined : base),
+  `${TRANSLATIONS.join(" and ")} say what ${README} says, line for line. Translate each change of ${README} in the same pull request.` +
+    `\nWhen ${README} says the same as before in better English, a person can approve that in a commit message: "Translations-unchanged, approved by <person>: <why>".`,
+);

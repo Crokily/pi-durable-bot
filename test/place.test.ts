@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,7 +91,7 @@ describe("a new Pots takes the place of the old one", () => {
     expect(wholeVersion()).toBe("1.0.1");
   });
 
-  it("leaves a whole Pots when it is killed while it looks at the new one, flushes it or removes the old one", { timeout: 120_000 }, async () => {
+  it("leaves a whole Pots wherever it is killed: in its place, or between the two moves both beside each other", { timeout: 120_000 }, async () => {
     const seen = new Set<string>();
     for (let n = 1; n <= 24; n++) {
       const before = wholeVersion();
@@ -99,9 +99,13 @@ describe("a new Pots takes the place of the old one", () => {
       const child = spawn(process.execPath, [PLACE, path], { stdio: "ignore" });
       const ended = new Promise((resolve) => child.once("exit", resolve));
       if (n % 3 === 0) while (!existsSync(join(path, "old")) && child.exitCode === null) await new Promise(setImmediate);
-      await pause(n % 3 === 0 ? 5 : n * 12);
-      if (existsSync(installed)) child.kill("SIGKILL");
+      else await pause(n * 12);
+      child.kill("SIGKILL");
       await ended;
+      if (!existsSync(installed)) {
+        expect([wholeVersion(join(path, "old")), wholeVersion(join(path, "new"))]).toEqual([before, `1.0.${n}`]);
+        renameSync(join(path, "new"), installed);
+      }
       const now = wholeVersion();
       expect([before, `1.0.${n}`]).toContain(now);
       seen.add(now === before ? "old" : "new");

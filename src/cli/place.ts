@@ -60,7 +60,7 @@ function checkItStarts(root: string): void {
   if (status !== 0 || stdout.trim() !== `pots v${version}`) throw new Error(`the new Pots ${version} does not start: ${(stderr || stdout).trim()}`);
 }
 
-async function swap(installed: string, built: string, old: string): Promise<void> {
+async function swap(installed: string, ready: string, old: string): Promise<void> {
   const now = lstatSync(installed, { throwIfNoEntry: false });
   let kept = now !== undefined;
   try {
@@ -73,7 +73,7 @@ async function swap(installed: string, built: string, old: string): Promise<void
     kept = false;
   }
   try {
-    await patiently(() => renameSync(built, installed));
+    await patiently(() => renameSync(ready, installed));
   } catch (error) {
     if (kept) await patiently(() => renameSync(old, installed));
     throw error;
@@ -88,8 +88,10 @@ try {
   const built = join(stage, ...(windows ? [] : ["lib"]), "node_modules", PACKAGE_NAME);
   checkItStarts(built);
   await flush(built);
+  const ready = join(stage, "new");
+  await patiently(() => renameSync(built, ready));
   flushFolder(folder);
-  await swap(installed, built, join(stage, "old"));
+  await swap(installed, ready, join(stage, "old"));
   flushFolder(folder);
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

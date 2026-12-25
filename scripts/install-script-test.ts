@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -131,6 +131,11 @@ const clean = withPath({ ...process.env, POTS_PACKAGE: pkg, NO_COLOR: "1" }, wit
 for (const key of ["POTS_HOME", "PI_CODING_AGENT_DIR", "POTS_NO_INIT"]) delete clean[key];
 check(spawnSync(windows ? "where" : "sh", windows ? ["node"] : ["-c", "command -v node"], { env: clean }).status !== 0, "a node is still on the PATH without Node.js");
 
+function checkBuiltBeside(): void {
+  const folder = join(potsDir, "node", ...(windows ? [] : ["lib"]), "node_modules");
+  check(lstatSync(join(folder, "pi-durable-bot")).isSymbolicLink(), "the script did not build the new Pots beside the old one");
+}
+
 async function waitForBot(pots: string[], env: NodeJS.ProcessEnv, bot: string): Promise<void> {
   const deadline = Date.now() + 120_000;
   let status = "";
@@ -228,6 +233,7 @@ if (!windows) {
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2, "the script did not restart the service once");
   check(again.includes("Pots 已更新到"), "the script did not say that it updated Pots");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
+  checkBuiltBeside();
   await waitForBot(pots, clean, "pots");
   await must(pots[0]!, ["service", "uninstall"], clean);
 
@@ -271,6 +277,7 @@ if (!windows) {
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
+  checkBuiltBeside();
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
 }
 

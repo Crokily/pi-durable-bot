@@ -146,6 +146,27 @@
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (installed in $nodeDir)"
   }
 
+  # Whether npm's global folder of a prefix has a Pots.
+  function Test-Pots([string] $Prefix) { return (Test-Path (Join-Path $Prefix 'node_modules\pi-durable-bot')) -and (Test-Path (Join-Path $Prefix 'pots.cmd')) }
+
+  # Build $package beside the Pots of a prefix. It takes the old one's place once it is whole, as with pots update: npm
+  # alone takes the old one away first.
+  function Install-Beside([string] $Npm, [string] $Node, [string] $Prefix) {
+    $stage = Join-Path $Prefix "node_modules\.pots-builds\stage-$PID"
+    & $Npm install --global --prefix $stage --no-audit --no-fund --loglevel=error $package
+    if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
+    $place = Join-Path $stage 'node_modules\pi-durable-bot\dist\cli\place.js'
+    if (Test-Path $place) {
+      & $Node $place $stage
+      if ($LASTEXITCODE -ne 0) { Fail "could not install $package" }
+    } else {
+      # A version from before place.js.
+      Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+      & $Npm install --global --prefix $Prefix --no-audit --no-fund --loglevel=error $package
+      if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
+    }
+  }
+
   # Pots itself.
   Say "Installing $package..."
   if ($own) {
@@ -153,12 +174,16 @@
     # Pots' Node.js on PATH only while its npm runs: this window keeps the node and npm it had.
     $saved = $env:Path
     $env:Path = "$nodeDir;$env:Path"
-    try { & (Join-Path $nodeDir 'npm.cmd') install --global --prefix $nodeDir --no-audit --no-fund --loglevel=error $package } finally { $env:Path = $saved }
+    $npm = Join-Path $nodeDir 'npm.cmd'
+    try {
+      if (Test-Pots $nodeDir) { Install-Beside $npm $node $nodeDir } else { & $npm install --global --prefix $nodeDir --no-audit --no-fund --loglevel=error $package }
+    } finally { $env:Path = $saved }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
   } else {
     $node = $onPath.Source
-    & npm.cmd install --global --no-audit --no-fund --loglevel=error $package
+    $prefix = & npm.cmd prefix -g
+    if (Test-Pots $prefix) { Install-Beside 'npm.cmd' $node $prefix } else { & npm.cmd install --global --no-audit --no-fund --loglevel=error $package }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $entry = Join-Path (& npm.cmd root -g) 'pi-durable-bot\dist\cli\pots.js'
   }

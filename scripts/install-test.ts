@@ -1,12 +1,13 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { askGatewayToStop } from "../src/cli/service.ts";
+import { BUILDS } from "../src/core/builds.ts";
 import { coworker, startFakeModel } from "../test/support/fake-model.ts";
 
 const mode = process.argv[2] === "--system" ? "system" : process.argv[2] === "--foreground" ? "foreground" : "service";
@@ -189,6 +190,37 @@ async function personUpdates(version: string): Promise<void> {
   await waitForBot();
 }
 
+const globalFolder = join(prefix, ...(windows ? [] : ["lib"]), "node_modules");
+const builds = () => (existsSync(join(globalFolder, BUILDS)) ? readdirSync(join(globalFolder, BUILDS)) : []);
+
+async function onlyBuildIs(version: string | undefined): Promise<void> {
+  const deadline = Date.now() + 180_000;
+  while (builds().join() !== (version ?? "")) {
+    if (Date.now() > deadline) await failWithLogs(`beside Pots should be ${version ?? "nothing"}, but there is: ${builds().join(", ")}`);
+    await pause(1_000);
+  }
+  if (lstatSync(join(globalFolder, "pi-durable-bot")).isSymbolicLink() !== (version !== undefined)) await failWithLogs(`Pots ${version === undefined ? "is still" : "is not"} a link`);
+}
+
+async function updateBreaksOff(version: string, running: string): Promise<void> {
+  const settings = await publish(version);
+  console.log(`\n$ ${pots} update ${version}   (killed while npm unpacks)`);
+  const child = spawn(windows ? `"${pots}"` : pots, ["update", version], { env: { ...env, ...settings }, cwd: work, shell: windows, detached: !windows, stdio: "inherit" });
+  const ended = new Promise((resolve) => child.once("exit", resolve));
+  const unpacking = () => builds().some((name) => name.startsWith("stage-") && existsSync(join(globalFolder, BUILDS, name, ...(windows ? [] : ["lib"]), "node_modules", "pi-durable-bot", "node_modules")));
+  while (!unpacking()) {
+    if (child.exitCode !== null) await failWithLogs(`pots update ${version} ended before npm unpacked anything`);
+    await pause(50);
+  }
+  if (windows) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"]);
+  else process.kill(-child.pid!, "SIGKILL");
+  await ended;
+  const says = (await must(pots, ["--version"])).trim();
+  if (says !== `pots v${running}`) await failWithLogs(`after an update broke off, pots says ${says}, not ${running}`);
+  await must(pots, ["service", "restart"]);
+  await waitForBot();
+}
+
 async function potsUpdate(version: string): Promise<string> {
   const settings = Object.entries(await publish(version)).map(([name, value]) => `${name}=${inBash(value)}`);
   return `${settings.join(" ")} pots update ${version}`;
@@ -227,7 +259,12 @@ if (!foregroundGateway) {
   const next = (step: number) => `${major}.${minor}.${patch! + step}`;
   await personUpdates(next(1));
   await updatesItself(next(2), await potsUpdate(next(2)));
+  await onlyBuildIs(next(2));
   await updatesItself(next(3), await npmAndServiceInstall(next(3)));
+  await onlyBuildIs(undefined);
+  await updateBreaksOff(next(4), next(3));
+  await personUpdates(next(4));
+  await onlyBuildIs(next(4));
   registry.close();
 }
 

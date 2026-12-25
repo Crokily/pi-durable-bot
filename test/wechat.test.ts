@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPaths } from "../src/bot/definition.ts";
 import { createChannel } from "../src/channels/wechat/index.ts";
@@ -13,7 +13,7 @@ import { VERSION } from "../src/core/version.ts";
 import { waitFor } from "./support/gateway.ts";
 import { ALICE, BOT_ID, TOKEN, fakeWeChat, textMessage } from "./support/wechat.ts";
 
-const LOGIN = fileURLToPath(new URL("../skills/wechat-channel/login.mjs", import.meta.url));
+const repo = join(import.meta.dirname, "..");
 let dir: string;
 let env: string;
 let wechat: Awaited<ReturnType<typeof fakeWeChat>>;
@@ -540,7 +540,7 @@ describe("the wechat-channel skill's login.mjs", () => {
 
   const loginWith = (more: NodeJS.ProcessEnv, ...args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
-      const child = spawn(process.execPath, [LOGIN, "--env", join(dir, "new.env"), "--api", wechat.url, ...args], {
+      const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url, ...args], {
         env: { ...process.env, POTS_HOME: home, POTS_BOT: BOT, POTS_TEST_TIME_SCALE: "0.1", ...more },
       });
       let out = "";
@@ -765,7 +765,7 @@ describe("the wechat-channel skill's login.mjs", () => {
   });
 
   it("needs a bot for its page, and sends the bot's login only to WeChat or to this computer", async () => {
-    const child = spawn(process.execPath, [LOGIN, "--env", join(dir, "new.env"), "--api", wechat.url], { env: { ...process.env, POTS_BOT: "" } });
+    const child = spawn(process.execPath, [join(repo, "skills", "wechat-channel", "login.mjs"), "--env", join(dir, "new.env"), "--api", wechat.url], { env: { ...process.env, POTS_BOT: "" } });
     let err = "";
     child.stderr.on("data", (chunk) => (err += chunk));
     expect(await new Promise((resolve) => child.on("close", resolve))).toBe(1);

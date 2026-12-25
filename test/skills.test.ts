@@ -12,8 +12,6 @@ import { folderSection, logSection, type PromptFacts, workSection } from "../src
 import { findShell } from "../src/windows/admin.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const skills = fileURLToPath(new URL("../skills", import.meta.url));
-const piSkills = fileURLToPath(new URL("../pi-package/skills", import.meta.url));
 const SKILLS = ["desktop-page", "discord-channel", "email-channel", "feishu-channel", "meetings", "pages", "slack-channel", "teams-channel", "telegram-channel", "wechat-channel", "whatsapp-channel"];
 const PI_SKILLS = ["pots-setup"];
 const work = realpathSync(mkdtempSync(join(tmpdir(), "pots-skills-")));
@@ -95,9 +93,9 @@ function unpack(tarball: string, dest: string): void {
 
 describe("the skills that come with Pots", () => {
   it("each names its folder, says when to use it, and links only to files that exist", () => {
-    expect(readdirSync(skills).sort()).toEqual(SKILLS);
-    expect(readdirSync(piSkills).sort()).toEqual(PI_SKILLS);
-    const files = [...SKILLS.map((name) => join(skills, name, "SKILL.md")), ...PI_SKILLS.map((name) => join(piSkills, name, "SKILL.md"))];
+    expect(readdirSync(join(repo, "skills")).sort()).toEqual(SKILLS);
+    expect(readdirSync(join(repo, "pi-package", "skills")).sort()).toEqual(PI_SKILLS);
+    const files = [...SKILLS.map((name) => join(repo, "skills", name, "SKILL.md")), ...PI_SKILLS.map((name) => join(repo, "pi-package", "skills", name, "SKILL.md"))];
     for (const file of files) {
       const name = basename(dirname(file));
       const meta = frontMatter(file);
@@ -118,7 +116,7 @@ describe("the skills that come with Pots", () => {
   });
 
   it("are found for every bot from the source tree, and a person's own skill of the same name is used instead", { timeout: 60_000 }, () => {
-    const source = new URL("../src/agent/resources.ts", import.meta.url).href;
+    const source = pathToFileURL(join(repo, "src", "agent", "resources.ts")).href;
     const ownPi = join(work, "source", "own-pi");
     const own = join(ownPi, "skills", "pages", "SKILL.md");
     mkdirSync(dirname(own), { recursive: true });
@@ -126,12 +124,12 @@ describe("the skills that come with Pots", () => {
     const [plain, overridden] = loadSkills(source, "source", [join(work, "source", "pi"), ownPi]);
 
     const found = locations(plain!.skills);
-    for (const name of SKILLS) expect(found[name]).toBe(join(skills, name, "SKILL.md"));
+    for (const name of SKILLS) expect(found[name]).toBe(join(repo, "skills", name, "SKILL.md"));
     expect(plain!.warnings).toEqual([]);
 
     const mine = locations(overridden!.skills);
     expect(mine.pages).toBe(own);
-    expect(mine["slack-channel"]).toBe(join(skills, "slack-channel", "SKILL.md"));
+    expect(mine["slack-channel"]).toBe(join(repo, "skills", "slack-channel", "SKILL.md"));
     expect(overridden!.warnings.map((warning) => warning.message)).toEqual(["skill warnings"]);
     expect(overridden!.warnings[0]!.warnings).toContain('name "pages" collision');
   });
@@ -141,7 +139,7 @@ describe("the skills that come with Pots", () => {
     () => {
       const packed = join(work, "packed");
       mkdirSync(packed);
-      const build = spawnSync(process.execPath, [join(repo, "node_modules", "typescript", "bin", "tsc"), "-p", fileURLToPath(new URL("../tsconfig.build.json", import.meta.url))], { cwd: repo, encoding: "utf8" });
+      const build = spawnSync(process.execPath, [join(repo, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.build.json"], { cwd: repo, encoding: "utf8" });
       if (build.status !== 0) throw new Error(`the build failed: ${build.stdout}${build.stderr}`);
       const windows = process.platform === "win32";
       const pack = spawnSync(windows ? "npm.cmd" : "npm", ["pack", "--ignore-scripts", "--pack-destination", windows ? `"${packed}"` : packed], {
@@ -195,7 +193,7 @@ describe("the skills that come with Pots", () => {
 });
 
 describe("the pages skill", () => {
-  const text = readFileSync(join(skills, "pages", "SKILL.md"), "utf8");
+  const text = readFileSync(join(repo, "skills", "pages", "SKILL.md"), "utf8");
   const display = text.slice(text.indexOf("## Display pages"), text.indexOf("## Answer pages"));
 
   it("starts from the goal: get information across better than plain text, in a better form only when it fits", () => {
@@ -245,7 +243,7 @@ describe("the pages skill", () => {
     expect(check).toContain('shot.mjs "$url" 1440 ');
     expect(check).toMatch(/shot\.mjs "\$url" 390 \S+ dark/);
     expect(check).toContain("innerWidth");
-    const script = readFileSync(join(skills, "pages", "shot.mjs"), "utf8");
+    const script = readFileSync(join(repo, "skills", "pages", "shot.mjs"), "utf8");
     for (const part of ["--headless=new", "--user-data-dir=", "Emulation.setDeviceMetricsOverride", "prefers-color-scheme", "innerWidth"]) expect(script, part).toContain(part);
     expect(check).toContain("http://127.0.0.1:<pagePort>");
     expect(check).toContain("use `bash`");
@@ -342,8 +340,8 @@ describe("the prompt", () => {
 
 describe("the feishu-channel skill", () => {
   it("lists the same scopes, events and callback that register.mjs asks Feishu for", () => {
-    const text = readFileSync(join(skills, "feishu-channel", "SKILL.md"), "utf8");
-    const script = readFileSync(join(skills, "feishu-channel", "register.mjs"), "utf8");
+    const text = readFileSync(join(repo, "skills", "feishu-channel", "SKILL.md"), "utf8");
+    const script = readFileSync(join(repo, "skills", "feishu-channel", "register.mjs"), "utf8");
     const list = (name: string) => [...new RegExp(`const ${name} = \\[([^\\]]*)\\]`).exec(script)![1]!.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
     const line = (label: string) => [...text.split("\n").find((each) => each.includes(`- ${label}`))!.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
     expect(line("Scopes (tenant):")).toEqual(list("SCOPES"));

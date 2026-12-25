@@ -4,30 +4,25 @@ How pi-durable-bot is tested and checked, and how to see what a running bot did.
 
 ```sh
 npm run check                              # type check, unused code and comments
-npx vitest run --changed origin/main       # the tests your change touches
+npx vitest run --changed origin/main       # the tests that import what you changed
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
-node scripts/changes.ts origin/main        # which jobs and TLA+ models CI runs for your change
-npm test                                   # all Vitest files: the release runs them
-npm run tla                                # all TLA+ models: CI runs affected models; the release runs all
+node scripts/changes.ts origin/main        # which tests and TLA+ models CI runs for your change
+npm test                                   # all tests: CI runs them
+npm run tla                                # all TLA+ models: CI runs the ones your change touches
 ```
 
 `npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
 
 The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, the last step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
 
-Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to GitHub (`mode=full` below). The tests your change touches can be most of the suite too: `npx vitest list --filesOnly --changed origin/main` names them. Then run the ones closest to your change and leave the rest to the pull request.
+Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). `--changed` follows imports: it misses the tests that start `pots` or read a file, so pick those yourself. A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
 
-Pull requests run `npm run check` and the test files the change touches on Linux, macOS and Windows. Documentation and media that no code reads skip these jobs. TLC checks the models the change touches.
+Pull requests run `npm run check` and the tests on Linux, macOS and Windows, and TLC on the models the change touches. `scripts/changes.ts` says which tests:
 
-Which test files a change touches is the same in CI and with `--changed` on your computer; CI compares GitHub's merge commit with its first parent, the pull request's actual base:
-
-- Those that import a changed file, also through other files.
-- Those that use it in another way, which `test/support/related.ts` tells Vitest. A test uses each file or folder it names with `new URL("…", import.meta.url)`; when that is code, such as `src/cli/pots.ts`, also what that code loads; and the channels its bot has (`type: "slack"`). So a change of the code that every bot runs, such as `src/bot/bot.ts`, runs all the tests that start `pots`: about 40 of the 88 files, and most of the suite's time.
-- A sentence of the prompt does not run the tests that start `pots`, only those that import the prompt. That holds for text in `src/bot/prompt.ts` and `src/bot/model-notes.ts`, as long as their code stays the same, and for skills, which run the tests that read them.
-- All of them, when `package.json`, `package-lock.json`, Vitest's configuration or a file that every test loads changes.
-
-Name what a new test starts or reads the same way, with `new URL`, or a change of it runs without that test.
+- All of them, when the change touches anything not named below. Most tests of the bot run the whole program, so none can be left out for a change of its code.
+- The related ones, when it touches only text and tests: skills, the prompt (`src/bot/prompt.ts`, `src/bot/model-notes.ts`), `test/*.test.ts`, `spec/`, `AGENTS.md` and `.agents/`. These are the changed test files, the tests that import the prompt, and the tests that read the skills.
+- None, when it touches only documentation and media that no code reads.
 
 The PR does not run the real installs. Run them before merging a change that can affect packaging, install, update or service startup. Use either of these commands from the repo; the branch must be pushed to GitHub:
 

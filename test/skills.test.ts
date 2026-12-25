@@ -141,7 +141,7 @@ describe("the skills that come with Pots", () => {
     () => {
       const packed = join(work, "packed");
       mkdirSync(packed);
-      const build = spawnSync(process.execPath, [join(repo, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.build.json"], { cwd: repo, encoding: "utf8" });
+      const build = spawnSync(process.execPath, [join(repo, "node_modules", "typescript", "bin", "tsc"), "-p", fileURLToPath(new URL("../tsconfig.build.json", import.meta.url))], { cwd: repo, encoding: "utf8" });
       if (build.status !== 0) throw new Error(`the build failed: ${build.stdout}${build.stderr}`);
       const windows = process.platform === "win32";
       const pack = spawnSync(windows ? "npm.cmd" : "npm", ["pack", "--ignore-scripts", "--pack-destination", windows ? `"${packed}"` : packed], {

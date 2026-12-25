@@ -3,6 +3,7 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import type { PromptInput } from "@earendil-works/pi-durable";
@@ -24,7 +25,7 @@ import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, outlivingCommand, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
-import { loadChannel, validateChannel } from "../channels/load.ts";
+import { loadChannel, UnmadeChannel, validateChannel } from "../channels/load.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
@@ -631,7 +632,7 @@ export class Bot implements WakeTarget {
     await bot.#loadTyping();
     let adapters: ChannelAdapter[] = [];
     try {
-      adapters = await Promise.all(definition.channels.map((channel) => bot!.#loadChannel(channel)));
+      adapters = await Promise.all(definition.channels.map((channel) => bot!.#loadChannel(channel).catch((error: unknown) => new UnmadeChannel(channel, error))));
       if (existsSync(paths.firstWake)) {
         await bot.#deliverTimer(await timers.add(Date.now(), withLogoutNote(await readFile(paths.firstWake, "utf8")), { requestId: "first-wake" }));
         unlinkSync(paths.firstWake);
@@ -707,8 +708,8 @@ export class Bot implements WakeTarget {
   async applyDefinition(next: BotDefinition): Promise<void> {
     const before = this.#definition;
     for (const channel of next.channels) {
-      const running = this.#live.channels.get(channel.id);
-      if (running !== undefined && running !== liveChannel(channel, next.name)) await validateChannel(channel);
+      const old = before.channels.find(({ id }) => id === channel.id);
+      if (old && !isDeepStrictEqual([old, before.name], [channel, next.name])) await validateChannel(channel);
     }
     try {
       await this.#configureModel(next);
@@ -759,10 +760,12 @@ export class Bot implements WakeTarget {
     }
     for (const channel of definition.channels) {
       const config = desired.get(channel.id)!;
-      if (live.get(channel.id) === config) continue;
+      const running = this.#gateway.channels.find(({ id }) => id === channel.id);
+      const unmade = running instanceof UnmadeChannel;
+      if (unmade ? isDeepStrictEqual(running.config, channel) : live.get(channel.id) === config) continue;
       await attempt(async () => {
         if (live.delete(channel.id)) await this.#gateway.removeChannel(channel.id);
-        const replacing = !restoring && this.#definition.channels.some(({ id }) => id === channel.id);
+        const replacing = !restoring && !unmade && this.#definition.channels.some(({ id }) => id === channel.id);
         await this.#gateway.addChannel(await this.#loadChannel(channel, definition.name), replacing);
         live.set(channel.id, config);
       });

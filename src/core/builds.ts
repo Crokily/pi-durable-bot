@@ -42,16 +42,14 @@ export async function removeWhatDied(folder: string): Promise<void> {
   await remove(folder, dead);
 }
 
-export async function removeUnusedBuilds(root = ROOT): Promise<void> {
-  const link = throughLink(root, root);
-  const folder = dirname(link);
+export async function removeUnusedBuilds(folder = dirname(throughLink(ROOT))): Promise<void> {
   if (basename(folder) !== "node_modules") return;
   await removeWhatDied(folder);
   const names = await list(folder);
   const holds = names.flatMap((name) => held(name) ?? []);
-  const current = await realpath(link).catch(() => undefined);
+  const current = await realpath(join(folder, PACKAGE_NAME)).catch(() => undefined);
   if (current === undefined || holds.some(({ by }) => by === "stage")) return;
-  const used = new Set([basename(current), basename(root), ...holds.map(({ build }) => build)]);
+  const used = new Set([basename(current), ...holds.map(({ build }) => build)]);
   await remove(
     folder,
     names.filter((name) => !held(name) && !used.has(name)),

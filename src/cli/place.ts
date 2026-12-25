@@ -3,6 +3,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, re
 import { open, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { removeUnusedBuilds } from "../core/builds.ts";
 import { PACKAGE_NAME } from "../core/version.ts";
 
 const windows = process.platform === "win32";
@@ -112,4 +113,7 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }
-if (existsSync(linkOf(stage))) rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
+if (existsSync(linkOf(stage))) {
+  rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
+  await removeUnusedBuilds(dirname(linkOf(stage)));
+}

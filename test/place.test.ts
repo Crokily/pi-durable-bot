@@ -54,15 +54,14 @@ describe("a new Pots takes the place of the old one", () => {
     expect([lstatSync(link).isSymbolicLink(), wholeVersion(), builds()]).toEqual([true, "1.0.1", ["1.0.1"]]);
 
     expect(place(stage("1.0.2")).status).toBe(0);
-    expect([wholeVersion(), builds()]).toEqual(["1.0.2", ["1.0.1", "1.0.2"]]);
-    expect(wholeVersion(join(folder, BUILDS, "1.0.1"))).toBe("1.0.1");
+    expect([lstatSync(link).isSymbolicLink(), wholeVersion(), builds()]).toEqual([true, "1.0.2", ["1.0.2"]]);
   });
 
   it("puts a fresh build of the same version in place of a damaged one", () => {
     place(stage("1.0.1"));
     rmSync(join(link, "dist", "part-7.js"));
     expect(place(stage("1.0.1")).status).toBe(0);
-    expect([wholeVersion(), builds()]).toEqual(["1.0.1", ["1.0.1", "1.0.1-2"]]);
+    expect([wholeVersion(), builds()]).toEqual(["1.0.1", ["1.0.1-2"]]);
   });
 
   it("changes nothing when the new version does not start, and says why", () => {
@@ -108,65 +107,67 @@ describe("a new Pots takes the place of the old one", () => {
 });
 
 describe("what is beside Pots", () => {
-  const isLive = () => stageFor(folder, process.ppid);
+  const RUNS = 2_000_000_000;
+  const mark = (pid: number, version: string) => `gateway-${pid}-${version}`;
+  const add = (name: string, dir = false) => (dir ? mkdirSync : (path: string) => writeFileSync(path, ""))(join(folder, BUILDS, name));
 
-  it("goes when nothing uses it: not the build in use, not one a gateway runs from, not an update under way", async () => {
-    for (const version of ["1.0.0", "1.0.1", "1.0.2"]) place(stage(version));
-    stage("1.0.3");
-    const running = join(folder, BUILDS, "1.0.1");
-    mkdirSync(isLive());
-    await removeUnusedBuilds(running);
-    expect(builds()).toEqual(["1.0.0", "1.0.1", "1.0.2", basename(isLive())]);
+  it("is only what runs: an update removes the version before, unless a gateway runs from it", async () => {
+    place(stage("1.0.0"));
+    place(stage("1.0.1"));
+    expect(builds()).toEqual(["1.0.1"]);
 
-    rmSync(isLive(), { recursive: true });
-    await removeUnusedBuilds(running);
-    expect([builds(), wholeVersion()]).toEqual([["1.0.1", "1.0.2"], "1.0.2"]);
+    await holdBuild(join(folder, BUILDS, "1.0.1"));
+    place(stage("1.0.2"));
+    place(stage("1.0.3"));
+    expect([builds(), wholeVersion()]).toEqual([["1.0.1", "1.0.3", mark(process.pid, "1.0.1")], "1.0.3"]);
 
-    await removeUnusedBuilds(join(folder, BUILDS, "1.0.2"));
-    expect(builds()).toEqual(["1.0.2"]);
+    await holdBuild(join(folder, BUILDS, "1.0.3"));
+    await removeUnusedBuilds(folder);
+    expect(builds()).toEqual(["1.0.3", mark(process.pid, "1.0.3")]);
   });
 
-  it("stays while another gateway runs from it, such as one with a POTS_HOME of its own", async () => {
-    for (const version of ["1.0.0", "1.0.1", "1.0.2"]) place(stage(version));
-    const of = (pid: number, version: string) => `gateway-${pid}-${version}`;
-    await holdBuild(join(folder, BUILDS, "1.0.0"));
-    await holdBuild(join(folder, BUILDS, "1.0.1"));
-    writeFileSync(join(folder, BUILDS, of(2_000_000_000, "1.0.0")), "");
-    await removeUnusedBuilds(join(folder, BUILDS, "1.0.2"));
-    expect(builds()).toEqual(["1.0.1", "1.0.2", of(process.pid, "1.0.1")]);
+  it("loses what died: the stage of an update, the mark of a gateway", async () => {
+    place(stage("1.0.0"));
+    add("1.0.1", true);
+    add(mark(RUNS, "1.0.1"));
+    stage("1.0.2");
+    place(stage("1.0.3"));
+    expect(builds()).toEqual(["1.0.3"]);
+
+    stage("1.0.4");
+    await removeWhatDied(folder);
+    expect(builds()).toEqual(["1.0.3"]);
+  });
+
+  it("stays while another update is under way", async () => {
+    place(stage("1.0.0"));
+    const other = basename(stageFor(folder, process.pid));
+    add(other, true);
+    place(stage("1.0.1"));
+    expect(builds()).toEqual(["1.0.0", "1.0.1", other]);
   });
 
   it("goes as a whole when npm put a folder of its own in the link's place", async () => {
     place(stage("1.0.1"));
     rmSync(link);
     makePots(link, "1.0.2");
-    await removeUnusedBuilds(link);
+    await removeUnusedBuilds(folder);
     expect([builds(), wholeVersion()]).toEqual([[], "1.0.2"]);
   });
 
   it("stays as it is when no link says which build is in use", async () => {
     place(stage("1.0.1"));
-    place(stage("1.0.2"));
     rmSync(link);
-    await removeUnusedBuilds(join(folder, BUILDS, "1.0.1"));
-    expect(builds()).toEqual(["1.0.1", "1.0.2"]);
+    await removeUnusedBuilds(folder);
+    expect(builds()).toEqual(["1.0.1"]);
   });
 
   it("is not looked for beside a Pots that npm did not install", async () => {
-    const checkout = join(dirname(folder), "pi-durable-bot");
     const theirs = join(dirname(folder), BUILDS, "something");
     mkdirSync(theirs, { recursive: true });
-    mkdirSync(checkout);
-    await removeUnusedBuilds(checkout);
+    makePots(join(dirname(folder), "pi-durable-bot"), "1.0.0");
+    await removeUnusedBuilds(dirname(folder));
     expect(existsSync(theirs)).toBe(true);
-  });
-
-  it("loses the stages of updates that broke off, and keeps the builds", async () => {
-    place(stage("1.0.1"));
-    place(stage("1.0.2"));
-    stage("1.0.3");
-    await removeWhatDied(folder);
-    expect(builds()).toEqual(["1.0.1", "1.0.2"]);
   });
 });
 

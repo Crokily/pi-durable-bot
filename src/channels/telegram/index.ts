@@ -24,6 +24,7 @@ import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { keepLineBreaks, linkBareUrls } from "../markdown.ts";
 import { notConnected } from "../../core/not-connected.ts";
+import { download, either, request, within } from "../../core/request.ts";
 import { GatewayTelegramAdapter, markdownV2 } from "./sdk.ts";
 
 type TgMessage = TelegramMessage & {
@@ -781,7 +782,7 @@ class TelegramChannel implements ChannelAdapter {
     if (!id) throw new Error(`not a Telegram file URL: ${file.url}`);
     const info = await this.#api<{ file_path?: string }>("getFile", { file_id: id }, { signal });
     if (!info.file_path) throw new Error("Telegram gave no path for the file");
-    const response = await fetch(`${this.#apiUrl}/file/bot${this.#token}/${info.file_path}`, { signal });
+    const response = await download("Telegram's file host", `${this.#apiUrl}/file/bot${this.#token}/${info.file_path}`, this.#requestMs, { signal });
     if (!response.ok || !response.body) throw new Error(`Telegram's file host answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -795,15 +796,15 @@ class TelegramChannel implements ChannelAdapter {
     const json = !(params instanceof FormData);
     const total = ms + (json ? 0 : Math.ceil(formSize(params) * UPLOAD_MS_PER_BYTE));
     const deadline = Date.now() + total;
-    const timeout = AbortSignal.timeout(total);
+    const timeout = within(total);
     const stopping = this.#stopping.signal;
-    const signal = AbortSignal.any([timeout, stopping, ...(caller ? [caller] : [])]);
+    const signal = either(timeout, stopping, caller);
     let reached = false;
     try {
       for (let attempt = 1; ; attempt++) {
         signal.throwIfAborted();
         reached = true;
-        const response = await fetch(`${this.#apiUrl}/bot${this.#token}/${method}`, {
+        const response = await request(`${this.#apiUrl}/bot${this.#token}/${method}`, {
           method: "POST",
           ...(json ? { headers: { "content-type": "application/json" } } : {}),
           body: json ? JSON.stringify(params) : params,

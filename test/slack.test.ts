@@ -8,6 +8,7 @@ import { GatewaySlackAdapter, SEND_EVENT_TYPE } from "../src/channels/slack/sdk.
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type FormOpening, type Happening, NotSent } from "../src/core/channel.ts";
 import { APP_TOKEN, BOT, BOT_TOKEN, FakeSlack, type SlackMessage, VERIFICATION_TOKEN } from "./support/slack.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const ALICE = { id: "U0ALICE", team_id: "T0LAB", name: "alice", real_name: "Alice Smith", is_bot: false, profile: { display_name: "Alice", real_name: "Alice Smith" } };
@@ -56,8 +57,8 @@ function memorySink(
   return { sink, events, logs, store, changes };
 }
 
-async function until(check: () => boolean, ms = 5000): Promise<void> {
-  for (const end = Date.now() + ms; !check(); await sleep(10)) {
+async function until(check: () => boolean): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) {
     if (Date.now() > end) throw new Error("timed out");
   }
 }
@@ -705,14 +706,14 @@ describe("translate", () => {
     fake.files.set("/files-pri/T0LAB-F0PLAN/plan.png", { content: "png bytes!", type: "image/png" });
     const read = async (file: { url: string; type?: string }) => {
       const chunks: Buffer[] = [];
-      for await (const chunk of (await channel.fetchFile!(file, AbortSignal.timeout(5_000))) as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+      for await (const chunk of (await channel.fetchFile!(file, AbortSignal.timeout(WAIT_MS))) as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
       return Buffer.concat(chunks).toString();
     };
     expect(await read(shared!.files![0]! as { url: string })).toBe("png bytes!");
     expect(fake.fileRequests).toEqual([{ path: "/files-pri/T0LAB-F0PLAN/plan.png", auth: `Bearer ${BOT_TOKEN}` }]);
 
     for (const other of ["https://example.com/plan.png", "http://files.slack.com/files-pri/T0LAB-F1/plan.png", "https://files.slack.com.example.com/plan.png", "https://notslack.com/plan.png"]) {
-      await expect(channel.fetchFile!({ url: other }, AbortSignal.timeout(5_000))).rejects.toThrow("not a Slack file URL");
+      await expect(channel.fetchFile!({ url: other }, AbortSignal.timeout(WAIT_MS))).rejects.toThrow("not a Slack file URL");
     }
     const elsewhere = await FakeSlack.start();
     cleanup.push(() => elsewhere.close());
@@ -844,28 +845,28 @@ describe("the connection", () => {
   it("says why Slack closed it, and when it is back", async () => {
     const { fake, changes } = await connect();
     fake.recycle("refresh_requested");
-    await until(() => changes.length === 2, 15_000);
+    await until(() => changes.length === 2);
     expect(changes).toEqual([{ state: "dropped", reason: "Slack said refresh_requested" }, { state: "back", replayed: false }]);
     expect(fake.connections).toBe(2);
-  }, 20_000);
+  });
 
   it("is back when a second socket opens after the first one closed before Slack's hello", async () => {
     const { fake, channel } = await setUp();
     fake.closeBeforeHello = 1;
     const { sink, changes } = memorySink();
     await channel.start(sink);
-    await until(() => changes.length === 2, 15_000);
+    await until(() => changes.length === 2);
     expect(changes).toEqual([{ state: "dropped", reason: expect.any(String) }, { state: "back", replayed: false }]);
     expect(fake.open).toBe(1);
-  }, 20_000);
+  });
 
   it("says that it gave up when Slack refuses the reconnect", async () => {
     const { fake, changes } = await connect();
     fake.route("apps.connections.open", () => ({ ok: false, error: "invalid_auth" }));
     fake.cut();
-    await until(() => changes.length === 2, 15_000);
+    await until(() => changes.length === 2);
     expect(changes).toEqual([{ state: "dropped", reason: expect.any(String) }, { state: "gave up", reason: expect.stringContaining("invalid_auth") }]);
-  }, 20_000);
+  });
 
   it("fails its start with Slack's reason, and can start again", async () => {
     const { fake, channel } = await setUp();

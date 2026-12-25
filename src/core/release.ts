@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeState } from "./env-file.ts";
+import { request, within } from "./request.ts";
 import { TIME_SCALE } from "./time.ts";
 import { PACKAGE_NAME, VERSION } from "./version.ts";
 
@@ -115,7 +116,7 @@ export class ReleaseWatch {
   async #check(): Promise<void> {
     const url = latestUrl();
     try {
-      const response = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(ANSWER_WAIT_MS) });
+      const response = await request(url, { headers: { accept: "application/json" }, signal: within(ANSWER_WAIT_MS) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const { version } = (await response.json()) as { version?: unknown };
       if (typeof version !== "string" || !SEMVER.test(version)) throw new Error("the answer has no version");

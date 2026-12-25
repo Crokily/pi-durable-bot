@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
+import { request, within } from "../../core/request.ts";
 
 export const SHOWN_MARK = "[shown in the call]";
 
@@ -81,7 +82,7 @@ export class Browser {
   }
 
   static async connect(port: number): Promise<Browser> {
-    const answer = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3_000) });
+    const answer = await request(`http://127.0.0.1:${port}/json/version`, { signal: within(3_000) });
     const { webSocketDebuggerUrl } = (await answer.json()) as { webSocketDebuggerUrl: string };
     const socket = new WebSocket(webSocketDebuggerUrl, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
     const browser = new Browser(socket);

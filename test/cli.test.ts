@@ -307,7 +307,7 @@ describe("pots", { timeout: 120_000 }, () => {
     const before = page();
     writeFileSync(notes, `${"x".repeat(12001)}\n`);
     expect(await fails("turn-page", "--note", "too long")).toBe(
-      `ERROR\n  the page has not turned: ${notes} has 12001 characters, and a page turns with at most 12000. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file. pi_entries keeps what you take out.`,
+      `ERROR\n  the page has not turned: ${notes} has 12001 characters, and a page turns with at most 12000. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file.`,
     );
     expect(page()).toBe(before);
     expect(readFileSync(notes, "utf8")).toHaveLength(12002);

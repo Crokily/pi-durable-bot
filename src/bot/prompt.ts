@@ -782,7 +782,7 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
 export const NOTES_CHARS = 12000;
 
 export function renderNotesTooLong(notesPath: string, chars: number): string {
-  return `the page has not turned: ${notesPath} has ${chars} characters, and a page turns with at most ${NOTES_CHARS}. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file. pi_entries keeps what you take out.`;
+  return `the page has not turned: ${notesPath} has ${chars} characters, and a page turns with at most ${NOTES_CHARS}. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file.`;
 }
 
 export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {

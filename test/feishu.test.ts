@@ -453,6 +453,45 @@ describe("Feishu channel: receiving", () => {
     expect(removed).toMatchObject({ kind: "reaction_removed", message: `feishu:#${DM}/om_old`, fromMe: true, person: { address: "feishu:@ou_bot" }, text: "DONE" });
   });
 
+  it("logs an app's Typing as working, without marking the chat as seen", async () => {
+    const { one, fake } = await connect();
+    const sql = await openDatabase(":memory:");
+    cleanup.push(() => sql.close());
+    const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+    const apply = async (event: ReturnType<typeof pushed>) => {
+      await Effect.runPromise(log.addInbox("feishu", event.header.event_id, event));
+      return Effect.runPromise(log.apply("feishu", event.header.event_id, await one(event)));
+    };
+    const message = "om_typing";
+    const place = `feishu:#${GROUP}`;
+    const address = `${place}/${message}`;
+    const end = { at: TIME + 120, id: 100 };
+    const reaction = (operator: Record<string, unknown>, emoji: string, step: number, adding = true) => pushed(
+      adding ? "im.message.reaction.created_v1" : "im.message.reaction.deleted_v1",
+      { message_id: message, action_time: String(TIME + step), reaction_type: { emoji_type: emoji }, ...operator },
+    );
+    const own = { operator_type: "app", app_id: fake.appId };
+    const other = { operator_type: "app", app_id: "cli_fedcba9876543210" };
+    await apply(received({ message_id: message }));
+    expect(await apply(reaction(other, "Typing", 1))).toEqual([]);
+    expect(await apply(reaction(other, "Typing", 2, false))).toEqual([]);
+    expect(await apply(reaction(own, "Typing", 3))).toEqual([]);
+    expect(await apply(reaction(own, "Typing", 4, false))).toEqual([]);
+    expect(await sql.all("SELECT kind, person, message, at, from_me, text, wake FROM gw_events WHERE kind = 'state' ORDER BY at")).toEqual([
+      { kind: "state", person: "feishu:@cli_fedcba9876543210", message: address, at: TIME + 1, from_me: 0, text: "working_started", wake: "log" },
+      { kind: "state", person: "feishu:@cli_fedcba9876543210", message: address, at: TIME + 2, from_me: 0, text: "working_stopped", wake: "log" },
+      { kind: "state", person: "feishu:@ou_bot", message: address, at: TIME + 3, from_me: 1, text: "working_started", wake: "self" },
+      { kind: "state", person: "feishu:@ou_bot", message: address, at: TIME + 4, from_me: 1, text: "working_stopped", wake: "self" },
+    ]);
+    expect(await Effect.runPromise(log.unseen(place, end, end))).toEqual([address]);
+
+    const person = { operator_type: "user", user_id: { open_id: ALICE } };
+    expect(await apply(reaction(person, "Typing", 5))).toMatchObject([{ kind: "reaction_added", text: "Typing" }]);
+    expect(await apply(reaction(other, "OK", 6, false))).toMatchObject([{ kind: "reaction_removed", text: "OK" }]);
+    await apply(reaction(own, "OK", 7));
+    expect(await Effect.runPromise(log.unseen(place, end, end))).toEqual([]);
+  });
+
   it("does not hold up the events after a reaction, or the stop, when the lookup of its message's chat hangs", async () => {
     const { fake, events, stop } = await connect();
     fake.route("GET", "/im/v1/messages/om_hang", () => new Promise(() => {}));
@@ -709,6 +748,27 @@ describe("Feishu channel: document comments", () => {
     await channel.working!.show(`feishu:#${GROUP}/om_7`);
     await channel.working!.stop!(`feishu:#${GROUP}/om_7`);
     expect(fake.requested("POST", "/im/v1/messages/om_7/reactions")).toHaveLength(0);
+  });
+
+  it("can show document Typing after a scope is granted, even while chat Typing is paused for quota", async () => {
+    const { docs, fake, channel, envLogs } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const at = `${DOC_PLACE}/${comment}/${reply}`;
+    const chat = `feishu:#${GROUP}/om_7`;
+    fake.route("POST", "/im/v1/messages/om_7/reactions", () => new Reply(429, { code: 99991403, msg: "monthly quota used up" }));
+    await channel.working!.show(chat);
+    await until(() => envLogs.some((line) => line.includes("Chat Typing reactions paused")));
+
+    docs.scopes = new Set(["docs:document.comment:read"]);
+    await channel.working!.show(at);
+    await until(() => envLogs.some((line) => line.includes("could not add Typing reaction") && line.includes("docs:document.comment:create")));
+    expect(docs.reactions(reply)).toEqual([]);
+    await channel.working!.stop!(at);
+    docs.scopes.add("docs:document.comment:create");
+    await channel.working!.show(at);
+    await until(() => docs.reactions(reply).includes("Typing"));
+    await channel.working!.stop!(at);
+    await until(() => docs.reactions(reply).length === 0);
   });
 
   it("reacts to a reply in a comment", async () => {

@@ -112,7 +112,7 @@ const TYPING_RETRY_MAX_MS = 60 * 60_000;
 const TYPING_CLEANUP_LIMIT = 4;
 const REACTION_SCOPE_DENIED = 99991672;
 const REACTION_BUSY = 231015;
-const MESSAGE_GONE = new Set([231003, 231005]);
+const MESSAGE_GONE = new Set([230110, 231003, 231005]);
 const COMMENT_READ_MS = 10_000;
 const COMMENT_LAG_MS = 6_000;
 const SENT_CLOCK_SKEW_MS = 5 * 60_000;
@@ -199,6 +199,7 @@ function explain(code: number | undefined): string {
 
 const notForBot = (error: unknown) => error instanceof FeishuError && error.code !== undefined && NOT_FOR_BOT_CODES.has(error.code);
 const isQuota = (error: unknown) => error instanceof FeishuError && error.code === QUOTA_CODE;
+const appOperator = (event: { operator_type?: string; app_id?: string; user_id?: UserId }) => event.operator_type === "app" || (event.operator_type === undefined && !!event.app_id && !event.user_id?.open_id);
 
 export class FeishuChannel implements ChannelAdapter {
   readonly id: string;
@@ -212,7 +213,7 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #typingOn = new Set<Address>();
   readonly #typingJobs = new Map<Address, Promise<void>>();
   readonly #typingRetry = new Map<Address, { at: number; delay: number }>();
-  readonly #typingDenied = new Set<"chat" | "doc">();
+  #chatTypingDenied = false;
   #typingReady = false;
   #typingTimer?: NodeJS.Timeout;
   #saveTimer?: NodeJS.Timeout;
@@ -272,7 +273,7 @@ export class FeishuChannel implements ChannelAdapter {
     await this.#connect(sink);
     if (!stopping.aborted) {
       this.#typingReady = true;
-      this.#typingDenied.clear();
+      this.#chatTypingDenied = false;
       this.#cleanTyping();
     }
   }
@@ -524,14 +525,17 @@ export class FeishuChannel implements ChannelAdapter {
       case "im.message.reaction.deleted_v1": {
         const chat = raw.chat;
         const by = await this.#operator(e);
+        const added = header.event_type === "im.message.reaction.created_v1";
+        const emoji = e.reaction_type?.emoji_type ?? "?";
+        const working = emoji === TYPING && appOperator(e);
         return [
           {
-            kind: header.event_type.includes("created") ? "reaction_added" : "reaction_removed",
+            kind: working ? "state" : added ? "reaction_added" : "reaction_removed",
             at: Number(e.action_time) || at,
             ...(chat ? { place: await this.#placeInfo(chat), message: this.message(chat, e.message_id) } : {}),
             ...(by ? { person: by } : {}),
             fromMe: by?.address === this.me?.address,
-            text: e.reaction_type?.emoji_type ?? "?",
+            text: working ? (added ? "working_started" : "working_stopped") : emoji,
             raw: e,
           },
         ];
@@ -1145,9 +1149,9 @@ export class FeishuChannel implements ChannelAdapter {
     every: 60_000,
     on: "message",
     show: async (at, signal) => {
-      if (!this.#typingReady || signal?.aborted || this.#typingOn.has(at) || Date.now() < this.#state.typingQuotaUntil) return;
+      if (!this.#typingReady || signal?.aborted || this.#typingOn.has(at)) return;
       const target = this.#typingTarget(at);
-      if (!target || (target === "chat" && !this.#chatTyping) || this.#typingDenied.has(target)) return;
+      if (!target || !this.#canShowTyping(target)) return;
       this.#typingOn.add(at);
       if (!this.#typingJobs.has(at) && this.#state.typing[at] === undefined) this.#addTyping(at, target);
     },
@@ -1164,9 +1168,13 @@ export class FeishuChannel implements ChannelAdapter {
     return undefined;
   }
 
+  #canShowTyping(target: "chat" | "doc"): boolean {
+    return target === "doc" || (this.#chatTyping && !this.#chatTypingDenied && Date.now() >= this.#state.typingQuotaUntil);
+  }
+
   #addTyping(at: Address, target: "chat" | "doc"): void {
     this.#typingJob(at, async () => {
-      if (!this.#typingOn.has(at) || this.#typingDenied.has(target) || Date.now() < this.#state.typingQuotaUntil) return;
+      if (!this.#typingOn.has(at) || !this.#canShowTyping(target)) return;
       // Feishu can still be processing an add after the caller lost its result: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create
       this.#state.typing[at] = Date.now() + TYPING_UNCERTAIN_MS;
       if (!this.#flushState()) {
@@ -1178,8 +1186,10 @@ export class FeishuChannel implements ChannelAdapter {
         this.#state.typing[at] = 0;
       } catch (error) {
         if (error instanceof FeishuError && error.code !== REACTION_BUSY) delete this.#state.typing[at];
-        this.#pauseTypingOnQuota(error);
-        if (error instanceof FeishuError && (error.code === REACTION_SCOPE_DENIED || error.status === 403 && error.code === undefined)) this.#typingDenied.add(target);
+        if (target === "chat") {
+          this.#pauseChatTypingOnQuota(error);
+          if (error instanceof FeishuError && (error.code === REACTION_SCOPE_DENIED || error.status === 403 && error.code === undefined)) this.#chatTypingDenied = true;
+        }
         if (!this.#stopping.signal.aborted) this.#env.log("could not add Typing reaction", { at, error: String(error) });
       }
       this.#flushState();
@@ -1197,7 +1207,8 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   #cleanupDue(at: Address): number {
-    return Math.max(this.#state.typingQuotaUntil, this.#state.typing[at]!, this.#typingRetry.get(at)?.at ?? 0);
+    const quota = this.#chatOf(at) ? this.#state.typingQuotaUntil : 0;
+    return Math.max(quota, this.#state.typing[at]!, this.#typingRetry.get(at)?.at ?? 0);
   }
 
   #scheduleTypingCleanup(): void {
@@ -1224,7 +1235,7 @@ export class FeishuChannel implements ChannelAdapter {
         } catch (error) {
           if (!(error instanceof FeishuError && error.code !== undefined && MESSAGE_GONE.has(error.code))) {
             if (!stopping?.aborted && !this.#stopping.signal.aborted) {
-              this.#pauseTypingOnQuota(error);
+              if (this.#chatOf(at)) this.#pauseChatTypingOnQuota(error);
               const last = this.#typingRetry.get(at);
               const delay = Math.min(TYPING_RETRY_MAX_MS, last ? last.delay * 4 : 1_000);
               this.#typingRetry.set(at, { delay, at: Date.now() + delay });
@@ -1242,14 +1253,14 @@ export class FeishuChannel implements ChannelAdapter {
     this.#scheduleTypingCleanup();
   }
 
-  #pauseTypingOnQuota(error: unknown): void {
+  #pauseChatTypingOnQuota(error: unknown): void {
     if (!isQuota(error) || Date.now() < this.#state.typingQuotaUntil) return;
     const now = new Date(Date.now());
     // Feishu resets the quota on the first of the month: https://open.feishu.cn/document/uAjLw4CM/ugTN1YjL4UTN24CO1UjN/platform-updates-/custom-app-api-call-limit
     const firstInEveryTimeZone = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12);
     this.#state.typingQuotaUntil = firstInEveryTimeZone;
     this.#flushState();
-    this.#env.log("Typing reactions paused until the monthly quota resets", { until: this.#state.typingQuotaUntil });
+    this.#env.log("Chat Typing reactions paused until the monthly quota resets", { until: this.#state.typingQuotaUntil });
   }
 
   async #placeTyping(address: Address, remove: boolean, signal: AbortSignal): Promise<void> {

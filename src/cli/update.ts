@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { isNewer, SEMVER } from "../core/release.ts";
+import { removeDeadStages, stageIn } from "../core/stage.ts";
 import { PACKAGE_NAME, VERSION } from "../core/version.ts";
 import { gatewayCall, userError } from "./control.ts";
 import * as ServiceLayer from "./service.ts";
@@ -20,6 +21,7 @@ export interface Installed {
   readonly version: string;
   readonly npm: Run;
   readonly pots: Run;
+  readonly place: Run;
   readonly service: () => boolean;
 }
 
@@ -63,7 +65,7 @@ const gatewayVersion = gatewayCall("GET", "/version").pipe(
 
 export const update = (installed: Installed, asked?: string) =>
   Effect.gen(function* () {
-    const { root, version, npm, pots, service } = installed;
+    const { root, version, npm, pots, place, service } = installed;
     if (asked !== undefined && !SEMVER.test(asked)) return yield* Effect.fail(userError(`"${asked}" is not a version such as ${version}`));
     const prefix = npmPrefix(installed);
     if (prefix === undefined) return yield* Effect.fail(userError(`this Pots (${root}) is not in npm's global folder. Update it with what installed it, then run pots service install.`));
@@ -74,11 +76,18 @@ export const update = (installed: Installed, asked?: string) =>
 
     if (target !== version) {
       yield* Console.log(`Updating Pots ${version} to ${target} in ${prefix}…`);
-      const { ok } = npm(["install", "--global", "--prefix", prefix, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
-      const now = pots(["--version"]).out.replace(/^pots v/, "");
-      if (!ok || now !== target) {
-        const left = now === version ? `Pots ${version} is still installed.` : `The Pots in ${root} ${now ? `says it is ${now}, but may not be whole` : "does not run now"}. To repair it, run the install line: ${INSTALL_LINE}`;
-        return yield* Effect.fail(userError(`npm did not install Pots ${target}, and the gateway was not restarted. ${left}`));
+      yield* Effect.promise(() => removeDeadStages(dirname(root)));
+      const stage = stageIn(dirname(root));
+      const globalConfig = npm(["config", "get", "globalconfig", "--prefix", prefix]).out;
+      const { ok } = npm(["install", "--global", "--prefix", stage, "--globalconfig", globalConfig, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
+      const now = () => pots(["--version"]).out.replace(/^pots v/, "");
+      const meanwhile = now();
+      if (ok && meanwhile !== target && (asked || !isNewer(meanwhile, target))) place([stage], true);
+      else rmSync(stage, { recursive: true, force: true });
+      const left = now();
+      if (left !== target) {
+        const what = left ? `Pots ${left} is installed.` : `The Pots in ${root} does not run now. To repair it, run the install line: ${INSTALL_LINE}`;
+        return yield* Effect.fail(userError(`Pots ${target} was not installed, and the gateway was not restarted. ${what}`));
       }
     }
 
@@ -109,6 +118,7 @@ export const updateCommand = Command.make(
           version: VERSION,
           npm: run(existsSync(npm) ? npm : windows ? "npm.cmd" : "npm"),
           pots: run(process.execPath, join(root, "dist", "cli", "pots.js")),
+          place: run(process.execPath, fileURLToPath(new URL("./place.js", import.meta.url))),
           service: installed,
         },
         Option.getOrUndefined(version)?.replace(/^v/, ""),

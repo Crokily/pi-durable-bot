@@ -27,10 +27,10 @@ Preconditions:
 - `verify.ts up <id>` and `verify.ts doctor <id>`.
 
 - **New bot.** Run `verify.ts pots <id> bot new Bloom --about "marketing" --model fake/coworker`. It prints `<home>/bots/bloom`. `verify.ts pots <id> bot list` lists `coworker` and `bloom`, and `pots status` has a line for each.
-- **Hello and answer.** Run `verify.ts pots <id> chat --bot bloom -m hi --timeout 100`. It prints what Bloom sent since (its hello), then `Bloom: ack: [wake] DM ...`.
+- **Hello and answer.** Run `verify.ts pots <id> chat --bot bloom -m hi --timeout 100`. It prints what Bloom sent since, then `Bloom: ack: [wake] DM ...`. Its hello is there only with a model script that answers a wake with `This is your first start`.
 - **Apart.** `verify.ts bot-add <id> helper` makes a bot with a test platform of its own and none of `bot new`'s first setup. Run `verify.ts say <id> dm-alice alice "hello" --bot helper`. Only Helper answers: `verify.ts platform <id> --bot helper` has the answer, `verify.ts platform <id>` nothing. `verify.ts db <id> "<SELECT>" --bot <bot>` reads each bot's log, Bloom's too.
 - **Different models.** `verify.ts up <id> --model slow`, then `verify.ts bot-add <id> helper --bot-json '{"model": "fake/slow"}'`. Each line of `model.jsonl` names its model, and a script can fail one model only (`request.model`).
-- **Shared memory.** Write `<home>/memory/MEMORY.md` with one line. The next request of each bot has it (see memory.md for seeing the prompt).
+- **Shared memory.** Write `<home>/memory/MEMORY.md` with one line. Each bot has it after its page turns, a new bot from its first request (see memory.md for seeing the prompt).
 - **A bot makes a bot.** With a model script whose answer to `make a bot <name>` is `{call: {name: "bash", arguments: {command: "pots bot new <name> --about test --model fake/coworker"}}}`, run `verify.ts say <id> dm-alice alice "make a bot Ivy"`. `<home>/bots/ivy/` appears and `pots bot list` has it.
 - **Hear each other.** Start with `up <id> --bot-json '{"judge": "main"}'`, then `verify.ts bot-add <id> bloom --bot-json '{"judge": "main", "channels": [{"id": "test", "type": "test", "dir": "<run dir>/platform", "me": "bloom"}]}'`: a channel `test` of your own replaces the bot's own platform. A message in `general` about pricing wakes both. Each bot's `gw_messages` has the other's answer.
 - **Proof.** `bot list` and `status` output, the `pots chat` output, both `bot.sqlite` files, `verify.ts platform <id> --save platform.txt`.

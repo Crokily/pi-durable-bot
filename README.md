@@ -251,7 +251,7 @@ To add another bot, ask a bot you have to make one, or run `pots bot new <name> 
 | `pots admin <command>` | Windows: run a command as administrator without Windows' prompt; `--check` says whether it works, `--setup` asks Windows for it once |
 | `pots children [--stop <id> \| --stop-all]` | The children a bot started for longer work, with each one's thinking level, the model the bot chose for it, and what each one that works does now, or stop them |
 
-To upgrade, run `pots update`. If `pots` does not run, or is too old to have that command, run the install line again.
+To upgrade, run `pots update`. It builds the new version beside the old one, which stays until the new one is whole. If an update breaks off, run it again. If `pots` does not run, or is too old to have that command, run the install line again.
 
 Pots checks npm once a day. It sends only the package name. `pots status` shows an update when Pots finds one. The first bot you DM can mention it in your conversation if it would help you. With your OK, it updates Pots and restarts all the bots here. If you say "not now" or don't reply, it leaves it there, even if more versions come out. Pots offers another update only after you upgrade and at least a week after the last offer.
 

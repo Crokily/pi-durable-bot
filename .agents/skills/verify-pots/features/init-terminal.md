@@ -30,13 +30,13 @@ Preconditions:
 - **Interactive.** Answer the questions in a terminal. verify.ts has no terminal driver, so start the run's shell (README) in tmux with `init --terminal` as its arguments, then answer each question with `tmux send-keys -t <id>-tty ...` and read it with `tmux capture-pane -p -t <id>-tty`, each in a shell of the run (the session is on the run's own tmux server). The pane shows the consent, the AI list with the fake model marked ready, the model list, the name, then the chat.
 - **Wrong model.** Run `verify.ts pots <id> init --yes --name Bad --model fake/nope --no-chat`. Exit code is not 0, the output says why, and `verify.ts pots <id> bot list` has no `bad`.
 - **Another bot.** Run the scripted line again with `--name Bloom`. The output names `coworker` as a bot already there; `verify.ts pots <id> bot list` lists both.
-- **Proof.** `<evidence>/init.txt`, the tmux pane captures, `pots status`, and `verify.ts db <id> "SELECT kind, person, text FROM gw_events ORDER BY id" --save events.txt` for the bot's first words.
+- **Proof.** `<evidence>/init.txt`, the tmux pane captures, `pots status`, and `verify.ts db <id> "SELECT kind, person, text FROM gw_events ORDER BY id" --save events.txt` for the bot's first words (they need a `--script` that answers a wake with `This is your first start`; the default one says nothing then).
 
 ## Gotchas
 
-- Pass `--no-service` to `pots init` in a run. Without it, init tries to install `pots.service` and fails: `systemctl` on the run's `PATH` refuses, as it would reach the person's live service.
-- With `--no-service`, init makes the bot and ends without waiting for it.
+- Run `pots init` with the run's gateway up: it then leaves the service alone. With it down, init makes the bot, tries to install `pots.service` and fails: `systemctl` on the run's `PATH` refuses, as it would reach the person's live service.
+- With `--no-service`, init makes the bot and ends without waiting for it, also when the gateway runs.
 - `verify.ts pots` gives no terminal. Init with a question left fails with `no terminal to ask in`. Pass every answer as a flag, or use tmux.
 - Name the bot `Coworker` (ID `coworker`) for `verify.ts say`, `db` and `wait` to read it. A second bot with the same name gets the ID `coworker-2`.
-- `--system` fails here: `sudo` on the run's `PATH` refuses.
+- `--system` does nothing here: with the gateway up, init installs no service.
 - The fake model answers every try. To check a refused model, start the run with `--script` and a script that fails the try.

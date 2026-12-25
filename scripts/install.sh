@@ -127,6 +127,29 @@ install_node() {
   trap - EXIT
 }
 
+# Whether npm's global folder of the prefix $1 has a Pots.
+has_pots() { [ -e "$1/lib/node_modules/pi-durable-bot" ] && [ -e "$1/bin/pots" ]; }
+
+# Build $package beside the Pots of the prefix $1, with the node and npm on PATH. It takes the old one's place once it is
+# whole, as with pots update: npm alone takes the old one away first.
+install_beside() {
+  stage=$1/lib/node_modules/.pots-update-$$
+  settings=$(npm config get globalconfig --prefix "$1")
+  if npm install --global --prefix "$stage" --globalconfig "$settings" --install-links --no-audit --no-fund --loglevel=error "$package"; then
+    place=$stage/lib/node_modules/pi-durable-bot/dist/cli/place.js
+    if [ -f "$place" ]; then
+      node "$place" "$stage"
+      return
+    fi
+    # A version from before place.js.
+    rm -rf "$stage"
+    npm install --global --prefix "$1" --no-audit --no-fund --loglevel=error "$package"
+  else
+    rm -rf "$stage"
+    return 1
+  fi
+}
+
 # Add a line that puts $dir first on PATH to a startup file, once.
 add_line() {
   if ! grep -qsF "$dir" "$1"; then
@@ -197,8 +220,14 @@ main() {
   # Pots itself, and the pots command that runs it.
   say "Installing ${package}…"
   if [ -n "$own" ]; then
-    PATH="$node_dir/bin:$PATH" "$node_dir/bin/npm" install --global --prefix "$node_dir" --no-audit --no-fund --loglevel=error "$package" ||
-      fail "npm could not install $package"
+    (
+      PATH=$node_dir/bin:$PATH
+      if has_pots "$node_dir"; then
+        install_beside "$node_dir"
+      else
+        npm install --global --prefix "$node_dir" --no-audit --no-fund --loglevel=error "$package"
+      fi
+    ) || fail "could not install $package"
     # As the gateway writes it at each start: this node and this package, whatever PATH has.
     mkdir -p "$pots_dir/bin"
     printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_dir/bin/node" "$node_dir/lib/node_modules/pi-durable-bot/dist/cli/pots.js" >"$pots_dir/bin/pots"
@@ -206,7 +235,13 @@ main() {
     pots=$pots_dir/bin/pots
     add_to_path "$pots_dir/bin"
   else
-    npm install --global --no-audit --no-fund --loglevel=error "$package" || fail "npm could not install $package"
+    if has_pots "$prefix"; then
+      install_beside "$prefix"
+    else
+      # npm keeps a link that is there, also one that leads nowhere, and then does not make the command executable.
+      [ -e "$prefix/bin/pots" ] || rm -f "$prefix/bin/pots"
+      npm install --global --no-audit --no-fund --loglevel=error "$package"
+    fi || fail "could not install $package"
     bin=$(npm prefix -g)/bin
     # Version managers that put shims on PATH (mise, asdf) learn of a new command this way; Volta makes its own.
     hash -r 2>/dev/null || true

@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -189,6 +189,28 @@ async function personUpdates(version: string): Promise<void> {
   await waitForBot();
 }
 
+const globalFolder = join(prefix, ...(windows ? [] : ["lib"]), "node_modules");
+const stages = () => readdirSync(globalFolder).filter((name) => name.startsWith(".pots-update-"));
+
+async function updateBreaksOff(version: string, running: string): Promise<void> {
+  const settings = await publish(version);
+  console.log(`\n$ ${pots} update ${version}   (killed while npm unpacks)`);
+  const child = spawn(windows ? `"${pots}"` : pots, ["update", version], { env: { ...env, ...settings }, cwd: work, shell: windows, detached: !windows, stdio: "inherit" });
+  const ended = new Promise((resolve) => child.once("exit", resolve));
+  const unpacking = () => stages().some((name) => existsSync(join(globalFolder, name, ...(windows ? [] : ["lib"]), "node_modules", "pi-durable-bot", "node_modules")));
+  while (!unpacking()) {
+    if (child.exitCode !== null) await failWithLogs(`pots update ${version} ended before npm unpacked anything`);
+    await pause(50);
+  }
+  if (windows) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"]);
+  else process.kill(-child.pid!, "SIGKILL");
+  await ended;
+  const says = (await must(pots, ["--version"])).trim();
+  if (says !== `pots v${running}`) await failWithLogs(`after an update broke off, pots says ${says}, not ${running}`);
+  await must(pots, ["service", "restart"]);
+  await waitForBot();
+}
+
 async function potsUpdate(version: string): Promise<string> {
   const settings = Object.entries(await publish(version)).map(([name, value]) => `${name}=${inBash(value)}`);
   return `${settings.join(" ")} pots update ${version}`;
@@ -228,6 +250,9 @@ if (!foregroundGateway) {
   await personUpdates(next(1));
   await updatesItself(next(2), await potsUpdate(next(2)));
   await updatesItself(next(3), await npmAndServiceInstall(next(3)));
+  await updateBreaksOff(next(4), next(3));
+  await personUpdates(next(4));
+  if (stages().length > 0) await failWithLogs(`the updates left ${stages().join(", ")}`);
   registry.close();
 }
 

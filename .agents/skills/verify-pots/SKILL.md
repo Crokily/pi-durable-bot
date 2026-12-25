@@ -68,5 +68,5 @@ Drive the real user path: a person's message, a click, a `pots` command the bot 
 ## Helpers
 
 - `verify.ts`: run lifecycle, test channel, DB, `pots`, gateway, setup links. `browser.ts`, `slack.ts`, `telegram.ts`, `screen.ts`: the surfaces. `telegram-guard.ts`, `slack-guard.ts`: loaded into every Node process of a run. Each command's usage: `node $V help`.
-- `journeys/`: ready journeys and model scripts. `fixtures/`: what a run talks to instead of the real thing, an OAuth sign-in or a VNC server. Add one when a feature needs it, and list it in the feature's file.
+- `journeys/`: ready journeys and model scripts. `fixtures/`: what a run talks to instead of the real thing, an OAuth sign-in, a VNC server or a Google Meet call. Add one when a feature needs it, and list it in the feature's file.
 - Not in the CLI yet: Discord, Feishu and email channels, a real model provider. Drive those by hand with the accounts in `~/.pots/secrets/` (never copy a token into the repo or the evidence) and record what you did in the evidence `README.md`.

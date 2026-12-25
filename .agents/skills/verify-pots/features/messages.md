@@ -1,6 +1,6 @@
 # Sending and receiving
 
-Every event in every place the bot is in goes into its log. That includes messages that do not mention it, edits, deletions, reactions, joins, and its own messages. A DM or a mention wakes it at once. When it speaks, it sends to a place, a thread, a message (a reply in its thread) or a person (a DM), adds a reaction, or calls the chat app's own API. Messages to one place go out in the order the bot sent them, each once. A send ID makes a send go out once, also across a crash. People see the bot typing while it works for them.
+Every event in every place the bot is in goes into its log. That includes messages that do not mention it, edits, deletions, reactions, joins, and its own messages. A DM or a mention wakes it at once. When it speaks, it sends to a place, a thread, a message (a reply in its thread) or a person (a DM), adds a reaction, or calls the chat app's own API. Messages to one place go out in the order the bot sent them, each once. A send ID makes a send go out once, also across a crash. When a chat app's answer is lost, Pots looks for the message where it can, and otherwise does not post it again: the bot is told that it may have gone through. People see the bot typing while it works for them.
 
 **Surfaces.** Verifiable here: the test channel, the terminal (`pots chat`), a real private Slack channel, real email; real Discord and Feishu with the person's side done by hand. Real Telegram for what the bot sends, in the test group (chat-apps.md). Not reachable: a person's side on Telegram, Teams, WeChat, WhatsApp.
 
@@ -12,6 +12,7 @@ Every event in every place the bot is in goes into its log. That includes messag
 - `send-place`, `send-thread`, `send-person` the three kinds of address.
 - `send-order` several sends to one place arrive in order.
 - `send-once` a send ID sends once, also after a crash.
+- `send-unknown` a send whose outcome is not known is not posted a second time (no step here: `npx vitest run test/send-outcome.test.ts` covers it against fakes).
 - `react` adds or removes a reaction.
 - `call` a chat app's own method; the token stays in the gateway.
 - `typing` the working sign while the bot works after a DM or a mention.
@@ -30,7 +31,7 @@ Preconditions:
 
 - **DM.** Run `verify.ts say <id> dm-alice alice "hello"`, then `verify.ts wait <id> --sql "SELECT 1 FROM gw_messages WHERE from_me = 1"`. `verify.ts platform <id>` shows a record of person `bot` in place `dm-alice` whose text starts `ack: [wake] DM`.
 - **Mention.** Run `verify.ts say <id> general alice "@bot status?"`. `gateway.log` has a `wake` line with reason `mention` and place `test:#general`, and the bot answers in `general`.
-- **Other events.** Run `node scripts/test-platform.ts <run dir>/platform react general alice <message ID> thumbsup`, and the same with `edit general alice <message ID> "new text"`, `delete general alice <message ID>` and `join general bob`. `verify.ts db <id> "SELECT kind, person, place, at FROM gw_events ORDER BY id DESC LIMIT 6"` lists `reaction_added`, `edit`, `delete` and `join`.
+- **Other events.** Run `node scripts/test-platform.ts <run dir>/platform react general alice <message ID> thumbsup`, and the same with `edit general alice <message ID> "new text"`, `delete general alice <message ID>` and `join general bob`. `verify.ts db <id> "SELECT kind, person, place, at FROM gw_events WHERE kind != 'connection' ORDER BY id DESC LIMIT 6"` lists `reaction_added`, `edit`, `delete` and `join`.
 - **Thread.** Run `verify.ts pots <id> send "test:#general/<message ID>" "in the thread"`. The new platform record has `thread` set to that message ID.
 - **Person.** Run `verify.ts pots <id> send test:@bob "hi bob"`. The record is in place `dm-bob`.
 - **Send once.** Run `verify.ts pots <id> send test:#general "only once" --id s1` twice. `platform` shows one record, and `verify.ts db <id> "SELECT send_id, state FROM gw_outbox WHERE send_id = 's1'"` one row.

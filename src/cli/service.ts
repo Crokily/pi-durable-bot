@@ -5,6 +5,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
+import { throughLink } from "../core/builds.ts";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { writeVbs } from "../windows/admin.ts";
@@ -24,7 +25,7 @@ export class Service extends Context.Service<Service, ServiceManager>()("pots/Se
 
 const gateway = {
   node: process.execPath,
-  entry: fileURLToPath(new URL(`./pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url)),
+  entry: throughLink(fileURLToPath(new URL(`./pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url))),
   path: [dirname(process.execPath), ...(process.env.PATH ?? "").split(process.platform === "win32" ? ";" : ":")]
     .filter((item, index, all) => item && all.indexOf(item) === index)
     .join(process.platform === "win32" ? ";" : ":"),

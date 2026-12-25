@@ -6,6 +6,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { throughLink } from "../core/builds.ts";
 import { BIN_DIR, POTS_HOME, processRunning } from "../core/home.ts";
 
 export const ADMIN_TASK = "Pots admin";
@@ -60,7 +61,7 @@ export function adminAvailable(): boolean {
   return process.platform === "win32" && (isElevated() || adminTaskInstalled());
 }
 
-const potsEntry = () => fileURLToPath(new URL(`../cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
+const potsEntry = () => throughLink(fileURLToPath(new URL(`../cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url)));
 
 export function writeAdminLauncher(bin = BIN_DIR, home = POTS_HOME): string {
   mkdirSync(bin, { recursive: true });

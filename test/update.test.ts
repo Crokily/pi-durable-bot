@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -22,6 +22,8 @@ let serviceInstalled: boolean;
 let restartWorks: boolean;
 let serviceRuns: string | undefined;
 let npmInstall: (version: string) => boolean;
+let placeWorks: boolean;
+let stages: Map<string, string>;
 let globalFolder: string;
 let installs: string[][];
 let restarts: number;
@@ -36,10 +38,9 @@ beforeEach(async () => {
   serviceInstalled = true;
   restartWorks = true;
   serviceRuns = undefined;
-  npmInstall = (version) => {
-    disk = version;
-    return true;
-  };
+  npmInstall = () => true;
+  placeWorks = true;
+  stages = new Map();
   globalFolder = join(temp, "global", ...lib, "node_modules");
   installs = [];
   restarts = 0;
@@ -67,7 +68,16 @@ async function potsUpdate(asked?: string, folder = globalFolder): Promise<string
       if (args[0] === "root") return { ok: true, out: globalFolder };
       if (args[0] === "view") return { ok: newest !== "", out: newest };
       installs.push([...args]);
-      return { ok: npmInstall(args.at(-1)!.replace("pi-durable-bot@", "")), out: "" };
+      const stage = args[args.indexOf("--prefix") + 1]!;
+      const version = args.at(-1)!.replace("pi-durable-bot@", "");
+      mkdirSync(stage, { recursive: true });
+      stages.set(stage, version);
+      return { ok: npmInstall(version), out: "" };
+    },
+    place: ([stage]) => {
+      if (placeWorks) disk = stages.get(stage!);
+      rmSync(stage!, { recursive: true });
+      return { ok: placeWorks, out: "" };
     },
     pots: (args) => {
       if (args[0] === "--version") return { ok: disk !== undefined, out: disk === undefined ? "" : `pots v${disk}` };
@@ -90,10 +100,10 @@ async function potsUpdate(asked?: string, folder = globalFolder): Promise<string
 }
 
 describe("pots update", () => {
-  it("installs the newest version where this Pots is, and restarts the service on it", async () => {
+  it("builds the newest version beside this Pots, puts it in its place, and restarts the service on it", async () => {
     expect(await potsUpdate()).toContain(`The gateway runs Pots ${NEW}.`);
     expect(installs).toHaveLength(1);
-    expect(installs[0]!.slice(0, 4)).toEqual(["install", "--global", "--prefix", join(temp, "global")]);
+    expect(installs[0]!.slice(0, 4)).toEqual(["install", "--global", "--prefix", join(globalFolder, ".pots-builds", `stage-${process.pid}`)]);
     expect(installs[0]!.at(-1)).toBe(`pi-durable-bot@${NEW}`);
     expect(gateway).toBe(NEW);
   });
@@ -145,13 +155,27 @@ describe("pots update", () => {
     expect(await potsUpdate()).toContain(`failed: Pots ${NEW} is installed, but the gateway runs Pots 0.9.9.`);
   });
 
-  it("says that the old version is still installed when npm put it back", async () => {
-    npmInstall = () => false;
-    expect(await potsUpdate()).toMatch(new RegExp(`^failed: npm did not install Pots ${NEW}.*Pots ${OLD} is still installed`));
-    expect(restarts).toBe(0);
+  it.each([
+    ["npm cannot build the new version", () => (npmInstall = () => false)],
+    ["the new version cannot take its place", () => (placeWorks = false)],
+  ])("keeps the old version when %s, and leaves nothing beside it", async (_what, breaks) => {
+    breaks();
+    expect(await potsUpdate()).toMatch(new RegExp(`^failed: Pots ${NEW} was not installed.*Pots ${OLD} is still installed`));
+    expect([disk, restarts]).toEqual([OLD, 0]);
+    expect([...stages.keys()].filter((stage) => existsSync(stage))).toEqual([]);
   });
 
-  it("names the install line when npm left a Pots that does not run", async () => {
+  it("does not put a second build in place when another update was faster", async () => {
+    npmInstall = (version) => {
+      disk = version;
+      return true;
+    };
+    placeWorks = false;
+    expect(await potsUpdate()).toContain(`The gateway runs Pots ${NEW}.`);
+    expect([...stages.keys()].filter((stage) => existsSync(stage))).toEqual([]);
+  });
+
+  it("names the install line when no Pots runs any more", async () => {
     npmInstall = () => {
       disk = undefined;
       return false;
@@ -177,7 +201,7 @@ describe("pots update", () => {
   it("updates the Pots of the install line, whatever npm's global folder is", async () => {
     const own = join(POTS_HOME, "node", ...lib, "node_modules");
     expect(await potsUpdate(undefined, own)).toContain(`The gateway runs Pots ${NEW}.`);
-    expect(installs[0]).toContain(join(POTS_HOME, "node"));
+    expect(installs[0]).toContain(join(own, ".pots-builds", `stage-${process.pid}`));
   });
 
   it("names a gateway that is not a service, and leaves it running", async () => {

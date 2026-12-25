@@ -1,8 +1,9 @@
 import { fileURLToPath } from "node:url";
 import type { Skill } from "@earendil-works/pi-coding-agent";
+import { throughLink } from "../core/builds.ts";
 import { piModule } from "./models.ts";
 
-const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills", import.meta.url));
+const PACKAGE_SKILLS = throughLink(fileURLToPath(new URL("../../skills", import.meta.url)));
 const UNUSED_CUSTOM_PROMPT = "-";
 
 interface PromptModel {

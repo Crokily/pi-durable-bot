@@ -7,6 +7,7 @@ import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
 import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
+import { throughLink } from "../core/builds.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
 import { formatClock, formatTime } from "../core/time.ts";
@@ -21,7 +22,7 @@ import type { Machine } from "./machine.ts";
 import { type LoadedIndex, today } from "./memory.ts";
 import { MODEL_NOTES_DATE, type NotedModel } from "./model-notes.ts";
 
-const OUTAGE_DOC = fileURLToPath(new URL("../../docs/when-the-model-cannot-answer.md", import.meta.url));
+const OUTAGE_DOC = throughLink(fileURLToPath(new URL("../../docs/when-the-model-cannot-answer.md", import.meta.url)));
 
 export interface PromptFacts {
   id: string;

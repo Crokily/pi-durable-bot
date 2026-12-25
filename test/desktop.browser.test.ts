@@ -50,9 +50,9 @@ async function openPhone(area?: [number, number, number, number], viewport = { w
     const x = r.left + ${px} * r.width / c.width, y = r.top + ${py} * r.height / c.height;
     return { x, y, scale: r.width / c.width, visible: y < visualViewport.height && document.elementFromPoint(x, y) === c };
   })()`);
-  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false));
   await tap("#start-button");
-  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width));
   return { page, touch, tap, center, project, vnc };
 }
 
@@ -195,9 +195,9 @@ it.skipIf(!path)("the floating controls leave even the last row in reach on a sh
 it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer browser", { timeout: 60_000 }, async () => {
   const { chrome, url, size } = await serveDesktop();
   const page = await chrome.openUrl(url, { width: 1024, height: 800 });
-  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false));
   await page.eval(`document.querySelector('#start-button').click()`);
-  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width), 5000);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#screen canvas')?.width`)).toBe(size.width));
   expect(await page.eval(`(() => {
     const c = document.querySelector('#screen canvas'), r = c.getBoundingClientRect();
     return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c,
@@ -219,9 +219,9 @@ it.skipIf(!path)("a phone can resize the desktop even when browser bars shorten 
     mobile: true,
     before: `Object.defineProperty(visualViewport, 'height', { value: 790 })`,
   });
-  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false), 5000);
+  await vi.waitFor(async () => expect(await page.eval(`document.querySelector('#start-button').disabled`)).toBe(false));
   await page.eval(`document.querySelector('#start-button').click()`);
-  await vi.waitFor(() => expect(vnc.width).toBe(500), 5000);
+  await vi.waitFor(() => expect(vnc.width).toBe(500));
   const height = await page.eval<number>(`document.querySelector('#screen').getBoundingClientRect().height`);
   expect(vnc.height).toBe(Math.round(height * 500 / 390));
 });

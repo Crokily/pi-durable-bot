@@ -12,6 +12,7 @@ import { chromePath } from "./support/chrome.ts";
 import { type FakeMeet, startFakeMeet, startScreen } from "./support/fake-meet.ts";
 import { agentRequests, type FakeModel, isJudge, lastUser, startFakeModel } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const moreFlags: string[] = vi.hoisted(() => []);
 
@@ -60,7 +61,7 @@ async function open(more: Record<string, unknown> = {}): Promise<ChannelAdapter>
   return channel;
 }
 
-async function until<T>(what: () => T | undefined | false | Promise<T | undefined | false>, ms = 15_000): Promise<T> {
+async function until<T>(what: () => T | undefined | false | Promise<T | undefined | false>, ms = WAIT_MS): Promise<T> {
   for (const end = Date.now() + ms; ; await sleep(50)) {
     const value = await what();
     if (value) return value;
@@ -237,7 +238,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     const told = () => happened.filter((each) => each.mentionsMe && each.text?.includes("no captions come")).length;
     const later = (ms: number) => inPage(channel, `(() => { const now = Date.now; Date.now = () => now() + ${ms}; })()`);
     await inPage(channel, "(() => { const c = new AudioContext(), o = c.createOscillator(); o.connect(c.destination); o.start(); })()");
-    await until(told, 20_000);
+    await until(told);
     await later(130_000);
     await sleep(12_000);
     expect(told()).toBe(1);
@@ -308,12 +309,12 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     says("Fine and good.");
     await sound(2_500);
     await inPage(channel, "fake.speaks(2, 2500)");
-    expect(await until(() => said("Captions: (wrote no words)\nSecond ear: Fine and good."), 20_000)).toMatchObject({ kind: "message", person: { name: "Ann Lee" }, place: { address: place } });
+    expect(await until(() => said("Captions: (wrote no words)\nSecond ear: Fine and good."))).toMatchObject({ kind: "message", person: { name: "Ann Lee" }, place: { address: place } });
     says("");
     await sleep(3_000);
     await sound(2_500);
     await inPage(channel, "fake.speaks(2, 2500)");
-    expect(await until(() => happened.find((each) => each.text === "(someone spoke here, and Meet wrote no words for it; the second ear heard none)"), 20_000)).not.toHaveProperty("past");
+    expect(await until(() => happened.find((each) => each.text === "(someone spoke here, and Meet wrote no words for it; the second ear heard none)"))).not.toHaveProperty("past");
 
     happened = [];
     says("fail");
@@ -553,7 +554,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     await sleep(500);
     await channel.send(place, "The total is wrong.", "s1");
     await channel.send(place, "It should be twenty thousand.", "s2");
-    expect(await until(() => happened.find((each) => each.text?.startsWith("This still waits to be said")), 20_000)).toMatchObject({ mentionsMe: true, text: expect.stringContaining("The total is wrong.") });
+    expect(await until(() => happened.find((each) => each.text?.startsWith("This still waits to be said")))).toMatchObject({ mentionsMe: true, text: expect.stringContaining("The total is wrong.") });
     expect(await channel.live!.scene(place)).toMatchObject({ waiting: ["The total is wrong.", "It should be twenty thousand."] });
     expect(await channel.call("speak", {})).toEqual({ done: true, now: ["The total is wrong.", "It should be twenty thousand."] });
     const saying = await until(async () => {
@@ -561,7 +562,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
       return scene?.saying && scene.saying.soFar.length > 3 && scene;
     });
     expect(saying).toMatchObject({ saying: { text: "The total is wrong.", soFar: expect.stringMatching(/^The /) }, waiting: ["It should be twenty thousand."] });
-    await until(async () => ((await inPage(channel, "potsSeat.log.filter((x) => x.e === 'said').length")) as number) === 2, 20_000);
+    await until(async () => ((await inPage(channel, "potsSeat.log.filter((x) => x.e === 'said').length")) as number) === 2);
     expect(happened.filter((each) => each.kind === "edit" && each.fromMe)).toEqual([]);
     expect(await channel.call("speak", {})).toEqual({ done: false, why: "nothing of yours waits to be said" });
   });
@@ -888,7 +889,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
       expect((await about("and the contract?")).thinking).toBe("high");
 
       writeFileSync(file, JSON.stringify({ ...definition, model: "fake/helper", thinking: "high" }));
-      await waitFor(() => readFileSync(join(gateway.botDir, "meeting", "call.json"), "utf8") === "{}", { timeout: 20_000, what: "the bot to leave the call with the channel" });
+      await waitFor(() => readFileSync(join(gateway.botDir, "meeting", "call.json"), "utf8") === "{}", { what: "the bot to leave the call with the channel" });
     } finally {
       await call("leave", {}).catch(() => {});
       await gateway.stop();

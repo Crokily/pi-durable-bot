@@ -33,6 +33,7 @@ import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
 import { NoAnswer, noAnswer, notConnected } from "../../core/not-connected.ts";
+import { download, either, request, within } from "../../core/request.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 type Raw =
@@ -1124,7 +1125,7 @@ export class TeamsChannel implements ChannelAdapter {
     } else {
       throw new Error(`not a Teams file URL: ${url.origin}`);
     }
-    const response = await fetch(url, { headers, signal, redirect: "error" });
+    const response = await download("Teams", url, this.#requestTimeout, { headers, signal, redirect: "error" });
     if (!response.ok || !response.body) throw new Error(`Teams answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -1196,14 +1197,14 @@ export class TeamsChannel implements ChannelAdapter {
     const started = Date.now();
     for (let attempt = 1; ; attempt++) {
       if (stopping.aborted) throw new TeamsError(`channel ${this.id} stopped`);
-      const signal = AbortSignal.any([stopping, AbortSignal.timeout(this.#requestTimeout)]);
+      const signal = either(within(this.#requestTimeout), stopping);
       let wait: number;
       let failure: string;
       let sent = false;
       try {
         const token = await abortable(() => this.#token(kind), signal);
         sent = true;
-        const response = await fetch(url, {
+        const response = await request(url, {
           method,
           headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), accept: "application/json" },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),

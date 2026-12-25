@@ -12,6 +12,7 @@ import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
 import { FakeDocs, mention, said } from "./support/feishu-docs.ts";
 import { trackPresses } from "./support/buttons.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { missedSince } from "./support/missed.ts";
 
 const GROUP = "oc_group0000000000000000000000001";
@@ -100,8 +101,8 @@ function memorySink(
   return { sink, events, logs, sending, changes };
 }
 
-async function until(check: () => boolean, ms = 5000): Promise<void> {
-  for (const end = Date.now() + ms; !check(); await sleep(10)) {
+async function until(check: () => boolean): Promise<void> {
+  for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) {
     if (Date.now() > end) throw new Error("timed out");
   }
 }
@@ -396,14 +397,14 @@ describe("Feishu channel: receiving", () => {
 
     fake.route("GET", "/im/v1/messages/om_f1/resources/file_v3_1", (request) => (request.query.get("type") === "file" ? new Bytes(new TextEncoder().encode("PDF!")) : new Reply(400, { code: 234003, msg: "File not in msg." })));
     const chunks: Uint8Array[] = [];
-    for await (const chunk of (await channel.fetchFile!(file!.files![0]!, AbortSignal.timeout(5000))) as AsyncIterable<Uint8Array>) chunks.push(chunk);
+    for await (const chunk of (await channel.fetchFile!(file!.files![0]!, AbortSignal.timeout(WAIT_MS))) as AsyncIterable<Uint8Array>) chunks.push(chunk);
     expect(Buffer.concat(chunks).toString()).toBe("PDF!");
     const json = JSON.stringify({ code: 7, msg: "a JSON file" });
     fake.route("GET", "/im/v1/messages/om_f1/resources/file_json", () => new Bytes(new TextEncoder().encode(json), "application/json"));
     const parts: Uint8Array[] = [];
-    for await (const chunk of (await channel.fetchFile!({ url: "feishu-file:om_f1/file_json?type=file" }, AbortSignal.timeout(5000))) as AsyncIterable<Uint8Array>) parts.push(chunk);
+    for await (const chunk of (await channel.fetchFile!({ url: "feishu-file:om_f1/file_json?type=file" }, AbortSignal.timeout(WAIT_MS))) as AsyncIterable<Uint8Array>) parts.push(chunk);
     expect(Buffer.concat(parts).toString()).toBe(json);
-    await expect(channel.fetchFile!({ url: "feishu-file:om_f1/other?type=file" }, AbortSignal.timeout(5000))).rejects.toThrow(/HTTP 404, code 404/);
+    await expect(channel.fetchFile!({ url: "feishu-file:om_f1/other?type=file" }, AbortSignal.timeout(WAIT_MS))).rejects.toThrow(/HTTP 404, code 404/);
   });
 
   it("gives a recall as a delete, and system messages as system events", async () => {
@@ -731,7 +732,7 @@ describe("Feishu channel: document comments", () => {
     expect(await channel.findSent!(to, "send-3", since, "No", others)).toBeUndefined();
     expect(channel.canFindSent!(to)).toBe(true);
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
-  }, 15_000);
+  });
 
   it("puts Typing on the comment reply while it works even if the chat hint is off", async () => {
     const { docs, fake, channel } = await connectDocs({ chatTyping: false });
@@ -867,7 +868,7 @@ describe("Feishu channel: chat Typing reactions", () => {
     await channel.working!.stop!(at);
     await until(() => envLogs.some((line) => line.includes("could not remove Typing reaction; will try again")));
     expect(saved(dir).typing[at]).toBe(0);
-    await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined(), { timeout: 3_000 });
+    await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined());
     expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(2);
   });
 
@@ -1026,7 +1027,7 @@ describe("Feishu channel: sending", () => {
     fake.route("POST", "/im/v1/messages", () => new Reply(500, { code: 2200, msg: "Internal Error" }));
     expect(String(await failure())).toMatch(/Internal Error.*; it may have gone through/);
     await fake.close();
-    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent), { timeout: 10_000 });
+    await vi.waitFor(async () => expect(await failure()).toBeInstanceOf(NotSent));
   });
 
   it("gives a request that sends a file more time, by the file's size", async () => {

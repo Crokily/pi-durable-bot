@@ -11,6 +11,7 @@ import { Gateway } from "../src/gateway/gateway.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { PageHost } from "../src/pages/host.ts";
 import { FILES_DIR, SETTINGS } from "./support/core.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { APP_SECRET, BSUID, PHONE_ID, TOKEN, VERIFY_TOKEN, WA, changes, fakeWhatsApp, imageMessage, reactionMessage, signature, statusUpdate, textMessage, webhook } from "./support/whatsapp.ts";
 
 let dir: string;
@@ -793,9 +794,9 @@ describe("sending", () => {
   it("never sends the token to a media URL on another host, or over plain HTTP", async () => {
     for (const url of ["https://lookaside.fbsbx.com.evil.example/x", "http://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1", "https://example.com/fbcdn.net"]) {
       graph.script({ json: { url } });
-      await expect(channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, AbortSignal.timeout(5_000))).rejects.toThrow("not one of its hosts");
+      await expect(channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, AbortSignal.timeout(WAIT_MS))).rejects.toThrow("not one of its hosts");
     }
-    await expect(channel.fetchFile!({ url: "whatsapp-file:../me" }, AbortSignal.timeout(5_000))).rejects.toThrow("not a WhatsApp file URL");
+    await expect(channel.fetchFile!({ url: "whatsapp-file:../me" }, AbortSignal.timeout(WAIT_MS))).rejects.toThrow("not a WhatsApp file URL");
   });
 
   it("downloads a file from WhatsApp's CDN over HTTPS with the token", async () => {
@@ -809,7 +810,7 @@ describe("sending", () => {
     });
     try {
       graph.script({ json: { url: "https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1&ext=2", mime_type: "image/jpeg", id: "MEDIA1" } });
-      const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, AbortSignal.timeout(5_000));
+      const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1" }, AbortSignal.timeout(WAIT_MS));
       const chunks: Uint8Array[] = [];
       for await (const chunk of stream) chunks.push(chunk as Uint8Array);
       expect(Buffer.concat(chunks)).toEqual(Buffer.from([7, 8, 9]));
@@ -821,7 +822,7 @@ describe("sending", () => {
 
   it("downloads a file from WhatsApp's hosts with the token, and nowhere else", async () => {
     graph.file("MEDIA1", new Uint8Array([1, 2, 3]));
-    const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1", type: "image/jpeg" }, AbortSignal.timeout(5_000));
+    const stream = await channel.fetchFile!({ url: "whatsapp-file:MEDIA1", type: "image/jpeg" }, AbortSignal.timeout(WAIT_MS));
     const chunks: Uint8Array[] = [];
     for await (const chunk of stream) chunks.push(chunk as Uint8Array);
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3]));

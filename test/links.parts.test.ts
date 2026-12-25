@@ -95,7 +95,7 @@ describe("one-time links", () => {
       },
     });
     links.later(new Error("database is locked"));
-    await vi.waitFor(() => expect(done).toBe(1), { timeout: 2_000, interval: 10 });
+    await vi.waitFor(() => expect(done).toBe(1), { interval: 10 });
     links.stop();
   });
 
@@ -115,7 +115,7 @@ describe("one-time links", () => {
       },
     });
     const made = await links.make({}, Date.now());
-    await vi.waitFor(async () => expect((await links.byId(made.id))!.state).toBe("expired"), { timeout: 2_000, interval: 10 });
+    await vi.waitFor(async () => expect((await links.byId(made.id))!.state).toBe("expired"), { interval: 10 });
     links.stop();
   });
 });

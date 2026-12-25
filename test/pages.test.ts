@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const PUBLIC = "https://pages.example.test";
 const OUTSIDE = "SLACK_BOT_TOKEN=xoxb-outside-secret";
@@ -71,7 +72,7 @@ async function potsJson<T>(...args: string[]): Promise<T> {
 }
 
 function everything(): string {
-  const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { readOnly: true, timeout: 5_000 });
+  const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { readOnly: true, timeout: WAIT_MS });
   try {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
     return tables.map((table) => JSON.stringify(db.prepare(`SELECT * FROM "${table.name}"`).all())).join("\n");

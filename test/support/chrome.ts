@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { WAIT_MS } from "./limits.ts";
 
 const NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
 const MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -34,7 +35,7 @@ interface PageOptions {
 
 interface Page {
   send(method: string, params: object): Promise<unknown>;
-  eval<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
+  eval<T = unknown>(expression: string): Promise<T>;
   reload(): Promise<void>;
   key(key: string, code: string, keyCode: number): Promise<void>;
   close(): Promise<void>;
@@ -157,8 +158,8 @@ export async function startChrome(path: string): Promise<Chrome> {
     await first;
     return {
       send: s,
-      async eval<T>(expression: string, timeoutMs = 5000): Promise<T> {
-        const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs });
+      async eval<T>(expression: string): Promise<T> {
+        const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, timeout: WAIT_MS });
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         return r.result.value as T;
       },

@@ -140,7 +140,7 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     const pages = await Promise.all(
       Object.entries(buttons).map(async ([path, button]) => {
         const page = await browser.openUrl(`http://127.0.0.1:${before.port}${path}`);
-        await vi.waitFor(async () => expect(await page.eval(`document.querySelector("${button}").disabled`)).toBe(false), 5_000);
+        await vi.waitFor(async () => expect(await page.eval(`document.querySelector("${button}").disabled`)).toBe(false));
         const seen = async () => ({ path, ...(await page.eval<{ notRunning: boolean; ready: boolean }>(`({ notRunning: /isn[’']t running/.test(document.body.innerText), ready: !document.querySelector("${button}")?.disabled })`)) });
         return { path, seen, press: () => page.eval(`document.querySelector("${button}").click()`) };
       }),
@@ -150,7 +150,7 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     const after = await gateway();
     for (const { press, seen } of pages) {
       await press();
-      await vi.waitFor(async () => expect((await seen()).notRunning).toBe(true), 5_000);
+      await vi.waitFor(async () => expect((await seen()).notRunning).toBe(true));
     }
     after.register(ada);
     after.serveSetup(setup);
@@ -247,18 +247,18 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     const shown = (page: Awaited<ReturnType<typeof browser.openUrl>>) => page.eval<string>("document.querySelector('h1')?.innerText ?? ''").catch(() => "");
     const reading = await browser.openUrl(`${address}/p/${report.token}/`);
     const typing = await browser.openUrl(`${address}/s/${secret.token}`);
-    await vi.waitFor(async () => expect([await shown(reading), await shown(typing)]).toEqual(["Quarter", "Ada asks for a secret value"]), 5_000);
+    await vi.waitFor(async () => expect([await shown(reading), await shown(typing)]).toEqual(["Quarter", "Ada asks for a secret value"]));
     await reading.eval("window.loaded = 'before'");
 
     host.unregister("ada");
     const opened = await browser.openUrl(`${address}/p/${report.token}/parts/one.html`);
     await typing.eval("document.querySelector('input').value = 'typed'; document.querySelector('button[type=submit]').click()").catch(() => {});
-    await vi.waitFor(async () => expect([await shown(opened), await shown(typing)]).toEqual([expect.stringMatching(NOT_RUNNING), expect.stringMatching(NOT_RUNNING)]), 5_000);
+    await vi.waitFor(async () => expect([await shown(opened), await shown(typing)]).toEqual([expect.stringMatching(NOT_RUNNING), expect.stringMatching(NOT_RUNNING)]));
     await pause(4_500);
     expect([await shown(reading), await reading.eval("window.loaded")]).toEqual(["Quarter", "before"]);
 
     host.register(ada);
-    await vi.waitFor(async () => expect([await shown(opened), await shown(typing)]).toEqual(["Part one", "Ada asks for a secret value"]), 10_000);
+    await vi.waitFor(async () => expect([await shown(opened), await shown(typing)]).toEqual(["Part one", "Ada asks for a secret value"]));
     expect((await ada.secretLink(secret.token))?.state).toBe("open");
   });
 });

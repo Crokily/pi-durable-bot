@@ -7,6 +7,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Address, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type PlaceInfo, type SentMessage, type WorkingSign } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
+import { download, either, request, within } from "../../core/request.ts";
 import { VERSION } from "../../core/version.ts";
 
 /*
@@ -518,7 +519,7 @@ class WeChatChannel implements ChannelAdapter {
     const body = Buffer.concat([cipher.update(plain), cipher.final()]);
     let param: string | null = null;
     for (let attempt = 1; !param; attempt++) {
-      const response = await fetch(target, { method: "POST", headers: { "content-type": "application/octet-stream" }, body, signal: AbortSignal.timeout(120_000) });
+      const response = await request(target, { method: "POST", headers: { "content-type": "application/octet-stream" }, body, signal: within(120_000) });
       param = response.ok ? response.headers.get("x-encrypted-param") : null;
       if (param) break;
       const why = response.headers.get("x-error-message") ?? `HTTP ${response.status}`;
@@ -537,7 +538,7 @@ class WeChatChannel implements ChannelAdapter {
     let response: Response;
     for (let hops = 0; ; hops++) {
       if (!this.#trusted(url)) throw new Error(`not a file on WeChat's CDN: ${url}`);
-      response = await fetch(url, { signal, redirect: "manual" });
+      response = await download("WeChat's CDN", url, API_MS, { signal, redirect: "manual" });
       const location = response.headers.get("location");
       if (response.status < 300 || response.status >= 400 || !location) break;
       if (hops === 3) throw new Error("WeChat's CDN redirected too often");
@@ -563,10 +564,9 @@ class WeChatChannel implements ChannelAdapter {
   async #post(path: string, body: Record<string, unknown>, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<unknown> {
     if (!this.#token || !this.#base) throw new NotSent(`channel ${this.id} is not started`);
     if (Date.now() < this.#pausedUntil && path !== "getupdates" && !path.startsWith("msg/")) throw new NotSent(loginEndedText(this.#secrets));
-    const signals = [AbortSignal.timeout(options.timeoutMs ?? API_MS), ...(options.signal ? [options.signal] : [])];
     let response: Response;
     try {
-      response = await fetch(`${this.#base}/ilink/bot/${path}`, {
+      response = await request(`${this.#base}/ilink/bot/${path}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -577,7 +577,7 @@ class WeChatChannel implements ChannelAdapter {
           "iLink-App-ClientVersion": CLIENT_VERSION,
         },
         body: JSON.stringify({ ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: BOT_AGENT } }),
-        signal: AbortSignal.any(signals),
+        signal: either(within(options.timeoutMs ?? API_MS), options.signal),
       });
     } catch (error) {
       if (options.signal?.aborted) throw error;

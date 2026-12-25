@@ -12,6 +12,7 @@ import { keepLineBreaks } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
 import { commentElements, type CommentNotice, commentNotice, type CommentRead, type CommentReply, commentText, commentTooLong, type DocComment, type DocFile, personsIn, sameWords } from "./comments.ts";
 import { notConnected } from "../../core/not-connected.ts";
+import { either, request, type TimeLimit, untilAnswer, within } from "../../core/request.ts";
 
 type Raw =
   | { source: "event"; event: PushedEvent; chat?: string }
@@ -1410,11 +1411,11 @@ export class FeishuChannel implements ChannelAdapter {
     if (this.#token && Date.now() < this.#token.until) return this.#token.value;
     this.#tokenWork ??= (async () => {
       try {
-        const response = await fetch(`${this.#base}/open-apis/auth/v3/tenant_access_token/internal`, {
+        const response = await request(`${this.#base}/open-apis/auth/v3/tenant_access_token/internal`, {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
           body: JSON.stringify({ app_id: this.#appId, app_secret: this.#appSecret }),
-          signal: AbortSignal.timeout(15_000),
+          signal: within(15_000),
         });
         const data = (await response.json().catch(() => ({}))) as { code?: number; msg?: string; tenant_access_token?: string; expire?: number };
         if (data.code !== 0 || !data.tenant_access_token) throw new FeishuError("tenant_access_token", response.status, data.code, data.msg ?? response.statusText, "");
@@ -1441,20 +1442,18 @@ export class FeishuChannel implements ChannelAdapter {
     const url = `${this.#base}/open-apis${path}${search.size ? `?${search}` : ""}`;
     const what = `${method} ${path}`;
     const ms = this.#requestMs + (options.form ? Math.ceil(formSize(options.form) * UPLOAD_MS_PER_BYTE) : 0);
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(new Error(`no answer within ${Math.ceil(ms / 1000)} s`)), ms);
-    timer.unref();
+    const { limit, answered } = untilAnswer(ms, `no answer within ${Math.ceil(ms / 1000)} s`);
     const stopping = this.#stopping.signal;
-    const signal = AbortSignal.any([timeout.signal, stopping, ...(options.signal ? [options.signal] : [])]);
+    const signal = either(limit, stopping, options.signal);
     let sent = false;
     try {
       return await read(await this.#tries(method, url, what, options, signal, (out) => (sent = out)));
     } catch (error) {
       if ((error instanceof FeishuError && !sent) || options.signal?.aborted) throw error;
-      const why = timeout.signal.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : stopping.aborted ? `channel ${this.id} stopped` : error instanceof Error ? error.message : String(error);
+      const why = limit.aborted ? `Feishu ${what}: no answer within ${Math.ceil(ms / 1000)} s` : stopping.aborted ? `channel ${this.id} stopped` : error instanceof Error ? error.message : String(error);
       throw method === "POST" && sent ? new Unclear(why, { cause: error }) : error instanceof FeishuError ? error : new NotSent(why, { cause: error });
     } finally {
-      clearTimeout(timer);
+      answered();
     }
   }
 
@@ -1463,7 +1462,7 @@ export class FeishuChannel implements ChannelAdapter {
     url: string,
     what: string,
     options: { body?: unknown; form?: FormData; download?: boolean },
-    signal: AbortSignal,
+    signal: TimeLimit,
     sending: (out: boolean) => void,
   ): Promise<Response> {
     for (let attempt = 1; ; attempt++) {
@@ -1472,7 +1471,7 @@ export class FeishuChannel implements ChannelAdapter {
       let response: Response;
       try {
         sending(true);
-        response = await fetch(url, {
+        response = await request(url, {
           method,
           headers: { authorization: `Bearer ${token}`, ...(options.body !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}) },
           ...(options.form ? { body: options.form } : options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
@@ -1580,12 +1579,12 @@ class Dispatcher extends EventDispatcher {
 
 /** The long connection's URL from its endpoint can hold a short-lived ticket: https://github.com/larksuite/node-sdk/blob/4f69725bfb011a793ea58cd9f2d0af680f9c8f5e/ws-client/index.ts#L223-L224 */
 function fetchInstance(): HttpInstance {
-  const request = async (options: HttpRequestOptions<unknown>) => {
-    const response = await fetch(options.url!, {
+  const answer = async (options: HttpRequestOptions<unknown>) => {
+    const response = await request(options.url!, {
       method: (options.method ?? "GET").toUpperCase(),
       headers: { "content-type": "application/json", ...(options.headers ?? {}) },
       ...(options.data !== undefined ? { body: JSON.stringify(options.data) } : {}),
-      signal: AbortSignal.timeout(options.timeout ?? 15_000),
+      signal: within(options.timeout ?? 15_000),
     }).catch((error: unknown) => {
       throw new Error(`Feishu's long connection endpoint: ${String((error as { cause?: unknown }).cause ?? error)}`);
     });
@@ -1594,7 +1593,7 @@ function fetchInstance(): HttpInstance {
     return data;
   };
   const unsupported = () => Promise.reject(new Error("not used"));
-  return { request, get: unsupported, delete: unsupported, head: unsupported, options: unsupported, post: unsupported, put: unsupported, patch: unsupported } as HttpInstance;
+  return { request: answer, get: unsupported, delete: unsupported, head: unsupported, options: unsupported, post: unsupported, put: unsupported, patch: unsupported } as HttpInstance;
 }
 
 function quietLogger(log: ChannelSink["log"]) {

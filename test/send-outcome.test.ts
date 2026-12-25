@@ -416,14 +416,14 @@ describe("a send by email", () => {
     await expect(gateway.postLine(line)).rejects.toThrow(MAY);
     await expect(gateway.postLine(line)).rejects.toThrow(MAY);
     expect(server.received).toHaveLength(3);
-  }, 30_000);
+  });
 
   it("is found in Sent when the answer was lost", async () => {
     const { server, gateway } = await open({ keepSent: true, loseAnswer: () => true });
     await expect(gateway.send("s1", to, "Hi")).rejects.toThrow(MAY);
     expect(await gateway.send("s1", to, "Hi")).toMatchObject({ recovered: true });
     expect(server.received).toHaveLength(1);
-  }, 30_000);
+  });
 
   it("is sent with the same send ID after the SMTP server closed the connection before its greeting, also when there is no Sent folder", async () => {
     let connections = 0;
@@ -443,5 +443,5 @@ describe("a send by email", () => {
     expect(await stateOf(sql, "s1")).toBe("unsent");
     await gateway.send("s1", to, "Hi");
     expect(server.received).toHaveLength(1);
-  }, 30_000);
+  });
 });

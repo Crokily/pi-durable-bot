@@ -1,9 +1,9 @@
 # Publish to npm when a version tag (v1.2.3) is pushed. npm trusted publishing: npm checks this workflow's
 # GitHub identity, so the repository holds no npm token and a release needs no 2FA. Provenance comes with it.
 #
-# Three jobs, so that no code from a dependency runs where a write token is: `build` installs the dependencies, runs
-# the checks and tests and packs the package, with read-only permissions. `publish` gets the OIDC token for npm and
-# runs only npm, on the packed tarball, with lifecycle scripts off. `release` gets `contents: write` and runs only gh.
+# Resolve the tag once. Verify its commit on Linux, macOS and Windows before building or publishing it. The
+# verification and build have read-only permissions. Only `publish` gets the OIDC token for npm, with lifecycle
+# scripts off, and only `release` gets contents: write, to make the GitHub release.
 # The GitHub release is made as a draft, gets its files, and is then published, which immutable releases need: there,
 # a published release's files and tag cannot change.
 name: Release
@@ -30,10 +30,10 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  build:
+  candidate:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Check the tag
         run: |
@@ -43,7 +43,29 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', env.RELEASE_TAG) }}
+          persist-credentials: false
+
+      - name: Resolve the commit and check its version
+        id: commit
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          [ "v$VERSION" = "$RELEASE_TAG" ] || { echo "Tag $RELEASE_TAG, package.json $VERSION"; exit 1; }
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: candidate
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.candidate.outputs.commit }}
+
+  build:
+    needs: [candidate, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -51,15 +73,6 @@ jobs:
           node-version: 24
 
       - run: npm ci
-
-      - run: npm run check
-
-      - run: npm test
-
-      - name: The tag matches package.json
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          [ "v$VERSION" = "$RELEASE_TAG" ] || { echo "Tag $RELEASE_TAG, package.json $VERSION"; exit 1; }
 
       - name: Release notes from CHANGELOG.md
         run: |

@@ -1,25 +1,35 @@
-# Type check, unused code and all tests on Linux, macOS and Windows for every pull request, and the package installed
-# and run as a person gets it; TLC on the TLA+ models whose spec or code changed. A pull request that changes only pages
-# no code reads runs the first job alone (scripts/changes.ts). Releases run the tests again (release.yml). spec.yml
-# checks that the models keep in step with their code. A pull request's jobs check out GitHub's merge of it into the base
-# branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha stays where the
-# pull request started, so main's later changes would count as the pull request's.
+# Pull requests run checks and related Vitest files on three systems, and TLC for changed models. The manual full
+# run and the release run check all tests, installs and models at one commit. The manual install run only installs.
+# A pull request checks out GitHub's merge with the current base. HEAD^1 is that base; the event's base.sha can be older.
 name: CI
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Run all checks or just the real installs
+        type: choice
+        options: [full, install]
+        default: full
+  workflow_call:
+    inputs:
+      ref:
+        description: The resolved release commit SHA
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ref && 'release' || inputs.mode || 'pull-request' }}
   cancel-in-progress: true
 
 jobs:
   # What the rest needs to run: scripts/changes.ts.
   changes:
+    if: inputs.mode != 'install'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -28,6 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v7
@@ -46,16 +57,26 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      POTS_TEST_BROWSERS: ${{ matrix.os != 'windows-latest' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: ./.github/actions/test-setup
 
       - run: npm run check
 
-      - run: npm test
-        env:
-          POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
+      - name: Run the tests related to the pull request
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: npm test -- --changed "$(git rev-parse HEAD^1)" --passWithNoTests
+
+      - name: Run the full Vitest suite
+        if: github.event_name != 'pull_request'
+        run: npm test
 
   # How each test the pull request adds does on the code before it, for the reviewer: scripts/fails-on-base.ts. The
   # report is in the job's summary and in its artifact fails-on-base. The job fails only when it cannot make the report.
@@ -83,8 +104,7 @@ jobs:
   # The packed package, installed globally without our lockfile, a bot made with pots init and a fake model, the gateway
   # as a background service, one message and its answer, and the service removed: scripts/install-test.ts.
   install:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +113,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -121,8 +143,7 @@ jobs:
   # test makes the bot: scripts/install-script-test.ts. On Linux also in clean containers of three distributions, as
   # root, where it only installs.
   install-script:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -131,6 +152,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -164,7 +187,7 @@ jobs:
             echo "::endgroup::"
           done
 
-  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes.
+  # TLC on each configuration that scripts/changes.ts names: one job each, for changed models on PRs or all on a full run.
   tla:
     needs: changes
     if: needs.changes.outputs.tla != '[]'
@@ -176,6 +199,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-java@v6
         with:

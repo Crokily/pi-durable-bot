@@ -8,8 +8,8 @@ npx vitest run --changed origin/main       # the tests your change touches
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
 node scripts/changes.ts origin/main        # which jobs and TLA+ models CI runs for your change
-npm test                                   # all tests: CI runs them
-npm run tla                                # all TLA+ models: CI runs the ones your change touches
+npm test                                   # all Vitest files: the release runs them
+npm run tla                                # all TLA+ models: CI runs affected models; the release runs all
 ```
 
 `npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
@@ -18,7 +18,14 @@ The code in `src/`, `scripts/` and `test/` has a comment only where it links wha
 
 Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
 
-CI checks which jobs the change needs (`.github/workflows/ci.yml`). Documentation and media that no code reads can skip the test and install jobs. Otherwise CI runs `npm run check`, `npm test` and the install tests on Linux, macOS and Windows. CI also runs TLC on the models the change touches.
+Pull requests run `npm run check` and the related Vitest files on Linux, macOS and Windows. Vitest compares GitHub's merge commit with its first parent, the PR's actual base. Documentation and media that no code reads skip these jobs. TLC checks the models the change touches. Vitest follows imports and runs all files when a shared input such as the package manifest, its lockfile or Vitest's configuration changes. For a file only read at runtime, check that Vitest picks the right file and run it directly if needed.
+
+The PR does not run the real installs. Run them before merging a change that can affect packaging, install, update or service startup. Use either of these commands from the repo; the branch must be pushed to GitHub:
+
+```sh
+gh workflow run ci.yml --ref <branch> -f mode=install  # install, start, update and remove on all three systems
+gh workflow run ci.yml --ref <branch> -f mode=full     # all checks, tests, real installs and TLA+ models
+```
 
 On Linux, `fails-on-base` compares the cases Vitest collects at the merge base and at `HEAD`. It runs each new case, and each case that was skipped there and runs now, on the old code with its own dependencies and this change's tests and test helpers. A case that skips itself while it runs (`skip()`) counts as skipped there when its test file changes. The job summary and the artifact `fails-on-base` give each result; the job does not fail for them. A test of a fix should fail on the old code. When a new case passes, is skipped or has no result there, say why in the pull request: the reviewer checks each one. A test whose file does not load because the module it tests is new is expected. Cases with the same title in one suite, such as the rows of an `it.each`, run together, and the report cannot tell their results apart: give each a distinct title.
 
@@ -114,4 +121,4 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 2. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 3. Push the commit and the tag: `git push origin main v0.3.0`.
 
-The tag starts `.github/workflows/release.yml`, whose comments say what each job does. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
+The tag starts `.github/workflows/release.yml`. It resolves the tag to one commit and runs full CI there, including all Vitest files and real installs on Linux, macOS and Windows. A failing or cancelled check blocks the release. The build packs that same commit after verification. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.

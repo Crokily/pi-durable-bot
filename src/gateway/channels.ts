@@ -1,6 +1,6 @@
 import { Clock, Context, Deferred, Effect, FiberHandle, FiberMap, FiberSet, Layer, Option, Queue } from "effect";
 import type { Address, ChannelAdapter, ChannelSink, ConnectionChange, MissedMessages } from "../core/channel.ts";
-import { notConnected } from "../core/not-connected.ts";
+import { NoAnswer, noAnswer } from "../core/not-connected.ts";
 import type { Sql } from "../core/sql.ts";
 import { TIME_SCALE } from "../core/time.ts";
 import { GatewayConfig } from "./config.ts";
@@ -43,10 +43,6 @@ const LOOK_MS = 10 * SECOND;
 const STEADY_MS = 5 * MINUTE;
 const TRIES_BEFORE_TELLING = 6;
 const retryDelay = (failures: number, most = 30 * MINUTE) => Math.min(most, 5 * SECOND * 2 ** failures);
-const NO_ANSWER = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "ETIMEDOUT"]);
-
-const noAnswer = (error: unknown): boolean =>
-  error instanceof Error && (NO_ANSWER.has(String((error as { code?: unknown }).code)) || notConnected(error) || noAnswer(error.cause));
 
 export interface DownChannel {
   readonly id: string;
@@ -188,7 +184,7 @@ export class Channels extends Context.Service<
             ),
             Effect.timeoutOrElse({
               duration: START_MS,
-              orElse: () => Effect.fail(ChannelError.from(adapter.id, Object.assign(new Error(`it did not connect within ${START_MS / MINUTE} minutes`), { code: "ETIMEDOUT" }))),
+              orElse: () => Effect.fail(ChannelError.from(adapter.id, new NoAnswer(`it did not connect within ${START_MS / MINUTE} minutes`))),
             }),
             Effect.onInterrupt(() => Effect.sync(() => void starting?.then(() => adapter.stop(), () => {}).catch(() => {}))),
             Effect.withSpan("channel.connect", { attributes: { channel: adapter.id } }),

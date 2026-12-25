@@ -8,3 +8,11 @@ subscribe("undici:client:connectError", (event) => void failedToOpen.add((event 
 export function notConnected(error: unknown): boolean {
   return error instanceof Error && (failedToOpen.has(error) || notConnected(error.cause));
 }
+
+export class NoAnswer extends Error {}
+
+const NO_ANSWER = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ENETUNREACH", "ENETDOWN", "EHOSTUNREACH", "ETIMEDOUT"]);
+
+export function noAnswer(error: unknown): boolean {
+  return error instanceof Error && (error instanceof NoAnswer || NO_ANSWER.has(String((error as { code?: unknown }).code)) || notConnected(error) || noAnswer(error.cause));
+}

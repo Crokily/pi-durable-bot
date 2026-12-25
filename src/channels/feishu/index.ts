@@ -260,9 +260,10 @@ export class FeishuChannel implements ChannelAdapter {
     try {
       await this.#tenantToken();
     } catch (error) {
+      if (!(error instanceof FeishuError) || error.code === undefined) throw error;
       const host = new URL(this.#base).hostname;
       throw new Error(
-        `Feishu at ${host} does not take the app ${this.#appId} (${error instanceof Error ? error.message : String(error)}); check FEISHU_APP_ID and FEISHU_APP_SECRET in ${this.#secrets}, and "domain": "lark" in bot.json for a Lark app (larksuite.com)`,
+        `Feishu at ${host} does not take the app ${this.#appId} (${error.message}); check FEISHU_APP_ID and FEISHU_APP_SECRET in ${this.#secrets}, and "domain": "lark" in bot.json for a Lark app (larksuite.com)`,
         { cause: error },
       );
     }
@@ -1421,7 +1422,7 @@ export class FeishuChannel implements ChannelAdapter {
         return data.tenant_access_token;
       } catch (error) {
         if (error instanceof FeishuError) throw error;
-        throw new Error(`Feishu tenant_access_token: ${String((error as { cause?: unknown }).cause ?? error)}`);
+        throw new Error(`Feishu tenant_access_token: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
       } finally {
         this.#tokenWork = undefined;
       }
@@ -1480,7 +1481,7 @@ export class FeishuChannel implements ChannelAdapter {
       } catch (error) {
         if (signal.aborted) throw error;
         sending(!notConnected(error));
-        throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`);
+        throw new Error(`Feishu ${what}: ${String((error as { cause?: unknown }).cause ?? error)}`, { cause: error });
       }
       const type = response.headers.get("content-type") ?? "";
       // A download that answers HTTP 200 is the file, with its type in Content-Type: https://open.feishu.cn/document/server-docs/im-v1/message/get-2

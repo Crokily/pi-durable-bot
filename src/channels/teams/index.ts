@@ -32,7 +32,7 @@ import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { onceId } from "../../core/forms.ts";
 import { linkBareUrls } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
-import { notConnected } from "../../core/not-connected.ts";
+import { NoAnswer, noAnswer, notConnected } from "../../core/not-connected.ts";
 import { quietLogger, RouteAdapter, type SocketConnection, type SocketHandlers, TeamsApp, useSocketConnections } from "./sdk.ts";
 
 type Raw =
@@ -272,6 +272,8 @@ export class TeamsChannel implements ChannelAdapter {
       try {
         await app.start();
       } catch (error) {
+        // MSAL gives a failed request this code and drops fetch's own error: https://github.com/AzureAD/microsoft-authentication-library-for-js/blob/msal-node-v7.2.2/lib/msal-node/src/network/HttpClient.ts
+        if (noAnswer(error) || (error as { errorCode?: unknown }).errorCode === "network_error") throw new NoAnswer(`Teams did not answer: ${errorText(error)}`, { cause: error });
         throw new Error(`Teams did not open the socket (Socket Mode): ${errorText(error)}. If the app was made without Socket Mode, set "mode": "http" (the teams-channel skill says how).`, { cause: error });
       }
       return;

@@ -5,8 +5,9 @@ import MailComposer from "nodemailer/lib/mail-composer";
 import type { ParsedMail } from "mailparser";
 import { type Address, type AutomaticLine, beforePost, type ChannelAdapter, type ChannelConfig, type ChannelEnv, type ChannelSink, type FileInfo, type Happening, NotSent, type PersonInfo, type SentMessage, Unclear } from "../../core/channel.ts";
 import { expandHome, writeState } from "../../core/env-file.ts";
+import { NoAnswer } from "../../core/not-connected.ts";
 import { AgentMail, type AgentMailHosts, agentMailHosts } from "./agentmail.ts";
-import { Imap, type Inbox, type Fetched, type Server } from "./imap.ts";
+import { Imap, type Inbox, type Fetched, noSmtpAnswer, type Server } from "./imap.ts";
 import addressparser from "nodemailer/lib/addressparser";
 import { conversationName, fileOf, HTML_FILE, htmlOf, type Mail, type Mailbox, parse, plainAddress, plainOf, readLarge, readMail, replySubject, type Resolver } from "./mail.ts";
 
@@ -201,7 +202,8 @@ class EmailChannel implements ChannelAdapter {
     try {
       await imap.verifySmtp(login.smtp, stopping.signal);
     } catch (error) {
-      throw new Error(stopping.signal.aborted ? `channel ${this.id} stopped while it started` : `email: SMTP ${login.smtp.host}: ${errorText(error)}`, { cause: error });
+      if (stopping.signal.aborted) throw new Error(`channel ${this.id} stopped while it started`, { cause: error });
+      throw new (noSmtpAnswer(error) ? NoAnswer : Error)(`email: SMTP ${login.smtp.host}: ${errorText(error)}`, { cause: error });
     }
     let first: { resolve: () => void; reject: (error: unknown) => void } | undefined;
     const connected = new Promise<void>((resolve, reject) => (first = { resolve, reject }));

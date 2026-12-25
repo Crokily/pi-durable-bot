@@ -7,7 +7,7 @@ const pause = (ms: number) => new Promise<void>((resolve) => realTimeout(resolve
 const STEP_MS = 1_000;
 const QUIET_MS = 10;
 
-export function fastClock(relay: Relay) {
+export function fastClock(relay: Pick<Relay, "movedAt"> = { movedAt: 0 }) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: Date.now(), fakeNodeBuiltins: true });
   const abort = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
     const controller = new AbortController();

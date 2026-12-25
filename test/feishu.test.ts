@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/feishu/index.ts";
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
+import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
 import { FakeDocs, mention, said } from "./support/feishu-docs.ts";
@@ -1211,6 +1212,20 @@ describe("Feishu channel: sending", () => {
     expect(String(error)).toMatch(/does not take the app cli_a1b2c3d4e5f60718.*code 10014.*FEISHU_APP_ID and FEISHU_APP_SECRET.*"domain": "lark"/);
     expect(String(error)).not.toContain("wrong-secret");
     expect(() => createChannel({ id: "feishu", type: "feishu", secrets: "/x.env", domain: "http://example.com" }, { botDir: "/tmp", botName: "Pots", log: () => {} })).toThrow(/https URL/);
+  });
+
+  it("does not blame the app's secret when Feishu is out of order, and says when the network went away during the start", async () => {
+    const fake = await fakeFeishu();
+    fake.route("POST", "/auth/v3/tenant_access_token/internal", () => new Reply(502, {}));
+    await expect(connect({ fake })).rejects.toThrow(/^Feishu tenant_access_token: HTTP 502: Bad Gateway$/);
+
+    const { fetch } = globalThis;
+    const cut = new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => (String(url).endsWith("/bot/v3/info") ? Promise.reject(cut) : fetch(url, init)));
+    cleanup.push(async () => void vi.restoreAllMocks());
+    const error = await connect().catch((caught: unknown) => caught);
+    expect(String(error)).toBe("Error: Feishu GET /bot/v3/info: Error: read ECONNRESET");
+    expect(noAnswer(error)).toBe(true);
   });
 });
 

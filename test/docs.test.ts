@@ -10,7 +10,8 @@ const CLI = fileURLToPath(new URL("../scripts/docs.ts", import.meta.url));
 const ENGLISH = "# Pots\n\nA bot in your chat app.\n\n## Channels\n\nSlack and email work today.\n\n```sh\nnpm install\n```\n";
 const CHINESE = '# Pots\n\n聊天软件里的 bot。\n\n<a id="channels"></a>\n\n## 聊天软件\n\n现在能用 Slack 和邮件。\n\n```sh\nnpm install\n```\n';
 const PORTUGUESE = "# Pots\n\nUm bot no seu app de conversa.\n\n## Canais\n\nSlack e e-mail funcionam hoje.\n\n```sh\nnpm install\n```\n";
-const BEFORE = { "README.md": ENGLISH, "README.zh-CN.md": CHINESE, "README.pt-BR.md": PORTUGUESE };
+const CHANGELOG = "# Changelog\n\n## 0.9.12 (2026-12-23)\n\n### Added\n- `pots update`.\n";
+const BEFORE = { "README.md": ENGLISH, "README.zh-CN.md": CHINESE, "README.pt-BR.md": PORTUGUESE, "CHANGELOG.md": CHANGELOG, "package.json": '{ "version": "0.9.12" }\n' };
 
 const folders: string[] = [];
 afterEach(() => {
@@ -137,5 +138,29 @@ describe("the README in its languages", () => {
     const { status, out } = check(root);
     expect(status).toBe(1);
     expect(out).toContain("There is no origin/main to compare the documents with. Run `git fetch origin main`");
+  });
+});
+
+describe("an entry in CHANGELOG.md", () => {
+  const unreleased = CHANGELOG.replace("## 0.9.12", "## Unreleased\n\n### Changed\n- A calmer bot.\n\n## 0.9.12");
+  const nextVersion = unreleased.replace("Unreleased", "0.9.13 (2026-12-30)");
+
+  it("fails under any heading, committed or not, and says who writes it and how to take it out", () => {
+    for (const changelog of [unreleased, nextVersion, CHANGELOG.replace("`pots update`.", "`pots update`, and a calmer bot.")]) {
+      const root = branch({ "CHANGELOG.md": changelog });
+      const { status, out } = check(root);
+      expect(status).toBe(1);
+      expect(out).toContain("CHANGELOG.md changed, and the version in package.json did not.");
+      expect(out).toContain("Only a release changes CHANGELOG.md, with the version");
+      git(root, "commit", "-q", "-a", "-m", "A calmer bot");
+      expect(check(root).status).toBe(1);
+      execFileSync("git", /git (checkout \w+ -- CHANGELOG\.md)/.exec(out)![1]!.split(" "), { cwd: root, stdio: "ignore" });
+      expect(check(root)).toEqual({ status: 0, out: "" });
+    }
+  });
+
+  it("passes in a release, which changes the version too", () => {
+    expect(check(branch({ "CHANGELOG.md": nextVersion, "package.json": '{ "version": "0.9.13" }\n' }))).toEqual({ status: 0, out: "" });
+    expect(check(branch({ "CHANGELOG.md": nextVersion, "package.json": '{ "version": "0.9.12", "type": "module" }\n' })).status).toBe(1);
   });
 });

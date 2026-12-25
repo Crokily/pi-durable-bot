@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const README = "README.md";
+const CHANGELOG = "CHANGELOG.md";
 const TRANSLATIONS = ["README.zh-CN.md", "README.pt-BR.md"];
 const ENGLISH_ONLY = /^Translations-unchanged, approved by [^:\s][^:]*: \S/m;
 
@@ -72,6 +73,14 @@ function baseCommit(): string | undefined {
   }
 }
 
+const versionIn = (json: string) => (JSON.parse(json || "{}") as { version?: string }).version;
+
+function changelogProblems(base: string): string[] {
+  if (!git("diff", "--name-only", base, "--", CHANGELOG)) return [];
+  if (versionIn(readFileSync("package.json", "utf8")) !== versionIn(before(base, "package.json"))) return [];
+  return [`${CHANGELOG} changed, and the version in package.json did not.`];
+}
+
 function report(problems: string[], whatToDo: string): void {
   if (!problems.length) return;
   console.error(`${problems.join("\n")}\n\n${whatToDo}\n`);
@@ -85,3 +94,9 @@ report(
   `${TRANSLATIONS.join(" and ")} say what ${README} says, line for line. Translate each change of ${README} in the same pull request.` +
     `\nWhen ${README} says the same as before in better English, a person can approve that in a commit message: "Translations-unchanged, approved by <person>: <why>".`,
 );
+if (base !== undefined) {
+  report(
+    changelogProblems(base),
+    `Only a release changes ${CHANGELOG}, with the version (docs/development.md, Releases): entries in pull requests conflict. Say in the pull request's description what a user notices, and take the entry out: git checkout ${base.slice(0, 12)} -- ${CHANGELOG}`,
+  );
+}

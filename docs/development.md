@@ -14,7 +14,7 @@ npm run tla                                # all TLA+ models: CI runs the ones y
 
 `npm run check` runs `tsc --noEmit` and [knip](https://knip.dev). When knip reports something that is used in a way it cannot see, say so in `knip.jsonc`, with a short comment.
 
-`scripts/docs.ts`, a step of `npm run check`, compares the READMEs with the commit your change starts from. README.zh-CN.md and README.pt-BR.md have the lines of README.md in the same order, so a line that changes there changes in each of them.
+`scripts/docs.ts`, a step of `npm run check`, compares the READMEs and CHANGELOG.md with the commit your change starts from. README.zh-CN.md and README.pt-BR.md have the lines of README.md in the same order, so a line that changes there changes in each of them.
 
 `scripts/time-limits.ts`, a step of `npm run check`, reads the code of the channels and `src/core/`, where a request goes through `src/core/request.ts` with a time limit. It does not see the requests that a chat app's SDK makes: give the SDK a limit of its own.
 

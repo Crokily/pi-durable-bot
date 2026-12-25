@@ -324,6 +324,34 @@ describe("Pots' watch on model requests", () => {
     expect(availability.held("anthropic", "opus")).toBeUndefined();
   });
 
+  it("pings a held model for a new child, also before the named time, at most once a minute, and once for children that start together", async () => {
+    const limited = { status: 429, headers: { "retry-after": "86400" }, message: { errorMessage: RATE_LIMIT } };
+    const { models, requests } = provider(limited, limited);
+    const availability = new Availability({ now: clock });
+    const watched = availability.wrap(models);
+    const refused = async () => {
+      await availability.tryForChild("anthropic", "opus");
+      return availability.refusesChild("anthropic", "opus");
+    };
+    expect(await refused()).toBeUndefined();
+    await run(availability, watched, model("opus"));
+    now += MINUTE - 1;
+    expect(await refused()).toBe(availability.held("anthropic", "opus")!.stop);
+    expect(requests).toEqual(["anthropic/opus"]);
+
+    now += 1;
+    expect(await refused()).toBe(availability.held("anthropic", "opus")!.stop);
+    expect(availability.held("anthropic", "opus")!.until).toBe(now + 86_400_000);
+    now += MINUTE - 1;
+    expect(await refused()).toBeDefined();
+    expect(requests.slice(1)).toEqual(["ping anthropic/opus"]);
+
+    now += 1;
+    expect(await Promise.all([refused(), refused()])).toEqual([undefined, undefined]);
+    expect(requests.slice(2)).toEqual(["ping anthropic/opus"]);
+    expect(availability.held("anthropic", "opus")).toBeUndefined();
+  });
+
   it("does not spin the timer when the account's limit comes right after a message came for one of its models", async () => {
     vi.useFakeTimers({ now });
     const timer = vi.spyOn(globalThis, "setTimeout");

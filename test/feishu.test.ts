@@ -870,6 +870,39 @@ describe("Feishu channel: chat Typing reactions", () => {
     expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(2);
   });
 
+  it("backs off a refused Typing removal to once a day but still cleans it up when allowed", async () => {
+    const { fake, channel, dir } = await connect();
+    const removal = `${path}/r_typing`;
+    let allowed = false;
+    fake.route("POST", path, () => ({ reaction_id: "r_typing" }));
+    fake.route("DELETE", removal, () => allowed ? {} : new Reply(400, { code: 231002, msg: "operator cannot react in this group" }));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1 && saved(dir).typing[at] === 0);
+
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const day = 24 * 60 * 60_000;
+    const delays = [1_000, 4_000, 16_000, 64_000, 256_000, 1_024_000, 4_096_000, 16_384_000, 65_536_000, day, day];
+    try {
+      for (const [attempt, delay] of delays.entries()) {
+        timers.mockClear();
+        await channel.working!.stop!(at);
+        await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === delay)).toBe(true));
+        expect(fake.requested("DELETE", removal)).toHaveLength(attempt + 1);
+        now += delay;
+      }
+      expect(saved(dir).typing[at]).toBe(0);
+      allowed = true;
+      await channel.working!.stop!(at);
+      await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined());
+      expect(fake.requested("DELETE", removal)).toHaveLength(delays.length + 1);
+    } finally {
+      timers.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("does not keep trying when the app cannot add chat reactions and still sends", async () => {
     const { fake, channel, envLogs, dir } = await connect();
     fake.route("POST", "/im/v1/messages/(om_\\w+)/reactions", () => new Reply(400, { code: 99991672, msg: "Access denied" }));

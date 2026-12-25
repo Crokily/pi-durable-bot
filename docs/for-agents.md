@@ -88,8 +88,8 @@ Tell your person:
 | `pots trace` | What a bot did: its last wakes, or one wake from its events to the messages it sent |
 | `pots routine list` | The work a bot repeats on a schedule, with each routine's next time and last run |
 | `pots bot new` / `pots bot list` | More bots on the same computer ([below](#add-another-bot)) |
-| `pots update [<version>]`; the install line again when `pots` does not run or is too old to have this command | Upgrade to the newest version on npm, or the one you name, and restart the service. The new version is built in `.pots-builds/`, in the npm folder that has Pots, and `pi-durable-bot` there becomes a link to it once it is whole; versions that nothing uses are removed |
-| `pots service uninstall`, then `npm uninstall -g pi-durable-bot` when Pots is in your own npm (whichever way it got there), and delete `.pots-builds/` in the folder that `npm root -g` prints | Remove it. Pots in `~/.pots/node`, put there by the install line, goes with `~/.pots/`; the bots stay there until that folder is deleted. So does the screen lease file, `/tmp/pots-screens-<uid>.sqlite` (on Windows, `pots-screens.sqlite` in the temporary folder) |
+| `pots update [<version>]`; the install line again when `pots` does not run or is too old to have this command | Upgrade to the newest version on npm, or the one you name, and restart the service. The new version is built beside the old one, in `.pots-update-<process ID>/` of the same npm folder, and takes its place once it is whole |
+| `pots service uninstall`, then `npm uninstall -g pi-durable-bot` when Pots is in your own npm (whichever way it got there) | Remove it. Pots in `~/.pots/node`, put there by the install line, goes with `~/.pots/`; the bots stay there until that folder is deleted. So does the screen lease file, `/tmp/pots-screens-<uid>.sqlite` (on Windows, `pots-screens.sqlite` in the temporary folder) |
 
 ## Add another bot
 

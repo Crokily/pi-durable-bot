@@ -133,8 +133,9 @@ has_pots() { [ -e "$1/lib/node_modules/pi-durable-bot" ] && [ -e "$1/bin/pots" ]
 # Build $package beside the Pots of the prefix $1, with the node and npm on PATH. It takes the old one's place once it is
 # whole, as with pots update: npm alone takes the old one away first.
 install_beside() {
-  stage=$1/lib/node_modules/.pots-builds/stage-$$
-  if npm install --global --prefix "$stage" --install-links --no-audit --no-fund --loglevel=error "$package"; then
+  stage=$1/lib/node_modules/.pots-update-$$
+  settings=$(npm config get globalconfig --prefix "$1")
+  if npm install --global --prefix "$stage" --globalconfig "$settings" --install-links --no-audit --no-fund --loglevel=error "$package"; then
     place=$stage/lib/node_modules/pi-durable-bot/dist/cli/place.js
     if [ -f "$place" ]; then
       node "$place" "$stage"
@@ -237,6 +238,8 @@ main() {
     if has_pots "$prefix"; then
       install_beside "$prefix"
     else
+      # npm keeps a link that is there, also one that leads nowhere, and then does not make the command executable.
+      [ -e "$prefix/bin/pots" ] || rm -f "$prefix/bin/pots"
       npm install --global --no-audit --no-fund --loglevel=error "$package"
     fi || fail "could not install $package"
     bin=$(npm prefix -g)/bin

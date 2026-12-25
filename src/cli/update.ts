@@ -4,9 +4,9 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command } from "effect/cli";
-import { removeWhatDied, stageFor, throughLink } from "../core/builds.ts";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { isNewer, SEMVER } from "../core/release.ts";
+import { removeDeadStages, stageIn } from "../core/stage.ts";
 import { PACKAGE_NAME, VERSION } from "../core/version.ts";
 import { gatewayCall, userError } from "./control.ts";
 import * as ServiceLayer from "./service.ts";
@@ -51,7 +51,7 @@ function real(path: string): string {
 }
 
 function npmPrefix({ root, npm }: Installed): string | undefined {
-  const modules = real(dirname(root));
+  const modules = dirname(real(root));
   const own = join(POTS_HOME, "node", ...(windows ? [] : ["lib"]), "node_modules");
   if (real(own) !== modules && real(npm(["root", "--global"]).out) !== modules) return undefined;
   return windows ? dirname(modules) : dirname(dirname(modules));
@@ -76,9 +76,10 @@ export const update = (installed: Installed, asked?: string) =>
 
     if (target !== version) {
       yield* Console.log(`Updating Pots ${version} to ${target} in ${prefix}…`);
-      yield* Effect.promise(() => removeWhatDied(dirname(root)));
-      const stage = stageFor(dirname(root));
-      const { ok } = npm(["install", "--global", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
+      yield* Effect.promise(() => removeDeadStages(dirname(root)));
+      const stage = stageIn(dirname(root));
+      const globalConfig = npm(["config", "get", "globalconfig", "--prefix", prefix]).out;
+      const { ok } = npm(["install", "--global", "--prefix", stage, "--globalconfig", globalConfig, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
       const now = () => pots(["--version"]).out.replace(/^pots v/, "");
       const meanwhile = now();
       if (ok && meanwhile !== target && (asked || !isNewer(meanwhile, target))) place([stage], true);
@@ -103,7 +104,7 @@ export const update = (installed: Installed, asked?: string) =>
     yield* Console.log(`The gateway runs Pots ${target}.`);
   });
 
-const root = throughLink(resolve(fileURLToPath(new URL("../..", import.meta.url))));
+const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const npm = join(dirname(process.execPath), windows ? "npm.cmd" : "npm");
 
 export const updateCommand = Command.make(

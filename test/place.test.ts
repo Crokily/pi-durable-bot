@@ -1,24 +1,26 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILDS, holdBuild, removeUnusedBuilds, removeWhatDied, stageFor, throughLink } from "../src/core/builds.ts";
+import { removeDeadStages, stageIn } from "../src/core/stage.ts";
 import { pause } from "./support/gateway.ts";
 
 const PLACE = fileURLToPath(new URL("../src/cli/place.ts", import.meta.url));
 const windows = process.platform === "win32";
 const PARTS = 200;
+const NO_PROCESS = 2_000_000_000;
 
 let folder: string;
-let link: string;
+let installed: string;
 let stagePid: number;
 
 beforeEach(() => {
   folder = join(realpathSync.native(mkdtempSync(join(tmpdir(), "pots-place-"))), "node_modules");
-  link = join(folder, "pi-durable-bot");
-  stagePid = 2_000_000_000;
+  installed = join(folder, "pi-durable-bot");
+  stagePid = NO_PROCESS;
+  makePots(installed, "1.0.0");
 });
 
 afterEach(() => rmSync(dirname(folder), { recursive: true, force: true }));
@@ -30,73 +32,75 @@ function makePots(dir: string, version: string, starts = true): void {
   for (let n = 0; n < PARTS; n++) writeFileSync(join(dir, "dist", `part-${n}.js`), version);
 }
 
+const builtIn = (stage: string) => join(stage, ...(windows ? [] : ["lib"]), "node_modules", "pi-durable-bot");
+
 function stage(version: string, starts?: boolean): string {
-  const path = stageFor(folder, ++stagePid);
-  makePots(join(path, ...(windows ? [] : ["lib"]), "node_modules", "pi-durable-bot"), version, starts);
+  const path = stageIn(folder, ++stagePid);
+  makePots(builtIn(path), version, starts);
   return path;
 }
 
 const place = (path: string) => spawnSync(process.execPath, [PLACE, path], { encoding: "utf8", env: { ...process.env, NODE_NO_WARNINGS: "1" } });
 
-function wholeVersion(dir = link): string {
+function wholeVersion(dir = installed): string {
   const versions = new Set(Array.from({ length: PARTS }, (_, n) => readFileSync(join(dir, "dist", `part-${n}.js`), "utf8")));
   versions.add((JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { version: string }).version);
   expect([...versions]).toHaveLength(1);
   return [...versions][0]!;
 }
 
-const builds = () => (existsSync(join(folder, BUILDS)) ? readdirSync(join(folder, BUILDS)).sort() : []);
+const beside = () => readdirSync(folder).filter((name) => name !== "pi-durable-bot");
 
 describe("a new Pots takes the place of the old one", () => {
-  it("replaces npm's own folder with a link, and then only moves the link", () => {
-    makePots(link, "1.0.0");
+  it("is npm's own kind of folder there, and nothing is left beside it", () => {
     expect(place(stage("1.0.1"))).toMatchObject({ status: 0, stderr: "" });
-    expect([lstatSync(link).isSymbolicLink(), wholeVersion(), builds()]).toEqual([true, "1.0.1", ["1.0.1"]]);
-
-    expect(place(stage("1.0.2")).status).toBe(0);
-    expect([lstatSync(link).isSymbolicLink(), wholeVersion(), builds()]).toEqual([true, "1.0.2", ["1.0.2"]]);
+    expect([lstatSync(installed).isDirectory(), wholeVersion(), beside()]).toEqual([true, "1.0.1", []]);
   });
 
-  it("puts a fresh build of the same version in place of a damaged one", () => {
-    place(stage("1.0.1"));
-    rmSync(join(link, "dist", "part-7.js"));
-    expect(place(stage("1.0.1")).status).toBe(0);
-    expect([wholeVersion(), builds()]).toEqual(["1.0.1", ["1.0.1-2"]]);
+  it("puts a whole one of the same version in place of a damaged one", () => {
+    rmSync(join(installed, "dist", "part-7.js"));
+    expect(place(stage("1.0.0")).status).toBe(0);
+    expect([wholeVersion(), beside()]).toEqual(["1.0.0", []]);
   });
 
   it("changes nothing when the new version does not start, and says why", () => {
-    makePots(link, "1.0.0");
     const { status, stderr } = place(stage("1.0.1", false));
     expect(status).toBe(1);
     expect(stderr).toMatch(/the new Pots 1\.0\.1 does not start:[^]*a file is missing/);
-    expect([wholeVersion(), builds()]).toEqual(["1.0.0", []]);
+    expect([wholeVersion(), beside()]).toEqual(["1.0.0", []]);
   });
 
-  it.skipIf(windows)("changes nothing when the new Pots does not start from where it will be", () => {
-    makePots(link, "1.0.0");
+  it.skipIf(windows)("changes nothing when npm made a link to the new version, which leads nowhere from the old one's place", () => {
     const checkout = join(dirname(folder), "checkout");
     makePots(checkout, "1.0.1");
     const path = stage("1.0.1");
-    const built = join(path, "lib", "node_modules", "pi-durable-bot");
-    rmSync(built, { recursive: true });
-    symlinkSync(relative(dirname(built), checkout), built, "dir");
+    rmSync(builtIn(path), { recursive: true });
+    symlinkSync(relative(dirname(builtIn(path)), checkout), builtIn(path), "dir");
     expect(place(path).status).toBe(1);
-    expect([wholeVersion(), builds(), wholeVersion(checkout)]).toEqual(["1.0.0", [], "1.0.1"]);
+    expect([wholeVersion(), beside(), wholeVersion(checkout)]).toEqual(["1.0.0", [], "1.0.1"]);
   });
 
-  it.skipIf(windows)("leaves a whole Pots wherever it is killed", { timeout: 120_000 }, async () => {
-    place(stage("1.0.0"));
+  it.runIf(windows)("changes nothing while a program has a file of the old one open, and says so", { timeout: 60_000 }, () => {
+    const file = openSync(join(installed, "dist", "part-1.js"), "r");
+    const { status, stderr } = place(stage("1.0.1"));
+    closeSync(file);
+    expect(status).toBe(1);
+    expect(stderr).toContain("while a program has a file in it open");
+    expect([wholeVersion(), beside()]).toEqual(["1.0.0", []]);
+    expect(place(stage("1.0.1")).status).toBe(0);
+    expect(wholeVersion()).toBe("1.0.1");
+  });
+
+  it("leaves a whole Pots when it is killed while it looks at the new one, flushes it or removes the old one", { timeout: 120_000 }, async () => {
     const seen = new Set<string>();
     for (let n = 1; n <= 24; n++) {
       const before = wholeVersion();
-      const child: ChildProcess = spawn(process.execPath, [PLACE, stage(`1.0.${n}`)], { stdio: "ignore" });
+      const path = stage(`1.0.${n}`);
+      const child = spawn(process.execPath, [PLACE, path], { stdio: "ignore" });
       const ended = new Promise((resolve) => child.once("exit", resolve));
-      if (n % 4 !== 0) {
-        const marks = [() => existsSync(join(folder, BUILDS, `1.0.${n}`)), () => realpathSync(link).endsWith(`1.0.${n}`), () => true];
-        while (!marks[n % 4 === 3 ? 2 : (n % 4) - 1]!() && child.exitCode === null) await new Promise(setImmediate);
-        if (n % 4 === 3) await pause(n * 12);
-        child.kill("SIGKILL");
-      }
+      if (n % 3 === 0) while (!existsSync(join(path, "old")) && child.exitCode === null) await new Promise(setImmediate);
+      await pause(n % 3 === 0 ? 5 : n * 12);
+      if (existsSync(installed)) child.kill("SIGKILL");
       await ended;
       const now = wholeVersion();
       expect([before, `1.0.${n}`]).toContain(now);
@@ -106,73 +110,15 @@ describe("a new Pots takes the place of the old one", () => {
   });
 });
 
-describe("what is beside Pots", () => {
-  const RUNS = 2_000_000_000;
-  const mark = (pid: number, version: string) => `gateway-${pid}-${version}`;
-  const add = (name: string, dir = false) => (dir ? mkdirSync : (path: string) => writeFileSync(path, ""))(join(folder, BUILDS, name));
+it("removes the stages of updates that died, and leaves one under way and everything else in the folder", async () => {
+  const underWay = stageIn(folder, process.ppid);
+  stage("1.0.1");
+  mkdirSync(underWay);
+  mkdirSync(join(folder, ".pots-update-notes"));
+  mkdirSync(join(folder, "typescript"));
+  await removeDeadStages(folder);
+  expect(beside().sort()).toEqual([relative(folder, underWay), ".pots-update-notes", "typescript"].sort());
 
-  it("is only what runs: an update removes the version before, unless a gateway runs from it", async () => {
-    place(stage("1.0.0"));
-    place(stage("1.0.1"));
-    expect(builds()).toEqual(["1.0.1"]);
-
-    await holdBuild(join(folder, BUILDS, "1.0.1"));
-    place(stage("1.0.2"));
-    place(stage("1.0.3"));
-    expect([builds(), wholeVersion()]).toEqual([["1.0.1", "1.0.3", mark(process.pid, "1.0.1")], "1.0.3"]);
-
-    await holdBuild(join(folder, BUILDS, "1.0.3"));
-    await removeUnusedBuilds(folder);
-    expect(builds()).toEqual(["1.0.3", mark(process.pid, "1.0.3")]);
-  });
-
-  it("loses what died: the stage of an update, the mark of a gateway", async () => {
-    place(stage("1.0.0"));
-    add("1.0.1", true);
-    add(mark(RUNS, "1.0.1"));
-    stage("1.0.2");
-    place(stage("1.0.3"));
-    expect(builds()).toEqual(["1.0.3"]);
-
-    stage("1.0.4");
-    await removeWhatDied(folder);
-    expect(builds()).toEqual(["1.0.3"]);
-  });
-
-  it("stays while another update is under way", async () => {
-    place(stage("1.0.0"));
-    const other = basename(stageFor(folder, process.pid));
-    add(other, true);
-    place(stage("1.0.1"));
-    expect(builds()).toEqual(["1.0.0", "1.0.1", other]);
-  });
-
-  it("goes as a whole when npm put a folder of its own in the link's place", async () => {
-    place(stage("1.0.1"));
-    rmSync(link);
-    makePots(link, "1.0.2");
-    await removeUnusedBuilds(folder);
-    expect([builds(), wholeVersion()]).toEqual([[], "1.0.2"]);
-  });
-
-  it("stays as it is when no link says which build is in use", async () => {
-    place(stage("1.0.1"));
-    rmSync(link);
-    await removeUnusedBuilds(folder);
-    expect(builds()).toEqual(["1.0.1"]);
-  });
-
-  it("is not looked for beside a Pots that npm did not install", async () => {
-    const theirs = join(dirname(folder), BUILDS, "something");
-    mkdirSync(theirs, { recursive: true });
-    makePots(join(dirname(folder), "pi-durable-bot"), "1.0.0");
-    await removeUnusedBuilds(dirname(folder));
-    expect(existsSync(theirs)).toBe(true);
-  });
-});
-
-it("names a file of a build by the link, which every version keeps", () => {
-  const build = join(folder, BUILDS, "1.0.1");
-  expect(throughLink(join(build, "dist", "cli", "pots.js"), build)).toBe(join(link, "dist", "cli", "pots.js"));
-  expect(throughLink(join(link, "skills"), link)).toBe(join(link, "skills"));
+  place(stage("1.0.2"));
+  expect(beside()).toHaveLength(3);
 });

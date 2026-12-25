@@ -152,8 +152,9 @@
   # Build $package beside the Pots of a prefix. It takes the old one's place once it is whole, as with pots update: npm
   # alone takes the old one away first.
   function Install-Beside([string] $Npm, [string] $Node, [string] $Prefix) {
-    $stage = Join-Path $Prefix "node_modules\.pots-builds\stage-$PID"
-    & $Npm install --global --prefix $stage --install-links --no-audit --no-fund --loglevel=error $package
+    $stage = Join-Path $Prefix "node_modules\.pots-update-$PID"
+    $settings = & $Npm config get globalconfig --prefix $Prefix
+    & $Npm install --global --prefix $stage --globalconfig $settings --install-links --no-audit --no-fund --loglevel=error $package
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $place = Join-Path $stage 'node_modules\pi-durable-bot\dist\cli\place.js'
     if (Test-Path $place) {

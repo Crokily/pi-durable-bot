@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -131,9 +131,15 @@ const clean = withPath({ ...process.env, POTS_PACKAGE: pkg, NO_COLOR: "1" }, wit
 for (const key of ["POTS_HOME", "PI_CODING_AGENT_DIR", "POTS_NO_INIT"]) delete clean[key];
 check(spawnSync(windows ? "where" : "sh", windows ? ["node"] : ["-c", "command -v node"], { env: clean }).status !== 0, "a node is still on the PATH without Node.js");
 
-function checkBuiltBeside(): void {
+async function builtBeside(run: () => Promise<string>): Promise<string> {
   const folder = join(potsDir, "node", ...(windows ? [] : ["lib"]), "node_modules");
-  check(lstatSync(join(folder, "pi-durable-bot")).isSymbolicLink(), "the script did not build the new Pots beside the old one");
+  let seen = false;
+  const timer = setInterval(() => (seen ||= readdirSync(folder).some((name) => name.startsWith(".pots-update-"))), 100);
+  const said = await run();
+  clearInterval(timer);
+  check(seen, "the script did not build the new Pots beside the old one");
+  check(!readdirSync(folder).some((name) => name.startsWith(".pots-update-")), "the script left the place where it built the new Pots");
+  return said;
 }
 
 async function waitForBot(pots: string[], env: NodeJS.ProcessEnv, bot: string): Promise<void> {
@@ -228,12 +234,11 @@ if (!windows) {
   const answer = await must(pots[0]!, ["chat", "--bot", "pots", "-m", "hello", "--timeout", "120"], clean);
   check(/Pots: ack: /.test(answer), "the bot's answer did not come back in pots chat");
 
-  const again = await must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" });
+  const again = await builtBeside(() => must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" }));
   check(again.includes("✔ Node.js v24") && again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2, "the script did not restart the service once");
   check(again.includes("Pots 已更新到"), "the script did not say that it updated Pots");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
-  checkBuiltBeside();
   await waitForBot(pots, clean, "pots");
   await must(pots[0]!, ["service", "uninstall"], clean);
 
@@ -273,11 +278,10 @@ if (!windows) {
   const service = readFileSync(join(potsDir, "bin", "pots.cmd"), "utf8");
   check(service.includes(join(potsDir, "node", "node.exe")), "the gateway does not run with the Node.js the script installed");
 
-  const again = await powershell(`irm ${site}/install.ps1 | iex`, clean);
+  const again = await builtBeside(() => powershell(`irm ${site}/install.ps1 | iex`, clean));
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
-  checkBuiltBeside();
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
 }
 

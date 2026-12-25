@@ -66,6 +66,7 @@ async function potsUpdate(asked?: string, folder = globalFolder): Promise<string
     version: disk!,
     npm: (args) => {
       if (args[0] === "root") return { ok: true, out: globalFolder };
+      if (args[0] === "config") return { ok: true, out: join(args.at(-1)!, "etc", "npmrc") };
       if (args[0] === "view") return { ok: newest !== "", out: newest };
       installs.push([...args]);
       const stage = args[args.indexOf("--prefix") + 1]!;
@@ -100,10 +101,10 @@ async function potsUpdate(asked?: string, folder = globalFolder): Promise<string
 }
 
 describe("pots update", () => {
-  it("builds the newest version beside this Pots, puts it in its place, and restarts the service on it", async () => {
+  it("has npm build the newest version beside this Pots, puts it in its place, and restarts the service on it", async () => {
     expect(await potsUpdate()).toContain(`The gateway runs Pots ${NEW}.`);
     expect(installs).toHaveLength(1);
-    expect(installs[0]!.slice(0, 4)).toEqual(["install", "--global", "--prefix", join(globalFolder, ".pots-builds", `stage-${process.pid}`)]);
+    expect(installs[0]!.slice(0, 4)).toEqual(["install", "--global", "--prefix", join(globalFolder, `.pots-update-${process.pid}`)]);
     expect(installs[0]!.at(-1)).toBe(`pi-durable-bot@${NEW}`);
     expect(gateway).toBe(NEW);
   });
@@ -165,6 +166,11 @@ describe("pots update", () => {
     expect([...stages.keys()].filter((stage) => existsSync(stage))).toEqual([]);
   });
 
+  it("lets npm read the settings of this Pots' prefix, such as a registry of a company's own", async () => {
+    await potsUpdate();
+    expect(installs[0]!.join(" ")).toContain(`--globalconfig ${join(temp, "global", "etc", "npmrc")}`);
+  });
+
   it("does not put a second build in place when another update was faster", async () => {
     npmInstall = (version) => {
       disk = version;
@@ -210,7 +216,7 @@ describe("pots update", () => {
   it("updates the Pots of the install line, whatever npm's global folder is", async () => {
     const own = join(POTS_HOME, "node", ...lib, "node_modules");
     expect(await potsUpdate(undefined, own)).toContain(`The gateway runs Pots ${NEW}.`);
-    expect(installs[0]).toContain(join(own, ".pots-builds", `stage-${process.pid}`));
+    expect(installs[0]).toContain(join(own, `.pots-update-${process.pid}`));
   });
 
   it("names a gateway that is not a service, and leaves it running", async () => {

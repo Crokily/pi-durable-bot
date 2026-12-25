@@ -10,7 +10,6 @@ import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
 import { renderReleaseNotice } from "./bot/prompt.ts";
-import { holdBuild, removeUnusedBuilds, throughLink } from "./core/builds.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { ReleaseWatch } from "./core/release.ts";
 import { TIME_SCALE } from "./core/time.ts";
@@ -22,11 +21,10 @@ import type { WindowsLock } from "./windows/lock.ts";
 import type { PotsVnc } from "./windows/ultravnc.ts";
 
 const SCAN_MS = 5_000;
-const REMOVE_OLD_BUILDS_AFTER_MS = 60_000 * TIME_SCALE;
 const RETRY_MS = 60_000 * TIME_SCALE;
 // pi ends a login refresh after 15 seconds if the provider heeds its signal: https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/auth/resolve.ts#L103
 const CREDENTIAL_WRITES_END_MS = 20_000;
-const potsEntry = throughLink(fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url)));
+const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
 
 function print(bot: string | undefined) {
   return (message: string, data?: Record<string, unknown>) => {
@@ -58,7 +56,6 @@ export async function runGateway(): Promise<void> {
   process.on("SIGTERM", () => onStop("SIGTERM"));
   process.on("SIGINT", () => onStop("SIGINT"));
   const potsCommand = writePotsCommand();
-  await holdBuild();
   const log = print(undefined);
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });
@@ -275,7 +272,6 @@ export async function runGateway(): Promise<void> {
   });
   if (stopping) return;
   log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()] });
-  setTimeout(() => void removeUnusedBuilds(), REMOVE_OLD_BUILDS_AFTER_MS).unref();
 }
 
 async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {

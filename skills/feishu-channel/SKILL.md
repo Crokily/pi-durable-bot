@@ -110,7 +110,8 @@ To send a file, upload it with `call`, then post its key:
 
 - Run an app in one place only: Feishu gives each event to one of the app's connections.
 - A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
-- People see no typing in chats: Feishu has no way to show it.
+- In chats, people see a `Typing` reaction on the message you work on. This is a reaction, not Feishu's own typing line. Pots takes it away when you send to the chat, stop working, or reach the 10-minute limit. A reaction that Feishu does not remove is tried again in the background, also after a restart. If the tenant runs out of calls, Pots pauses these reactions and resumes cleanup after the monthly reset.
+- The chat hint is on by default. Set `"chatTyping": false` in that Feishu or Lark entry in `bot.json` to turn it off, without changing the hint in document comments. Adding and removing a hint normally takes two OpenAPI calls. If Pots has to find a reaction it already added, such as after a crash, it also uses a call to list the reactions. The standard app scopes in step 3 already include what the hint needs.
 - A click on a card and a comment on a document while you are not running are lost; messages from that time come when you start again.
 - Feishu sends no event when a person edits a message. History gives the current text.
 - A reaction is one of Feishu's emoji types, such as `THUMBSUP`, `OK`, `DONE`, `HEART` or `CheckMark` ([list](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce)). `:thumbsup:` and 👍 work too.

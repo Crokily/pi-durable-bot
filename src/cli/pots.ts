@@ -5,9 +5,8 @@ import { delimiter, dirname } from "node:path";
 /*
  * Node's compile cache serves the modules it compiles after it is enabled, from os.tmpdir()/node-compile-cache:
  * https://nodejs.org/docs/latest-v24.x/api/module.html#module-compile-cache
- * The gateway does without it: Node 24 crashes on a class with 73 private names and a static private method in use when
- * it reads the class from the cache, that is from the second start on:
- * https://github.com/nodejs/node/blob/v24.24.0/deps/v8/src/objects/scope-info.cc#L1053-L1062
+ * The gateway does without it: from the second start on, Node 24 would crash on a class with 73 private names and a
+ * static private method in use. Its V8 has not this fix: https://github.com/v8/v8/commit/aac159d7de4a396bce7578a3e6e5dbb5c7dd78d9
  */
 if (!process.argv.includes("start")) enableCompileCache();
 

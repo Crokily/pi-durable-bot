@@ -80,11 +80,13 @@ export const update = (installed: Installed, asked?: string) =>
       const stage = stageFor(dirname(root));
       const { ok } = npm(["install", "--global", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
       const now = () => pots(["--version"]).out.replace(/^pots v/, "");
-      if (ok && now() !== target) place([stage], true);
+      const meanwhile = now();
+      if (ok && meanwhile !== target && (asked || !isNewer(meanwhile, target))) place([stage], true);
       else rmSync(stage, { recursive: true, force: true });
-      if (now() !== target) {
-        const left = now() === version ? `Pots ${version} is still installed.` : `The Pots in ${root} does not run now. To repair it, run the install line: ${INSTALL_LINE}`;
-        return yield* Effect.fail(userError(`Pots ${target} was not installed, and the gateway was not restarted. ${left}`));
+      const left = now();
+      if (left !== target) {
+        const what = left ? `Pots ${left} is installed.` : `The Pots in ${root} does not run now. To repair it, run the install line: ${INSTALL_LINE}`;
+        return yield* Effect.fail(userError(`Pots ${target} was not installed, and the gateway was not restarted. ${what}`));
       }
     }
 

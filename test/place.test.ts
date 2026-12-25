@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BUILDS, holdBuild, removeUnusedBuilds, removeWhatDied, stageFor, throughLink } from "../src/core/builds.ts";
@@ -71,6 +71,18 @@ describe("a new Pots takes the place of the old one", () => {
     expect(status).toBe(1);
     expect(stderr).toMatch(/the new Pots 1\.0\.1 does not start:[^]*a file is missing/);
     expect([wholeVersion(), builds()]).toEqual(["1.0.0", []]);
+  });
+
+  it.skipIf(windows)("changes nothing when the new Pots does not start from where it will be", () => {
+    makePots(link, "1.0.0");
+    const checkout = join(dirname(folder), "checkout");
+    makePots(checkout, "1.0.1");
+    const path = stage("1.0.1");
+    const built = join(path, "lib", "node_modules", "pi-durable-bot");
+    rmSync(built, { recursive: true });
+    symlinkSync(relative(dirname(built), checkout), built, "dir");
+    expect(place(path).status).toBe(1);
+    expect([wholeVersion(), builds(), wholeVersion(checkout)]).toEqual(["1.0.0", [], "1.0.1"]);
   });
 
   it.skipIf(windows)("leaves a whole Pots wherever it is killed", { timeout: 120_000 }, async () => {

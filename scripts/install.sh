@@ -134,7 +134,7 @@ has_pots() { [ -e "$1/lib/node_modules/pi-durable-bot" ] && [ -e "$1/bin/pots" ]
 # whole, as with pots update: npm alone takes the old one away first.
 install_beside() {
   stage=$1/lib/node_modules/.pots-builds/stage-$$
-  if npm install --global --prefix "$stage" --no-audit --no-fund --loglevel=error "$package"; then
+  if npm install --global --prefix "$stage" --install-links --no-audit --no-fund --loglevel=error "$package"; then
     place=$stage/lib/node_modules/pi-durable-bot/dist/cli/place.js
     if [ -f "$place" ]; then
       node "$place" "$stage"

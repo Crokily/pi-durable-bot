@@ -50,11 +50,9 @@ async function flush(root: string): Promise<void> {
   flushFolder(root);
 }
 
-function versionThatStarts(root: string): string {
-  const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };
+function checkItStarts(root: string, version: string): void {
   const { status, stdout, stderr } = spawnSync(process.execPath, [join(root, "dist", "cli", "pots.js"), "--version"], { encoding: "utf8", windowsHide: true });
   if (status !== 0 || stdout.trim() !== `pots v${version}`) throw new Error(`the new Pots ${version} does not start: ${(stderr || stdout).trim()}`);
-  return version;
 }
 
 function freeName(folder: string, name: string): string {
@@ -92,10 +90,16 @@ const linkOf = (stage: string) => join(dirname(dirname(stage)), PACKAGE_NAME);
 async function place(stage: string): Promise<void> {
   const builds = dirname(stage);
   const built = join(stage, ...(windows ? [] : ["lib"]), "node_modules", PACKAGE_NAME);
-  const version = versionThatStarts(built);
-  await flush(built);
+  const { version } = JSON.parse(readFileSync(join(built, "package.json"), "utf8")) as { version: string };
   const build = freeName(builds, version);
   await patiently(() => renameSync(built, build));
+  try {
+    checkItStarts(build, version);
+    await flush(build);
+  } catch (error) {
+    rmSync(build, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
   flushFolder(builds);
   await moveLink(linkOf(stage), build, stage);
   flushFolder(dirname(builds));

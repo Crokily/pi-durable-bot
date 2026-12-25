@@ -153,7 +153,7 @@
   # alone takes the old one away first.
   function Install-Beside([string] $Npm, [string] $Node, [string] $Prefix) {
     $stage = Join-Path $Prefix "node_modules\.pots-builds\stage-$PID"
-    & $Npm install --global --prefix $stage --no-audit --no-fund --loglevel=error $package
+    & $Npm install --global --prefix $stage --install-links --no-audit --no-fund --loglevel=error $package
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $place = Join-Path $stage 'node_modules\pi-durable-bot\dist\cli\place.js'
     if (Test-Path $place) {

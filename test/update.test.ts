@@ -160,7 +160,7 @@ describe("pots update", () => {
     ["the new version cannot take its place", () => (placeWorks = false)],
   ])("keeps the old version when %s, and leaves nothing beside it", async (_what, breaks) => {
     breaks();
-    expect(await potsUpdate()).toMatch(new RegExp(`^failed: Pots ${NEW} was not installed.*Pots ${OLD} is still installed`));
+    expect(await potsUpdate()).toMatch(new RegExp(`^failed: Pots ${NEW} was not installed.*Pots ${OLD} is installed`));
     expect([disk, restarts]).toEqual([OLD, 0]);
     expect([...stages.keys()].filter((stage) => existsSync(stage))).toEqual([]);
   });
@@ -173,6 +173,15 @@ describe("pots update", () => {
     placeWorks = false;
     expect(await potsUpdate()).toContain(`The gateway runs Pots ${NEW}.`);
     expect([...stages.keys()].filter((stage) => existsSync(stage))).toEqual([]);
+  });
+
+  it("does not go back when another update put a newer version there, and says which one is there", async () => {
+    npmInstall = () => {
+      disk = "0.9.13";
+      return true;
+    };
+    expect(await potsUpdate()).toMatch(new RegExp(`^failed: Pots ${NEW} was not installed.*Pots 0\\.9\\.13 is installed`));
+    expect(disk).toBe("0.9.13");
   });
 
   it("names the install line when no Pots runs any more", async () => {

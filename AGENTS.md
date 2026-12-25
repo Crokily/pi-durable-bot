@@ -56,3 +56,4 @@ These need judgment: no check enforces them. Report as P1 a change that:
 - gives a `Spec-unchanged` or `Translations-unchanged` reason that does not hold;
 - adds a test that passes or is skipped on the old code (the `fails-on-base` report) where it should fail there, such as the test of a fix. A test of a new module does not load there;
 - has a test assert a ratio of two measured times, or an upper bound on one: a busy computer makes a wait longer, never shorter. Assert a lower bound from the schedule (#241, #242, #265, run 50296848076);
+- promises more than the code does: an every, never, always or once that a case breaks (#334, #352), or a promise corrected in one place and left in another (#330, #335);

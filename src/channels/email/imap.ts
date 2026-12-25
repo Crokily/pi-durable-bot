@@ -175,6 +175,10 @@ export class Imap {
           signal.addEventListener("abort", () => reject(new Error("stopped")));
         }),
       ]);
+    } catch (error) {
+      // nodemailer puts a code of its own over Node's: https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/errors.ts
+      const { code, originalCode = code } = error as { code?: string; originalCode?: string };
+      throw Object.assign(error as Error, { code: originalCode });
     } finally {
       signal.removeEventListener("abort", stop);
       transport.close();
@@ -207,9 +211,6 @@ export class Imap {
     }
   }
 }
-
-// nodemailer puts these codes over the network's own: https://github.com/nodemailer/nodemailer/blob/v10.6.5/src/errors.ts
-export const noSmtpAnswer = (error: unknown): boolean => ["EDNS", "ESOCKET", "ECONNECTION"].includes(String((error as { code?: unknown }).code));
 
 function transportOf(smtp: Server) {
   return nodemailer.createTransport({

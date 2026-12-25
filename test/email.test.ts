@@ -17,6 +17,7 @@ import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/email/index.ts";
 import { conversationName, replySubject } from "../src/channels/email/mail.ts";
 import { type ChannelAdapter, type ChannelConfig, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
+import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { BOT, PASSWORD, dkimKey, email, mailServer, resolver } from "./support/email.ts";
 
@@ -981,6 +982,17 @@ it("starts without its secrets file at first, and once the file is there; a stat
   await adapter.stop();
   writeFileSync(join(dir, "channels", "email.json"), "{ half written");
   await expect(make().start(sink())).rejects.toThrow("fix or delete it");
+});
+
+it("tells an SMTP server that is not there from one whose connection is set up wrong, which does not mend itself", async () => {
+  const started = (smtp: Record<string, unknown>) => make({ smtp: { host: "127.0.0.1", ...smtp } }).start(sink()).catch((error: unknown) => error);
+  const wrong = await started({ port: server.smtpPort });
+  expect(String(wrong)).toMatch(/^Error: email: SMTP 127\.0\.0\.1: .*wrong version number/s);
+  expect(noAnswer(wrong)).toBe(false);
+  await server.closeSmtp();
+  const gone = await started({ port: server.smtpPort });
+  expect(String(gone)).toMatch(/ECONNREFUSED/);
+  expect(noAnswer(gone)).toBe(true);
 });
 
 it("takes only the rows with the email from a FETCH, also when the server sends a row of flags for it meanwhile", async () => {

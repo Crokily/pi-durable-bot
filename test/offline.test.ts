@@ -48,20 +48,27 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-function takeTheInternetAway(): void {
+type Names = "are not found" | "get no answer";
+
+function takeTheInternetAway(names: Names): void {
+  const tell = (done: (error: Error) => void, error: Error) => void (names === "are not found" && setImmediate(done, error));
   const away = (syscall: string, host: string) => Object.assign(new Error(`${syscall} EAI_AGAIN ${host}`), { code: "EAI_AGAIN", errno: -3001, syscall, hostname: host });
-  vi.spyOn(dns, "lookup").mockImplementation(((host: string, _options: unknown, done: (error: Error) => void) => void setImmediate(done, away("getaddrinfo", host))) as typeof dns.lookup);
+  vi.spyOn(dns, "lookup").mockImplementation(((host: string, _options: unknown, done: (error: Error) => void) => tell(done, away("getaddrinfo", host))) as typeof dns.lookup);
   for (const query of ["resolve4", "resolve6"] as const) {
-    vi.spyOn(dns.Resolver.prototype, query).mockImplementation(((host: string, done: (error: Error) => void) => void setImmediate(done, away("query", host))) as never);
+    vi.spyOn(dns.Resolver.prototype, query).mockImplementation(((host: string, done: (error: Error) => void) => tell(done, away("query", host))) as never);
   }
   cleanup.push(() => void vi.restoreAllMocks());
 }
 
 describe("while the internet is away", () => {
-  it.each(channels)("%s says so, and Pots tries it again at least each minute", async (type) => {
+  const cases: [type: string, names: Names, says?: string][] = [
+    ...channels.map((type): [string, Names] => [type, "are not found"]),
+    ["email", "get no answer", "email: SMTP smtp.example.org: DNS lookup for smtp.example.org timed out"],
+  ];
+  it.each(cases)("%s says so when names %s, and Pots tries it again at least each minute", async (type, names, says = HOW[type]?.says) => {
     const how = HOW[type];
     if (!how) throw new Error(`HOW needs the channel ${type}: a config it starts with, and what it says while the internet is away`);
-    takeTheInternetAway();
+    takeTheInternetAway(names);
     const dir = mkdtempSync(join(tmpdir(), "pots-offline-"));
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
     const secrets = join(dir, `${type}.env`);
@@ -86,9 +93,9 @@ describe("while the internet is away", () => {
 
     void gateway.start({ name: "Coworker", isWorkingOn: () => false, deliver: async () => ({ submission: "s" }), responsibilities: async () => "" }, [channel]);
     const down = () => gateway.downChannels[0];
-    if (how.says === undefined) return await clock.until(() => gateway.channels.length === 1 && !down(), 1, "the connection");
+    if (says === undefined) return await clock.until(() => gateway.channels.length === 1 && !down(), 1, "the connection");
     await clock.until(() => down()?.reason !== undefined && (how.retriesItself || waits.length >= 6), 10, "the tries");
-    expect(down()!.reason).toBe(how.says);
+    expect(down()!.reason).toBe(says);
     if (!how.retriesItself) expect(waits.slice(0, 6)).toEqual([5, 10, 20, 40, 60, 60]);
   });
 });

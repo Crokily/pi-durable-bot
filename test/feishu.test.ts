@@ -151,14 +151,14 @@ async function fakeFeishu(): Promise<FakeFeishu> {
   return fake;
 }
 
-async function connect(options: Parameters<typeof memorySink>[0] & { fake?: FakeFeishu; dir?: string; secret?: string; domain?: string; requestMs?: number } = {}) {
+async function connect(options: Parameters<typeof memorySink>[0] & { fake?: FakeFeishu; dir?: string; secret?: string; domain?: string; requestMs?: number; chatTyping?: boolean } = {}) {
   const fake = options.fake ?? (await fakeFeishu());
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "pots-feishu-"));
   if (!options.dir) cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "feishu.env"), `FEISHU_APP_ID=${fake.appId}\nFEISHU_APP_SECRET=${options.secret ?? fake.appSecret}\n`);
   const envLogs: string[] = [];
   const channel = await createChannel(
-    { id: "feishu", type: "feishu", secrets: join(dir, "feishu.env"), domain: options.domain ?? fake.url },
+    { id: "feishu", type: "feishu", secrets: join(dir, "feishu.env"), domain: options.domain ?? fake.url, chatTyping: options.chatTyping },
     { botDir: dir, botName: "Pots", log: (text, data) => envLogs.push(`${text} ${JSON.stringify(data ?? {})}`) },
     options.requestMs,
   );
@@ -453,6 +453,45 @@ describe("Feishu channel: receiving", () => {
     expect(removed).toMatchObject({ kind: "reaction_removed", message: `feishu:#${DM}/om_old`, fromMe: true, person: { address: "feishu:@ou_bot" }, text: "DONE" });
   });
 
+  it("logs an app's Typing as working, without marking the chat as seen", async () => {
+    const { one, fake } = await connect();
+    const sql = await openDatabase(":memory:");
+    cleanup.push(() => sql.close());
+    const log = await Effect.runPromise(MessageLog.pipe(Effect.provide(MessageLog.layer(sql))));
+    const apply = async (event: ReturnType<typeof pushed>) => {
+      await Effect.runPromise(log.addInbox("feishu", event.header.event_id, event));
+      return Effect.runPromise(log.apply("feishu", event.header.event_id, await one(event)));
+    };
+    const message = "om_typing";
+    const place = `feishu:#${GROUP}`;
+    const address = `${place}/${message}`;
+    const end = { at: TIME + 120, id: 100 };
+    const reaction = (operator: Record<string, unknown>, emoji: string, step: number, adding = true) => pushed(
+      adding ? "im.message.reaction.created_v1" : "im.message.reaction.deleted_v1",
+      { message_id: message, action_time: String(TIME + step), reaction_type: { emoji_type: emoji }, ...operator },
+    );
+    const own = { operator_type: "app", app_id: fake.appId };
+    const other = { operator_type: "app", app_id: "cli_fedcba9876543210" };
+    await apply(received({ message_id: message }));
+    expect(await apply(reaction(other, "Typing", 1))).toEqual([]);
+    expect(await apply(reaction(other, "Typing", 2, false))).toEqual([]);
+    expect(await apply(reaction(own, "Typing", 3))).toEqual([]);
+    expect(await apply(reaction(own, "Typing", 4, false))).toEqual([]);
+    expect(await sql.all("SELECT kind, person, message, at, from_me, text, wake FROM gw_events WHERE kind = 'state' ORDER BY at")).toEqual([
+      { kind: "state", person: "feishu:@cli_fedcba9876543210", message: address, at: TIME + 1, from_me: 0, text: "working_started", wake: "log" },
+      { kind: "state", person: "feishu:@cli_fedcba9876543210", message: address, at: TIME + 2, from_me: 0, text: "working_stopped", wake: "log" },
+      { kind: "state", person: "feishu:@ou_bot", message: address, at: TIME + 3, from_me: 1, text: "working_started", wake: "self" },
+      { kind: "state", person: "feishu:@ou_bot", message: address, at: TIME + 4, from_me: 1, text: "working_stopped", wake: "self" },
+    ]);
+    expect(await Effect.runPromise(log.unseen(place, end, end))).toEqual([address]);
+
+    const person = { operator_type: "user", user_id: { open_id: ALICE } };
+    expect(await apply(reaction(person, "Typing", 5))).toMatchObject([{ kind: "reaction_added", text: "Typing" }]);
+    expect(await apply(reaction(other, "OK", 6, false))).toMatchObject([{ kind: "reaction_removed", text: "OK" }]);
+    await apply(reaction(own, "OK", 7));
+    expect(await Effect.runPromise(log.unseen(place, end, end))).toEqual([]);
+  });
+
   it("does not hold up the events after a reaction, or the stop, when the lookup of its message's chat hangs", async () => {
     const { fake, events, stop } = await connect();
     fake.route("GET", "/im/v1/messages/om_hang", () => new Promise(() => {}));
@@ -693,29 +732,43 @@ describe("Feishu channel: document comments", () => {
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
   }, 15_000);
 
-  it("puts Typing on the reply it works on and takes it away, and never on a chat message", async () => {
-    const { docs, fake, channel, dir } = await connectDocs();
+  it("puts Typing on the comment reply while it works even if the chat hint is off", async () => {
+    const { docs, fake, channel } = await connectDocs({ chatTyping: false });
     const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
     const at = `${DOC_PLACE}/${comment}/${reply}`;
-    const kept = () => (JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")) as { typing: string[] }).typing;
     expect(channel.working!.on).toBe("message");
     await channel.working!.show(at);
+    await until(() => docs.reactions(reply).length === 1);
     await channel.working!.show(at);
     expect(docs.reactions(reply)).toEqual(["Typing"]);
     expect(docs.typingSeen).toEqual([reply]);
-    expect(kept()).toEqual([at]);
     await channel.working!.stop!(at);
-    expect(docs.reactions(reply)).toEqual([]);
-    expect(kept()).toEqual([]);
+    await until(() => docs.reactions(reply).length === 0);
 
-    const before = fake.requests.length;
     await channel.working!.show(`feishu:#${GROUP}/om_7`);
     await channel.working!.stop!(`feishu:#${GROUP}/om_7`);
-    expect(fake.requests).toHaveLength(before);
+    expect(fake.requested("POST", "/im/v1/messages/om_7/reactions")).toHaveLength(0);
+  });
+
+  it("can show document Typing after a scope is granted, even while chat Typing is paused for quota", async () => {
+    const { docs, fake, channel, envLogs } = await connectDocs();
+    const { comment, reply } = docs.comment(DOC, ALICE, "", [said("hi")]);
+    const at = `${DOC_PLACE}/${comment}/${reply}`;
+    const chat = `feishu:#${GROUP}/om_7`;
+    fake.route("POST", "/im/v1/messages/om_7/reactions", () => new Reply(429, { code: 99991403, msg: "monthly quota used up" }));
+    await channel.working!.show(chat);
+    await until(() => envLogs.some((line) => line.includes("Chat Typing reactions paused")));
 
     docs.scopes = new Set(["docs:document.comment:read"]);
-    await expect(channel.working!.show(at)).rejects.toThrow(/docs:document\.comment:create/);
-    expect(kept()).toEqual([]);
+    await channel.working!.show(at);
+    await until(() => envLogs.some((line) => line.includes("could not add Typing reaction") && line.includes("docs:document.comment:create")));
+    expect(docs.reactions(reply)).toEqual([]);
+    await channel.working!.stop!(at);
+    docs.scopes.add("docs:document.comment:create");
+    await channel.working!.show(at);
+    await until(() => docs.reactions(reply).includes("Typing"));
+    await channel.working!.stop!(at);
+    await until(() => docs.reactions(reply).length === 0);
   });
 
   it("reacts to a reply in a comment", async () => {
@@ -752,6 +805,186 @@ describe("Feishu channel: document comments", () => {
       { message: `${thread}/${asked}`, wake: "judge_no" },
       { message: `${thread}/${later}`, wake: "judge_no" },
     ]);
+  });
+});
+
+describe("Feishu channel: chat Typing reactions", () => {
+  const at = `feishu:#${GROUP}/om_1`;
+  const path = "/im/v1/messages/om_1/reactions";
+  const saved = (dir: string) => JSON.parse(readFileSync(join(dir, "channels", "feishu.json"), "utf8")) as { typing: Record<string, number>; typingQuotaUntil: number };
+
+  it("adds the hint by default once, and removes it by ID without a lookup", async () => {
+    const { fake, channel, dir } = await connect();
+    fake.route("POST", path, () => ({ reaction_id: "r_typing" }));
+    fake.route("DELETE", `${path}/r_typing`, () => ({}));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1 && saved(dir).typing[at] === 0);
+    await channel.working!.show(at);
+    await channel.working!.stop!(at);
+    await until(() => saved(dir).typing[at] === undefined);
+    expect(fake.requested("POST", path).map((request) => request.body)).toEqual([{ reaction_type: { emoji_type: "Typing" } }]);
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(1);
+    expect(fake.requested("GET", path)).toHaveLength(0);
+  });
+
+  it("does not wait for a slow add or leave its reaction behind when a reply wins", async () => {
+    const { fake, channel, dir } = await connect();
+    const post = Promise.withResolvers<{ reaction_id: string }>();
+    fake.route("POST", path, () => post.promise);
+    fake.route("DELETE", `${path}/r_typing`, () => ({}));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1);
+    await channel.working!.stop!(at);
+    await channel.send(`feishu:#${GROUP}`, "Here.", "typing-must-not-wait");
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(0);
+    post.resolve({ reaction_id: "r_typing" });
+    await until(() => saved(dir).typing[at] === undefined);
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(1);
+  });
+
+  it("removes a reaction whose add finishes during a graceful stop", async () => {
+    const { fake, channel, dir, stop } = await connect();
+    const post = Promise.withResolvers<{ reaction_id: string }>();
+    fake.route("POST", path, () => post.promise);
+    fake.route("DELETE", `${path}/r_typing`, () => ({}));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1);
+    const stopped = stop();
+    post.resolve({ reaction_id: "r_typing" });
+    await stopped;
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(1);
+    expect(saved(dir).typing).toEqual({});
+  });
+
+  it("keeps the hint queued for removal after a temporary Feishu error", async () => {
+    const { fake, channel, dir, envLogs } = await connect();
+    let failures = 0;
+    fake.route("POST", path, () => ({ reaction_id: "r_typing" }));
+    fake.route("DELETE", `${path}/r_typing`, () => ++failures === 1 ? new Reply(400, { code: 231015, msg: "repeated request is processing" }) : ({}));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1 && saved(dir).typing[at] === 0);
+    await channel.working!.stop!(at);
+    await until(() => envLogs.some((line) => line.includes("could not remove Typing reaction; will try again")));
+    expect(saved(dir).typing[at]).toBe(0);
+    await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined(), { timeout: 3_000 });
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(2);
+  });
+
+  it("backs off a refused Typing removal to once a day but still cleans it up when allowed", async () => {
+    const { fake, channel, dir } = await connect();
+    const removal = `${path}/r_typing`;
+    let allowed = false;
+    fake.route("POST", path, () => ({ reaction_id: "r_typing" }));
+    fake.route("DELETE", removal, () => allowed ? {} : new Reply(400, { code: 231002, msg: "operator cannot react in this group" }));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1 && saved(dir).typing[at] === 0);
+
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const day = 24 * 60 * 60_000;
+    const delays = [1_000, 4_000, 16_000, 64_000, 256_000, 1_024_000, 4_096_000, 16_384_000, 65_536_000, day, day];
+    try {
+      for (const [attempt, delay] of delays.entries()) {
+        timers.mockClear();
+        await channel.working!.stop!(at);
+        await vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => ms === delay)).toBe(true));
+        expect(fake.requested("DELETE", removal)).toHaveLength(attempt + 1);
+        now += delay;
+      }
+      expect(saved(dir).typing[at]).toBe(0);
+      allowed = true;
+      await channel.working!.stop!(at);
+      await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined());
+      expect(fake.requested("DELETE", removal)).toHaveLength(delays.length + 1);
+    } finally {
+      timers.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it("does not keep trying when the app cannot add chat reactions and still sends", async () => {
+    const { fake, channel, envLogs, dir } = await connect();
+    fake.route("POST", "/im/v1/messages/(om_\\w+)/reactions", () => new Reply(400, { code: 99991672, msg: "Access denied" }));
+    await channel.working!.show(at);
+    await until(() => envLogs.some((line) => line.includes("could not add Typing reaction")));
+    await channel.working!.stop!(at);
+    await channel.working!.show(`feishu:#${GROUP}/om_2`);
+    await channel.send(`feishu:#${GROUP}`, "Here.", "no-scope-still-sends");
+    expect(fake.requests.filter((request) => request.path.endsWith("/reactions")).map(({ method, path }) => [method, path])).toEqual([["POST", path]]);
+    expect(saved(dir).typing).toEqual({});
+  });
+
+  it("keeps a hint through an exhausted monthly quota and a restart, then cleans it up", async () => {
+    const { fake, channel, dir, stop } = await connect();
+    fake.route("POST", path, () => ({ reaction_id: "r_typing" }));
+    let quota = true;
+    fake.route("DELETE", `${path}/r_typing`, () => quota ? new Reply(429, { code: 99991403, msg: "monthly quota used up" }) : ({}));
+    await channel.working!.show(at);
+    await until(() => fake.requested("POST", path).length === 1 && saved(dir).typing[at] === 0);
+    await channel.working!.stop!(at);
+    await until(() => saved(dir).typingQuotaUntil > Date.now());
+    const untilReset = saved(dir).typingQuotaUntil;
+    await stop();
+
+    const resumed = await connect({ fake, dir });
+    await resumed.channel.working!.show(`feishu:#${GROUP}/om_2`);
+    await resumed.channel.working!.stop!(at);
+    expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(1);
+    expect(fake.requested("POST", "/im/v1/messages/om_2/reactions")).toHaveLength(0);
+    expect(saved(dir).typing[at]).toBe(0);
+
+    quota = false;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(untilReset + 1_000);
+    try {
+      await resumed.channel.working!.stop!(at);
+      await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined());
+      expect(fake.requested("DELETE", `${path}/r_typing`)).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("checks for an add with an unknown result after Feishu has had time to apply it", async () => {
+    const { fake, channel, dir, envLogs } = await connect();
+    fake.route("POST", path, () => new Reply(504, { msg: "gateway timeout" }));
+    fake.route("GET", path, () => ({ items: [{ reaction_id: "r_own", operator: { operator_id: fake.appId, operator_type: "app" } }] }));
+    fake.route("DELETE", `${path}/r_own`, () => ({}));
+    await channel.working!.show(at);
+    await until(() => envLogs.some((line) => line.includes("could not add Typing reaction")));
+    const settleAt = saved(dir).typing[at]!;
+    expect(settleAt).toBeGreaterThan(Date.now());
+    await channel.working!.stop!(at);
+    expect(fake.requested("GET", path)).toHaveLength(0);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(settleAt + 1_000);
+    try {
+      await channel.working!.stop!(at);
+      await vi.waitFor(() => expect(saved(dir).typing[at]).toBeUndefined());
+      expect(fake.requested("GET", path)).toHaveLength(1);
+      expect(fake.requested("DELETE", `${path}/r_own`)).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("connects without waiting for old hints and looks up only its own reaction after a crash", async () => {
+    const { fake, dir, stop } = await connect();
+    await stop();
+    writeFileSync(join(dir, "channels", "feishu.json"), JSON.stringify({ typing: [at] }));
+    const list = Promise.withResolvers<unknown>();
+    fake.route("GET", path, () => list.promise);
+    fake.route("DELETE", `${path}/r_own`, () => ({}));
+    const resumed = await connect({ fake, dir, chatTyping: false });
+    expect(fake.connected).toBe(true);
+    await until(() => fake.requested("GET", path).length === 1);
+    const [hello] = await resumed.one(received({}));
+    expect(hello!.kind).toBe("message");
+    list.resolve({ items: [
+      { reaction_id: "r_other", operator: { operator_id: "ou_other", operator_type: "user" } },
+      { reaction_id: "r_own", operator: { operator_id: fake.appId, operator_type: "app" } },
+    ] });
+    await until(() => saved(dir).typing[at] === undefined && fake.requested("DELETE", `${path}/r_own`).length === 1);
+    expect(fake.requested("DELETE", `${path}/r_other`)).toHaveLength(0);
   });
 });
 

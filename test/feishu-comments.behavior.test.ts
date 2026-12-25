@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { coworker, type FakeModel, type FakeReply, type FakeRequest, isJudge, startFakeModel, wakes } from "./support/fake-model.ts";
+import { coworker, type FakeModel, type FakeReply, type FakeRequest, isJudge, judgeRequests, startFakeModel, wakes } from "./support/fake-model.ts";
 import { FakeDocs, mention, said } from "./support/feishu-docs.ts";
 import { FakeFeishu, Reply } from "./support/feishu.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
@@ -29,7 +29,7 @@ function answerInTheThread(request: FakeRequest): FakeReply {
   return thread ? { call: { name: "send", arguments: { to: thread, text: "Friday, as the plan says." } } } : { text: "nothing to do" };
 }
 
-async function setUp(options: { script?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; wakeFrom?: string[] } = {}): Promise<void> {
+async function setUp(options: { script?: (request: FakeRequest) => FakeReply | Promise<FakeReply>; wakeFrom?: string[]; judge?: string } = {}): Promise<void> {
   feishu = await FakeFeishu.start();
   feishu.route("GET", "/im/v1/chats", () => ({ items: [], has_more: false }));
   feishu.route("GET", "/contact/v3/users/(ou_\\w+)", (_request, match) => ({ user: { open_id: match[1], name: match[1] === ALICE ? "Alice" : "Bob" } }));
@@ -37,7 +37,7 @@ async function setUp(options: { script?: (request: FakeRequest) => FakeReply | P
   docs.add("docx", PLAN, "Launch plan");
   docs.add("sheet", COSTS, "Costs");
   model = await startFakeModel(options.script ?? answerInTheThread);
-  gateway = new TestGateway({ model });
+  gateway = new TestGateway({ model, judge: options.judge });
   const secrets = join(gateway.home, "feishu.env");
   writeFileSync(secrets, `FEISHU_APP_ID=${feishu.appId}\nFEISHU_APP_SECRET=${feishu.appSecret}\n`);
   const file = join(gateway.botDir, "bot.json");
@@ -119,12 +119,13 @@ describe("a comment on a Feishu document", () => {
     const asked = docs.reply(PLAN, comment, ALICE, [mention("ou_bot"), said(" when?")]);
     await feishu.push(docs.notice(PLAN, comment, asked));
     await waitFor(() => docs.reactions(asked).includes("Typing"), { what: "the Typing reaction" });
+    await waitFor(() => wakes(model).length > 0, { what: "the first run to start" });
     await gateway.kill();
     expect(docs.reactions(asked)).toEqual(["Typing"]);
 
-    const before = docs.typingSeen.length;
+    const before = wakes(model).length;
     await gateway.start();
-    await waitFor(() => docs.typingSeen.length > before, { what: "Typing again while the bot still works" });
+    await waitFor(() => wakes(model).length > before && docs.reactions(asked).includes("Typing"), { what: "Typing while the restored run works" });
     release();
     held = Promise.resolve();
     await waitFor(() => answers(PLAN, comment).length === 1, { what: "the answer" });
@@ -171,8 +172,52 @@ describe("a comment on a Feishu document", () => {
   });
 });
 
-it("a Feishu chat message whose outcome is not known is not posted again an hour later, and shows no reaction", { timeout: 60_000 }, async () => {
-  await setUp({ script: (request) => (request.messages.at(-1)!.role === "user" ? { call: { name: "send", arguments: { to: "feishu:#oc_lab", text: "Friday." } } } : { text: "done" }) });
+it.each([false, true])("an app's Feishu Typing reaches neither the bot nor the judge (judge enabled: %s)", { timeout: 60_000 }, async (judge) => {
+  await setUp({
+    ...(judge ? { judge: "main" } : {}),
+    script: (request) => isJudge(request) ? { text: '{"related":1,"respond":0.6}' } : { text: "seen" },
+  });
+  feishu.route("GET", "/im/v1/chats/oc_lab", () => ({ name: "Lab", chat_mode: "group", group_message_type: "chat" }));
+  const place = "feishu:#oc_lab";
+  const push = (type: string, event: unknown) => feishu.push({
+    schema: "2.0",
+    header: { event_id: `reaction-test-${type}-${Date.now()}`, event_type: type, create_time: String(Date.now()), app_id: feishu.appId, tenant_key: "tenant" },
+    event,
+  });
+  await push("im.message.receive_v1", {
+    sender: { sender_id: { open_id: feishu.bot.open_id }, sender_type: "app" },
+    message: { message_id: "om_target", chat_id: "oc_lab", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "Question" }), create_time: String(Date.now()) },
+  });
+  const event = (emoji: string) => ({ message_id: "om_target", operator_type: "app", app_id: "cli_fedcba9876543210", reaction_type: { emoji_type: emoji }, action_time: String(Date.now()) });
+  await push("im.message.reaction.created_v1", event("Typing"));
+  await push("im.message.reaction.deleted_v1", event("Typing"));
+  await waitFor(() => gateway.query("SELECT 1 FROM gw_events WHERE place = ? AND kind = 'state'", place).length === 2, { what: "both working events to be logged" });
+  await pause(400);
+  expect(wakes(model)).toEqual([]);
+  expect(judgeRequests(model)).toEqual([]);
+  expect(gateway.query("SELECT kind, text, wake FROM gw_events WHERE place = ? AND kind = 'state' ORDER BY id", place)).toEqual([
+    { kind: "state", text: "working_started", wake: "log" },
+    { kind: "state", text: "working_stopped", wake: "log" },
+  ]);
+
+  await push("im.message.reaction.created_v1", event("OK"));
+  await waitFor(() => wakes(model).length === 1, { what: "the intentional app reaction to wake the bot" });
+  expect(judgeRequests(model)).toHaveLength(judge ? 1 : 0);
+});
+
+it("a Feishu chat message whose outcome is not known is not posted again an hour later, and shows only the Typing it works on it", { timeout: 60_000 }, async () => {
+  let showed = false;
+  await setUp({ script: async (request) => {
+    if (request.messages.at(-1)!.role !== "user") return { text: "done" };
+    await waitFor(() => showed, { what: "the chat reaction before replying" });
+    return { call: { name: "send", arguments: { to: "feishu:#oc_lab", text: "Friday." } } };
+  } });
+  const reactions = "/im/v1/messages/om_1/reactions";
+  feishu.route("POST", reactions, (request) => {
+    showed = request.body.reaction_type.emoji_type === "Typing";
+    return { reaction_id: "r_typing" };
+  });
+  feishu.route("DELETE", `${reactions}/r_typing`, () => ({}));
   feishu.route("GET", "/im/v1/chats/oc_lab", () => ({ name: "Lab", chat_mode: "group", group_message_type: "chat" }));
   feishu.route("POST", "/im/v1/messages", () => new Reply(504, { msg: "gateway timeout" }));
   const message = { message_id: "om_1", chat_id: "oc_lab", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "@_user_1 when?" }), create_time: String(Date.now()), mentions: [{ key: "@_user_1", id: { open_id: "ou_bot" }, name: "Pots" }] };
@@ -183,6 +228,9 @@ it("a Feishu chat message whose outcome is not known is not posted again an hour
   });
   await waitFor(() => gateway.query("SELECT 1 FROM gw_outbox WHERE state = 'sending'").length === 1, { what: "the send with no outcome" });
   await waitFor(() => feishu.requested("POST", "/im/v1/messages").length === 1, { what: "the post" });
+  await waitFor(() => feishu.requested("DELETE", `${reactions}/r_typing`).length === 1, { what: "the chat reaction removed" });
+  const reactionCalls = () => feishu.requests.filter((request) => request.path.includes("reaction")).map(({ method, path }) => [method, path]);
+  expect(reactionCalls()).toEqual([["POST", reactions], ["DELETE", `${reactions}/r_typing`]]);
   const [{ send_id: sendId } = { send_id: "" }] = gateway.query<{ send_id: string }>("SELECT send_id FROM gw_outbox");
   await gateway.stop();
   const { DatabaseSync } = await import("node:sqlite");
@@ -193,5 +241,5 @@ it("a Feishu chat message whose outcome is not known is not posted again an hour
   const again = await gateway.run(["send", "--id", sendId, "feishu:#oc_lab", "Friday."]);
   expect(again.stderr).toContain("so it was not sent again");
   expect(feishu.requested("POST", "/im/v1/messages")).toHaveLength(1);
-  expect(feishu.requests.filter((request) => request.path.includes("reaction"))).toEqual([]);
+  expect(reactionCalls().filter(([, path]) => path !== reactions && path !== `${reactions}/r_typing`)).toEqual([]);
 });

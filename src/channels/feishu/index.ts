@@ -96,7 +96,8 @@ interface State {
   dms: Record<string, string>;
   messages: Record<string, string>;
   reactions: Record<string, string>;
-  typing: Address[];
+  typing: Record<Address, number>;
+  typingQuotaUntil: number;
 }
 
 const DOMAINS: Record<string, string> = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
@@ -105,6 +106,13 @@ const MAX_POST_BYTES = 30 * 1024;
 const REMEMBER_MESSAGES = 20_000;
 /** The bot's sign on a reply it works on. Feishu's own plugin uses the same one: https://www.npmjs.com/package/@larksuite/openclaw-lark */
 const TYPING = "Typing";
+const TYPING_REQUEST_MS = 5_000;
+const TYPING_UNCERTAIN_MS = 30_000;
+const TYPING_RETRY_MAX_MS = 24 * 60 * 60_000;
+const TYPING_CLEANUP_LIMIT = 4;
+const REACTION_SCOPE_DENIED = 99991672;
+const REACTION_BUSY = 231015;
+const MESSAGE_GONE = new Set([230110, 231003, 231005]);
 const COMMENT_READ_MS = 10_000;
 const COMMENT_LAG_MS = 6_000;
 const SENT_CLOCK_SKEW_MS = 5 * 60_000;
@@ -139,10 +147,16 @@ function secretsFile(config: ChannelConfig): string {
 export function validateChannel(config: ChannelConfig): void {
   readSecrets(secretsFile(config), SECRET_KEYS);
   baseUrl(config);
+  chatTyping(config);
 }
 
 export function createChannel(config: ChannelConfig, env: ChannelEnv, requestMs = REQUEST_MS): ChannelAdapter {
-  return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env, requestMs);
+  return new FeishuChannel(config.id, secretsFile(config), baseUrl(config), env, requestMs, chatTyping(config));
+}
+
+function chatTyping(config: ChannelConfig): boolean {
+  if (config.chatTyping !== undefined && typeof config.chatTyping !== "boolean") throw new Error(`channel ${config.id}: "chatTyping" must be true or false`);
+  return config.chatTyping !== false;
 }
 
 function baseUrl(config: ChannelConfig): string {
@@ -185,6 +199,7 @@ function explain(code: number | undefined): string {
 
 const notForBot = (error: unknown) => error instanceof FeishuError && error.code !== undefined && NOT_FOR_BOT_CODES.has(error.code);
 const isQuota = (error: unknown) => error instanceof FeishuError && error.code === QUOTA_CODE;
+const appOperator = (event: { operator_type?: string; app_id?: string; user_id?: UserId }) => event.operator_type === "app" || (event.operator_type === undefined && !!event.app_id && !event.user_id?.open_id);
 
 export class FeishuChannel implements ChannelAdapter {
   readonly id: string;
@@ -194,6 +209,13 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #requestMs: number;
   readonly #stateFile: string;
   readonly #state: State;
+  readonly #chatTyping: boolean;
+  readonly #typingOn = new Set<Address>();
+  readonly #typingJobs = new Map<Address, Promise<void>>();
+  readonly #typingRetry = new Map<Address, { at: number; delay: number }>();
+  #chatTypingDenied = false;
+  #typingReady = false;
+  #typingTimer?: NodeJS.Timeout;
   #saveTimer?: NodeJS.Timeout;
   #appId?: string;
   #appSecret?: string;
@@ -206,12 +228,13 @@ export class FeishuChannel implements ChannelAdapter {
   #stopping = new AbortController();
   readonly #lookups = new Map<string, Promise<void>>();
 
-  constructor(id: string, secrets: string, base: string, env: ChannelEnv, requestMs = REQUEST_MS) {
+  constructor(id: string, secrets: string, base: string, env: ChannelEnv, requestMs: number, chatTyping: boolean) {
     this.id = id;
     this.#secrets = secrets;
     this.#base = base;
     this.#env = env;
     this.#requestMs = requestMs;
+    this.#chatTyping = chatTyping;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
   }
@@ -246,9 +269,13 @@ export class FeishuChannel implements ChannelAdapter {
     const info = (await this.#api("GET", "/bot/v3/info", {}, { whole: true })) as { bot?: { open_id?: string; app_name?: string } };
     if (!info.bot?.open_id) throw new Error("Feishu did not say who the bot is: turn on the bot ability of the app (Features → Bot) and publish a version");
     this.#bot = { openId: info.bot.open_id, name: info.bot.app_name ?? this.#env.botName };
-    await Promise.allSettled(this.#state.typing.map((at) => this.#endTyping(at, AbortSignal.timeout(5_000))));
     stopping.throwIfAborted();
     await this.#connect(sink);
+    if (!stopping.aborted) {
+      this.#typingReady = true;
+      this.#chatTypingDenied = false;
+      this.#cleanTyping();
+    }
   }
 
   async #connect(sink: ChannelSink): Promise<void> {
@@ -286,7 +313,17 @@ export class FeishuChannel implements ChannelAdapter {
     const ws = this.#ws;
     this.#ws = undefined;
     ws?.close({ force: true });
+    this.#typingReady = false;
+    this.#typingOn.clear();
+    clearTimeout(this.#typingTimer);
+    const finalTyping = AbortSignal.timeout(1_000);
+    while (!finalTyping.aborted) {
+      this.#cleanTyping(finalTyping);
+      if (!this.#typingJobs.size) break;
+      await abortable(Promise.race(this.#typingJobs.values()), finalTyping).catch(() => {});
+    }
     this.#stopping.abort();
+    await Promise.allSettled(this.#typingJobs.values());
     await this.#storing.catch(() => {});
     this.#flushState();
   }
@@ -488,14 +525,17 @@ export class FeishuChannel implements ChannelAdapter {
       case "im.message.reaction.deleted_v1": {
         const chat = raw.chat;
         const by = await this.#operator(e);
+        const added = header.event_type === "im.message.reaction.created_v1";
+        const emoji = e.reaction_type?.emoji_type ?? "?";
+        const working = emoji === TYPING && appOperator(e);
         return [
           {
-            kind: header.event_type.includes("created") ? "reaction_added" : "reaction_removed",
+            kind: working ? "state" : added ? "reaction_added" : "reaction_removed",
             at: Number(e.action_time) || at,
             ...(chat ? { place: await this.#placeInfo(chat), message: this.message(chat, e.message_id) } : {}),
             ...(by ? { person: by } : {}),
             fromMe: by?.address === this.me?.address,
-            text: e.reaction_type?.emoji_type ?? "?",
+            text: working ? (added ? "working_started" : "working_stopped") : emoji,
             raw: e,
           },
         ];
@@ -881,13 +921,15 @@ export class FeishuChannel implements ChannelAdapter {
     this.#saveTimer.unref();
   }
 
-  #flushState(): void {
+  #flushState(): boolean {
     if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = undefined;
     try {
       writeState(this.#stateFile, this.#state);
+      return true;
     } catch (error) {
       this.#env.log("could not keep what the channel learned", { error: String(error) });
+      return false;
     }
   }
 
@@ -1106,38 +1148,128 @@ export class FeishuChannel implements ChannelAdapter {
   readonly working: WorkingSign = {
     every: 60_000,
     on: "message",
-    show: async (at) => {
-      if (!this.#replyAt(at) || this.#state.typing.includes(at)) return;
-      this.#state.typing.push(at);
-      this.#flushState();
-      try {
-        await this.#reactToReply(at, TYPING, false);
-      } catch (error) {
-        await this.#endTyping(at).catch(() => {});
-        throw error;
-      }
+    show: async (at, signal) => {
+      if (!this.#typingReady || signal?.aborted || this.#typingOn.has(at)) return;
+      const target = this.#typingTarget(at);
+      if (!target || !this.#canShowTyping(target)) return;
+      this.#typingOn.add(at);
+      if (!this.#typingJobs.has(at) && this.#state.typing[at] === undefined) this.#addTyping(at, target);
     },
     stop: async (at) => {
-      if (!this.#state.typing.includes(at)) return;
-      for (const wait of [1_000, 5_000, undefined]) {
-        try {
-          return await this.#endTyping(at);
-        } catch (error) {
-          if (wait === undefined) throw error;
-          await sleep(wait, undefined, { signal: this.#stopping.signal });
-        }
-      }
+      this.#typingOn.delete(at);
+      this.#scheduleTypingCleanup();
     },
   };
 
-  async #endTyping(at: Address, signal?: AbortSignal): Promise<void> {
-    await this.#reactToReply(at, TYPING, true, signal).catch((error: unknown) => {
-      const passes = !(error instanceof FeishuError) || error.status === 429 || error.code === RATE_CODE || error.code === QUOTA_CODE;
-      if (passes) throw error;
-      this.#env.log("Typing reaction not removed", { at, error: error.message });
+  #typingTarget(at: Address): "chat" | "doc" | undefined {
+    const parsed = this.#parse(at);
+    if ("doc" in parsed && parsed.reply) return "doc";
+    if ("chat" in parsed && parsed.message) return "chat";
+    return undefined;
+  }
+
+  #canShowTyping(target: "chat" | "doc"): boolean {
+    return target === "doc" || (this.#chatTyping && !this.#chatTypingDenied && Date.now() >= this.#state.typingQuotaUntil);
+  }
+
+  #addTyping(at: Address, target: "chat" | "doc"): void {
+    this.#typingJob(at, async () => {
+      if (!this.#typingOn.has(at) || !this.#canShowTyping(target)) return;
+      // Feishu can still be processing an add after the caller lost its result: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create
+      this.#state.typing[at] = Date.now() + TYPING_UNCERTAIN_MS;
+      if (!this.#flushState()) {
+        delete this.#state.typing[at];
+        return;
+      }
+      try {
+        await this.#placeTyping(at, false, AbortSignal.timeout(TYPING_REQUEST_MS));
+        this.#state.typing[at] = 0;
+      } catch (error) {
+        if (error instanceof FeishuError && error.code !== REACTION_BUSY) delete this.#state.typing[at];
+        if (target === "chat") {
+          this.#pauseChatTypingOnQuota(error);
+          if (error instanceof FeishuError && (error.code === REACTION_SCOPE_DENIED || error.status === 403 && error.code === undefined)) this.#chatTypingDenied = true;
+        }
+        if (!this.#stopping.signal.aborted) this.#env.log("could not add Typing reaction", { at, error: String(error) });
+      }
+      this.#flushState();
     });
-    this.#state.typing = this.#state.typing.filter((each) => each !== at);
+  }
+
+  #typingJob(at: Address, work: () => Promise<true | void>): void {
+    const job = Promise.resolve().then(work).then((removed) => {
+      this.#typingJobs.delete(at);
+      const target = removed && this.#typingReady && this.#typingOn.has(at) && this.#typingTarget(at);
+      if (target) this.#addTyping(at, target);
+      this.#scheduleTypingCleanup();
+    });
+    this.#typingJobs.set(at, job);
+  }
+
+  #cleanupDue(at: Address): number {
+    const quota = this.#chatOf(at) ? this.#state.typingQuotaUntil : 0;
+    return Math.max(quota, this.#state.typing[at]!, this.#typingRetry.get(at)?.at ?? 0);
+  }
+
+  #scheduleTypingCleanup(): void {
+    clearTimeout(this.#typingTimer);
+    if (!this.#typingReady || this.#typingJobs.size >= TYPING_CLEANUP_LIMIT) return;
+    let first = Infinity;
+    for (const at of Object.keys(this.#state.typing)) {
+      if (!this.#typingOn.has(at) && !this.#typingJobs.has(at)) first = Math.min(first, this.#cleanupDue(at));
+    }
+    if (first === Infinity) return;
+    this.#typingTimer = setTimeout(() => this.#cleanTyping(), Math.min(2 ** 31 - 1, Math.max(0, first - Date.now())));
+    this.#typingTimer.unref();
+  }
+
+  #cleanTyping(stopping?: AbortSignal): void {
+    for (const at of Object.keys(this.#state.typing)) {
+      if (this.#typingJobs.size >= TYPING_CLEANUP_LIMIT) break;
+      if (this.#typingOn.has(at) || this.#typingJobs.has(at) || this.#cleanupDue(at) > Date.now()) continue;
+      this.#typingJob(at, async () => {
+        if (this.#typingOn.has(at) || this.#cleanupDue(at) > Date.now()) return;
+        try {
+          const timeout = AbortSignal.timeout(TYPING_REQUEST_MS);
+          await this.#placeTyping(at, true, stopping ? AbortSignal.any([stopping, timeout]) : timeout);
+        } catch (error) {
+          if (!(error instanceof FeishuError && error.code !== undefined && MESSAGE_GONE.has(error.code))) {
+            if (!stopping?.aborted && !this.#stopping.signal.aborted) {
+              if (this.#chatOf(at)) this.#pauseChatTypingOnQuota(error);
+              const last = this.#typingRetry.get(at);
+              const delay = Math.min(TYPING_RETRY_MAX_MS, last ? last.delay * 4 : 1_000);
+              this.#typingRetry.set(at, { delay, at: Date.now() + delay });
+              if (!last) this.#env.log("could not remove Typing reaction; will try again", { at, error: String(error) });
+            }
+            return;
+          }
+        }
+        this.#typingRetry.delete(at);
+        delete this.#state.typing[at];
+        this.#flushState();
+        return true;
+      });
+    }
+    this.#scheduleTypingCleanup();
+  }
+
+  #pauseChatTypingOnQuota(error: unknown): void {
+    if (!isQuota(error) || Date.now() < this.#state.typingQuotaUntil) return;
+    const now = new Date(Date.now());
+    // Feishu resets the quota on the first of the month: https://open.feishu.cn/document/uAjLw4CM/ugTN1YjL4UTN24CO1UjN/platform-updates-/custom-app-api-call-limit
+    const firstInEveryTimeZone = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12);
+    this.#state.typingQuotaUntil = firstInEveryTimeZone;
     this.#flushState();
+    this.#env.log("Chat Typing reactions paused until the monthly quota resets", { until: this.#state.typingQuotaUntil });
+  }
+
+  async #placeTyping(address: Address, remove: boolean, signal: AbortSignal): Promise<void> {
+    const parsed = this.#parse(address);
+    if ("doc" in parsed) return this.#reactToReply(address, TYPING, remove, signal);
+    if ("chat" in parsed && parsed.message) {
+      const id = await this.#reactInChat(parsed.message, TYPING, remove, signal);
+      if (!remove && !id) throw new Unclear("Feishu's answer to adding Typing has no reaction ID");
+    }
   }
 
   #replyAt(address: Address): { file: DocFile; reply: string } | undefined {
@@ -1158,21 +1290,26 @@ export class FeishuChannel implements ChannelAdapter {
     const type = emojiType(emoji);
     if ("doc" in parsed) return this.#reactToReply(message, type, remove);
     if (!("chat" in parsed) || !parsed.message) throw new Error(`not a message address: ${message}`);
-    const path = `/im/v1/messages/${encodeURIComponent(parsed.message)}/reactions`;
-    const key = `${parsed.message} ${type}`;
+    await this.#reactInChat(parsed.message, type, remove);
+  }
+
+  async #reactInChat(message: string, type: string, remove: boolean, signal?: AbortSignal): Promise<string | undefined> {
+    const path = `/im/v1/messages/${encodeURIComponent(message)}/reactions`;
+    const key = `${message} ${type}`;
     try {
       if (!remove) {
-        if (this.#state.reactions[key]) return;
-        const added = (await this.#api("POST", path, {}, { body: { reaction_type: { emoji_type: type } } })) as { reaction_id?: string };
+        const known = this.#state.reactions[key];
+        if (known) return known;
+        const added = (await this.#api("POST", path, {}, { body: { reaction_type: { emoji_type: type } }, signal })) as { reaction_id?: string };
         if (added.reaction_id) this.#rememberReaction(key, added.reaction_id);
-        return;
+        return added.reaction_id;
       }
       let id: string | undefined = this.#state.reactions[key];
       if (!id) {
         const mine = new Set([this.#appId, this.#bot?.openId]);
         let token: string | undefined;
         for (let page = 0; !id && page < 5; page++) {
-          const listed = (await this.#api("GET", path, { reaction_type: type, page_size: 50, ...(token ? { page_token: token } : {}) })) as {
+          const listed = (await this.#api("GET", path, { reaction_type: type, page_size: 50, ...(token ? { page_token: token } : {}) }, { signal })) as {
             items?: { reaction_id: string; operator?: { operator_id?: string; operator_type?: string } }[];
             has_more?: boolean;
             page_token?: string;
@@ -1187,7 +1324,7 @@ export class FeishuChannel implements ChannelAdapter {
         if (!id && token) throw new Error(`the message has more than 250 ${type} reactions, and yours is not among the first 250: it was not removed`);
         if (!id) return;
       }
-      await this.#api("DELETE", `${path}/${encodeURIComponent(id)}`).catch((error: unknown) => {
+      await this.#api("DELETE", `${path}/${encodeURIComponent(id)}`, {}, { signal }).catch((error: unknown) => {
         if (!(error instanceof FeishuError && error.code === NO_REACTION_CODE)) throw error;
       });
       delete this.#state.reactions[key];
@@ -1878,7 +2015,7 @@ async function uploadForm(params: Record<string, unknown>): Promise<FormData | u
 
 function readState(file: string): State {
   try {
-    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<State>;
+    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<Omit<State, "typing"> & { typing: State["typing"] | Address[] }>;
     return {
       chats: value.chats ?? {},
       docs: value.docs ?? {},
@@ -1886,10 +2023,11 @@ function readState(file: string): State {
       dms: value.dms ?? {},
       messages: value.messages ?? {},
       reactions: value.reactions ?? {},
-      typing: value.typing ?? [],
+      typing: Array.isArray(value.typing) ? Object.fromEntries(value.typing.map((at) => [at, 0])) : value.typing ?? {},
+      typingQuotaUntil: value.typingQuotaUntil ?? 0,
     };
   } catch {
-    return { chats: {}, docs: {}, people: {}, dms: {}, messages: {}, reactions: {}, typing: [] };
+    return { chats: {}, docs: {}, people: {}, dms: {}, messages: {}, reactions: {}, typing: {}, typingQuotaUntil: 0 };
   }
 }
 

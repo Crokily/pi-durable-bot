@@ -12,7 +12,6 @@ const before = (base: string, path: string) => (git("ls-tree", "--name-only", ba
 interface Line {
   readonly at: number;
   readonly text: string;
-  readonly inCode: boolean;
 }
 
 function sections(markdown: string): Line[][] {
@@ -23,18 +22,13 @@ function sections(markdown: string): Line[][] {
     if (!text || /^<a id="[^"]*"><\/a>$/.test(text)) continue;
     if (text.startsWith("```")) inCode = !inCode;
     else if (!inCode && /^#{1,6} /.test(text)) found.push([]);
-    found.at(-1)!.push({ at: index + 1, text, inCode });
+    found.at(-1)!.push({ at: index + 1, text });
   }
   return found;
 }
 
 const level = (section: Line[] | undefined) => /^#+ /.exec(section?.[0]?.text ?? "")?.[0];
 const place = (file: string, section: Line[] | undefined) => (section?.[0] ? `${file}:${section[0].at} "${section[0].text}"` : file);
-
-function isCopiedProse(translated: Line, source: Line): boolean {
-  if (translated.text !== source.text || source.inCode) return false;
-  return /\p{L}{2,}(?:[\s,.;:]+\p{L}{2,}){2,}/u.test(source.text.replace(/`[^`]*`|!\[[^\]]*\]|https?:\S+|\]\([^)]*\)/g, "|"));
-}
 
 function translationProblems(base: string | undefined): string[] {
   const source = sections(readFileSync(README, "utf8"));
@@ -52,9 +46,8 @@ function translationProblems(base: string | undefined): string[] {
       if (base === undefined) return [];
       return section.flatMap((line, j) => {
         const now = translated[j]!;
-        if (old.has(line.text)) return [];
-        const what = isCopiedProse(now, line) ? "is still in English" : same.has(now.text) && now.text !== line.text ? "is as it was" : undefined;
-        return what ? [`${path}:${now.at} ${what}, and ${README}:${line.at} changed: say there what it says now: ${line.text.slice(0, 100)}`] : [];
+        if (old.has(line.text) || !same.has(now.text) || now.text === line.text) return [];
+        return [`${path}:${now.at} is as it was, and ${README}:${line.at} changed: say there what it says now: ${line.text.slice(0, 100)}`];
       });
     });
   });

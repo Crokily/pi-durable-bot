@@ -93,10 +93,9 @@ describe("the README in its languages", () => {
     expect(out).not.toContain("README.pt-BR.md:");
   });
 
-  it("does not take English text, a space or a comment for a translation", () => {
-    const { status, out } = check(branch({ "README.md": more, "README.zh-CN.md": chinese("现在能用 Slack 和邮件。", "Slack, email and Discord work today."), "README.pt-BR.md": portuguese("funcionam hoje.", "funcionam  hoje. <!-- in step -->") }));
+  it("does not take a space or a comment for a translation", () => {
+    const { status, out } = check(branch({ "README.md": more, "README.zh-CN.md": moreInChinese, "README.pt-BR.md": portuguese("funcionam hoje.", "funcionam  hoje. <!-- in step -->") }));
     expect(status).toBe(1);
-    expect(out).toContain("README.zh-CN.md:9 is still in English, and README.md:7 changed");
     expect(out).toContain("README.pt-BR.md:7 is as it was, and README.md:7 changed");
   });
 

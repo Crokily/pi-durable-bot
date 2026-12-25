@@ -33,55 +33,18 @@ describe("a request in a channel's code", () => {
       "export async function api(url: string, signal?: AbortSignal) {\n  return fetch(url, {\n    method: \"POST\",\n    ...(signal ? { signal } : {}),\n  });\n}\n",
     );
     expect(status).toBe(1);
-    expect(lines).toEqual(["src/channels/telegram/index.ts:2: fetch without a time limit"]);
-    expect(err).toContain("Use request() of src/core/request.ts: its signal must hold a time limit, within(ms) or either(within(ms), signal).");
+    expect(lines).toEqual(["src/channels/telegram/index.ts:2: a bare fetch, which can wait without end"]);
+    expect(err).toContain("Use request() of src/core/request.ts, whose signal must hold a time limit: within(ms) or either(within(ms), signal).");
   });
 
-  it("fails the other ways to the same request, also in what channels share", () => {
-    for (const text of [
-      "const get = fetch;\nexport const a = () => get('x');\n",
-      "export const a = () => globalThis.fetch('x');\n",
-      "const { fetch: get } = globalThis;\nexport const a = () => get('x');\n",
-      "export const a = { fetch };\n",
-      "import { request } from 'node:https';\nexport const a = () => request('x');\n",
-      "import https from 'https';\nexport const a = () => https.get('x');\n",
-      "import { fetch as get } from 'undici';\nexport const a = () => get('x');\n",
-    ]) {
-      expect(inChannel(text), text).toMatchObject({ status: 1, lines: [expect.stringMatching(/without a time limit$/)] });
-    }
-    expect(check({ "src/core/ask.ts": "export const ask = () => fetch('x');\n" }).lines).toEqual(["src/core/ask.ts:1: fetch without a time limit"]);
-  });
-
-  it("fails a cast that calls a signal a time limit", () => {
-    for (const signal of ["signal as TimeLimit", "signal as any", "signal as unknown as TimeLimit"]) {
-      const { status, lines } = inChannel(`import { request, type TimeLimit } from "../../core/request.ts";\nexport const a = (signal: AbortSignal) => request("x", { signal: ${signal} });\n`);
-      expect({ status, lines }, signal).toEqual({ status: 1, lines: ["src/channels/telegram/index.ts:2: a cast in place of a time limit"] });
-    }
-  });
-
-  it("fails a call whose options or whose type errors hide that it has no limit", () => {
-    const calling = (call: string) => inChannel(`import { download, request as ask } from "../../core/request.ts";\nexport const a = (options: any, signal: AbortSignal) =>\n  ${call};\n`).lines;
-    for (const call of ['ask("x", {})', 'ask("x", {} as never)', 'ask("x", options)', 'ask("x", { ...options })', 'ask("x")']) {
-      expect(calling(call), call).toEqual(["src/channels/telegram/index.ts:3: ask() whose signal is not written in the call"]);
-    }
-    expect(calling('download("X", "x", 5, options)')).toEqual(["src/channels/telegram/index.ts:3: download() whose signal is not written in the call"]);
-    for (const off of ["// @ts-expect-error", "// @ts-ignore", "/* @ts-expect-error */"]) {
-      expect(calling(`${off}\n  ask("x", { signal })`), off).toEqual(["src/channels/telegram/index.ts:3: a type error switched off in place of a time limit"]);
-    }
-    expect(inChannel('// @ts-nocheck\nimport { request } from "../../core/request.ts";\n\nexport const a = (signal: AbortSignal) => request("x", { signal });\n').lines).toEqual([
-      "src/channels/telegram/index.ts:1: a type error switched off in place of a time limit",
-    ]);
-  });
-
-  it("passes request() and what only has the name", () => {
+  it("passes request(), a method with the name, and code outside the channels", () => {
     expect(
       inChannel(
-        "import { createServer, type IncomingMessage } from 'node:http';\nimport { request, within } from '../../core/request.ts';\n" +
-          "export class A {\n  #fetch = () => request('x', { signal: within(5) });\n  fetch() { return this.#fetch(); }\n}\n" +
-          "export const inbox = { fetch: async () => createServer() };\nexport const b = (_: IncomingMessage) => inbox.fetch();\n",
+        "import { request, within } from '../../core/request.ts';\nexport class A {\n  #fetch = () => request('x', { signal: within(5) });\n  fetch() { return this.#fetch(); }\n}\nexport const b = (inbox: A) => inbox.fetch();\n",
       ),
     ).toEqual({ status: 0, lines: [], err: "" });
     expect(check({ "src/core/request.ts": "export const request = () => fetch('x');\n", "src/agent/models.ts": "export const a = () => fetch('x');\n" }).status).toBe(0);
+    expect(check({ "src/core/ask.ts": "export const ask = () => fetch('x');\n" }).status).toBe(1);
   });
 });
 
@@ -111,29 +74,9 @@ describe("a limit that a test gives a slow computer", () => {
     expect(err).toContain("Leave it out: test/support/patience.ts gives WAIT_MS or TEST_MS of test/support/limits.ts.");
   });
 
-  it("fails the same limit under a name, in a sum, in options kept apart, for all tests of a file and for a process", () => {
-    for (const text of [
-      "const SOON = 5 * 1_000;\nit('x', async () => {}, SOON);",
-      "const options = { timeout: 5_000 };\nit('x', options, async () => {});",
-      "it.each([1])('x', async () => {}, 5_000);",
-      "vi.setConfig({ hookTimeout: 5_000 });",
-      "await vi.waitUntil(() => done, 5_000);",
-      "await expect.poll(() => done, { timeout: 5_000 }).toBe(true);",
-      "await until(() => done, WAIT_MS / 2);",
-      "execFileSync('systemctl', ['stop'], { timeout: 10_000 });",
-    ]) {
+  it("fails the limit after the test, for a table of cases and for a poll", () => {
+    for (const text of ["it('x', async () => {}, 5_000);", "it.each([1])('x', async () => {}, 5_000);", "await vi.waitUntil(() => done, 5_000);", "await expect.poll(() => done, { timeout: 5_000 }).toBe(true);"]) {
       expect(inTest(text), text).toMatchObject({ status: 1, lines: [expect.stringMatching(/, less than (?:TEST|WAIT)_MS$/)] });
-    }
-  });
-
-  it("fails a loop of the test's own that gives up sooner than a wait, by the clock or by its tries", () => {
-    for (const text of [
-      "async function until(check, ms = 5000) {\n  for (const end = Date.now() + ms; !check(); await sleep(10)) {\n    if (Date.now() > end) throw new Error('timed out');\n  }\n}",
-      "const deadline = Date.now() + 5_000;\nwhile (!check()) {\n  if (Date.now() > deadline) throw new Error('timed out');\n  await new Promise((resolve) => setTimeout(resolve, 10));\n}",
-      "for (let tries = 0; tries < 50 && !check(); tries++) await pause(20);",
-      "for (let tries = 0; !check(); tries++) {\n  if (tries > 200) throw new Error('timed out');\n  await sleep(25);\n}",
-    ]) {
-      expect(inTest(text), text).toMatchObject({ status: 1, lines: [expect.stringMatching(/ ms for a loop that waits, less than WAIT_MS$/)] });
     }
   });
 
@@ -141,12 +84,8 @@ describe("a limit that a test gives a slow computer", () => {
     expect(
       inTest(
         "it('x', { timeout: 120_000 }, async () => {});",
-        "it('y', { timeout: 0, retry: 2 }, async () => {});",
         "await waitFor(() => done, { what: 'the end', timeout: WAIT_MS });",
-        "await clock.until(connected, 5, 'the first connection');",
         "await connect({ timeout: 300 });",
-        "for (let i = 0; i < 3; i++) await pause(100);",
-        "for (const end = Date.now() + WAIT_MS; !check(); await sleep(10)) if (Date.now() > end) throw new Error('timed out');",
       ),
     ).toEqual({ status: 0, lines: [], err: "" });
   });

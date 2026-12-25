@@ -11,12 +11,29 @@ async function channelModule(config: ChannelConfig): Promise<ChannelModule> {
   }
 }
 
+function checkWakeFrom({ id, type, wakeFrom }: ChannelConfig, { noWakeFrom }: ChannelModule): void {
+  if (wakeFrom === undefined) return;
+  if (noWakeFrom !== undefined) throw new Error(`channel ${id}: a ${type} takes no "wakeFrom": ${noWakeFrom}`);
+  if (!Array.isArray(wakeFrom)) throw new Error(`channel ${id}: "wakeFrom" must be a list of addresses, such as ["${id}:@123456789"]`);
+  const isAddress = (each: unknown) => typeof each === "string" && each.startsWith(`${id}:`) && each.length > id.length + 1;
+  const stranger: unknown = wakeFrom.find((each) => !isAddress(each));
+  if (stranger !== undefined) throw new Error(`channel ${id}: ${JSON.stringify(stranger)} in "wakeFrom" is not an address of this channel; use the address the log gives, such as "${id}:@123456789"`);
+}
+
 export async function loadChannel(config: ChannelConfig, env: ChannelEnv): Promise<ChannelAdapter> {
-  return (await channelModule(config)).createChannel(config, env);
+  const module = await channelModule(config);
+  checkWakeFrom(config, module);
+  return module.createChannel(config, env);
 }
 
 export async function validateChannel(config: ChannelConfig): Promise<void> {
-  (await channelModule(config)).validateChannel?.(config);
+  const module = await channelModule(config);
+  checkWakeFrom(config, module);
+  module.validateChannel?.(config);
+}
+
+export async function validateWakeFrom(config: ChannelConfig): Promise<void> {
+  checkWakeFrom(config, await channelModule(config));
 }
 
 export class UnmadeChannel implements ChannelAdapter {

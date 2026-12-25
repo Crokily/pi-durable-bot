@@ -25,7 +25,7 @@ import { modelRef, piLoginHelpers } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, outlivingCommand, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
-import { loadChannel, UnmadeChannel, validateChannel } from "../channels/load.ts";
+import { loadChannel, UnmadeChannel, validateChannel, validateWakeFrom } from "../channels/load.ts";
 import { terminalChannel } from "../channels/terminal/index.ts";
 import type { Address, ChannelAdapter, ChannelConfig } from "../core/channel.ts";
 import { MEMORY_DIR, POTS_HOME, SECRETS_DIR } from "../core/home.ts";
@@ -632,7 +632,7 @@ export class Bot implements WakeTarget {
     await bot.#loadTyping();
     let adapters: ChannelAdapter[] = [];
     try {
-      adapters = await Promise.all(definition.channels.map((channel) => bot!.#loadChannel(channel).catch((error: unknown) => new UnmadeChannel(channel, error))));
+      adapters = await Promise.all(definition.channels.map((channel) => bot!.#loadOrStandIn(channel)));
       if (existsSync(paths.firstWake)) {
         await bot.#deliverTimer(await timers.add(Date.now(), withLogoutNote(await readFile(paths.firstWake, "utf8")), { requestId: "first-wake" }));
         unlinkSync(paths.firstWake);
@@ -709,7 +709,9 @@ export class Bot implements WakeTarget {
     const before = this.#definition;
     for (const channel of next.channels) {
       const old = before.channels.find(({ id }) => id === channel.id);
-      if (old && !isDeepStrictEqual([old, before.name], [channel, next.name])) await validateChannel(channel);
+      if (!old) continue;
+      if (this.#mustMake(channel, next.name)) await validateChannel(channel);
+      else if (!isDeepStrictEqual(old.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
     }
     try {
       await this.#configureModel(next);
@@ -741,7 +743,7 @@ export class Bot implements WakeTarget {
 
   async #configureChannels(definition: BotDefinition, restoring?: unknown[]): Promise<void> {
     const live = this.#live.channels;
-    const desired = new Map(definition.channels.map((channel) => [channel.id, liveChannel(channel, definition.name)]));
+    const desired = new Set(definition.channels.map(({ id }) => id));
     const attempt = async (change: () => Promise<void>) => {
       try {
         await change();
@@ -759,15 +761,12 @@ export class Bot implements WakeTarget {
       });
     }
     for (const channel of definition.channels) {
-      const config = desired.get(channel.id)!;
-      const running = this.#gateway.channels.find(({ id }) => id === channel.id);
-      const unmade = running instanceof UnmadeChannel;
-      if (unmade ? isDeepStrictEqual(running.config, channel) : live.get(channel.id) === config) continue;
+      if (!this.#mustMake(channel, definition.name)) continue;
       await attempt(async () => {
+        const replacing = !restoring && !this.#unmade(channel.id) && this.#definition.channels.some(({ id }) => id === channel.id);
         if (live.delete(channel.id)) await this.#gateway.removeChannel(channel.id);
-        const replacing = !restoring && !unmade && this.#definition.channels.some(({ id }) => id === channel.id);
-        await this.#gateway.addChannel(await this.#loadChannel(channel, definition.name), replacing);
-        live.set(channel.id, config);
+        await this.#gateway.addChannel(await (restoring ? this.#loadOrStandIn(channel, definition.name) : this.#loadChannel(channel, definition.name)), replacing);
+        live.set(channel.id, liveChannel(channel, definition.name));
       });
     }
   }
@@ -777,6 +776,20 @@ export class Bot implements WakeTarget {
     await this.#configureModel(definition).catch((error) => errors.push(error));
     await this.#configureChannels(definition, errors);
     return errors;
+  }
+
+  #unmade(id: string): UnmadeChannel | undefined {
+    const running = this.#gateway.channels.find((channel) => channel.id === id);
+    return running instanceof UnmadeChannel ? running : undefined;
+  }
+
+  #mustMake(channel: ChannelConfig, botName: string): boolean {
+    const unmade = this.#unmade(channel.id);
+    return unmade ? !isDeepStrictEqual(unmade.config, channel) : this.#live.channels.get(channel.id) !== liveChannel(channel, botName);
+  }
+
+  #loadOrStandIn(config: ChannelConfig, botName?: string): Promise<ChannelAdapter> {
+    return this.#loadChannel(config, botName).catch((error: unknown) => new UnmadeChannel(config, error));
   }
 
   #loadChannel(config: ChannelConfig, botName = this.#definition.name): Promise<ChannelAdapter> {

@@ -182,11 +182,11 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, withList(["@eve"]));
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
     expect(readFileSync(errorFile, "utf8")).toBe(
-      `${file}: channel ${CHANNEL}: "@eve" in "wakeFrom" is not an address of this channel; use the address the log gives, such as "${CHANNEL}:@123456789"\n`,
+      `channel ${CHANNEL}: "@eve" in "wakeFrom" is not an address of this channel; use the address the log gives, such as "${CHANNEL}:@123456789"\n`,
     );
     writeFileSync(file, withList(`${CHANNEL}:@eve`));
     await waitFor(() => readFileSync(errorFile, "utf8").includes("must be a list"), { what: "the next error" });
-    expect(readFileSync(errorFile, "utf8")).toBe(`${file}: channel ${CHANNEL}: "wakeFrom" must be a list of addresses, such as ["${CHANNEL}:@123456789"]\n`);
+    expect(readFileSync(errorFile, "utf8")).toBe(`channel ${CHANNEL}: "wakeFrom" must be a list of addresses, such as ["${CHANNEL}:@123456789"]\n`);
   });
 
   it("refuses a wakeFrom on a channel that takes none at once, and a start with it leaves out that channel alone, until bot.json is right", async () => {
@@ -216,17 +216,16 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => told().length === 1, { what: "the wake that says so" });
     expect(told()[0]!.text).toContain(`(${why})`);
 
-    write({ wakeFrom: ["meet:@Alice"] }, { model: "fake/other" });
-    await waitFor(async () => /fake\/other/.test((await status())[0]!), { what: "another change of bot.json" });
-    expect((await status())[0]).toContain("meet (disconnected since");
+    write({ wakeFrom: ["meet:@Alice"] }, { name: "Renamed", model: "fake/other" });
+    await waitFor(async () => (await status())[0]!.startsWith("coworker: Renamed, fake/other, idle, channels test, meet (disconnected since"), { what: "another change of bot.json" });
 
-    write({}, { model: "fake/other" });
+    write({}, { name: "Renamed", model: "fake/other" });
     await waitFor(async () => /channels test, meet$/.test((await status())[0]!), { what: "the channel" });
     expect(existsSync(errorFile)).toBe(false);
     forget("channel connect failed");
   });
 
-  it.each([{ type: "not-in-this-version" }, { type: "slack" }, { type: "feishu", secrets: "feishu.env", domain: "http://example.com" }])("starts without a channel that cannot be made ($type), and says why", async (channel) => {
+  it.each([{ type: "not-in-this-version" }, { type: "slack" }, { type: "feishu", secrets: "feishu.env", domain: "http://example.com" }, { type: "terminal", wakeFrom: ["@alice"] }, { type: "terminal", wakeFrom: "broken:@alice" }])("starts without a channel that cannot be made ($type, wakeFrom $wakeFrom), and says why", async (channel) => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });
     const file = join(gateway.botDir, "bot.json");
@@ -240,9 +239,15 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(send.status).not.toBe(0);
     expect(send.stdout + send.stderr).toContain("channel broken: ");
 
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    writeFileSync(file, JSON.stringify({ ...definition, channels: [...definition.channels, { id: "other", type: "discord" }] }));
+    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
+    expect(readFileSync(errorFile, "utf8")).toMatch(/^channel other: "secrets" must name the env file[^;]*\n$/);
+    expect((await status())[0]).toMatch(/channels test, broken \(disconnected since .*: channel broken: .*\)$/);
+
     writeFileSync(file, JSON.stringify(definition));
     await waitFor(async () => /channels test$/.test((await status())[0]!), { what: "the bot without the channel" });
-    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "channel connect failed"));
+    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "channel connect failed" && line.message !== "applying bot.json failed"));
   });
 
   it("takes the thinking level max, also for a model without it, and names the levels when one is wrong", async () => {

@@ -37,8 +37,9 @@ const LAST_WORDS_MS = 10_000;
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 
+export const noWakeFrom = "a name in a call proves nothing, and its sound cannot leave out one person";
+
 export function validateChannel(config: ChannelConfig): void {
-  if (config.wakeFrom !== undefined) throw new Error(`channel ${config.id}: a meeting takes no "wakeFrom": a name in a call proves nothing, and its sound cannot leave out one person`);
   for (const key of ["profile", "transcribe", "voice", "thinking", "name", "picture"]) if (config[key] !== undefined && !text(config[key])) throw new Error(`channel ${config.id}: "${key}" must be text`);
   if (config.showPots !== undefined && typeof config.showPots !== "boolean") throw new Error(`channel ${config.id}: "showPots" must be a boolean`);
   for (const key of ["profile", "picture"]) if (config[key] !== undefined && !isAbsolute(expandHome(String(config[key])))) throw new Error(`channel ${config.id}: "${key}" must be a full path`);

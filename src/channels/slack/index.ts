@@ -58,6 +58,7 @@ interface OpeningData {
   private_metadata?: string;
 }
 
+
 const OPENING_PREFIX = "pots-form:";
 
 type SlackMessage = SlackEvent & {

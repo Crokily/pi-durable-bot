@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
+import { either, request, within } from "../../core/request.ts";
 
 /*
  * AgentMail's own way to hear of new email at once. Its IMAP server, which the channel reads, shows a new email about a
@@ -37,14 +38,13 @@ export class AgentMail {
   }
 
   async source(messageId: string, signal?: AbortSignal): Promise<Buffer> {
-    const within = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
     try {
-      const asked = await fetch(`${this.messageUrl(messageId)}/raw`, { headers: { authorization: `Bearer ${this.#key}` }, signal: within(30_000) });
+      const asked = await request(`${this.messageUrl(messageId)}/raw`, { headers: { authorization: `Bearer ${this.#key}` }, signal: either(within(30_000), signal) });
       const body = await asked.text();
       if (!asked.ok) throw new Error(`AgentMail Get Raw Message: HTTP ${asked.status}${body ? `: ${body.slice(0, 300)}` : ""}`);
       const link = (JSON.parse(body) as { download_url?: string }).download_url;
       if (!link) throw new Error("AgentMail Get Raw Message gave no download_url");
-      const download = await fetch(link, { signal: within(120_000) });
+      const download = await request(link, { signal: either(within(120_000), signal) });
       if (!download.ok) throw new Error(`AgentMail's raw message download: HTTP ${download.status}`);
       return Buffer.from(await download.arrayBuffer());
     } catch (error) {

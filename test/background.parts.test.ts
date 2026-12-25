@@ -66,26 +66,34 @@ function setUp(
     },
   } as unknown as ToolExecutionApi;
   const call = withAbortSignal(abort.signal, BACKGROUND_CONTEXT);
-  const run = (command: string) => background.run("bash", { command }, api, call, (inner) => createBashTool().execute({ command }, inner, call)) as Promise<ToolExecutionResult>;
-  return { background, state, ended, run, shown: () => output.snapshot().text };
+  let over = false;
+  const execute = async (command: string, inner: ToolExecutionApi) => {
+    try {
+      return await createBashTool().execute({ command }, inner, call);
+    } finally {
+      over = true;
+    }
+  };
+  const run = (command: string) => background.run("bash", { command }, api, call, (inner) => execute(command, inner)) as Promise<ToolExecutionResult>;
+  return { background, state, ended, run, shown: () => output.snapshot().text, over: () => over };
 }
 
 const textOf = (result: ToolExecutionResult) => (result.output ?? []).map((part) => (part.type === "text" ? part.text : "")).join("");
 
-describe("moving a command to the background", { timeout: 20_000 }, () => {
+describe("moving a command to the background", () => {
   it("returns the move of a command that ends while the move is kept, and keeps its end and tells it at once", async () => {
     let release!: () => void;
-    const { background, state, ended, run } = setUp(new Promise((resolve) => (release = resolve)));
+    const { background, state, ended, run, over } = setUp(new Promise((resolve) => (release = resolve)));
     background.setWaiting(true);
     const result = run("echo before; sleep 0.6; echo after");
-    await pause(1_500);
+    await until(over);
     expect(ended).toEqual([]);
     release();
     const moved = await result;
     expect(textOf(moved)).toMatch(/^Still running, not finished: a message from a person came for you, so this command moved to the background after 0 s\./);
     expect(moved.isError).toBeUndefined();
     expect(moved.structuredOutput).toMatchObject({ truncated: false, exitCode: 0 });
-    await pause(200);
+    await until(() => ended.length > 0);
     expect(ended).toEqual(["41"]);
     const record = state.commands["41"]!;
     expect(record).toMatchObject({ task: "41", tool: "bash", places: ["test:#general"], outcome: { exitCode: 0, tail: "before\nafter\n", truncated: false } });
@@ -116,10 +124,8 @@ describe("moving a command to the background", { timeout: 20_000 }, () => {
     const [running] = background.running();
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });
     expect(running!.lastOutput).toBeTypeOf("number");
-    for (let tries = 0; tries < 50 && !existsSync(running!.log!); tries++) await pause(20);
-    expect(existsSync(running!.log!)).toBe(true);
-    await pause(1_500);
-    expect(background.running()).toEqual([]);
+    await until(() => existsSync(running!.log!));
+    await until(() => background.running().length === 0);
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "started\nover\n" });
   });
 });
@@ -136,11 +142,11 @@ const alive = (pid: number) => {
 };
 const sh = (path: string) => path.replaceAll("\\", "/");
 const pidOf = async (file: string) => {
-  for (let tries = 0; tries < 100 && !(existsSync(file) && readFileSync(file, "utf8").trim() !== ""); tries++) await pause(20);
+  await until(() => existsSync(file) && readFileSync(file, "utf8").trim() !== "");
   return Number(readFileSync(file, "utf8"));
 };
 
-describe("moving a command, against a stop and an abort", { timeout: 30_000 }, () => {
+describe("moving a command, against a stop and an abort", () => {
 
   it("moves nothing when the bot stops while a move is kept; the stop ends the command with the call", async () => {
     let release!: () => void;
@@ -195,9 +201,8 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     const pid = await pidOf(file);
     gated = true;
     const closed = background.close();
-    await pause(500);
+    await until(() => alive(pid) !== true);
     expect(state.commands["41"]).not.toHaveProperty("stoppedByPots");
-    expect(alive(pid)).not.toBe(true);
     release();
     await closed;
     expect(state.commands["41"]!.stoppedByPots).toBeTypeOf("number");
@@ -213,7 +218,7 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
     background.setWaiting(true);
     await run("echo before; sleep 0.5; echo after");
     fail = true;
-    await pause(1_500);
+    await until(() => ended.length > 0);
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "before\nafter\n" });
     expect(ended).toEqual(["41"]);
   });
@@ -254,20 +259,20 @@ describe("moving a command, against a stop and an abort", { timeout: 30_000 }, (
   });
 });
 
-describe("moving a command, against the disk, the database and a stop that takes long", { timeout: 30_000 }, () => {
+describe("moving a command, against the disk, the database and a stop that takes long", () => {
 
   it("tells the end of a command that ended while its move was kept only once its output file has its output", async () => {
     let release!: () => void;
     let atEnd: string | undefined;
-    const { background, run } = setUp(new Promise((resolve) => (release = resolve)), undefined, undefined, {
+    const { background, ended, run, over } = setUp(new Promise((resolve) => (release = resolve)), undefined, undefined, {
       onEnded: (_task, record) => (atEnd = record?.log && existsSync(record.log) ? readFileSync(record.log, "utf8") : undefined),
     });
     background.setWaiting(true);
     const result = run("echo before; sleep 0.5; echo after");
-    await pause(1_200);
+    await until(over);
     release();
     await result;
-    await pause(300);
+    await until(() => ended.length > 0);
     expect(atEnd).toBe("before\nafter\n");
   });
 
@@ -278,13 +283,13 @@ describe("moving a command, against the disk, the database and a stop that takes
     for (const name of ["TMPDIR", "TMP", "TEMP"]) process.env[name] = join(blocker, "tmp");
     try {
       let release!: () => void;
-      const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+      const { background, state, ended, run, over } = setUp(new Promise((resolve) => (release = resolve)));
       background.setWaiting(true);
       const result = run("echo before; sleep 0.5; echo after");
-      await pause(1_200);
+      await until(over);
       release();
       await result;
-      await pause(300);
+      await until(() => ended.length > 0);
       const record = state.commands["41"]!;
       expect(record.outcome!.logNote).toMatch(/^Its output file .* is incomplete: /);
       const text = renderCommandEnded(record, { restarted: false }, STATUS);
@@ -328,17 +333,17 @@ describe("moving a command, against the disk, the database and a stop that takes
     });
     background.setWaiting(true);
     await run("echo work-done; sleep 0.3");
-    for (let tries = 0; tries < 100 && fails > 0; tries++) await pause(10);
+    await until(() => fails === 0);
     await background.close();
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "work-done\n" });
   });
 
   it("names pi's spill file at the stop when pi began it while the move was kept", async () => {
     let release!: () => void;
-    const { background, state, run } = setUp(new Promise((resolve) => (release = resolve)));
+    const { background, state, run, shown } = setUp(new Promise((resolve) => (release = resolve)));
     background.setWaiting(true);
-    const result = run("echo start; sleep 0.4; head -c 100000 /dev/zero | tr '\\0' a | fold -w 99; sleep 10");
-    await pause(1_200);
+    const result = run("echo start; sleep 0.4; head -c 100000 /dev/zero | tr '\\0' a | fold -w 99; echo spilled; sleep 10");
+    await until(() => shown().includes("spilled"));
     release();
     await result;
     await background.close();
@@ -349,10 +354,10 @@ describe("moving a command, against the disk, the database and a stop that takes
   });
 
   it("names pi's spill file, not an incomplete note, when Pots' file failed before pi's spill began", async () => {
-    const { background, state, run } = setUp(undefined, undefined, undefined, { breakLog: () => true });
+    const { background, state, ended, run } = setUp(undefined, undefined, undefined, { breakLog: () => true });
     background.setWaiting(true);
     await run("echo start; sleep 0.4; echo mid; sleep 0.2; head -c 100000 /dev/zero | tr '\\0' b | fold -w 99; echo end");
-    await pause(1_500);
+    await until(() => ended.length > 0);
     const record = state.commands["41"]!;
     expect(record.outcome!.logNote).toBeUndefined();
     expect(readFileSync(record.log!, "utf8").length).toBeGreaterThan(100_000);
@@ -369,12 +374,12 @@ describe("moving a command, against the disk, the database and a stop that takes
   });
 
   it("does not call Pots' file the whole output when the tail dropped its start before the move", async () => {
-    const { background, state, run, shown } = setUp();
+    const { background, state, ended, run, shown } = setUp();
     const result = run(`node -e "process.stdout.write('HEAD\\n'); process.stdout.write(Buffer.alloc(30000, 0xff)); process.stdout.write('\\nTAIL\\n')"; sleep 0.6; echo AFTER`);
     await until(() => shown().includes("TAIL"));
     background.setWaiting(true);
     await result;
-    await pause(1_200);
+    await until(() => ended.length > 0);
     const record = state.commands["41"]!;
     expect(record.outcome!.logNote).toBe(`Its output file ${record.log} misses the start of the output.`);
     expect(renderCommandEnded(record, { restarted: false }, STATUS)).not.toContain("whole output in");
@@ -385,12 +390,9 @@ describe("the process of a command", () => {
   it("is in the environment while the command runs, and leads its process group", async () => {
     const env = new NodeExecutionEnv({ cwd: process.cwd() });
     const stop = new AbortController();
-    const result = env.exec("sleep 5", {}, withAbortSignal(stop.signal, BACKGROUND_CONTEXT));
+    const result = env.exec("sleep 60", {}, withAbortSignal(stop.signal, BACKGROUND_CONTEXT));
     let pid: number | undefined;
-    for (let tries = 0; pid === undefined && tries < 50; tries++) {
-      pid = commandPid(env);
-      if (pid === undefined) await pause(50);
-    }
+    await until(() => (pid = commandPid(env)) !== undefined);
     expect(pid).toBeTypeOf("number");
     expect(() => process.kill(pid!, 0)).not.toThrow();
     if (process.platform === "win32") stop.abort();

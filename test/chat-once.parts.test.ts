@@ -116,7 +116,7 @@ function run(home: string, args: readonly string[]): Promise<{ status: number | 
   });
 }
 
-it.each(["notice then answer", "early answer", "notice only"])("chat -m waits until its message reached the bot, held past two quiet seconds by polls of the command itself: %s", { timeout: 30_000 }, async (order) => {
+it.each(["notice then answer", "early answer", "notice only"])("chat -m waits until its message reached the bot, held past two quiet seconds by polls of the command itself: %s", async (order) => {
   const release = Promise.withResolvers<void>();
   let polls = 0;
   let waiting = false;
@@ -170,7 +170,7 @@ it.each(["notice then answer", "early answer", "notice only"])("chat -m waits un
   );
 });
 
-it("chat -m says at once that the terminal channel's wakeFrom keeps its message from waking the bot", { timeout: 30_000 }, async () => {
+it("chat -m says at once that the terminal channel's wakeFrom keeps its message from waking the bot", async () => {
   await withBot(
     {
       wakeFrom: [`${CHANNEL.id}:@someone-else`],
@@ -190,7 +190,7 @@ it("chat -m says at once that the terminal channel's wakeFrom keeps its message 
   );
 });
 
-it("chat -m changes nothing on a gateway older than itself, not even what it showed, and says to restart it", { timeout: 30_000 }, async () => {
+it("chat -m changes nothing on a gateway older than itself, not even what it showed, and says to restart it", async () => {
   const home = mkdtempSync(join(tmpdir(), "pots-chat-once-"));
   const dir = join(home, "bots", "ada");
   mkdirSync(dir, { recursive: true });

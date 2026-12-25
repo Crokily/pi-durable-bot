@@ -16,6 +16,7 @@ import { retryTimes } from "../src/pages/links.ts";
 import { recordWakes } from "./support/wakes.ts";
 import { QuickTunnel } from "../src/pages/tunnel.ts";
 import { waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const DAY = 86_400_000;
 const dirs: string[] = [];
@@ -278,7 +279,7 @@ describe("password links", () => {
       const link = await f.pages.createSecretLink({ file: "r.env", keys: ["A"] });
       f.failWakes = 1;
       expect(await f.pages.submitSecret(link.token, form({ A: "kept" }))).toBe("saved");
-      await vi.waitFor(() => expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]), { timeout: 2_000, interval: 10 });
+      await vi.waitFor(() => expect(f.woke.map((wake) => wake.requestId)).toEqual(["secret:S1"]), { interval: 10 });
       expect(await f.sql.get("SELECT state FROM bot_secret_links")).toEqual({ state: "used" });
     } finally {
       retryTimes.ms = [1_000, 5_000, 30_000, 60_000];
@@ -510,9 +511,9 @@ describe("the Quick Tunnel", () => {
     writeFileSync(join(dir, "change-2"), "");
     const quick = make();
     expect(await quick.ensure()).toBe("https://run-1-fake.trycloudflare.com");
-    await waitFor(() => quick.address === "https://run-2-fake.trycloudflare.com", { what: "the second run's address", timeout: 5_000 });
+    await waitFor(() => quick.address === "https://run-2-fake.trycloudflare.com", { what: "the second run's address" });
     expect(messages).toContain("quick tunnel ended");
-    await waitFor(() => quick.address === "https://changed-2-fake.trycloudflare.com", { what: "the changed address", timeout: 5_000 });
+    await waitFor(() => quick.address === "https://changed-2-fake.trycloudflare.com", { what: "the changed address" });
     expect(await quick.ensure()).toBe("https://changed-2-fake.trycloudflare.com");
   });
 
@@ -546,7 +547,7 @@ describe("the Quick Tunnel", () => {
     const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     try {
       await make().ensure();
-      await waitFor(() => !running(left.pid!), { what: "the left cloudflared to stop", timeout: 5_000 });
+      await waitFor(() => !running(left.pid!), { what: "the left cloudflared to stop" });
       await tunnel!.stop();
       writeFileSync(join(dir, "cloudflared.pid"), `${unrelated.pid}\n${join(dir, "cloudflared.yml")}\n`);
       await make().ensure();
@@ -609,7 +610,7 @@ describe("the page host", () => {
     writeFileSync(join(dir, "cloudflared.pid"), `${left.pid}\n${join(dir, "cloudflared.yml")}\n`);
     try {
       await host().start();
-      await waitFor(() => !running(left.pid!), { what: "the left tunnel to stop", timeout: 5_000 });
+      await waitFor(() => !running(left.pid!), { what: "the left tunnel to stop" });
       expect(existsSync(join(dir, "cloudflared.pid"))).toBe(false);
     } finally {
       left.kill("SIGKILL");
@@ -817,7 +818,7 @@ describe.skipIf(!process.env.POTS_TEST_NETWORK)("the real cloudflared", { timeou
       const address = await tunnel.ensure();
       expect(address).toMatch(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
       let body = "";
-      for (let i = 0; i < 10 && body !== "hello through the tunnel"; i++) {
+      for (let i = 0; i < WAIT_MS / 2_000 && body !== "hello through the tunnel"; i++) {
         body = await fetch(address)
           .then((response) => response.text())
           .catch(() => "");

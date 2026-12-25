@@ -28,6 +28,7 @@ import type {
 import { beforePost, nestedOf, NotSent } from "../../core/channel.ts";
 import { expandHome, readSecrets } from "../../core/env-file.ts";
 import { noForm, onceId, parseFormId } from "../../core/forms.ts";
+import { download } from "../../core/request.ts";
 import { linkBareUrls, type UrlTouch } from "../markdown.ts";
 import { savedStarts } from "../saved-starts.ts";
 import { GatewaySlackAdapter, keepEmphasis, markdownOfAst, SEND_EVENT_TYPE } from "./sdk.ts";
@@ -953,7 +954,7 @@ class SlackChannel implements ChannelAdapter {
     const slack = url.protocol === "https:" && /(^|\.)(slack|slack-files)\.com$/.test(url.hostname);
     const fake = this.#apiUrl !== undefined && url.origin === new URL(this.#apiUrl).origin;
     if (!slack && !fake) throw new Error(`not a Slack file URL: ${url.origin}`);
-    const response = await fetch(url, { headers: { authorization: `Bearer ${this.#botToken}` }, signal });
+    const response = await download("Slack", url, this.#requests.timeout, { headers: { authorization: `Bearer ${this.#botToken}` }, signal });
     if (!response.ok || !response.body) throw new Error(`Slack answered ${response.status} ${response.statusText}`);
     // Without files:read, Slack answers with an HTML page instead of the file: https://github.com/slackapi/node-slack-sdk/issues/308#issuecomment-782969739
     if (response.headers.get("content-type")?.startsWith("text/html") && !file.type?.startsWith("text/html")) {
@@ -1104,10 +1105,10 @@ function tsToMs(ts: string | undefined): number {
   return Number.isFinite(value) ? Math.round(value * 1000) : Date.now();
 }
 
-async function* paginate<T extends { response_metadata?: { next_cursor?: string } }>(fetch: (cursor?: string) => Promise<T>): AsyncGenerator<T> {
+async function* paginate<T extends { response_metadata?: { next_cursor?: string } }>(ask: (cursor?: string) => Promise<T>): AsyncGenerator<T> {
   let cursor: string | undefined;
   do {
-    const page = await fetch(cursor);
+    const page = await ask(cursor);
     yield page;
     cursor = page.response_metadata?.next_cursor || undefined;
   } while (cursor);

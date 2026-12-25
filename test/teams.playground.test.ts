@@ -53,7 +53,7 @@ describe("Teams in HTTP mode, through the gateway", () => {
       const answer = await fetch(endpoint(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(activity) });
       expect(answer.status).toBe(200);
       const logged = () => gateway.query<{ kind: string; place: string; person: string; text: string }>("SELECT kind, place, person, text FROM gw_events WHERE channel = 'teams' AND kind <> 'connection' ORDER BY id");
-      await waitFor(() => logged().some((row) => row.kind === "message" && row.text.startsWith("ack:")), { timeout: 20_000, what: "the bot's answer in the log" });
+      await waitFor(() => logged().some((row) => row.kind === "message" && row.text.startsWith("ack:")), { what: "the bot's answer in the log" });
       const activities = fake.requested("POST", "/teams/v3/conversations/.*/activities");
       const typing = activities.filter((request) => request.body.type === "typing");
       expect(typing.length).toBeGreaterThanOrEqual(1);
@@ -72,7 +72,7 @@ describe("Teams in HTTP mode, through the gateway", () => {
     } finally {
       await fake.close();
     }
-  }, 40_000);
+  });
 
   it("is not on the page server, and refuses a request through a proxy", async () => {
     expect((await fetch(`http://127.0.0.1:${pagePort()}/channel/${BOT}/teams`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(404);

@@ -7,13 +7,14 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
 
 function scopesWork(): boolean {
   if (process.platform !== "linux") return false;
   try {
-    execFileSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--", "true"], { stdio: "ignore", timeout: 10_000 });
+    execFileSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--", "true"], { stdio: "ignore", timeout: WAIT_MS });
     return true;
   } catch {
     return false;
@@ -25,7 +26,7 @@ const SCOPES = scopesWork();
 function expansionWorks(): boolean {
   if (!SCOPES) return false;
   try {
-    const out = execFileSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--expand-environment=yes", "--", "echo", "${HOME}"], { encoding: "utf8", timeout: 10_000 });
+    const out = execFileSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--expand-environment=yes", "--", "echo", "${HOME}"], { encoding: "utf8", timeout: WAIT_MS });
     return out.trim() === process.env.HOME;
   } catch {
     return false;
@@ -121,13 +122,13 @@ async function asService(use: (service: Service) => Promise<void>): Promise<void
   const env = Object.entries({ ...process.env, POTS_HOME: gateway.home, PI_CODING_AGENT_DIR: join(gateway.home, "pi"), NO_COLOR: "1" }).flatMap(([name, value]) =>
     value === undefined || /^(DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|_)$/.test(name) || /\n/.test(value) ? [] : [`--setenv=${name}=${value}`],
   );
-  execFileSync("systemd-run", ["--user", "--quiet", "--collect", `--unit=${unit}`, "-p", "UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS", ...env, process.execPath, POTS, "start"], { timeout: 10_000 });
+  execFileSync("systemd-run", ["--user", "--quiet", "--collect", `--unit=${unit}`, "-p", "UnsetEnvironment=DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS", ...env, process.execPath, POTS, "start"], { timeout: WAIT_MS });
   try {
     const potsOk = async (...args: string[]) => {
       const result = await gateway.run(args);
       if (result.status !== 0) throw new Error(result.stderr);
     };
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + WAIT_MS;
     for (;;) {
       try {
         await potsOk("routine", "add", "leave", "--every", "1s", "--run", `[ -e left ] || { : > left; ${LEAVE}; }`);

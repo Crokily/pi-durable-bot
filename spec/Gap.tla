@@ -14,7 +14,7 @@
 (* So the gap starts at the last message that came over the connection,    *)
 (* not at the loss. What Pots reads or sends itself is in the inbox too,   *)
 (* but it did not come over the connection and does not count: the row     *)
-(* says which it is (gw_inbox.heard).                                      *)
+(* says which it is (gw_inbox.heard, from src/gateway/gateway.ts).         *)
 (*                                                                         *)
 (* A read asks for the list of places once, at its start, and may leave    *)
 (* out a place whose newest message in that list is old (Discord). So a    *)
@@ -28,6 +28,8 @@
 (* is), and a platform that itself sends again what the connection missed  *)
 (* and says so after it did (Discord). There the gap is dropped unless an  *)
 (* earlier one was still open.                                             *)
+(* What a channel cannot read later is lost when it comes in a gap: a      *)
+(* comment on a Feishu document, a click on a card there.                  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 

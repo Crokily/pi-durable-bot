@@ -29,9 +29,14 @@
 (* While the run sleeps, once the failing is long enough to tell, Pots     *)
 (* posts one line in the place: send ID per outage, kept in the outbox     *)
 (* before the post. When the run stops, Pots posts the line that says so.  *)
-(* At the next start, a line a crash left unclear goes again with its send *)
-(* ID: the stuck line while the run still waits, the ended line while no   *)
-(* run has followed the stopped one.                                       *)
+(* A line that did not go out, or whose outcome is not known (the post     *)
+(* failed, or the process died), goes again with its send ID when it is    *)
+(* due again: the stuck line while the run still waits, after a failed try *)
+(* or at the next start, and the ended line at the next start while no run *)
+(* has followed the stopped one. While the model is down, no bot can       *)
+(* decide whether to repeat it, and a missing line does more harm than one *)
+(* that comes twice. So where the channel cannot say whether a line went   *)
+(* out, it may come twice.                                                 *)
 (*                                                                         *)
 (* When the model answers after a failing long enough to tell, the request *)
 (* carried a note, and Pots keeps the note in the journal before it keeps  *)
@@ -43,9 +48,24 @@
 (*   a try like any other; one that named a far time is a "spent" one.     *)
 (* - A check, a request that goes out while the model is held, can come at *)
 (*   any try: Pots lets one out at most once a minute.                     *)
-(* - The outbox sends a send ID once (Outbox.tla), and a place's posts go  *)
-(*   out in the order of the sends. Only after finding the places to tell *)
-(*   does a line enter that order. The bot can answer in the meantime.    *)
+(* - The outbox sends the agent's answer once (Outbox.tla), and a place's *)
+(*   posts go out in the order of the sends. Only after finding the places *)
+(*   to tell does a line enter that order. The bot can answer in the       *)
+(*   meantime.                                                             *)
+(* - With CanLook, findSent is exact, or it fails and the line waits until *)
+(*   it is due again (Slack, a comment on a Feishu document). Email is     *)
+(*   without CanLook here: no copy in the Sent folder does not prove that  *)
+(*   the line did not go out, so it is posted again. Discord and a Feishu  *)
+(*   chat drop a repeat for some time; this model does not show that.      *)
+(* - A post that failed does not reach the platform later.                 *)
+(*                                                                         *)
+(* Not modelled:                                                           *)
+(* - A try that waits because another request of the bot (a child's, the    *)
+(*   judge's) was told a near time. It fails without a request, and in the *)
+(*   journal it is newer than a stop, so OneTryAfterStop does not hold for *)
+(*   the tries after it.                                                   *)
+(* - More than one outage. A stuck line of an earlier one can keep a later *)
+(*   one's from the place (src/gateway/log.ts lineId).                     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -54,6 +74,8 @@ CONSTANTS
     StopTries,    \* failed tries in a row at which the run stops (9, MAX_TRIES of src/core/outage.ts)
     CostlyTries,  \* failures that may have cost money at which the run stops (3, COSTLY_TRIES of src/core/outage.ts)
     Notice,       \* failures after which the failing is told (a minute)
+    CanLook,      \* TRUE: the channel can say whether a line went out (findSent)
+    MaxFailedPosts, \* how many posts of a line fail
     MaxCrashes
 
 \* A failure that passes, one that may have cost money, one whose response named a near time, one that says the usage
@@ -67,16 +89,19 @@ Lines == {"stuck", "ended", "unchecked"}
 VARIABLES
     journal,   \* durable: the conversation after the wake: "fail", "costly", "known", "stop", "cut", "note", "answer"
     platform,  \* the place's messages in order: "stuck", "ended" and "unchecked" (Pots' lines) and "answer" (the agent's)
-    outbox,    \* durable: each line's send ID, "none", "sending" or "sent"
+    outbox,    \* durable: each line's send ID, "none", "sending", "unsent" (it surely did not go out) or "sent"
     pc,        \* "request": a try is due; "sleep": waits to try again; "ended": stopped; "noted": the note is kept, the answer not yet; "done"
     note,      \* in memory: the request that is out carries a note
     preparing, \* in memory: Pots is finding the places to tell
     queue,     \* in memory: the place's outbox line, both notices and the agent's send
+    post,      \* in memory: the line at the head is about to be posted: "new", "again" (it may have gone out before) or "none"
+    failed,    \* posts of lines that failed
+    unclear,   \* without CanLook: posts of lines that reached the platform, and Pots did not learn it
     hold,      \* in memory: "none"; "checking": Pots holds the model's requests and pings it; "unchecked": holds them, no pings
     tries,
     crashes
 
-posting == <<preparing, queue>>
+posting == <<preparing, queue, post, failed, unclear>>
 vars == <<journal, platform, outbox, pc, note, posting, hold, tries, crashes>>
 
 Init ==
@@ -87,6 +112,9 @@ Init ==
     /\ note = FALSE
     /\ preparing = {}
     /\ queue = <<>>
+    /\ post = "none"
+    /\ failed = 0
+    /\ unclear = 0
     /\ hold = "none"
     /\ tries = 1
     /\ crashes = 0
@@ -219,62 +247,104 @@ KeepAnswer ==
 Prepare(l) ==
     /\ l = "stuck" => pc = "sleep" /\ FailCount(journal) >= Notice
     /\ l = "ended" => pc = "ended"
-    /\ l = "unchecked" => hold = "unchecked" /\ pc = "ended" /\ outbox[l] = "none" /\ \E told \in {"stuck", "ended"} : outbox[told] # "none"
+    /\ l = "unchecked" => hold = "unchecked" /\ pc = "ended" /\ \E told \in {"stuck", "ended"} : outbox[told] # "none"
     /\ outbox[l] # "sent"
     /\ l \notin preparing \cup Range(queue)
     /\ preparing' = preparing \cup {l}
-    /\ UNCHANGED <<journal, platform, outbox, pc, note, queue, hold, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, queue, post, failed, unclear, hold, tries, crashes>>
 
 \* Once ready, a notice takes its place in the same line as the agent's answer.
 QueueLine(l) ==
     /\ l \in preparing
     /\ preparing' = preparing \ {l}
     /\ queue' = Append(queue, l)
-    /\ UNCHANGED <<journal, platform, outbox, pc, note, hold, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, post, failed, unclear, hold, tries, crashes>>
 
 Speak ==
     /\ pc = "done"
     /\ "answer" \notin Range(platform) \cup Range(queue)
     /\ queue' = Append(queue, "answer")
-    /\ UNCHANGED <<journal, platform, outbox, pc, note, preparing, hold, tries, crashes>>
+    /\ UNCHANGED <<journal, platform, outbox, pc, note, preparing, post, failed, unclear, hold, tries, crashes>>
+
+Unlearned == unclear' = IF CanLook THEN unclear ELSE unclear + 1
+
+\* The agent's answer at the head goes out.
+PostAnswer ==
+    /\ queue # <<>> /\ Head(queue) = "answer"
+    /\ platform' = Append(platform, "answer")
+    /\ queue' = Tail(queue)
+    /\ UNCHANGED <<outbox, post, failed, unclear>>
 
 \* At the head, a notice checks for the agent's message in the place (src/gateway/outbox.ts postLine, with
-\* src/gateway/log.ts lineId). If it came already, skip the notice without recording a send. Otherwise keep the send
-\* ID before posting. A send that a crash left unclear uses the same ID.
+\* src/gateway/log.ts lineId). If it came already, skip the notice without recording a send.
+Skip ==
+    /\ queue # <<>> /\ Head(queue) \in Lines /\ post = "none"
+    /\ "answer" \in Range(platform)
+    /\ queue' = Tail(queue)
+    /\ UNCHANGED <<outbox, platform, post, failed, unclear>>
+
+\* Otherwise the outbox reads the record of the send ID. With none, or one that surely did not go out, it keeps the
+\* send ID before posting. For one whose outcome is not known it looks, where the channel can: a line it finds is
+\* recorded as sent, and a look that fails leaves the line for the next time it is due. Where the channel cannot, it
+\* posts the line again.
+Begin ==
+    /\ queue # <<>> /\ Head(queue) \in Lines /\ post = "none"
+    /\ "answer" \notin Range(platform)
+    /\ LET l == Head(queue)
+       IN \/ /\ outbox[l] \in {"none", "unsent"}
+             /\ outbox' = [outbox EXCEPT ![l] = "sending"]
+             /\ post' = "new"
+             /\ UNCHANGED queue
+          \/ /\ outbox[l] = "sending" /\ CanLook /\ l \in Range(platform)
+             /\ outbox' = [outbox EXCEPT ![l] = "sent"]
+             /\ queue' = Tail(queue)
+             /\ UNCHANGED post
+          \/ /\ outbox[l] = "sending" /\ (CanLook => l \notin Range(platform))
+             /\ post' = IF CanLook THEN "new" ELSE "again"
+             /\ UNCHANGED <<outbox, queue>>
+          \/ /\ outbox[l] = "sending" /\ CanLook
+             /\ queue' = Tail(queue)
+             /\ UNCHANGED <<outbox, post>>
+    /\ UNCHANGED <<platform, failed, unclear>>
+
+\* The line goes out and is recorded as sent. Or the post fails: the platform took the line and its answer was lost, or
+\* it did not go out. Only an error that says the post never left (NotSent), of a line that cannot have gone out before,
+\* records that it surely did not go out.
+PostLine ==
+    /\ post # "none"
+    /\ LET l == Head(queue)
+       IN \/ /\ platform' = Append(platform, l)
+             /\ outbox' = [outbox EXCEPT ![l] = "sent"]
+             /\ UNCHANGED <<failed, unclear>>
+          \/ /\ failed < MaxFailedPosts
+             /\ failed' = failed + 1
+             /\ \/ platform' = Append(platform, l) /\ Unlearned /\ UNCHANGED outbox
+                \/ UNCHANGED <<platform, outbox, unclear>>
+                \/ post = "new" /\ outbox' = [outbox EXCEPT ![l] = "unsent"] /\ UNCHANGED <<platform, unclear>>
+    /\ queue' = Tail(queue)
+    /\ post' = "none"
+
 Turn ==
-    /\ queue # <<>>
-    /\ LET first == Head(queue)
-       IN \/ /\ first = "answer"
-             /\ platform' = Append(platform, first)
-             /\ queue' = Tail(queue)
-             /\ UNCHANGED outbox
-          \/ /\ first \in Lines
-             /\ "answer" \in Range(platform)
-             /\ queue' = Tail(queue)
-             /\ UNCHANGED <<outbox, platform>>
-          \/ /\ first \in Lines
-             /\ "answer" \notin Range(platform)
-             /\ IF outbox[first] = "none"
-                THEN /\ outbox' = [outbox EXCEPT ![first] = "sending"]
-                     /\ UNCHANGED <<platform, queue>>
-                ELSE /\ platform' = IF first \in Range(platform) THEN platform ELSE Append(platform, first)
-                     /\ outbox' = [outbox EXCEPT ![first] = "sent"]
-                     /\ queue' = Tail(queue)
+    /\ PostAnswer \/ Skip \/ Begin \/ PostLine
     /\ UNCHANGED <<journal, pc, note, preparing, hold, tries, crashes>>
 
 \* The process dies: what is in memory is gone, also the hold. A try that was out is made again; an answer that had
-\* begun stays in the journal as cut off (cut). A run that kept the note but not the answer asks the model again.
+\* begun stays in the journal as cut off (cut). A run that kept the note but not the answer asks the model again. The
+\* platform may have taken the line whose post was out.
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ note' = FALSE
     /\ preparing' = {}
     /\ queue' = <<>>
+    /\ post' = "none"
     /\ hold' = "none"
     /\ pc' = IF pc = "noted" THEN "request" ELSE pc
     /\ \/ journal' = journal
        \/ (pc = "noted" \/ (pc = "request" /\ ~Spent(journal))) /\ journal' = Append(journal, "cut")
-    /\ UNCHANGED <<platform, outbox, tries>>
+    /\ \/ UNCHANGED <<platform, unclear>>
+       \/ post # "none" /\ platform' = Append(platform, Head(queue)) /\ Unlearned
+    /\ UNCHANGED <<outbox, failed, tries>>
 
 Next ==
     \/ \E kind \in Kinds : Fail(kind)
@@ -296,11 +366,14 @@ Spec ==
 TypeOK ==
     /\ journal \in Seq(Failed \cup {"cut", "note", "answer"})
     /\ platform \in Seq(Lines \cup {"answer"})
-    /\ outbox \in [Lines -> {"none", "sending", "sent"}]
+    /\ outbox \in [Lines -> {"none", "sending", "unsent", "sent"}]
     /\ pc \in {"request", "sleep", "ended", "noted", "done"}
     /\ note \in BOOLEAN
     /\ preparing \subseteq Lines
     /\ queue \in Seq(Lines \cup {"answer"})
+    /\ post \in {"none", "new", "again"}
+    /\ failed \in 0..MaxFailedPosts
+    /\ unclear \in 0..(MaxFailedPosts + MaxCrashes)
     /\ hold \in {"none", "checking", "unchecked"}
     /\ tries \in 1..MaxTries
     /\ crashes \in 0..MaxCrashes
@@ -310,8 +383,15 @@ Positions(seq, item) == {i \in 1..Len(seq) : seq[i] = item}
 \* No line comes after the agent's answer.
 NoLineAfterAnswer == \A i \in Positions(platform, "answer") : \A j \in 1..Len(platform) : j > i => platform[j] = "answer"
 
-\* Each line at most once.
-OneLineEach == \A l \in Lines : Cardinality(Positions(platform, l)) <= 1
+\* Each line at most once where the channel can say whether it went out. Elsewhere, once more at most for each post that
+\* reached the platform and Pots did not learn it.
+OneLineEach ==
+    IF CanLook
+    THEN \A l \in Lines : Cardinality(Positions(platform, l)) <= 1
+    ELSE Count(platform, Lines) - Cardinality(Lines \cap Range(platform)) <= unclear
+
+\* A line that is not recorded, or that Pots says did not go out, is not in the place.
+UnsentIsNotPosted == \A l \in Lines : outbox[l] \in {"none", "unsent"} => l \notin Range(platform)
 
 \* No note twice for the same failures: between two notes, a failure.
 OneNote ==

@@ -4,7 +4,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command } from "effect/cli";
-import { removeDeadStages, stageFor, throughLink } from "../core/builds.ts";
+import { removeWhatDied, stageFor, throughLink } from "../core/builds.ts";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { isNewer, SEMVER } from "../core/release.ts";
 import { PACKAGE_NAME, VERSION } from "../core/version.ts";
@@ -76,7 +76,7 @@ export const update = (installed: Installed, asked?: string) =>
 
     if (target !== version) {
       yield* Console.log(`Updating Pots ${version} to ${target} in ${prefix}…`);
-      yield* Effect.promise(() => removeDeadStages(dirname(root)));
+      yield* Effect.promise(() => removeWhatDied(dirname(root)));
       const stage = stageFor(dirname(root));
       const { ok } = npm(["install", "--global", "--prefix", stage, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
       const now = () => pots(["--version"]).out.replace(/^pots v/, "");

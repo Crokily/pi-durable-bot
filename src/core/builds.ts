@@ -1,4 +1,4 @@
-import { readdir, realpath, rm } from "node:fs/promises";
+import { readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { processRunning } from "./home.ts";
@@ -15,37 +15,45 @@ export function throughLink(file: string, root = ROOT): string {
 
 export const stageFor = (folder: string, pid = process.pid) => join(folder, BUILDS, `stage-${pid}`);
 
-const stagePid = (name: string) => {
-  const pid = /^stage-(\d+)$/.exec(name)?.[1];
-  return pid === undefined ? undefined : Number(pid);
+const held = (name: string) => {
+  const [, by, pid, build] = /^(stage|gateway)-(\d+)(?:-(.+))?$/.exec(name) ?? [];
+  return by === undefined ? undefined : { by, pid: Number(pid), build };
 };
 
-const removeAll = (builds: string, names: readonly string[]) => Promise.all(names.map((name) => rm(join(builds, name), { recursive: true, force: true, maxRetries: 3 }).catch(() => {})));
+const list = (folder: string) => readdir(join(folder, BUILDS)).catch(() => []);
+const remove = (folder: string, names: readonly string[]) =>
+  Promise.all(names.map((name) => rm(join(folder, BUILDS, name), { recursive: true, force: true, maxRetries: 3 }).catch(() => {})));
 
-export async function removeDeadStages(folder: string): Promise<void> {
-  const builds = join(folder, BUILDS);
-  const names = await readdir(builds).catch(() => []);
-  await removeAll(
-    builds,
-    names.filter((name) => {
-      const pid = stagePid(name);
-      return pid !== undefined && (pid === process.pid || !processRunning(pid));
-    }),
+export async function holdBuild(root = ROOT): Promise<void> {
+  if (basename(dirname(root)) !== BUILDS) return;
+  const folder = dirname(dirname(root));
+  await remove(
+    folder,
+    (await list(folder)).filter((name) => held(name)?.pid === process.pid),
   );
+  await writeFile(join(folder, BUILDS, `gateway-${process.pid}-${basename(root)}`), "").catch(() => {});
+}
+
+export async function removeWhatDied(folder: string): Promise<void> {
+  const dead = (await list(folder)).filter((name) => {
+    const hold = held(name);
+    return hold !== undefined && (hold.pid === process.pid ? hold.by === "stage" : !processRunning(hold.pid));
+  });
+  await remove(folder, dead);
 }
 
 export async function removeUnusedBuilds(root = ROOT): Promise<void> {
   const link = throughLink(root, root);
   const folder = dirname(link);
   if (basename(folder) !== "node_modules") return;
-  await removeDeadStages(folder);
-  const builds = join(folder, BUILDS);
-  const names = await readdir(builds).catch(() => []);
+  await removeWhatDied(folder);
+  const names = await list(folder);
+  const holds = names.flatMap((name) => held(name) ?? []);
   const current = await realpath(link).catch(() => undefined);
-  if (current === undefined || names.some((name) => stagePid(name) !== undefined)) return;
-  const used = [current, root].filter((dir) => basename(dirname(dir)) === BUILDS).map((dir) => basename(dir));
-  await removeAll(
-    builds,
-    names.filter((name) => !used.includes(name)),
+  if (current === undefined || holds.some(({ by }) => by === "stage")) return;
+  const used = new Set([basename(current), basename(root), ...holds.map(({ build }) => build)]);
+  await remove(
+    folder,
+    names.filter((name) => !held(name) && !used.has(name)),
   );
 }

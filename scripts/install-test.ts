@@ -195,7 +195,7 @@ const builds = () => (existsSync(join(globalFolder, BUILDS)) ? readdirSync(join(
 
 async function onlyBuildIs(version: string | undefined): Promise<void> {
   const deadline = Date.now() + 180_000;
-  while (builds().join() !== (version ?? "")) {
+  while (builds().filter((name) => !name.startsWith("gateway-")).join() !== (version ?? "")) {
     if (Date.now() > deadline) await failWithLogs(`beside Pots should be ${version ?? "nothing"}, but there is: ${builds().join(", ")}`);
     await pause(1_000);
   }

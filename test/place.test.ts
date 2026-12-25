@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUILDS, removeDeadStages, removeUnusedBuilds, stageFor, throughLink } from "../src/core/builds.ts";
+import { BUILDS, holdBuild, removeUnusedBuilds, removeWhatDied, stageFor, throughLink } from "../src/core/builds.ts";
 import { pause } from "./support/gateway.ts";
 
 const PLACE = fileURLToPath(new URL("../src/cli/place.ts", import.meta.url));
@@ -114,6 +114,16 @@ describe("what is beside Pots", () => {
     expect(builds()).toEqual(["1.0.2"]);
   });
 
+  it("stays while another gateway runs from it, such as one with a POTS_HOME of its own", async () => {
+    for (const version of ["1.0.0", "1.0.1", "1.0.2"]) place(stage(version));
+    const of = (pid: number, version: string) => `gateway-${pid}-${version}`;
+    await holdBuild(join(folder, BUILDS, "1.0.0"));
+    await holdBuild(join(folder, BUILDS, "1.0.1"));
+    writeFileSync(join(folder, BUILDS, of(2_000_000_000, "1.0.0")), "");
+    await removeUnusedBuilds(join(folder, BUILDS, "1.0.2"));
+    expect(builds()).toEqual(["1.0.1", "1.0.2", of(process.pid, "1.0.1")]);
+  });
+
   it("goes as a whole when npm put a folder of its own in the link's place", async () => {
     place(stage("1.0.1"));
     rmSync(link);
@@ -143,7 +153,7 @@ describe("what is beside Pots", () => {
     place(stage("1.0.1"));
     place(stage("1.0.2"));
     stage("1.0.3");
-    await removeDeadStages(folder);
+    await removeWhatDied(folder);
     expect(builds()).toEqual(["1.0.1", "1.0.2"]);
   });
 });

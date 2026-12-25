@@ -10,7 +10,7 @@ import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
 import { renderReleaseNotice } from "./bot/prompt.ts";
-import { removeUnusedBuilds, throughLink } from "./core/builds.ts";
+import { holdBuild, removeUnusedBuilds, throughLink } from "./core/builds.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { ReleaseWatch } from "./core/release.ts";
 import { TIME_SCALE } from "./core/time.ts";
@@ -58,6 +58,7 @@ export async function runGateway(): Promise<void> {
   process.on("SIGTERM", () => onStop("SIGTERM"));
   process.on("SIGINT", () => onStop("SIGINT"));
   const potsCommand = writePotsCommand();
+  await holdBuild();
   const log = print(undefined);
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const availability = new Availability({ authFile: join(getAgentDir(), "auth.json") });

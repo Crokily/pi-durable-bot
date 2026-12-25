@@ -7,7 +7,7 @@ The bot hands longer work to children with its `task` tool, answers the person f
 ## Sub-features
 
 - `child-start` a child starts with a title and a brief, and optionally a model and a thinking level.
-- `child-list` `pots children` lists each child with its thinking level, its model and what it does now.
+- `child-list` `pots children` lists each child with its thinking level, the model the bot chose for it, if it chose one, and what it does now.
 - `child-wake` a child wakes the bot with `pots wake`.
 - `child-result` a child's final message is kept, also across restarts, and wakes no one.
 - `child-stop` `pots children --stop <id>` or `--stop-all` stops children and what they started.
@@ -26,13 +26,13 @@ Preconditions:
 
 - A model script of your own, passed with `verify.ts up <id> --script <file>`. For an `agent` request whose last user message has `child <tag>`, it answers `{calls: [{name: "task", arguments: {action: "start", title: "<tag>", brief: "work on <tag>"}}, {name: "send", arguments: {to: "test:#dm-alice", text: "started <tag>"}}]}`. For a request where `isChild(request)` is true and the last message is the brief, it answers `{call: {name: "bash", arguments: {command: "sleep 30; pots wake --note 'done <tag>'"}}}`, then `{text: "result <tag>"}`. Every other request gets `{text: "done"}`.
 
-- **Start.** Run `verify.ts say <id> dm-alice alice "child c1"`. The platform has `started c1` before the child ends. `model.jsonl` gets a line of kind `child`, and `verify.ts pots <id> children` lists the child with its thinking level and its model `fake/coworker`.
+- **Start.** Run `verify.ts say <id> dm-alice alice "child c1"`. The platform has `started c1` before the child ends. `model.jsonl` gets a line of kind `child`, and `verify.ts pots <id> children` lists the child with its thinking level. With `model: "fake/coworker"` in the script's `task` call, the line names that model too.
 - **It wakes the bot.** After about 30 seconds, an `agent` line of `model.jsonl` has `done c1`, and `verify.ts pots <id> children` shows the child ended.
 - **Stop one.** Start a child whose bash is `sleep 317` (a number nothing else on the computer uses), then run `verify.ts pots <id> children --stop <child ID>`. `pots children` shows it stopped, `pgrep -f "sleep 317"` prints nothing, and no `done` wake comes.
 - **Stop all.** Start two, run `verify.ts pots <id> children --stop-all`. Both stop.
 - **Through a restart.** While a child sleeps, run `verify.ts gateway <id> kill`, then `verify.ts gateway <id> start`. `pots children` lists it again, and it ends with its wake.
 - **Refused model.** Let the script start a child with `model: "fake/none"`. `pots children` lists no new child, and the next request of the bot has a tool result that names the reason.
-- **Tree.** Let a child's script call `task` `start` and then `task` `wait`. `pots children` shows the grandchild under its parent.
+- **Tree.** Let a child's script call `task` `start` and then `task` `wait`. The grandchild's line in `pots children` says `started by` its parent.
 - **Proof.** `pots children` output with `> <evidence>/children.txt` at each step, the `child` lines of `model.jsonl`, `verify.ts pots <id> trace` for the wake (it lists the runs of the children it started).
 
 ## Gotchas

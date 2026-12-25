@@ -717,7 +717,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => model.requests.filter(isPing).length >= 2, { what: "two pings", timeout: 30_000 });
     expect(agentRequests(model)).toHaveLength(9);
     const pings = model.requests.filter(isPing);
-    expect(pings[1]!.at - pings[0]!.at).toBeGreaterThanOrEqual(5 * MINUTE - 50);
+    expect(pings[1]!.at - requests.at(-1)!.at).toBeGreaterThanOrEqual(10 * MINUTE);
     expect(pings[0]).toMatchObject({ maxTokens: 16, messages: [{ role: "user", content: "Reply with OK." }] });
     expect(gateway.sent()).toHaveLength(2);
 

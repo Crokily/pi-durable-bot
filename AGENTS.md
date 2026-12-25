@@ -55,6 +55,6 @@ These need judgment: no check enforces them. Report as P1 a change that:
 - keeps a copy of what pi-durable keeps in Pots' own tables (rule 7);
 - gives a `Spec-unchanged` or `Translations-unchanged` reason that does not hold;
 - adds a test that passes or is skipped on the old code (the `fails-on-base` report) where it should fail there, such as the test of a fix. A test of a new module does not load there;
-- has a test assert a ratio of two measured times, or an upper bound on one: a busy computer makes a wait longer, never shorter. Assert a lower bound from the schedule (#241, #242, #265, run 50296848076);
+- has a test assert a ratio of two measured times, or an upper bound on one: a busy computer makes a wait longer, never shorter. Assert a lower bound from the schedule, measured from what started it: of two arrivals, the first can be the late one (#241, #265, runs 50296848076, 51750581059);
 - promises more than the code does: an every, never, always or once that a case breaks (#334, #352), or a promise corrected in one place and left in another (#330, #335);
 - takes an answer that Pots could not get for "no": a refused search read as no new mail (#187), a failed query as a missing task (#306), a lost answer as nothing sent (#329).

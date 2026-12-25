@@ -1,11 +1,14 @@
-# Pull requests run the checks and the tests on three systems, and TLC for changed models. A pull request of only text
-# and test files runs the related test files, one of pages no code reads runs none (scripts/changes.ts). The manual full
-# run and the release run check all tests, installs and models at one commit. The manual install run only installs.
-# A pull request checks out GitHub's merge with the current base. HEAD^1 is that base; the event's base.sha can be older.
+# A pull request waits for the checks and the tests related to it on three systems, and for TLC on the models it touches.
+# After a merge, main runs all tests and the real installs: that shows what the selection missed, and nobody waits for
+# it. A release and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it
+# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
+# stays where the pull request started, so main's later changes would count as the pull request's.
 name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -24,8 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ref && 'release' || inputs.mode || 'pull-request' }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ref && 'release' || inputs.mode || github.event_name }}
+  # On main the run that goes on ends, and the newest merge waits: https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # What the rest needs to run: scripts/changes.ts.
@@ -34,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      vitest: ${{ steps.changes.outputs.vitest }}
+      tests: ${{ steps.changes.outputs.tests }}
       tla: ${{ steps.changes.outputs.tla }}
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +55,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.vitest != ''
+    if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -62,12 +66,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 2
 
       - uses: ./.github/actions/test-setup
 
       - run: npm run check
 
-      - run: npx vitest ${{ needs.changes.outputs.vitest }}
+      # Vitest follows imports, and no test imports a skill. With no related test, Vitest gets no name and runs all.
+      - name: Run the tests related to a pull request, else all
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git rev-parse --verify HEAD^1)
+            tests=$(npx vitest list --filesOnly --changed "$base")
+            git diff --quiet "$base" HEAD -- skills pi-package || tests="$tests test/skills.test.ts test/pages.test.ts"
+          fi
+          npm test -- $tests
         env:
           POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
 
@@ -75,7 +89,7 @@ jobs:
   # report is in the job's summary and in its artifact fails-on-base. The job fails only when it cannot make the report.
   fails-on-base:
     needs: changes
-    if: needs.changes.outputs.vitest != '' && github.event_name == 'pull_request'
+    if: needs.changes.outputs.tests == 'true' && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -180,10 +194,11 @@ jobs:
             echo "::endgroup::"
           done
 
-  # TLC on each configuration that scripts/changes.ts names: one job each, for changed models on PRs or all on a full run.
+  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes. Not on
+  # main, where a model is as its pull request checked it.
   tla:
     needs: changes
-    if: needs.changes.outputs.tla != '[]'
+    if: needs.changes.outputs.tla != '[]' && !(github.event_name == 'push' && github.ref_name == 'main')
     strategy:
       fail-fast: false
       matrix:

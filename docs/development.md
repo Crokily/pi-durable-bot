@@ -7,8 +7,8 @@ npm run check                              # type check, unused code and comment
 npx vitest run --changed origin/main       # the tests that import what you changed
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
-node scripts/changes.ts origin/main        # which tests and TLA+ models CI runs for your change
-npm test                                   # all tests: CI runs them
+node scripts/changes.ts origin/main        # which jobs and TLA+ models CI runs for your change
+npm test                                   # all tests: main runs them after each merge
 npm run tla                                # all TLA+ models: CI runs the ones your change touches
 ```
 
@@ -16,18 +16,16 @@ npm run tla                                # all TLA+ models: CI runs the ones y
 
 The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, the last step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
 
-Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). `--changed` follows imports: it misses the tests that start `pots` or read a file, so pick those yourself. A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
+Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI (`mode=full` below).
 
-Pull requests run `npm run check` and the tests on Linux, macOS and Windows, and TLC on the models the change touches. `scripts/changes.ts` says which tests:
+A pull request waits for `npm run check` and the tests related to it, on Linux, macOS and Windows (`.github/workflows/ci.yml`), and for TLC on the models it touches. Related are the test files that changed and those that import what changed, as `--changed` finds them. When it finds none, as for `src/bot/bot.ts` alone, all tests run. For a skill, the two tests that read the skills run too. Documentation and media that no code reads run no tests.
 
-- All of them, when the change touches anything not named below. Most tests of the bot run the whole program, so none can be left out for a change of its code.
-- The related ones, when it touches only text and tests: skills, the prompt (`src/bot/prompt.ts`, `src/bot/model-notes.ts`), `test/*.test.ts`, `spec/`, `AGENTS.md` and `.agents/`. These are the changed test files, the tests that import the prompt, and the tests that read the skills.
-- None, when it touches only documentation and media that no code reads.
+Vitest does not see that a test starts `pots` or reads a file, so the related tests can miss a fault that another test finds. After each merge, main runs all tests and the real installs. Nobody waits for that run. While one goes on, only the newest merge waits for the next, so a fault usually shows there within two hours.
 
-The PR does not run the real installs. Run them before merging a change that can affect packaging, install, update or service startup. Use either of these commands from the repo; the branch must be pushed to GitHub:
+A pull request does not run the real installs. When a change can affect packaging, install, update or service startup, run them before you merge. The branch must be on GitHub:
 
 ```sh
-gh workflow run ci.yml --ref <branch> -f mode=install  # install, start, update and remove on all three systems
+gh workflow run ci.yml --ref <branch> -f mode=install  # install, start, update and remove on the three systems
 gh workflow run ci.yml --ref <branch> -f mode=full     # all checks, tests, real installs and TLA+ models
 ```
 
@@ -125,4 +123,4 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 2. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 3. Push the commit and the tag: `git push origin main v0.3.0`.
 
-The tag starts `.github/workflows/release.yml`. It resolves the tag to one commit and runs full CI there, including all Vitest files and real installs on Linux, macOS and Windows. A failing or cancelled check blocks the release. The build packs that same commit after verification. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
+The tag starts `.github/workflows/release.yml`. It runs everything in CI at the tagged commit, and only when all of it passes, it builds and publishes that commit. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.

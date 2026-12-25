@@ -1,6 +1,6 @@
 # Terminal and web chat (`pots chat`)
 
-A person talks with a bot on its computer without a chat app. It uses `pots chat` in a terminal, `pots chat --browser` on a chat page in this computer's browser, or `pots chat --link` for a phone or another computer (a link with a QR code). Both show one conversation, the bot's terminal channel. `pots chat -m <text>` prints what the bot sent since, sends the text and prints the answer. When the bot asks for a secret there, such as a chat app's token, the person types it hidden and it goes into the secrets folder, not the chat. A chat link binds to the first browser that presses `Start`, and ends at `Done` or a day after the last action on it.
+A person talks with a bot on its computer without a chat app. It uses `pots chat` in a terminal, `pots chat --browser` on a chat page in this computer's browser, or `pots chat --link` for a phone or another computer (a link with a QR code). Both show one conversation, the bot's terminal channel. `pots chat -m <text>` prints what the bot sent since, sends the text and prints the answer. When the bot asks for a secret there, such as a chat app's token, the person types it hidden and it goes into the secrets folder, not the chat. A chat link binds to the first browser that presses `Start`, and ends at `Done`, a day after the last action on it, or an hour after it was made if nobody opens it.
 
 **Surfaces.** Verifiable here: `pots chat -m`, `pots chat` in tmux, the chat page in headless Chrome, Firefox and WebKit at desktop and phone width, at a local link or through the Quick Tunnel. Not reachable: a real phone, macOS and Windows terminals.
 
@@ -30,7 +30,7 @@ Preconditions:
 - **Live.** In the run's shell (README) in tmux, run `chat`. `tmux send-keys -t <id>-tty "hello" Enter`, then `tmux capture-pane -p -t <id>-tty` shows the answer under the message. Run both in a shell of the run: the session is on the run's own tmux server.
 - **Chat page.** Run `verify.ts pots <id> chat --browser`. It prints a link at `http://127.0.0.1:<port>/c/...`. A journey that opens `LINK` presses `Start`, types in the message box, presses `Send` and waits for the bot's answer. The journal has `POST /c/[link]/start` and `POST /c/[link]/send` with status 200, and `verify.ts db <id> "SELECT state, started_at, local FROM bot_chat_links"` has the link started.
 - **Phone.** Run the same journey with `--width 390 --height 844`.
-- **Same conversation.** After the page, run `verify.ts pots <id> chat -m again --timeout 100`. It prints the page's exchange first.
+- **Same conversation.** After the page, run `verify.ts pots <id> chat -m again --timeout 100`. It first prints what the bot said on the page.
 - **Second browser.** Open the link in a second context of the journey. That page says `This link is open in another browser`.
 - **Secret.** With a model script whose answer to `token please` is `{call: {name: "call", arguments: {channel: "terminal", method: "ask-secret", params: {text: "Paste the demo key", file: "demo.env", keys: ["DEMO_KEY"]}}}}`, send `token please` on the page. A hidden field `DEMO_KEY` shows; fill it and save. `grep -c '^DEMO_KEY=' <home>/secrets/demo.env` prints 1, and `grep -rlF '<the value>' <evidence> <bot>` finds nothing.
 - **Done.** Press `Done`. The link then shows `Chat link closed`.

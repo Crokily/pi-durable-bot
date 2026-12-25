@@ -997,6 +997,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
       expect(ping?.at).toBeGreaterThanOrEqual(reset);
     }
     expect(gateway.sent()[1]).toMatchObject({ place: "dm-alice", text: "ack: [wake] your model answers again" });
+    await waitFor(() => failedRuns() === 3, { what: "the helper's second stop, after it went on at the reset" });
     forget();
   });
 

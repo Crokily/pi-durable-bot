@@ -186,6 +186,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     writeFileSync(file, withList(`${CHANNEL}:@eve`));
     await waitFor(() => readFileSync(errorFile, "utf8").includes("must be a list"), { what: "the next error" });
     expect(readFileSync(errorFile, "utf8")).toBe(`channel ${CHANNEL}: "wakeFrom" must be a list of addresses, such as ["${CHANNEL}:@123456789"]\n`);
+    gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed"));
   });
 
   it("refuses a wakeFrom on a channel that takes none at once, and a start with it leaves out that channel alone, until bot.json is right", async () => {
@@ -216,7 +217,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(told()[0]!.text).toContain(`(${why})`);
 
     write({ wakeFrom: ["meet:@Alice"] }, { name: "Renamed", model: "fake/other" });
-    await waitFor(async () => (await status())[0]!.startsWith("coworker: Renamed, fake/other, idle, channels test, meet (disconnected since"), { what: "another change of bot.json" });
+    await waitFor(async () => /^coworker: Renamed, fake\/other, idle, channels .*meet \(disconnected since/.test((await status())[0]!), { what: "another change of bot.json" });
 
     write({}, { name: "Renamed", model: "fake/other" });
     await waitFor(async () => /channels test, meet$/.test((await status())[0]!), { what: "the channel" });

@@ -257,7 +257,7 @@ irm https://pots.sh/install.ps1 | iex
 | `pots admin <command>` | Windows：以管理员身份运行命令，不弹 Windows 的提示；`--check` 看能不能用，`--setup` 向 Windows 申请一次 |
 | `pots children [--stop <id> \| --stop-all]` | bot 为较长的活启动的子 agent：每个的 thinking 等级、bot 给它选的模型、正在干活的那些在做什么；也可以停掉它们 |
 
-升级：运行 `pots update`。如果 `pots` 跑不起来，或者版本太旧、还没有这个命令，就再运行一次安装命令。
+升级：运行 `pots update`。它在旧版本旁边装新版本，新版本装完整之前，旧版本一直在。更新中途断了，就再运行一次。如果 `pots` 跑不起来，或者版本太旧、还没有这个命令，就再运行一次安装命令。
 
 Pots 每天向 npm 查一次最新版本，请求里只有包名。查到新版后，`pots status` 会显示。你私聊的第一个 bot 觉得新版对你有用，才会在聊天时顺带提一句。你同意后，它会升级 Pots，重启这台电脑上的所有 bot。你说「先不升」或没回，即使又出了新版，它也不再问。只有你升级之后，才会有下一次提醒，两次至少隔一周。
 

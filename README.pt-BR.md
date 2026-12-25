@@ -257,7 +257,7 @@ Para adicionar outro bot, peça a um bot que você já tem para criar um ou rode
 | `pots admin <command>` | No Windows, roda um comando como administrador sem abrir o aviso do sistema; `--check` indica se funciona e `--setup` pede a permissão ao Windows uma vez |
 | `pots children [--stop <id> \| --stop-all]` | Lista os agentes filhos criados para tarefas demoradas, com o nível de raciocínio, o modelo escolhido pelo bot e o que cada agente ativo está fazendo; também permite interrompê-los |
 
-Para atualizar, rode `pots update`. Se o `pots` não rodar, ou for antigo demais para ter esse comando, rode a linha de instalação de novo.
+Para atualizar, rode `pots update`. Ele monta a versão nova ao lado da antiga, que fica até a nova estar completa. Se uma atualização for interrompida, rode de novo. Se o `pots` não rodar, ou for antigo demais para ter esse comando, rode a linha de instalação de novo.
 
 Uma vez por dia, o Pots consulta o npm. O pedido leva só o nome do pacote. Se o Pots encontrar uma atualização, ela aparece em `pots status`. O primeiro bot com quem você conversar em particular pode mencionar a novidade se ela for útil para você. Com a sua aprovação, ele atualiza o Pots e reinicia todos os bots neste computador. Se você disser "agora não" ou não responder, ele não insiste, mesmo que saiam outras versões. O Pots só volta a sugerir uma atualização depois que você atualizar e passar pelo menos uma semana desde a última sugestão.
 

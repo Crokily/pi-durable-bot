@@ -41,6 +41,7 @@ A rule that a check enforces is here, with the past mistake the check catches. W
 | Code in `src/`, `scripts/` and `test/` has a comment only when it links its source; say the rest with a name, a type or a test | `npm run check`, `scripts/comments.ts` | `b3b42c7` had 6,737 comments |
 | A pull request that changes only documentation that no code reads does not wait for the tests | CI job `changes` | #239 `6897ff8` changed only the READMEs |
 | README.zh-CN.md and README.pt-BR.md say what README.md says | `npm run check` and CI job `changes`, `scripts/docs.ts` | #249 `26f34af`, #344 `fcbb918` and 4 more changed README.md alone |
+| A request to a chat app has a time limit | `src/core/request.ts` takes none without one; `npm run check`, `scripts/time-limits.ts`, refuses a bare `fetch` | in `4f1fd7c^` and `b3e7c73^` one held up a place's sends for 300 s |
 
 ## Code Review Rules
 

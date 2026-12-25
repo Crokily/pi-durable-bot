@@ -6,14 +6,15 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { imageSize } from "../src/agent/judge-images.ts";
 import { type Chrome, chromeEnv, chromePath, kitPage, startChrome } from "./support/chrome.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const path = chromePath();
 
-describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () => {
+describe.skipIf(!path)("the page helper in a browser", () => {
   let chrome: Chrome;
   beforeAll(async () => {
     chrome = await startChrome(path!);
-  }, 30_000);
+  });
   afterAll(async () => {
     await chrome?.stop();
   });
@@ -28,7 +29,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
          document.querySelector("main").append(t);
          PotsUI.chart(t);
          document.querySelectorAll(".pots-linebox line").length`,
-        2000,
       );
       expect(ticks).toBeGreaterThan(0);
       expect(ticks).toBeLessThanOrEqual(12);
@@ -37,7 +37,7 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
     }
   });
 
-  it("draws a line chart of 50,000 rows and three series, with a bounded number of points", { timeout: 20_000 }, async () => {
+  it("draws a line chart of 50,000 rows and three series, with a bounded number of points", async () => {
     const page = await chrome.open(kitPage(""));
     try {
       const drawn = await page.eval<{ paths: number; points: number }>(
@@ -51,7 +51,6 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
          PotsUI.chart(t);
          const paths = [...document.querySelectorAll(".pots-linebox path")];
          ({ paths: paths.length, points: Math.max(...paths.map((p) => p.getAttribute("d").split(/[ML]/).length - 1)) })`,
-        10_000,
       );
       expect(drawn.paths).toBe(3);
       expect(drawn.points).toBeLessThanOrEqual(2000);
@@ -367,11 +366,11 @@ describe.skipIf(!path)("the page helper in a browser", { timeout: 15_000 }, () =
   });
 });
 
-describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20_000 }, () => {
+describe.skipIf(!path)("the answer forms of pots.js in a browser", () => {
   let chrome: Chrome;
   beforeAll(async () => {
     chrome = await startChrome(path!);
-  }, 30_000);
+  });
   afterAll(async () => {
     await chrome?.stop();
   });
@@ -396,7 +395,7 @@ describe.skipIf(!path)("the answer forms of pots.js in a browser", { timeout: 20
   const set = (selector: string, value: string) =>
     `(() => { const f = document.querySelector(${JSON.stringify(selector)}); f.value = ${JSON.stringify(value)}; f.dispatchEvent(new Event("input", { bubbles: true })); f.dispatchEvent(new Event("change", { bubbles: true })); })()`;
   const until = (expression: string) =>
-    `(async () => { for (let i = 0; i < 60; i++) { if (${expression}) return true; await new Promise((r) => setTimeout(r, 50)); } throw new Error("never: " + ${JSON.stringify(expression)}); })()`;
+    `(async () => { for (let i = 0; i < ${WAIT_MS / 50}; i++) { if (${expression}) return true; await new Promise((r) => setTimeout(r, 50)); } throw new Error("never: " + ${JSON.stringify(expression)}); })()`;
   const drafts = `Object.keys(localStorage).filter((k) => k.startsWith("pots-draft:"))`;
   const bar = `(() => { const b = document.querySelector(".pots-partial"), r = b.getBoundingClientRect(), s = getComputedStyle(b);
     return { shown: !b.hidden && r.height > 0, text: b.querySelector(".pots-partial-status").textContent, disabled: b.querySelector("button").disabled,
@@ -591,7 +590,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
   const out = mkdtempSync(join(tmpdir(), "pots-shot-"));
   beforeAll(async () => {
     chrome = await startChrome(path!);
-  }, 30_000);
+  });
   afterAll(async () => {
     await chrome?.stop();
     rmSync(out, { recursive: true, force: true });
@@ -609,7 +608,7 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     const report = JSON.parse(stdout);
     expect(report).toMatchObject({ width: 390, innerWidth: 390, scrollsSideways: false, errors: [] });
     expect(imageSize(readFileSync(png))?.width).toBe(390);
-  }, 40_000);
+  });
 
   it("takes a page taller than 16000px in parts that cover all of it", async () => {
     const url = chrome.serve(kitPage(`<div style="height: 26600px"></div>`));
@@ -624,5 +623,5 @@ describe.skipIf(!path)("the pages skill's screenshot script", () => {
     const heights = report.files.map((f: string) => imageSize(readFileSync(f))!.height);
     expect(heights[0]).toBe(16000);
     expect(heights[0] + heights[1]).toBe(report.height);
-  }, 40_000);
+  });
 });

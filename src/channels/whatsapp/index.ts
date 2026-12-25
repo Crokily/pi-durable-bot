@@ -20,6 +20,7 @@ import type {
 import { NotSent, Unclear } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import { notConnected } from "../../core/not-connected.ts";
+import { download, either, request, within } from "../../core/request.ts";
 
 const MAX_TEXT = 4096;
 const REQUEST_MS = 30_000;
@@ -516,15 +517,7 @@ class WhatsAppChannel implements ChannelAdapter {
     const api = new URL(this.#apiUrl);
     const trusted = (url.protocol === "https:" && MEDIA_HOSTS.some((host) => host.test(url.hostname))) || (url.protocol === api.protocol && url.host === api.host);
     if (!trusted) throw new Error(`WhatsApp gave a file URL on ${url.protocol}//${url.host}, which is not one of its hosts; the token goes nowhere else`);
-    const begun = new AbortController();
-    const timer = setTimeout(() => begun.abort(new Error(`WhatsApp's file host did not answer within ${Math.ceil(this.#requestMs / 1000)} s`)), this.#requestMs);
-    timer.unref();
-    let response: Response;
-    try {
-      response = await fetch(url, { headers: { authorization: `Bearer ${this.#token}` }, signal: AbortSignal.any([signal, this.#stopping.signal, begun.signal]), redirect: "error" });
-    } finally {
-      clearTimeout(timer);
-    }
+    const response = await download("WhatsApp's file host", url, this.#requestMs, { headers: { authorization: `Bearer ${this.#token}` }, signal: AbortSignal.any([signal, this.#stopping.signal]), redirect: "error" });
     if (!response.ok || !response.body) throw new Error(`WhatsApp's file host answered ${response.status} ${response.statusText}`);
     return Readable.fromWeb(response.body as WebReadableStream<Uint8Array>);
   }
@@ -639,17 +632,17 @@ class WhatsAppChannel implements ChannelAdapter {
   async #graph<T>(path: string, body: Record<string, unknown> | undefined, method: "GET" | "POST" = "POST", signal?: AbortSignal): Promise<T> {
     if (!this.#token) throw new NotSent(`channel ${this.id} is not started`);
     const failed = (why: string, reached: boolean, cause?: unknown) => (method === "POST" && reached ? new Unclear(why, { cause }) : new NotSent(why, { cause }));
-    const timeout = AbortSignal.timeout(this.#requestMs);
+    const timeout = within(this.#requestMs);
     const stopping = this.#stopping.signal;
     if (stopping.aborted) throw new NotSent(`channel ${this.id} stopped`);
     let response: Response;
     let text: string;
     try {
-      response = await fetch(`${this.#apiUrl}/${this.#apiVersion}${path}`, {
+      response = await request(`${this.#apiUrl}/${this.#apiVersion}${path}`, {
         method,
         headers: { authorization: `Bearer ${this.#token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.any([timeout, stopping, ...(signal ? [signal] : [])]),
+        signal: either(timeout, stopping, signal),
       });
       text = await response.text();
     } catch (error) {

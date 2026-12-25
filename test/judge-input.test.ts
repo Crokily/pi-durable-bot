@@ -829,5 +829,5 @@ describe("the log, for the judge", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 });

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 
 const PUBLIC = "https://pages.example.test";
 const POTS = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
@@ -81,7 +82,7 @@ const cookieOf = (answer: Answer) => {
 
 async function until(port: number, path: string, cookie: string, check: (state: Record<string, any>) => boolean, what: string): Promise<Record<string, any>> {
   let state = (await http(port, "GET", `${path}state`, { cookie })).json;
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + WAIT_MS;
   while (!check(state)) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(state)}`);
     state = (await http(port, "GET", `${path}state?after=${state.version as number}`, { cookie })).json;
@@ -123,7 +124,7 @@ describe("login pages in a gateway", { timeout: 120_000 }, () => {
     const { state } = await signInWithKey(port, path, "sk-from-the-page");
     expect(state.outcomes).toEqual([{ ok: true, provider: "keyed", name: "keyed", way: "api_key", replaced: false, model: "keyed/answer", models: 1 }]);
     expect(readFileSync(join(gateway.home, "pi", "auth.json"), "utf8")).toContain("sk-from-the-page");
-    await waitFor(() => wakes(model).some((wake) => wake.includes("login page: someone used link G1")), { what: "the bot's wake", timeout: 20_000 });
+    await waitFor(() => wakes(model).some((wake) => wake.includes("login page: someone used link G1")), { what: "the bot's wake" });
     const wake = wakes(model).find((each) => each.includes("login page: someone used link G1"))!;
     expect(wake).toContain("login page: someone used link G1 (made for test:@alice) and signed in to keyed (provider keyed, API key), for every bot and pi on this computer. Usable now: keyed/answer. keyed/answer answered when Pots tried it.");
     expect(JSON.stringify(model.requests)).not.toContain("sk-from-the-page");
@@ -146,7 +147,7 @@ describe("login pages in a gateway", { timeout: 120_000 }, () => {
     expect(asked.login).toMatchObject({ provider: "keyed", replaces: true });
     await gateway.stop();
     await gateway.start();
-    await waitFor(() => wakes(model).some((wake) => wake.includes("login page: Pots restarted")), { what: "the bot's wake", timeout: 20_000 });
+    await waitFor(() => wakes(model).some((wake) => wake.includes("login page: Pots restarted")), { what: "the bot's wake" });
     expect(wakes(model).find((wake) => wake.includes("login page: Pots restarted"))).toContain(
       "login page: Pots restarted while someone was signing in to keyed on link G2 (made for anyone), so that sign-in was lost and the link ended. A new link (pots page login) lets them try again.",
     );

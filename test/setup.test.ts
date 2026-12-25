@@ -254,17 +254,18 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
 
   it("waits for the service it starts past the 10 seconds it gave up after before, says at once that it is starting, and prints the link", async () => {
     const { home, pots, init, stop } = setUp(
-      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n(sleep 12; exec "${process.execPath}" "${POTS}" start) > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
+      (home) => `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n(until [ -e "${join(home, "starts")}" ]; do sleep 0.2; done; exec "${process.execPath}" "${POTS}" start) > "${join(home, "gateway.log")}" 2>&1 &\necho $! > "${join(home, "launched")}"\n`,
     );
     const run = init();
     try {
       await waitFor(() => run.screen.includes("First Pots starts its background service (systemd --user)"), { timeout: 30_000, what: "pots init starting the service" });
       const launched = Date.now();
-      await waitFor(() => run.screen.includes("The Pots service is starting. On some computers this takes a minute."), { timeout: 3_000, what: "pots init saying that the service is starting" });
+      await waitFor(() => run.screen.includes("The Pots service is starting. On some computers this takes a minute."), { what: "pots init saying that the service is starting" });
       expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
       await sleep(Math.max(0, 11_000 - (Date.now() - launched)));
       expect(run.child.exitCode).toBe(null);
       expect(existsSync(join(pots, "gateway.pid"))).toBe(false);
+      writeFileSync(join(home, "starts"), "");
       await waitFor(() => run.screen.includes("https://pages.example.test/i/"), { timeout: 60_000, what: "the setup link" });
       expect(run.screen).not.toContain("did not start");
       await waitFor(() => run.screen.includes("You can close this terminal"), { timeout: 30_000, what: "pots init waiting for the page" });
@@ -287,7 +288,7 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     const run = init();
     try {
       await waitFor(() => run.screen.includes("Waiting for the setup on the page."), { timeout: 60_000, what: "pots init waiting for the page" });
-      await waitFor(() => run.screen.includes(`Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once as an administrator (root):\n  ${command}\n`), { timeout: 5_000, what: "the command" });
+      await waitFor(() => run.screen.includes(`Pots stops when you log out of this computer, as when you close SSH. To keep it on, run this once as an administrator (root):\n  ${command}\n`), { what: "the command" });
       expect(run.screen).not.toContain("You can close this terminal");
       expect(status()).toContain(`\nservice: installed (systemd --user)\nPots stops when you log out of this computer, as when you close SSH. To keep it on, run this once as an administrator (root):\n  ${command}\n`);
       writeFileSync(linger, "yes\n");

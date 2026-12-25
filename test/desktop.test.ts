@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { Reader } from "../src/pages/rfb.ts";
 import { type FakeModel, startFakeModel, wakes } from "./support/fake-model.ts";
 import { pause, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
 import { FakeVnc } from "./support/vnc.ts";
 
 const PUBLIC = "https://pages.example.test";
@@ -287,7 +288,7 @@ describe("desktop pages", { timeout: 120_000 }, () => {
     const other = await FakeVnc.start({ password: PASSWORD, resizable: true, width: 160, height: 100, displays });
     setVnc({ port: other.port, passwordFile: "vnc.env" });
     let made: { status: number | null; stdout: string } = { status: 1, stdout: "" };
-    for (let tries = 0; tries < 40; tries++) {
+    for (const end = Date.now() + WAIT_MS; Date.now() < end; ) {
       made = await gateway.run(["page", "desktop", "--text", "On the other desktop"]);
       if (made.status === 0 && other.connections.length > 0) break;
       if (made.status === 0) await gateway.run(["page", "unlink", (JSON.parse(made.stdout) as Link).link]);

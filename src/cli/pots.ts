@@ -5,8 +5,11 @@ import { delimiter, dirname } from "node:path";
 /*
  * Node's compile cache serves the modules it compiles after it is enabled, from os.tmpdir()/node-compile-cache:
  * https://nodejs.org/docs/latest-v24.x/api/module.html#module-compile-cache
+ * The gateway does without it: Node 24 crashes on a class with 73 private names and a static private method in use when
+ * it reads the class from the cache, that is from the second start on:
+ * https://github.com/nodejs/node/blob/v24.24.0/deps/v8/src/objects/scope-info.cc#L1053-L1062
  */
-enableCompileCache();
+if (!process.argv.includes("start")) enableCompileCache();
 
 /*
  * Node before 24.15 warns that node:sqlite is experimental when it loads:

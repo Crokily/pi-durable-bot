@@ -22,7 +22,7 @@ The code in `src/`, `scripts/` and `test/` has a comment only where it links wha
 
 Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI (`mode=full` below).
 
-A pull request waits for `npm run check` and the tests related to it, on Linux, macOS and Windows (`.github/workflows/ci.yml`), and for TLC on the models it touches. Related are the test files that changed and those that import what changed, as `--changed` finds them. When it finds none, as for `src/bot/bot.ts` alone, all tests run. For a skill, the two tests that read the skills run too. Documentation and media that no code reads run no tests.
+A pull request waits for `npm run check` and the tests related to it, on Linux, macOS and Windows (`.github/workflows/ci.yml`), and for TLC on the models it touches. Related are the test files that changed and those that import what changed, as `--changed` finds them, and for a change in `skills/` or `pi-package/` also the two tests that read the skills. When there are none, as for `src/bot/bot.ts` alone, all tests run. Documentation and media that no code reads run no tests.
 
 Vitest does not see that a test starts `pots` or reads a file, so the related tests can miss a fault that another test finds. After each merge, main runs all tests and the real installs. Nobody waits for that run. While one goes on, only the newest merge waits for the next, so a fault usually shows there within two hours.
 

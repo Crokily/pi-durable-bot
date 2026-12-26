@@ -36,6 +36,13 @@ const newer = (by: number) => VERSION.replace(/^(\d+)\.(\d+)\.(\d+).*$/, (_, maj
 
 const notice = "Only you got this note.";
 
+async function wakeFromDm(text: string): Promise<string> {
+  const message = gateway!.say("dm-alice", "alice", text);
+  const wake = () => wakes(model!).find((entry) => entry.includes(message));
+  await waitFor(() => wake() !== undefined, { what: `the wake for the DM ${JSON.stringify(text)}` });
+  return wake()!;
+}
+
 describe("a new release of Pots", { timeout: 90_000 }, () => {
   it("compares versions as semver does", () => {
     expect(isNewer("0.9.10", "0.9.9")).toBe(true);
@@ -172,18 +179,14 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     gateway = new TestGateway({ model, env: { npm_config_registry: npm.url, POTS_TEST_TIME_SCALE: "0.0005" } });
     await gateway.start();
     await waitFor(() => gateway!.output.some((line) => line.message === "newest release on npm"), { what: "the release check" });
-    gateway.say("dm-alice", "alice", "hello");
-    await waitFor(() => wakes(model!).length >= 1, { what: "the wake" });
-    expect(wakes(model).at(-1)).not.toContain(notice);
+    expect(await wakeFromDm("hello")).not.toContain(notice);
     expect(await gateway.command("status")).not.toContain("Update available:");
     await gateway.dispose();
 
     gateway = new TestGateway({ model, env: { npm_config_registry: "http://127.0.0.1:9/", POTS_TEST_TIME_SCALE: "0.0005" } });
     await gateway.start();
     await waitFor(() => gateway!.output.some((line) => line.message === "could not ask npm for the newest release"), { what: "the failed check" });
-    gateway.say("dm-alice", "alice", "hello");
-    await waitFor(() => wakes(model!).length >= 2, { what: "the wake" });
-    expect(wakes(model).at(-1)).not.toContain(notice);
+    expect(await wakeFromDm("hello")).not.toContain(notice);
     expect(await gateway.command("status")).not.toContain("Update available:");
   });
 
@@ -194,28 +197,20 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     db.prepare("INSERT INTO bot_state (key, value) VALUES ('prompt_version', '0.0.1')").run();
     db.close();
     await gateway.start();
-    gateway.say("dm-alice", "alice", "hello");
-    await waitFor(() => wakes(model!).length >= 1, { what: "the first wake" });
-    expect(wakes(model).at(-1)).toContain(`Pots now runs ${VERSION}; it ran 0.0.1 before. What changed: https://github.com/Crokily/pi-durable-bot/blob/v${VERSION}/CHANGELOG.md`);
-
-    expect(wakes(model).at(-1)).toContain("Report back only if you handled the update for someone.");
-    gateway.say("dm-alice", "alice", "and again");
-    await waitFor(() => wakes(model!).length >= 2, { what: "the second wake" });
-    expect(wakes(model).at(-1)).not.toContain("Pots now runs");
+    const firstWake = await wakeFromDm("hello");
+    expect(firstWake).toContain(`Pots now runs ${VERSION}; it ran 0.0.1 before. What changed: https://github.com/Crokily/pi-durable-bot/blob/v${VERSION}/CHANGELOG.md`);
+    expect(firstWake).toContain("Report back only if you handled the update for someone.");
+    expect(await wakeFromDm("and again")).not.toContain("Pots now runs");
     await gateway.stop();
     await gateway.start();
-    gateway.say("dm-alice", "alice", "after the restart");
-    await waitFor(() => wakes(model!).length >= 3, { what: "the wake after the restart" });
-    expect(wakes(model).at(-1)).not.toContain("Pots now runs");
+    expect(await wakeFromDm("after the restart")).not.toContain("Pots now runs");
 
     await gateway.stop();
     const older = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
     older.prepare("UPDATE bot_state SET value = '0.0.2' WHERE key = 'prompt_version'").run();
     older.close();
     await gateway.start();
-    gateway.say("dm-alice", "alice", "back from an older Pots");
-    await waitFor(() => wakes(model!).length >= 4, { what: "the wake after an older Pots ran" });
-    expect(wakes(model).at(-1)).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before.`);
+    expect(await wakeFromDm("back from an older Pots")).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before.`);
   });
 
   it("needs both an upgrade and a week before the next offer, and never offers after a rollback", () => {

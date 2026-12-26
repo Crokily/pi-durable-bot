@@ -1,6 +1,6 @@
 # Waiting while a model fails
 
-When the model does not answer (no network, an overloaded provider, a usage limit), the run asks again 9 times over about 8.5 minutes. It stops at once for a usage limit, a refused login or a refused request. Pots posts one line for the bot in each place where people wait ("I am stuck: …", "I stopped: …"), holds that model for the whole computer, and checks it with a tiny ping: at the time the provider named, else every 5 minutes for up to 6 hours. A new message brings a try earlier, at most one a minute. Once the model answers, the bot goes on where it stopped, by itself. Messages that come meanwhile are kept. `pots status` shows the wait and the hold. A bot can have the lines in its people's language (`"outage"` in `bot.json`).
+When the model does not answer (no network, an overloaded provider, a usage limit), the run asks again 9 times over about 8.5 minutes. It stops at once for a usage limit, a refused login or a refused request. Pots posts one line for the bot in each place where people wait ("I am stuck: …", "I stopped: …"), holds that model for the whole computer, and checks it with a tiny ping: at the time the provider named, else every 5 minutes for up to 6 hours. A new message brings a try earlier, and a new child a ping before it starts, at most one a minute. Once the model answers, the bot goes on where it stopped, by itself. Messages that come meanwhile are kept. `pots status` shows the wait and the hold. A bot can have the lines in its people's language (`"outage"` in `bot.json`).
 
 **Surfaces.** Verifiable here: a fake model that fails on purpose, with the lines on the test channel, in `pots chat`, in a real private Slack channel, and as an automatic reply in real email. Not reachable: real providers' limits and headers (the fake model replays them), Claude's 5-hour and weekly limits as they really come.
 
@@ -11,7 +11,7 @@ When the model does not answer (no network, an overloaded provider, a usage limi
 - `outage-stop` a usage limit (402, quota) stops the run at once with the `noUsage` line.
 - `outage-time` a 429 that names a time within 5 minutes keeps every request back until a second after it; the line names the time.
 - `outage-login` a 401 or 403 posts the `login` line at once.
-- `outage-hold` a held model gets no requests from any bot, child or judge except one try a minute for new work; before a time the provider named, only for a new message.
+- `outage-hold` a held model gets no requests from any bot, child or judge except one try a minute for new work; before a time the provider named, only for a new message or a new child.
 - `outage-ping` the ping checks the model; the bot carries on when it answers.
 - `outage-status` `pots status` shows since when, why, the next check and the last error.
 - `outage-words` the lines in `bot.json`'s `outage` keys.
@@ -33,7 +33,8 @@ Preconditions:
 - **Resume after a ping.** Remove the flag. After the next ping answers, `gateway.log` has `carrying on where the run stopped`, and the bot answers the DM.
 - **Login refused.** With `401` in the flag, a DM gets `I cannot work: my model's provider refused my login. ...` at once.
 - **Time named.** Make the script answer `{fail: {status: 429, message: "rate limited", headers: {"retry-after": "120"}}}`. No request is in `model.jsonl` until about 2 minutes later.
-- **Time named, far away.** With `"retry-after": "3600"`, a DM gets `I stopped: my model's usage limit is reached. I will carry on by myself at about …. To go on sooner, someone can add usage and write to me, …` at once, and `pots status` says `until … as its provider said, one check then; a new message makes a try before it`. `verify.ts pots <id> wake --note x` makes no request. Remove the flag, wait a minute and send a DM: the bot answers it long before the named time, and the hold is gone.
+- **Time named, far away.** With `"retry-after": "3600"`, a DM gets `I stopped: my model's usage limit is reached. I will carry on by myself at about …. To go on sooner, someone can add usage and write to me, …` at once, and `pots status` says `until … as its provider said, one check then; a new message or a new child makes a try before it`. `verify.ts pots <id> wake --note x` makes no request. Remove the flag, wait a minute and send a DM: the bot answers it long before the named time, and the hold is gone.
+- **New child while held.** Give the bot a second model (`--model helper`), and let the script answer that model as in the step before and start a child on `fake/helper` when a message asks for one. The first child fails. Ask for another a minute later: `model.jsonl` has one `ping` of `helper`, and the bot's next request has the tool result `Not started: Pots stopped asking fake/helper: …`. Remove the flag, wait a minute and ask again: one more `ping`, and the child starts, long before the named time.
 - **Own words.** Start with `--bot-json '{"outage": {"waiting": "我卡住了：{cause}。我会{when}自己继续。"}}'`. The waiting line comes in those words.
 - **New message while held.** While held, send another DM. It is in `gw_messages`, and the bot answers it after it carries on.
 - **Proof.** `verify.ts platform <id> --save outage.txt` (each line with its time), `pots status` output at each step, the `fail` replies and `ping` lines of `model.jsonl`, `gateway.log`.

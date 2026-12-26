@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
@@ -13,7 +13,6 @@ import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
-import type { MemoryNote } from "../agent/memory.ts";
 import { type Codemode, createCodemode } from "../agent/codemode.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
 import type { MacLock } from "../macos/lock.ts";
@@ -53,11 +52,11 @@ import { type BotDefinition, type BotPaths, botPaths } from "./definition.ts";
 import { withLogoutNote } from "./new-bot.ts";
 import { type RawStatus, statusFacts } from "./status-facts.ts";
 import { describeMachine } from "./machine.ts";
-import { countMemoryChange, listMemoryFiles, loadIndex, memoryProgress, recordMemoryChange, settleMemory } from "./memory.ts";
+import { loadIndex } from "./memory.ts";
 import { IdleCacheWatch } from "./idle-cache.ts";
+import { beginTidies, TidyWatch } from "./tidy.ts";
 import { notedModels, paidBy } from "./model-notes.ts";
 import {
-  childMemorySection,
   childSection,
   contextSection,
   folderSection,
@@ -65,6 +64,7 @@ import {
   IDLE_CACHE_SOURCE,
   isIdleCacheWake,
   LOOK,
+  LOOK_BEFORE,
   logSection,
   memorySection,
   type ModelNotes,
@@ -75,11 +75,8 @@ import {
   renderCommandEnded,
   renderContext,
   renderDisconnected,
-  renderTidy,
-  renderExtraction,
   renderHandoff,
   renderLeftScopes,
-  renderMemoryNote,
   renderModelBack,
   renderModelReturn,
   type StoppedChild,
@@ -153,6 +150,7 @@ const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none f
 const NO_SKILLS = "Skills: none found.";
 const WORKING_MIN_RESPOND = 0.8;
 const CONTEXT_SECTION_NAME = "memory";
+const MEMORY_SECTION_NAME = "remembered";
 
 function callThinking(own: BotDefinition["thinking"], call: ChannelAdapter["live"]): BotDefinition["thinking"] {
   const asked = THINKING_LEVELS.find((level) => level === call?.thinking());
@@ -204,7 +202,6 @@ export class Bot implements WakeTarget {
   readonly #timers: TimersHandle;
   readonly #agent: Agent;
   readonly #pages: BotPages;
-  readonly #notes: MemoryNote[];
   readonly #scopes: CommandScopes | undefined;
   #left: string | undefined;
   readonly #versionChange: { from: string; key: string } | undefined;
@@ -228,6 +225,7 @@ export class Bot implements WakeTarget {
   #typingRun: readonly string[];
   readonly #postedAt = new Map<Address, number>();
   readonly #idleCache: IdleCacheWatch;
+  readonly #tidies: TidyWatch;
 
   private constructor(init: {
     id: string;
@@ -241,7 +239,6 @@ export class Bot implements WakeTarget {
     agent: Agent;
     pages: BotPages;
     judge: Judge | undefined;
-    notes: MemoryNote[];
     scopes: CommandScopes | undefined;
     left: string | undefined;
     versionChange: { from: string; key: string } | undefined;
@@ -262,7 +259,6 @@ export class Bot implements WakeTarget {
     this.#timers = init.timers;
     this.#agent = init.agent;
     this.#pages = init.pages;
-    this.#notes = init.notes;
     this.#scopes = init.scopes;
     this.#left = init.left;
     this.#versionChange = init.versionChange;
@@ -296,6 +292,7 @@ export class Bot implements WakeTarget {
       },
       print: (message, data) => this.#print(message, data),
     });
+    this.#tidies = new TidyWatch({ sql: this.#sql, agent: this.#agent, paths: this.paths, section: MEMORY_SECTION_NAME, definition: () => this.#definition, print: this.#print });
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
       if (!inputs) this.#touched.clear();
@@ -311,6 +308,7 @@ export class Bot implements WakeTarget {
           if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
           this.#mayCarryOn = false;
           this.#carryOnAfter = false;
+          this.#tidies.look();
           return;
         }
         this.#lastError = { at: endedAt, error };
@@ -403,7 +401,7 @@ export class Bot implements WakeTarget {
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
       runCommand: commandRunner(paths.workspace, shellEnv, scopes),
       startChild: async (routine, brief, choice, due) => {
-        const started = await self().#agent.startChild(routine, routineBrief(brief, due), choice);
+        const started = await self().#agent.startChild({ routine }, routineBrief(brief, due), choice);
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
       },
       childWorks: (routine) => self().#workingChildren().some((each) => each.routine === routine),
@@ -417,6 +415,8 @@ export class Bot implements WakeTarget {
       if (!(await timers.routines()).routines.some((routine) => routine.name === LOOK.name)) await timers.addRoutine(LOOK);
       await sql.run("INSERT INTO bot_state (key, value) VALUES ('look_added', ?)", VERSION);
     }
+    await sql.run("UPDATE bot_routines SET child = ? WHERE name = ? AND child = ?", LOOK.child, LOOK.name, LOOK_BEFORE);
+    await beginTidies(sql, Date.now());
     const statusOf: { read?: () => Promise<RawStatus> } = {};
     const pages = await BotPages.open({
       id,
@@ -495,10 +495,8 @@ export class Bot implements WakeTarget {
     });
     const codemode = createCodemode();
     const codemodeSection = { name: "codemode", render: (...args: Parameters<Codemode["section"]>) => codemode.section(...args), servers: true };
-    const folders = { own: paths.memory, shared: MEMORY_DIR };
-    const memoryOn = () => settings().autoMemory;
-    const indexes = async () => ({ own: await loadIndex(folders.own), shared: await loadIndex(folders.shared) });
-    const notes: MemoryNote[] = [];
+    const remembered = (child: boolean) => async () =>
+      settings().autoMemory ? memorySection(facts(), { own: await loadIndex(paths.memory), shared: await loadIndex(MEMORY_DIR) }, child) : undefined;
     const agent = await Agent.open({
       callPictures: { folder: paths.files, unkept: (name) => gateway.channels.map((channel) => channel.live?.picture(name)).find((bytes) => bytes !== undefined) },
       database: sql,
@@ -536,7 +534,7 @@ export class Bot implements WakeTarget {
         skills,
         codemodeSection,
         modelSection,
-        { name: "remembered", render: async () => (memoryOn() ? memorySection(facts(), await indexes()) : undefined), pin: true },
+        { name: MEMORY_SECTION_NAME, render: remembered(false), pin: true },
       ],
       children: {
         max: () => settings().maxChildren,
@@ -548,7 +546,7 @@ export class Bot implements WakeTarget {
           skills,
           codemodeSection,
           modelSection,
-          { name: "remembered", render: async () => (memoryOn() ? childMemorySection(facts(), await indexes()) : undefined), pin: true },
+          { name: MEMORY_SECTION_NAME, render: remembered(true), pin: true },
         ],
         place: () => (bot ? bot.#currentPlace() : undefined),
         at: (place) => (bot ? bot.#currentAt(place) : undefined),
@@ -560,19 +558,7 @@ export class Bot implements WakeTarget {
             refreshPinned: () =>
               sql.run("INSERT INTO bot_state (key, value) VALUES ('prompt_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", VERSION),
           }),
-      memory: {
-        enabled: memoryOn,
-        extracts: () => settings().memoryExtraction,
-        tidies: () => settings().memoryTidy,
-        folders,
-        extraction: async (messages) => renderExtraction(messages, await listMemoryFiles(folders), folders),
-        tidy: async (progress) => renderTidy(facts(), progress, await indexes()),
-        progress: () => memoryProgress(sql),
-        changed: (source) => recordMemoryChange(sql, source),
-        counted: () => countMemoryChange(sql),
-        settle: (update) => settleMemory(sql, update),
-        noted: (note) => notes.push(note),
-      },
+      memoryFolders: () => (settings().autoMemory ? [paths.memory, MEMORY_DIR] : []),
       places: () => (bot ? bot.#runPlaces() : []),
       commandEnded: (record, restarted) => self().#deliverCommandEnded(record, restarted),
       actions: {
@@ -591,7 +577,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -618,7 +604,6 @@ export class Bot implements WakeTarget {
       while (existsSync(paths.holdChildKeep) && !signal.aborted) await new Promise((resolve) => setTimeout(resolve, 100));
       signal.throwIfAborted();
     };
-    agent.crashTests.beforeMemoryPass = () => crashTest(paths.crashBeforeMemoryPass, "crash test: dying before the memory pass", "bot")(id);
     agent.crashTests.afterModelBack = () => crashTest(paths.crashAfterModelBack, "crash test: dying after the note that the model answers again", "bot")(id);
     agent.crashTests.afterCommandMove = crashTest(paths.crashAfterCommandMove, "crash test: dying after a command moved", "task");
     agent.crashTests.afterCommandOutcome = crashTest(paths.crashAfterCommandOutcome, "crash test: dying after a background command's end was kept", "task");
@@ -692,6 +677,7 @@ export class Bot implements WakeTarget {
       this.#pages.chat.stop();
       await this.#control.stop();
       await this.#gateway.pauseWakes();
+      await this.#tidies.close();
       await this.#agent.close();
     } finally {
       try {
@@ -925,16 +911,11 @@ export class Bot implements WakeTarget {
     await this.#configureModel({ ...this.#definition, thinking: callThinking(this.#definition.thinking, channel?.live) });
     const down = this.#gateway.downChannels.filter((channel) => channel.reason !== undefined && channel.id !== more.told);
     if (down.length > 0) text = `${text}\n${renderDisconnected(down)}`;
-    const notes = again ? [] : this.#notes.splice(0);
+    const tidied = again ? undefined : await this.#tidies.note();
     const left = again ? undefined : this.#left;
     if (left) {
       this.#left = undefined;
       text = `${text}\n\n${left}`;
-    }
-    if (notes.length > 0) {
-      const read = await this.#agent.readFiles().catch(() => new Set<string>());
-      const stale = (paths: readonly string[]) => paths.filter((path) => basename(path) === "MEMORY.md" || read.has(path));
-      text = [text, ...notes.map((note) => renderMemoryNote(note, stale([...note.written, ...note.deleted])))].join("\n\n");
     }
     let submitted;
     try {
@@ -945,10 +926,9 @@ export class Bot implements WakeTarget {
         data: { reason, ...(place ? { place } : {}), ...(more.person ? { person: true } : {}) },
         caller,
         ...(more.command === undefined ? {} : { command: more.command }),
-        tell: (told) => this.#news(told, more.dm),
+        tell: (told) => this.#news(told, more.dm, tidied),
       });
     } catch (error) {
-      this.#notes.unshift(...notes);
       this.#left ??= left;
       throw error;
     }
@@ -969,17 +949,22 @@ export class Bot implements WakeTarget {
     return { submission, run: trace };
   }
 
-  #news(told: Told, dm = false): string | undefined {
+  #news(told: Told, dm = false, tidied?: { id: string; text: string }): string | undefined {
     const news: string[] = [];
     const change = this.#versionChange;
     if (change && told.ran !== change.key) {
-      news.push(renderVersionChange(change.from, VERSION));
+      news.push(renderVersionChange(change.from, VERSION, told.list === undefined));
       told.ran = change.key;
     }
+    told.list ??= VERSION;
     const notice = dm && told.release !== VERSION && this.#env.releaseNotice?.();
     if (notice) {
       news.push(notice);
       told.release = VERSION;
+    }
+    if (tidied && told.tidy !== tidied.id) {
+      news.push(tidied.text);
+      told.tidy = tidied.id;
     }
     return news.length > 0 ? news.join("\n\n") : undefined;
   }
@@ -1291,9 +1276,9 @@ export class Bot implements WakeTarget {
     if (any) this.#working.stop(place);
   }
 
-  async turnPage(note: string): Promise<{ notesChars: number }> {
+  async turnPage(): Promise<{ notesChars: number }> {
     const notes = await readFile(this.paths.notes, "utf8").catch(() => "");
-    await this.#agent.turnPage(renderHandoff(note, notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren()), this.#agent.backgroundCommands()));
+    await this.#agent.turnPage(renderHandoff(await this.#agent.page(), notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren()), this.#agent.backgroundCommands()));
     this.#print("turn page", { notesChars: notes.length });
     return { notesChars: notes.length };
   }
@@ -1376,7 +1361,7 @@ export class Bot implements WakeTarget {
         const [status, cache] = await Promise.all([this.#agent.contextStatus(), this.#agent.cacheUse()]);
         return { ...status, cache, text: `${renderContext(status)}\n${renderCacheUse(cache)}` };
       },
-      "POST /turn-page": async (body: Record<string, unknown>) => this.turnPage(text(body.note, "note")),
+      "POST /turn-page": () => this.turnPage(),
       "GET /children": async () => {
         const children = await this.#agent.childrenNow();
         const now = Date.now();
@@ -1464,7 +1449,7 @@ function definitionError(file: string): { definitionError?: string } {
 
 function stoppedChildren(children: readonly ChildInfo[], main: string): StoppedChild[] {
   return children.flatMap((child) => {
-    if (child.since !== undefined || child.stoppedAt !== undefined || child.endedAt === undefined || !child.failed?.startsWith("model_error: ")) return [];
+    if (child.tidy || child.since !== undefined || child.stoppedAt !== undefined || child.endedAt === undefined || !child.failed?.startsWith("model_error: ")) return [];
     const detail = child.failed.slice("model_error: ".length);
     if (!carriesOn(endedBy(detail))) return [];
     return [{ child, model: stopOf(detail)?.model ?? child.model ?? main }];

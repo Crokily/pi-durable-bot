@@ -4,7 +4,7 @@ import { type AddressInfo, connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, coworker, type FakeModel, type FakeRequest, isMemoryPass, startFakeModel } from "./support/fake-model.ts";
+import { agentRequests, coworker, type FakeModel, type FakeRequest, startFakeModel } from "./support/fake-model.ts";
 import { ME, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
@@ -149,9 +149,9 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
   const body = ({ maxTokens: _, at: _at, ...rest }: FakeRequest) => rest;
   const warms = () => model.requests.filter((request) => request.maxTokens === 1);
 
-  it("sends the main agent's last request again before its cache entry expires, not a memory pass's, until pi's setting turns it off", async () => {
+  it("sends the main agent's last request again before its cache entry expires, until pi's setting turns it off", async () => {
     model = await startFakeModel();
-    gateway = new TestGateway({ model, promptCacheSeconds: 12, settings: { memoryExtraction: true } });
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
@@ -160,7 +160,6 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
     const real = agentRequests(model).filter((request) => request.maxTokens !== 1);
     expect(real.at(-1)!.cacheRetention).toBe("24h");
     for (const warm of warms()) expect(body(warm)).toEqual(body(real.at(-1)!));
-    expect(model.requests.filter((request) => request.maxTokens !== 1 && isMemoryPass(request)).length).toBeGreaterThan(0);
     expect(gateway.sent()).toHaveLength(1);
     const beside = () =>
       gateway.query<{ n: number }>("SELECT max(n) AS n FROM (SELECT count(*) AS n FROM gw_spans WHERE name = 'pi.ai.request' GROUP BY parent_id)")[0]!.n;
@@ -176,7 +175,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
   it("stops warming after a request fails, as pi does, and does not send the failed request again", async () => {
     let down = false;
     model = await startFakeModel((request) => (down ? { fail: { status: 401, message: "the login expired" } } : coworker(request)));
-    gateway = new TestGateway({ model, promptCacheSeconds: 12, settings: { memoryExtraction: true } });
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
     await gateway.start();
     const failedRuns = () => gateway.output.filter((line) => line.message === "agent run failed").length;
     gateway.say("general", "alice", `@${ME} hello`);
@@ -195,7 +194,7 @@ describe("pi's prompt cache warming", { timeout: 90_000 }, () => {
 
   it("warms nothing when pi's setting is off", async () => {
     model = await startFakeModel();
-    gateway = new TestGateway({ model, promptCacheSeconds: 12, settings: { memoryExtraction: true } });
+    gateway = new TestGateway({ model, promptCacheSeconds: 12 });
     writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ cacheWarming: "off" }));
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
@@ -275,7 +274,7 @@ describe("the idle cache wake", { timeout: 120_000 }, () => {
 describe("pi's request identity", { timeout: 90_000 }, () => {
   it("names Pots, not pi, to OpenRouter", async () => {
     model = await startFakeModel();
-    gateway = new TestGateway({ model, settings: { memoryExtraction: true } });
+    gateway = new TestGateway({ model });
     const modelsFile = join(gateway.home, "pi", "models.json");
     const models = JSON.parse(readFileSync(modelsFile, "utf8")) as { providers: Record<string, unknown> };
     models.providers.openrouter = { baseUrl: model.url, api: "openai-completions", apiKey: "fake", models: [{ id: "coworker", contextWindow: 128_000 }] };
@@ -285,7 +284,6 @@ describe("pi's request identity", { timeout: 90_000 }, () => {
     await gateway.start();
     gateway.say("general", "alice", `@${ME} hello`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
-    await waitFor(() => model.requests.some(isMemoryPass), { what: "the memory pass" });
     for (const request of model.requests) expect(request.app).toEqual({ title: "Pots", referer: "https://pots.sh" });
   });
 });

@@ -268,10 +268,6 @@ export default (pi) => pi.registerProvider({
     writeFileSync(join(this.botDir, "crash-after-send"), "");
   }
 
-  crashBeforeNextMemoryPass(): void {
-    writeFileSync(join(this.botDir, "crash-before-memory-pass"), "");
-  }
-
   crashAfterNextModelBack(): void {
     writeFileSync(join(this.botDir, "crash-after-model-back"), "");
   }

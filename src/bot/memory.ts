@@ -1,14 +1,10 @@
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
-import type { MemoryFolders, MemoryProgress, MemorySettle, MemorySource } from "../agent/memory.ts";
-import type { Sql } from "../core/sql.ts";
 
 const INDEX = "MEMORY.md";
 const INDEX_LINES = 200;
 const INDEX_CHARS = 25_000;
-const LIST_FILES = 200;
 const HEAD_LINES = 30;
-const TIDIED_AT_KEY = "memory_dream_at";
 const HEAD_BYTES = 65_536;
 
 function size(chars: number): string {
@@ -65,8 +61,6 @@ export interface LoadedIndex {
 
 interface MemoryFile {
   path: string;
-  mtimeMs: number;
-  description?: string;
   expires?: string;
 }
 
@@ -148,15 +142,14 @@ async function memoryFiles(folder: string, failed?: (error: NodeJS.ErrnoExceptio
       .map(async (name): Promise<MemoryFile | undefined> => {
         const path = join(folder, name);
         try {
-          const info = await stat(path);
-          if (!info.isFile()) return undefined;
-          return { path, mtimeMs: info.mtimeMs, ...frontmatter(await head(path)) };
+          if (!(await stat(path)).isFile()) return undefined;
+          return { path, ...frontmatter(await head(path)) };
         } catch {
           return undefined;
         }
       }),
   );
-  return files.filter((file) => file !== undefined).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return files.filter((file) => file !== undefined);
 }
 
 async function head(path: string): Promise<string> {
@@ -170,76 +163,8 @@ async function head(path: string): Promise<string> {
   }
 }
 
-function frontmatter(text: string): Pick<MemoryFile, "description" | "expires"> {
+function frontmatter(text: string): Pick<MemoryFile, "expires"> {
   const match = /^\uFEFF?---\s*\n([\s\S]*?)---\s*(?:\n|$)/.exec(text);
-  if (!match) return {};
-  const value = (raw: string) => {
-    const trimmed = raw.trim();
-    const quoted = /^(["'])(.*)\1$/.exec(trimmed);
-    return quoted ? quoted[2]!.replace(/\\"/g, '"').replace(/''/g, "'") : trimmed;
-  };
-  const found: Pick<MemoryFile, "description" | "expires"> = {};
-  for (const line of match[1]!.split("\n")) {
-    const pair = /^([A-Za-z_][\w-]*):(.*)$/.exec(line.replace(/\r$/, ""));
-    if (!pair || !pair[2]!.trim()) continue;
-    if (pair[1] === "description") found.description = value(pair[2]!);
-    if (pair[1] === "expires") found.expires = value(pair[2]!);
-  }
-  return found;
-}
-
-export async function listMemoryFiles(folders: MemoryFolders): Promise<string> {
-  const files = [...(await memoryFiles(folders.own)), ...(await memoryFiles(folders.shared))].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, LIST_FILES);
-  return files
-    .map((file) => {
-      const name = file.path.startsWith(folders.own) ? file.path.slice(folders.own.length + 1) : file.path;
-      const line = `- ${name} (${new Date(file.mtimeMs).toISOString()})${file.expires ? ` expires ${file.expires}` : ""}`;
-      return file.description ? `${line}: ${file.description}` : line;
-    })
-    .join("\n");
-}
-
-type Executor = Parameters<Parameters<Sql["transaction"]>[0]>[0];
-
-async function write(tx: Executor, key: string, value: string | undefined): Promise<void> {
-  if (value === undefined) await tx.run("DELETE FROM bot_state WHERE key = ?", key);
-  else await tx.run("INSERT INTO bot_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, value);
-}
-
-async function progressOf(tx: Executor): Promise<MemoryProgress> {
-  const rows = await tx.all<{ key: string; value: string }>("SELECT key, value FROM bot_state WHERE key IN ('memory_cursor', 'memory_changes', 'memory_dream_at')");
-  const value = (key: string) => rows.find((row) => row.key === key)?.value;
-  const cursor = value("memory_cursor");
-  const tidiedAt = value(TIDIED_AT_KEY);
-  return { ...(cursor === undefined ? {} : { cursor: Number(cursor) }), changes: Number(value("memory_changes") ?? 0), ...(tidiedAt === undefined ? {} : { tidiedAt: Number(tidiedAt) }) };
-}
-
-export function memoryProgress(sql: Sql): Promise<MemoryProgress> {
-  return progressOf(sql);
-}
-
-export async function recordMemoryChange(sql: Sql, source: MemorySource): Promise<void> {
-  await sql.transaction((tx) => write(tx, "memory_changed", source));
-}
-
-export async function countMemoryChange(sql: Sql): Promise<void> {
-  await sql.run("INSERT INTO bot_state (key, value) VALUES ('memory_changes', '1') ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1");
-}
-
-export async function settleMemory(sql: Sql, update: MemorySettle): Promise<MemoryProgress> {
-  return sql.transaction(async (tx) => {
-    const progress = await progressOf(tx);
-    const changed = (await tx.get<{ value: string }>("SELECT value FROM bot_state WHERE key = 'memory_changed'"))?.value;
-    const changes = progress.changes + (changed === "extract" ? 1 : 0);
-    const next: MemoryProgress = {
-      ...(update.cursor !== undefined ? { cursor: update.cursor } : progress.cursor !== undefined ? { cursor: progress.cursor } : {}),
-      changes: update.tidied === undefined ? changes : 0,
-      ...(update.tidied !== undefined ? { tidiedAt: update.tidied } : progress.tidiedAt !== undefined ? { tidiedAt: progress.tidiedAt } : {}),
-    };
-    await write(tx, "memory_changed", undefined);
-    await write(tx, "memory_cursor", next.cursor === undefined ? undefined : String(next.cursor));
-    await write(tx, "memory_changes", String(next.changes));
-    await write(tx, TIDIED_AT_KEY, next.tidiedAt === undefined ? undefined : String(next.tidiedAt));
-    return next;
-  });
+  const expires = /^expires:\s*["']?([^"'\s]+)/m.exec(match?.[1] ?? "")?.[1];
+  return expires === undefined ? {} : { expires };
 }

@@ -1,11 +1,9 @@
-import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CacheEntry, CacheUse, ContextStatus } from "../agent/agent.ts";
 import type { Failing } from "../agent/availability.ts";
 import type { CommandRecord, RunningCommand } from "../agent/background.ts";
 import { callPictureLine } from "../agent/call-pictures.ts";
 import { age, type ChildFailure, type ChildInfo, describeChild } from "../agent/children.ts";
-import type { MemoryFolders, MemoryNote, MemoryProgress } from "../agent/memory.ts";
 import type { LeftScope } from "../agent/scopes.ts";
 import { MAY_HAVE_BEEN_SENT, type PersonInfo } from "../core/channel.ts";
 import { isNewer } from "../core/release.ts";
@@ -18,8 +16,9 @@ import { describeSchedule, describeWork, formatDuration, isLate, MAX_DUE_TIMES, 
 import type { DueTimer, Timer } from "../gateway/timers.ts";
 import type { BotPaths } from "./definition.ts";
 import type { Machine } from "./machine.ts";
-import { type LoadedIndex, today } from "./memory.ts";
+import type { LoadedIndex } from "./memory.ts";
 import { MODEL_NOTES_DATE, type NotedModel } from "./model-notes.ts";
+import type { TidyDue } from "./tidy.ts";
 
 const OUTAGE_DOC = fileURLToPath(new URL("../../docs/when-the-model-cannot-answer.md", import.meta.url));
 
@@ -57,9 +56,9 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 - Give a child the work that runs commands, looks things up, or takes more than a minute or two, so that you stay free to answer people quickly. Before you hand work to a child, reply to the person first. Discussion and judgment that depend on the conversation stay with you.
 - When you hand work to a child, say in the brief that this is work you delegate to it, so it must wake you with pots wake when it is done.
 - Check what a child reports before you tell people.
-- A brief says who wants the work and where the conversation is. The child reads that in the message log first and works out the job itself; add only what you found that is not there. What you leave out, it can find. Your own reading of the request, your plan and your limits lead it away from what the person wants, even when it reads the rest. In whatever you write for an agent to act on, give no detailed rules on how to do it: such rules cannot cover every case, and they limit what the agent can do.
+- What you write for an agent to act on, be it a child, another bot or yourself later (a brief, the note of a wake, a routine), says who wants the work, what they said, in their words, and where the conversation is. The agent reads that in the message log first and works out the job itself; add only what you found that is not there. What you leave out, it can find. Your own reading of the request, your plan and your limits lead it away from what the person wants, even when it reads the rest. Detailed rules on how to do it cannot cover every case, and they limit what the agent can do.
 - A child can have any model signed in on this computer: a codemode script lists them with models.getAvailableOfType("chat").
-${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max. Keep what a person says about which model or command line does which work in your AGENTS.md.
+${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by default); children do the work, at xhigh or max.
 - Only one agent can use a screen at a time, so give screen work to one child at a time.
 - While a child does long work for a person, look in on it about every 10 minutes: set yourself a wake (pots wake), see how it is going, tell the person briefly, and set the next one until the child has ended.
 - While a child works for a place, new events there come to you as "[new events]". Timed wakes list the children that work, and what each does now.
@@ -85,7 +84,7 @@ ${modelNotes(noted)}- You talk at the thinking level of bot.json (medium by defa
   pots page desktop --text <text> [--for <person address>] [--input password|code|text] [--area x,y,w,h] [--minutes 15]   a one-time Pots page where a person sees and controls your screen, and hands it back; the desktop-page skill says more
   pots form add <name> <JSON, or -> | remove <name> | list   a Slack or Discord form that a button with the ID form:<name> opens
   pots context
-  pots turn-page --note <text>
+  pots turn-page
   Outside your own bash (for example in cron), write it in full: ${shellWord(facts.pots)} <command> --bot ${facts.id}
 
 ${computerSection(facts)}`;
@@ -156,9 +155,12 @@ export function renderReleaseNotice(latest: string, running: string, bots: reado
   ].join(" ");
 }
 
-export function renderVersionChange(before: string, now: string): string {
+const NOTES_ARE_THE_LIST =
+  "Your notes.md is now the list of what is open: one line for each thing, its name and where it was talked about. How things stand is no longer in it: you read that in the message log. Turn yours into that list once, now: every open thing gets a line of its own, the small ones and those for later too.";
+
+export function renderVersionChange(before: string, now: string, newList: boolean): string {
   const notes = isNewer(now, before) ? changelogAt(now) : undefined;
-  return `Pots now runs ${now}; it ran ${before} before.${notes ? ` What changed: ${notes}` : ""} This is context, not an announcement. Report back only if you handled the update for someone.`;
+  return `Pots now runs ${now}; it ran ${before} before.${newList ? ` ${NOTES_ARE_THE_LIST}` : ""}${notes ? ` What changed: ${notes}` : ""} This is context, not an announcement. Report back only if you handled the update for someone.`;
 }
 
 export function childSection(facts: PromptFacts, noted: readonly ModelNotes[] = []): string {
@@ -179,15 +181,16 @@ function shellWord(text: string): string {
 export function logSection(facts: PromptFacts): string {
   const db = facts.paths.db;
   return `# Message log
+- This is your memory: every message in your places, and everything you and your children said, did and saw, since you began. What you keep in files is an index to it and never stands in for it. Before you go on with something that began earlier, or say what someone wants, agreed to or was promised, read it here.
 - SQLite file: ${db}. Open it read-only. For example:
-  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${shellWord(db)} "SELECT ..."
+  node -e 'const {DatabaseSync}=require("node:sqlite");const db=new DatabaseSync(process.argv[1],{readOnly:true});console.log(db.prepare(process.argv[2]).all())' ${shellWord(db)} "SELECT at, thread, person, text FROM gw_messages WHERE '<address>' IN (address, thread, place) ORDER BY at"
 - Tables:
 ${LOG_SCHEMA}
 - bot_wakes(id, at, reason, place, text, submission): each time you were woken, with the full wake message.
 - bot_timers(id, due_at, note, state, set_by, source, request_id, run_id, child, created_at, fired_at): timed wakes. set_by: agent (set with pots wake, by you, a child, a script or a person), routine (a routine's note, with its run run_id, or its failed run run_id), connection (Pots set it when a channel, its source, was disconnected for more than 5 minutes, when that one was connected again, and when Pots still cannot read all that came meanwhile); fallback in older rows, a check-in that Pots no longer has. source: pots wake --from, or the routine's name. request_id: pots wake --id. child: the child whose commands set it.
 - bot_routines(name, every_ms, cron, note, run, child, model, thinking, timeout_ms, created_at, next_at, failing): your routines. failing = 1: a failed run woke you, and the next failures do not until a run succeeds.
 - bot_routine_runs(id, routine, started_at, ended_at, result, exit_code, output, due_at, due_times): the runs of the last 7 days. result: running, exit (with exit_code), timeout, error (the command or the child could not start), stopped (the gateway stopped it), woke (a --note routine woke you), child (a --child routine started the child whose ID is the output) or skipped (the last run still ran; output: its child, if it worked again). output: the last lines of the command's output. due_at: the time the run is for, the first one when several passed; due_times: how many of its times passed until the run, more than 1 when it made up missed ones.
-- pi_entries(id, conversation_id, record): every entry since the bot started, also what compaction or a page turn took out of the context, of its main conversation (conversation_id 1) and of each child's (pi_conversations rows with owner_conversation_id 1). record is JSON: $.kind is what the entry is, such as bot.wake (a wake), pi.assistant (the model's words and tool calls), pi.tool-result (a tool's result as the model saw it) or pi.reset (a page turn); $.model holds its messages, each with a timestamp (ms).
+- pi_entries(id, conversation_id, record): every entry since the bot started, also what compaction or a page turn took out of the context, of its main conversation (conversation_id 1) and of each child's (pi_conversations rows with owner_conversation_id 1; the first entry of each, a bot.brief, names the child). record is JSON: $.kind is what the entry is, such as bot.wake (a wake), pi.assistant (the model's words and tool calls), pi.tool-result (a tool's result as the model saw it) or pi.reset (a page turn); $.model holds its messages, each with a timestamp (ms).
 - The other tables that start with pi_ are the rest of your conversation storage (pi-durable).`;
 }
 
@@ -197,13 +200,13 @@ export function folderSection(facts: PromptFacts, child = false): string {
     ? ""
     : ` When the person has to give you secrets, such as tokens they copied, ask in the terminal channel with call <its channel id> ask-secret {"text": "…", "file": "<app>-${facts.id}.env", "keys": ["<TOKEN_NAME>", …]}: the setup page, or pots chat, asks for each key without showing it and writes it to that file in ${facts.secretsDir}, and you get a message that names the keys it wrote. You never see the values, so they stay out of your log. In a chat app, never ask for a secret in a message: send a password page (pots page secret).`;
   return `# Your folder: ${paths.dir}
-- bot.json: your definition: name, model, thinking, judge, channels (channel accounts; a channel's wakeFrom, a list of addresses of people, places and threads, says whose events wake you there: an event whose person, place and thread are all not on it is only logged, as unlisted and without its text; without wakeFrom, everyone's wake you), screen (the environment of your screen, which the screen tool runs with), vnc (the VNC server that shows your screen, for desktop pages), outage (the lines Pots posts for you where people wait while your model cannot answer: English unless you set them, such as in your people's language; the keys and their defaults are in ${OUTAGE_DOC}), settings (settings.maxChildren: how many children may work at once; settings.autoMemory: false turns your memory off; settings.memoryExtraction: true turns on a pass after each of your runs that saves to memory what the run showed, off by default; settings.memoryTidy: false turns off the tidy, which at most once a day, after 5 memory changes, deletes expired and duplicate memories, shortens long index lines and corrects contradictions, on by default). model is "provider/modelId". judge decides which messages that do not mention you wake you: "off" (all of them; the default), a classifier "provider/modelId" such as typesafe/jev-latest, or "main" (your own model judges, which is slower). Models and logins are pi's: ~/.pi/agent/auth.json, and ~/.pi/agent/models.json for OpenAI-compatible and local endpoints. Changes take effect within a few seconds. If it has an error, the error goes into bot.json.error and the old definition stays in use.
-- AGENTS.md: your personality, how you talk, and anything else you want to know at every request: facts, and what people asked of you, in their own words. Context files are found as pi finds them: AGENTS.md (or AGENTS.override.md, CLAUDE.md) in ~/.pi/agent and in your working directory and every folder above it, so one in ${facts.botsDir} is for every bot there. They are read before each request, so changes take effect at once.
+- bot.json: your definition: name, model, thinking, judge, channels (channel accounts; a channel's wakeFrom, a list of addresses of people, places and threads, says whose events wake you there: an event whose person, place and thread are all not on it is only logged, as unlisted and without its text; without wakeFrom, everyone's wake you), screen (the environment of your screen, which the screen tool runs with), vnc (the VNC server that shows your screen, for desktop pages), outage (the lines Pots posts for you where people wait while your model cannot answer: English unless you set them, such as in your people's language; the keys and their defaults are in ${OUTAGE_DOC}), settings (settings.maxChildren: how many children may work at once; settings.autoMemory: false leaves memory/ out of your prompt and turns the tidy off; settings.memoryTidy: false turns off only the tidy: at most once a day, after 5 changes to your files, a child holds what was written since the last one against the message log, takes out of memory/ what does not belong there, and your next wake says what it found). model is "provider/modelId". judge decides which messages that do not mention you wake you: "off" (all of them; the default), a classifier "provider/modelId" such as typesafe/jev-latest, or "main" (your own model judges, which is slower). Models and logins are pi's: ~/.pi/agent/auth.json, and ~/.pi/agent/models.json for OpenAI-compatible and local endpoints. Changes take effect within a few seconds. If it has an error, the error goes into bot.json.error and the old definition stays in use.
+- AGENTS.md: who you are, how you talk, and the few things you would get wrong if you had to look them up, each in the words of the person who said it, with the date and the message's address, and nothing of yours after it. A line goes in, changes or goes out only when that person agrees, and a new one takes the place of the one it replaces. Context files are found as pi finds them: AGENTS.md (or AGENTS.override.md, CLAUDE.md) in ~/.pi/agent and in your working directory and every folder above it, so one in ${facts.botsDir} is for every bot there. They are read before each request, so changes take effect at once.
 - Skills, as in pi: a skill is a folder with a SKILL.md. They are found in ~/.pi/agent/skills, ~/.agents/skills, .pi/skills in your working directory, .agents/skills in it and the folders above, and pi's settings and packages, the same ones the pi command line uses. The ones found are listed below with where they are. You can write or install your own; new ones show at the next request.
 - A CLI on this computer is managed when it has a skill. When you find a CLI that has no skill, suggest to the person that you bring it under management: collect its docs and write one skill for it in ~/.agents/skills/<name>/SKILL.md, which says when to use the CLI, how to use it, and how to check its sign-in. pi finds skills in that folder, so every bot and every pi terminal sees them. When a CLI is removed, remove its skill too.
 - responsibilities.md: what you are responsible for. The judge uses it to decide whether an event that does not mention you is about you. When your responsibilities change, update it.
-- notes.md: your handoff to the next page: what you are doing, what you promised, how far you got. After you turn the page, you find what you need again from them and the message log. What you want to know beyond that goes into your memory.
-- memory/: your memory, one file per memory and MEMORY.md, its index.
+- notes.md: the list of what is open, one line for each thing you took on, promised, wait for or left for later: its name, and where it was talked about (\`- Ana's invoice: slack:#C0123456789/1700000000.000100\`). A line goes in when the thing begins and comes out only when the thing is done or dropped. How it stands is where the line points, not in the line.
+- memory/: how to do things here, where things are and who people are, one file each, and MEMORY.md, its index.
 - workspace/: your working directory.
 - files/: the files of messages people send. They are saved under files/tmp/, one folder per message, when the message comes, and the wake gives each file's path. Pots deletes them ${FILE_DAYS} days after they are saved; to keep one, move or copy it out of files/tmp/. Files over ${MAX_FILE_BYTES / 1024 / 1024} MB, and files not saved in time, are not saved: the wake gives their URL, and you download them yourself if you need them. The message log keeps each file's name, type, size and URL (gw_messages.files), so you can download a file again later from the platform. A file URL may need the channel account's token.
 - pages/: web pages you write for people, one folder each (pages/<name>/index.html); pages/keep/ holds those to keep. For long content, many questions at once, or a secret, the pages skill says how to write a page, give a link and get the answers back.
@@ -215,7 +218,7 @@ export function contextSection(facts: PromptFacts): string {
   return `# Context and turning the page
 - You have one long-lived conversation. Events from all channels go into it.
 - Each wake tells you how many tokens the context uses, how large the window is, and at what point pi compacts it automatically. You can also check at any time with pots context.
-- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page. To turn the page: first write what you will need into ${facts.paths.notes}, and what must outlast this page into memory or AGENTS.md; then run pots turn-page --note "<a message to yourself in the new context>". The first message of the new context is that message and the full notes. After you turn the page the old conversation is out of your context; pi_entries keeps it, and the message log stays.
+- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page: pots turn-page starts a new context with the list in ${facts.paths.notes} and what still runs; the new page knows only of what has a line. Before it, put in the lines that are missing and take out those whose thing is done; the others stay as they are. Write no summary: what was said and done stays in the message log and pi_entries, and the new page reads there what it takes up.
 - A good time to turn the page is around 400k tokens, or sooner when the window is smaller. Anthropic's Claude Code now compacts its 1M-token models near 400k, and OpenAI's Codex compacts at 90% of a 272k or 500k window. Every request sends the whole context: most of it is read from the provider's prompt cache, which is cheap per token but adds up as the context grows, and once the cache expires after a pause (an hour for your conversation on Claude), the next request writes all of it again, at about 40 times the read price on Claude. Models also attend less well to a very long context.
 - Turning the page takes effect when the current round of tool calls ends, and your current run ends with it: the messages of this run that you have not answered are not given to you again. A wake you set with pots wake before you turn the page comes in the new page.
 
@@ -228,19 +231,26 @@ export function contextSection(facts: PromptFacts): string {
 
 const LOOK_TIMES = "at 8:00, 11:00, 14:00, 17:00 and 20:00";
 
+const lookBrief = (sources: string, first = "") =>
+  `Nobody asked for this look; your routine starts it at its times. Look for what the people you work for would want to know or have done now, unasked, with what you have: ${sources}, your tools and the logins on this computer. The log shows what was said before and how people took it${first}. When you find something worth their attention now, wake the main agent with it and where you found it (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.`;
+
 export const LOOK = {
   name: "look",
   cron: "0 8-22/3 * * *",
-  child: `Nobody asked for this look; your routine starts it at its times. Look for what the people you work for would want to know or have done now, unasked, with what you have: the memory, the message log, your tools and the logins on this computer. The log shows what was said before and how people took it. When you find something worth their attention now, wake the main agent with it and where you found it (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.`,
+  child: lookBrief("the message log, the memory files", "; before you take something up, search it for whether that was done or raised already"),
 } as const;
+
+export const LOOK_BEFORE = lookBrief("the memory, the message log");
 
 export interface MemoryIndexes {
   own: LoadedIndex;
   shared: LoadedIndex;
 }
 
-function indexBlock(folder: string, about: string, index: LoadedIndex, empty: string, status = false): string {
-  return `Contents of ${folder}/MEMORY.md (${about}):\n\n${status && index.status ? `${index.status}\n\n` : ""}${index.text || (index.unreadable ? `Could not be read: ${index.unreadable}.` : empty)}`;
+function indexBlock(folder: string, about: string, index: LoadedIndex, child: boolean): string {
+  const text = index.text || (index.unreadable ? `Could not be read: ${index.unreadable}.` : "This MEMORY.md is empty.");
+  const head = `Contents of ${folder}/MEMORY.md (${about}):\n\n`;
+  return child ? `${head}${text}` : `${head}${index.status ? `${index.status}\n\n` : ""}${text}${indexCheck(folder, index)}`;
 }
 
 function indexCheck(folder: string, index: LoadedIndex): string {
@@ -252,128 +262,49 @@ function indexCheck(folder: string, index: LoadedIndex): string {
   return facts.length > 0 ? `\n\nIn ${folder}/: ${facts.join(" ")}` : "";
 }
 
-const MEMORY_FOR =
-  "Memory keeps facts and pointers that must outlast a page: how to reach a machine, where something is, people's details, key dates, and decisions with who made them, when, and where they are recorded.";
-
-const LIFETIMES = "notes.md stays as you leave it: each new page starts with its full text, and what you delete from it is gone from the next page. memory/ stays until someone changes it. The message log keeps everything that was said.";
-
-export function memorySection(facts: PromptFacts, indexes: MemoryIndexes): string {
+export function memorySection(facts: PromptFacts, indexes: MemoryIndexes, child = false): string {
   const own = facts.paths.memory;
   const shared = facts.sharedMemory;
+  const when = `as it was when ${child ? "you started" : "this page began"}`;
   return `# Memory
 
-Your memory is at \`${own}/\`. The bots of this computer also share a memory at \`${shared}/\`, for facts about people that every bot needs, such as a name, a time zone or a language. Both folders exist.
+Your memory is the message log. Beside it, files keep only what you need again and again: how a thing is done here, where a thing is, who someone is. What happened, how far a thing is and what was decided stay in the log: written down again, they lose words and gain your reading of them, and later you follow that instead of what was said.
 
-${MEMORY_FOR}
-
-${LIFETIMES}
-
-A lasting rule or preference that a person states goes into AGENTS.md, in the person's own words, with the date. When the words are yours, show them to the person first.
-
-A memory file:
+Your files are in \`${own}/\`. The bots of this computer also share \`${shared}/\`, for what every bot needs. Both folders exist. One file for each thing:
 
 \`\`\`markdown
 ---
-name: <short-kebab-case-name>
-description: <one line: what this memory is about>
-source: <who said or showed it, where, when>
-expires: <YYYY-MM-DD, only for a fact that stops being true>
+source: <who said or showed it, and the message's address>
+expires: <YYYY-MM-DD, only for what stops being true>
 ---
 
-<the fact or pointer>
+<how to do it, where it is, or who it is>
 \`\`\`
 
-MEMORY.md has one line per memory. The line states the fact in one sentence and links to the file: \`- [Title](file.md) — the fact\`. Rules and slogans are not in it. A memory whose expires date has passed is not shown below; its file stays. To forget a memory, delete its file and its line. Secrets such as passwords and tokens go in ${facts.secretsDir}, not in memory. A memory was true when it was written; things may have changed since.
+What a person wants every time in one kind of work goes into the file for that work: their own words, with the date and the message's address, and nothing of yours after them.
 
-${indexBlock(own, "your memory, as it was when this page began", indexes.own, "Your MEMORY.md is empty.", true)}${indexCheck(own, indexes.own)}
+MEMORY.md has one line for each file, with a name that tells you when to open it: \`- [Release a new version](release.md)\`. A thing that was settled has a line without a file: what it was about and where it is in the log, not how it came out: \`- Who may wake the bot: slack:#C0123456789/1700000000.000100\`. Correct a file when it proves wrong, and delete a file or a line that nobody needs any more. A file whose expires date has passed is not listed below. Secrets such as passwords and tokens go in ${facts.secretsDir}, not here.
 
-${indexBlock(shared, "the memory every bot of this computer shares, as it was when this page began", indexes.shared, "This MEMORY.md is empty.", true)}${indexCheck(shared, indexes.shared)}`;
+${indexBlock(own, when, indexes.own, child)}
+
+${indexBlock(shared, `shared, ${when}`, indexes.shared, child)}`;
 }
 
-export function childMemorySection(facts: PromptFacts, indexes: MemoryIndexes): string {
-  return `# Memory
+export function renderTidy({ last, since, changed }: TidyDue, expired: readonly string[]): string {
+  return `Pots starts this at most once a day, when the bot's files have changed. ${last === undefined ? `Changed since ${formatTime(since)}` : `The last one ended ${formatTime(last)}. Changed since`}: ${changed.join(", ")}.${expired.length > 0 ? ` Past their expires date: ${expired.join(", ")}.` : ""}
 
-${MEMORY_FOR} ${LIFETIMES} Lasting rules and preferences that people stated are in AGENTS.md, in their own words. A memory file's frontmatter can name its source. A memory was true when it was written; things may have changed since.
+The bot's files are an index to the message log; your system prompt says what each is for. Hold what was written since then against the log.
 
-${indexBlock(facts.paths.memory, `the memory of ${facts.name}, as it was when you started`, indexes.own, "This MEMORY.md is empty.")}
+In memory/, take out what the log tells already, once you have found it there, and correct what is wrong. What only the file has stays, and what stays keeps its words. Others write there while you work.
 
-${indexBlock(facts.sharedMemory, "the memory every bot of this computer shares, as it was when you started", indexes.shared, "This MEMORY.md is empty.")}`;
+AGENTS.md, notes.md and responsibilities.md belong to the main agent and the people. Change nothing in them; say what you found: a line in AGENTS.md that says more than the person said, an open thing without its line in notes.md, a line whose thing is done or over, words that a person wants followed from now on and that no file has.
+
+Your last message goes to the main agent with its next wake: what you took out and what you found, each with its place in the log, and nothing else.`;
 }
 
-export function renderExtraction(messages: number, files: string, folders: MemoryFolders): string {
-  const list = files ? `\n\n## Existing memory files\n\n${files}\n\nCheck this list before writing — update an existing file rather than creating a duplicate.` : "";
-  return [
-    `You are now acting as the memory extraction subagent. Analyze the most recent ~${messages} messages above and use them to update the memory.`,
-    "",
-    `Available tools: read, read-only bash (ls, find, grep, cat, stat, wc, head and tail, also joined by pipes), and write/edit for paths inside the memory directories only (${folders.own}/ and ${folders.shared}/), and bash rm of .md files inside the memory directories only (rm takes no flags except -f). All other tools — the grep and find tools, codemode, screen, send, react, call, task, write-capable bash, etc — will be denied.`,
-    "",
-    "You have a limited turn budget. edit needs the current text of the file, so the efficient strategy is: turn 1 — issue all read calls in parallel for every file you might update; turn 2 — issue all write/edit calls in parallel. Do not interleave reads and writes across multiple turns.",
-    "",
-    `You MUST only use content from the last ~${messages} messages to update the memory. Do not waste any turns attempting to investigate or verify that content further — no searching your files or the message log, no reading files to confirm a fact, no other commands.${list}`,
-    "",
-    "If nothing is worth saving, output only 'Nothing to save.' Do not explain why.",
-    "",
-    "What memory is for, the file format and the index line are in the Memory section of your system prompt, already in your context above. A rule or preference that a person states is not memory: it goes into AGENTS.md, which this pass cannot write; the main agent saw the same messages. If someone asked to remember a fact, save it. If someone asked to forget something, remove its file and its line.",
-  ].join("\n");
-}
-
-export function renderTidy(facts: PromptFacts, progress: MemoryProgress, indexes: MemoryIndexes): string {
-  const own = facts.paths.memory;
-  const shared = facts.sharedMemory;
-  const last = progress.tidiedAt === undefined ? "none before" : new Date(progress.tidiedAt).toISOString();
-  const emptyOr = (index: LoadedIndex) => index.status || (index.unreadable ? `Could not be read: ${index.unreadable}.` : "MEMORY.md is empty.");
-  const expired = (folder: string, index: LoadedIndex) =>
-    index.expired.length > 0 ? `Memories in ${folder}/ whose expires date has passed: ${index.expired.join(", ")}.` : `No memory in ${folder}/ has expired.`;
-  return `# Memory tidy
-
-This is the memory tidy. It runs at most once a day, after the memory changed at least 5 times. Memory changes since the last tidy (${last}): ${progress.changes}.
-
-Your memory is at \`${own}/\`. The shared memory of the bots of this computer is at \`${shared}/\`. What memory is for, the file format and the index line are in the Memory section of your system prompt. Your AGENTS.md is in your system prompt too.
-
-Today is ${today()}. The memory now:
-
-- Yours: ${emptyOr(indexes.own)} ${expired(own, indexes.own)}
-- Shared: ${emptyOr(indexes.shared)} ${expired(shared, indexes.shared)}
-
-The task: make the memory correct and small. You only delete and correct:
-
-- A memory whose expires date has passed: delete its file and its line in MEMORY.md.
-- Two memories that say the same thing: delete one, its file and its line. Keep the text of the other as it is. When one of your memories says the same as a shared memory, delete yours.
-- An index line that is too long: shorten it to the fact in one sentence. Move the detail into the memory's file.
-- Two memories that contradict: correct the wrong one. Where a memory contradicts AGENTS.md, AGENTS.md is correct. Where two memories contradict, the newer one that states its source is correct. When you cannot tell, change neither and name both in your answer.
-
-Do not add facts. Do not merge memories into a new summary. Do not search the message log.
-
-A memory that reads as a rule or a preference: do not change it. Name it in your answer if it was written or changed since the last tidy, unless its file says someone already decided where it belongs. The main agent decides, because you cannot write AGENTS.md.
-
-The shared memory: other bots write there too, and may rely on a memory you do not know. Delete or correct a shared memory only when it has expired, says the same as another shared memory, or a newer shared memory or AGENTS.md clearly contradicts it. Do not delete a shared memory because you do not recognize it or it is not about your work. When you are not sure, keep it: a stale shared memory costs little; deleting another bot's load-bearing note costs a lot. Do not move your own memories into the shared folder.
-
-Tools: read; bash with only ls, find, grep, cat, stat, wc, head and tail, also joined by pipes; rm of .md files in the memory folders, with no flag but -f; write and edit of .md files in the memory folders. Other calls are refused.
-
-Answer with a short summary: what you deleted and corrected, and the memories that read as rules or preferences. If nothing changed, say so.`;
-}
-
-export function renderMemoryNote(note: MemoryNote, inContext: readonly string[]): string {
-  const changed = [...note.written, ...note.deleted];
-  const memories = (paths: readonly string[]) => paths.filter((path) => basename(path) !== "MEMORY.md").length;
-  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  let summary: string;
-  if (note.source === "tidy") summary = `changed ${count(changed.length, "memory file", "memory files")}`;
-  else {
-    const parts = [
-      ...(memories(note.written) > 0 ? [`saved ${count(memories(note.written), "memory", "memories")}`] : []),
-      ...(memories(note.deleted) > 0 ? [`deleted ${count(memories(note.deleted), "memory", "memories")}`] : []),
-    ];
-    summary = parts.length > 0 ? parts.join(", ") : "updated the memory index";
-  }
-  const lines = [
-    note.source === "tidy" && changed.length === 0 ? "The background memory tidy changed no file." : `${note.source === "tidy" ? "The background memory tidy" : "Background memory extraction"} updated your memory: ${summary}`,
-  ];
-  if (changed.length > 0) lines.push(`Files changed: ${changed.join(", ")}`);
-  if (note.summary) lines.push(`The tidy's summary:\n${note.summary}`);
-  if (inContext.length > 0) lines.push(`Your loaded copy of ${inContext.join(", ")} is now stale relative to disk — read it again if you need current contents.`);
-  lines.push("This is ambient context — do not narrate it to people unless they ask or it is directly relevant to their request.");
-  return lines.join("\n");
+export function renderTidyNote({ id, endedAt, text }: { id: string; endedAt: number; text: string }, stale: boolean): string {
+  return `Child ${id} tidied your files (ended ${formatTime(endedAt)}). Only you see this. What it changed in memory/ is done; what it found in the other files is for you to settle:
+${text}${stale ? "\nYour copy of memory/MEMORY.md on this page is older than the file." : ""}`;
 }
 
 export function renderContext(status: ContextStatus): string {
@@ -779,14 +710,22 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
   return lines.join("\n");
 }
 
-export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
+const NOTES_CHARS = 12_000;
+
+function shownNotes(notes: string): string {
+  if (notes.length <= NOTES_CHARS) return notes;
+  const end = notes.lastIndexOf("\n", NOTES_CHARS);
+  const shown = notes.slice(0, end > 0 ? end : NOTES_CHARS);
+  const left = notes.slice(shown.length).trim().split("\n").length;
+  return `${shown}\n(${left} more ${left === 1 ? "line is" : "lines are"} in the file.)`;
+}
+
+export function renderHandoff(before: { from: number; to: number }, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
   const working = [...renderChildren(children, "Your children working now"), ...renderCommands(commands)];
   return `[turned the page] A new context starts here. You ended the previous context yourself.
 Now: ${formatTime(Date.now())}
-${working.length > 0 ? `${working.join("\n")}\n` : ""}
-## What you wrote to yourself when you turned the page
-${note.trim() || "(empty)"}
+${working.length > 0 ? `${working.join("\n")}\n` : ""}What was said and done before is in the message log; the page before this one is pi_entries ${before.from} to ${before.to} of conversation 1. Before you take up one of the things below, or say how it stands, read where it was talked about.
 
-## Full notes (${notesPath})
-${notes.trim() || "(the notes are empty)"}`;
+## What is open (${notesPath})
+${shownNotes(notes.trim()) || "(nothing)"}`;
 }

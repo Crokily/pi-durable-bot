@@ -319,7 +319,7 @@ class IMessageChannel implements ChannelAdapter {
 
   async #typing(at: Address, active: boolean, signal?: AbortSignal): Promise<void> {
     const { space: spaceId, line: senderId } = this.#target(at);
-    await this.#started.change("POST", "messages", { spaceId, senderId, content: { type: "typing", active } }, { ...(signal ? { signal } : {}) });
+    await this.#started.change("POST", "messages", { spaceId, senderId, content: { type: "typing", active } }, signal ? { signal } : {});
   }
 
   async call(method: string, params: Record<string, unknown>): Promise<unknown> {

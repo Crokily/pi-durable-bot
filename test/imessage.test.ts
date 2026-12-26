@@ -281,7 +281,10 @@ describe("iMessage channel: sending", () => {
     photon.script(REFUSED, BROKEN);
     await expect(channel.send(place, "hi", "s-2")).rejects.toThrow(new NotSent("Photon answered 403: The person must message this line first. (SHARED_LINE_INBOUND_REQUIRED)"));
     await expect(channel.send(place, "hi", "s-3")).rejects.toBeInstanceOf(Unclear);
-    await channel.stop();
+    photon.script("never answer");
+    const cutOff = channel.send(place, "hi", "s-3b");
+    await vi.waitFor(() => expect(photon.posted()).toHaveLength(3));
+    await Promise.all([expect(cutOff).rejects.toThrow(new Unclear("channel imessage stopped")), channel.stop()]);
     await expect(channel.send(place, "hi", "s-4")).rejects.toThrow(new NotSent("channel imessage stopped"));
   });
 

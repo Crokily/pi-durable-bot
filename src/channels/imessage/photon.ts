@@ -126,7 +126,7 @@ export class Photon {
 
   get<T>(path: string, query: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
     const given = Object.entries(query).map(([key, value]) => [key, String(value)]);
-    return this.#request<T>("GET", given.length ? `${path}?${new URLSearchParams(given)}` : path, { ...(signal ? { signal } : {}) });
+    return this.#request<T>("GET", given.length ? `${path}?${new URLSearchParams(given)}` : path, signal ? { signal } : {});
   }
 
   change<T>(method: string, path: string, body: unknown, options: { sendId?: string; signal?: AbortSignal } = {}): Promise<T> {
@@ -160,21 +160,22 @@ export class Photon {
   }
 
   async #request<T>(method: string, path: string, { ms = REQUEST_MS, signal, headers, body }: { ms?: number; signal?: AbortSignal; headers?: Record<string, string>; body?: BodyInit } = {}): Promise<T> {
+    const stopped = () => (this.#stopping.reason as Error).message;
+    if (this.#stopping.aborted) throw new NotSent(stopped());
     const limit = within(ms);
     let response: Response;
     let text: string;
     try {
-      this.#stopping.throwIfAborted();
       response = await request(this.url(path), { method, headers: { ...this.#headers, ...headers }, ...(body === undefined ? {} : { body }), signal: either(limit, this.#stopping, signal) });
       text = await response.text();
     } catch (error) {
       if (signal?.aborted) throw error;
       const why = this.#stopping.aborted
-        ? String((this.#stopping.reason as Error).message)
+        ? stopped()
         : limit.aborted
           ? `Photon did not answer within ${Math.ceil(ms / 1_000)} s`
           : `Photon did not answer: ${String((error as { cause?: unknown }).cause ?? error)}`;
-      throw method === "GET" || notConnected(error) || error === this.#stopping.reason ? new NotSent(why, { cause: error }) : new Unclear(why, { cause: error });
+      throw method === "GET" || notConnected(error) ? new NotSent(why, { cause: error }) : new Unclear(why, { cause: error });
     }
     const answer = jsonOf(text);
     if (response.ok) return answer as T;
@@ -241,7 +242,7 @@ export class Photon {
         while (!stopping.aborted && seq > events.cursor()) {
           try {
             await events.take(event);
-            events.passed(seq);
+            if (!stopping.aborted) events.passed(seq);
           } catch (error) {
             events.log("iMessage event not stored; trying again", { error: String(error) });
             await sleep(TAKE_AGAIN_MS, undefined, { signal: stopping }).catch(() => {});

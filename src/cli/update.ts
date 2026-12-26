@@ -79,7 +79,8 @@ export const update = (installed: Installed, asked?: string) =>
       yield* Effect.promise(() => removeDeadStages(dirname(root)));
       const stage = stageIn(dirname(root));
       const globalConfig = npm(["config", "get", "globalconfig", "--prefix", prefix]).out;
-      const { ok } = npm(["install", "--global", "--prefix", stage, "--globalconfig", globalConfig, "--prefer-online", "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
+      // npm downloads at most 15 packages at once, but reads all that its cache has into memory at once: https://github.com/npm/cli/blob/v11.19.1/workspaces/arborist/lib/arborist/reify.js#L1268-L1303
+      const { ok } = npm(["install", "--global", "--prefix", stage, "--globalconfig", globalConfig, "--cache", join(stage, "cache"), "--no-audit", "--no-fund", "--loglevel=error", `${PACKAGE_NAME}@${target}`], true);
       const now = () => pots(["--version"]).out.replace(/^pots v/, "");
       const meanwhile = now();
       if (ok && meanwhile !== target && (asked || !isNewer(meanwhile, target))) place([stage], true);

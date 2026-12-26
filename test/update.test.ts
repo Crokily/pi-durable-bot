@@ -109,6 +109,11 @@ describe("pots update", () => {
     expect(gateway).toBe(NEW);
   });
 
+  it("gives npm a new cache, which goes away with the folder it builds in", async () => {
+    await potsUpdate();
+    expect(installs[0]).toEqual(expect.arrayContaining(["--cache", join(globalFolder, `.pots-update-${process.pid}`, "cache")]));
+  });
+
   it("installs the version it is asked for, also an older one", async () => {
     expect(await potsUpdate("0.9.10")).toContain("The gateway runs Pots 0.9.10.");
     expect(disk).toBe("0.9.10");

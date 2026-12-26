@@ -8,7 +8,7 @@ import { loadAddedExtensions, openModels, piSettings, refreshExtensionModels, wi
 import { foundScopeSupport, stopAllScopes, stoppingOnPurpose } from "./agent/scopes.ts";
 import { Bot } from "./bot/bot.ts";
 import { ControlServer } from "./bot/control.ts";
-import { BOT_ID, botPaths, readDefinition } from "./bot/definition.ts";
+import { BOT_ID, type BotDefinition, botPaths, readDefinition } from "./bot/definition.ts";
 import { renderReleaseNotice } from "./bot/prompt.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
 import { ReleaseWatch } from "./core/release.ts";
@@ -25,6 +25,11 @@ const RETRY_MS = 60_000 * TIME_SCALE;
 // pi ends a login refresh after 15 seconds if the provider heeds its signal: https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/auth/resolve.ts#L103
 const CREDENTIAL_WRITES_END_MS = 20_000;
 const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
+
+interface Definition {
+  readonly definition: BotDefinition;
+  readonly text: string | undefined;
+}
 
 function print(bot: string | undefined) {
   return (message: string, data?: Record<string, unknown>) => {
@@ -74,9 +79,10 @@ export async function runGateway(): Promise<void> {
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
   const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number }>();
+  const ending = new Map<string, Promise<void>>();
   const releases = new ReleaseWatch(log);
   const invalid = new Map<string, string>();
-  const failed = new Map<string, { text: string | undefined; at: number }>();
+  const failed = new Map<string, { text: string | undefined; at: number; inUse?: Definition }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
   let control: ControlServer | undefined;
@@ -109,6 +115,41 @@ export async function runGateway(): Promise<void> {
     }
   }
 
+  async function start(id: string, { definition, text }: Definition): Promise<void> {
+    const startedAt = Date.now();
+    const bot = await Bot.start(
+      id,
+      join(BOTS_DIR, id),
+      definition,
+      {
+        botsDir: BOTS_DIR,
+        potsCommand,
+        models,
+        cacheWarming: () => settings().getCacheWarmingMode(),
+        pages,
+        availability,
+        windows,
+        mac,
+        releaseNotice: () => {
+          const latest = releases.notice(POTS_HOME, id);
+          return latest && renderReleaseNotice(latest, VERSION, [...running.keys()]);
+        },
+      },
+      print(id),
+    );
+    running.set(id, { bot, text, startedAt });
+  }
+
+  function end(id: string, bot: Bot): void {
+    running.delete(id);
+    const ended = bot.stop().catch((error: unknown) => log("bot stop failed", { bot: id, error: String(error) }));
+    ending.set(id, ended);
+    void ended.then(() => {
+      ending.delete(id);
+      return rescan();
+    });
+  }
+
   async function scan(): Promise<void> {
     await loadExtensions();
     const ids = existsSync(BOTS_DIR)
@@ -117,21 +158,22 @@ export async function runGateway(): Promise<void> {
           .map((entry) => entry.name)
       : [];
     for (const [id, entry] of running) {
-      const { failure } = entry.bot;
+      const { definition, failure } = entry.bot;
       if (ids.includes(id) && !failure) continue;
       if (failure) {
         print(id)("the bot cannot go on after a storage error; starting it again", { error: String(failure) });
-        failed.set(id, { text: entry.text, at: entry.startedAt });
+        failed.set(id, { text: entry.text, at: entry.startedAt, inUse: { definition, text: entry.text } });
       }
-      running.delete(id);
-      await entry.bot.stop().catch((error) => log("bot stop failed", { bot: id, error: String(error) }));
+      end(id, entry.bot);
     }
     for (const id of ids) {
       if (stopping) return;
+      if (ending.has(id)) continue;
       const paths = botPaths(join(BOTS_DIR, id));
-      let read: ReturnType<typeof readDefinition>;
+      let read: ReturnType<typeof readDefinition> | undefined;
       try {
         read = readDefinition(paths.definition);
+        invalid.delete(id);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (invalid.get(id) !== message) {
@@ -139,53 +181,37 @@ export async function runGateway(): Promise<void> {
           print(id)("bot.json is not valid; keeping the running definition", { error: message });
           await writeWhole(paths.definitionError, `${message}\n`);
         }
-        continue;
       }
-      invalid.delete(id);
       const current = running.get(id);
-      if (current && current.text === read.text) {
+      const failure = failed.get(id);
+      const inUse = current ? undefined : failure?.inUse;
+      const next: Definition | undefined = read ?? inUse;
+      if (!next) continue;
+      if (current && current.text === next.text) {
         failed.delete(id);
         if (existsSync(paths.definitionError)) await unlink(paths.definitionError).catch(() => {});
         continue;
       }
-      const failure = failed.get(id);
-      if (failure && failure.text === read.text && (current || Date.now() - failure.at < RETRY_MS)) continue;
+      if (failure && failure.text === next.text && (current || Date.now() - failure.at < RETRY_MS)) continue;
       try {
         if (current) {
-          await current.bot.applyDefinition(read.definition);
-          current.text = read.text;
+          await current.bot.applyDefinition(next.definition);
+          current.text = next.text;
         } else {
-          const startedAt = Date.now();
-          const bot = await Bot.start(
-            id,
-            paths.dir,
-            read.definition,
-            {
-              botsDir: BOTS_DIR,
-              potsCommand,
-              models,
-              cacheWarming: () => settings().getCacheWarmingMode(),
-              pages,
-              availability,
-              windows,
-              mac,
-              releaseNotice: () => {
-                const latest = releases.notice(POTS_HOME, id);
-                return latest && renderReleaseNotice(latest, VERSION, [...running.keys()]);
-              },
-            },
-            print(id),
-          );
-          running.set(id, { bot, text: read.text, startedAt });
+          await start(id, next).catch(async (error: unknown) => {
+            if (inUse && inUse.text !== next.text) await start(id, inUse);
+            throw error;
+          });
         }
         failed.delete(id);
+        if (!read) continue;
         if (read.notice) print(id)(read.notice);
         if (existsSync(paths.definitionError)) await unlink(paths.definitionError).catch(() => {});
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failed.set(id, { text: read.text, at: Date.now() });
+        failed.set(id, { text: next.text, at: Date.now(), ...(inUse && !running.has(id) ? { inUse } : {}) });
         if (current) current.text = undefined;
-        print(id)(current ? "applying bot.json failed" : "bot start failed", { error: message });
+        print(id)(running.has(id) ? "applying bot.json failed" : "bot start failed", { error: message });
         await writeWhole(paths.definitionError, `${message}\n`);
       }
     }
@@ -216,7 +242,7 @@ export async function runGateway(): Promise<void> {
     const support = await foundScopeSupport();
     const onPurpose = signal === "SIGTERM" ? stoppingOnPurpose(support) : Promise.resolve(false);
     await scanning;
-    await Promise.allSettled([...running.values()].map((entry) => entry.bot.stop()));
+    await Promise.allSettled([...ending.values(), ...[...running.values()].map((entry) => entry.bot.stop())]);
     availability.close();
     if (support && (await onPurpose)) {
       log("stopped on purpose: stopping what the commands left running", { slice: support.slice });

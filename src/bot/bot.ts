@@ -814,6 +814,10 @@ export class Bot implements WakeTarget {
     return this.#definition.name;
   }
 
+  get definition(): BotDefinition {
+    return this.#definition;
+  }
+
   get failure(): Error | undefined {
     return this.#sql.storageError ?? this.#agent.failure;
   }

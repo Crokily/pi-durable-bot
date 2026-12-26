@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
+import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 import { type FakeModel, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
 import { FakeFeishu } from "./support/feishu.ts";
-import { CHANNEL, TestGateway, waitFor } from "./support/gateway.ts";
+import { BOT, CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
 const ENV = { POTS_TEST_TIME_SCALE: "0.05", NODE_OPTIONS: "--import=data:text/javascript,process.on('SIGXFSZ',()=>{})" };
@@ -21,6 +22,7 @@ const answerEachWord = (request: FakeRequest) => {
 };
 const answers = () => gateway.sent().flatMap((message) => message.text!.split(" ")).sort();
 const said = (message: string) => gateway.output.some((line) => line.message === message);
+const botJson = () => join(gateway.botDir, "bot.json");
 const triedToStart = () => said("bot start failed");
 
 /** A write past this size fails, as on a full disk: https://man7.org/linux/man-pages/man2/setrlimit.2.html (RLIMIT_FSIZE) */
@@ -35,10 +37,12 @@ afterEach(async () => {
   await feishu?.close();
 });
 
-it("goes on by itself after another program held its database for longer than a write waits", async () => {
+it("goes on by itself after another program held its database for longer than a write waits, also when its new bot.json was refused", async () => {
   model = await startFakeModel(answerEachWord, { delayMs: 1_000 });
   gateway = new TestGateway({ model, env: ENV });
   await gateway.start();
+  writeFileSync(botJson(), readFileSync(botJson(), "utf8").replace("fake/coworker", "fake/nobody"));
+  await waitFor(() => said("applying bot.json failed"), { what: "the new bot.json to be refused" });
   gateway.say("dm-alice", "alice", "word-1");
   await waitFor(() => wakes(model).length === 1, { what: "the bot to work" });
 
@@ -53,7 +57,7 @@ it("goes on by itself after another program held its database for longer than a 
 });
 
 describe.skipIf(process.platform !== "linux")("a disk that is full for a while", { timeout: 60_000 }, () => {
-  it("costs no answer: the bot starts again by itself, and answers what came before, meanwhile and after once each", async () => {
+  it("costs no answer: the bot starts again by itself, also when bot.json was cut short, and answers what came before, meanwhile and after once each", async () => {
     model = await startFakeModel(answerEachWord, { delayMs: 1_000 });
     gateway = new TestGateway({ model, env: ENV });
     await gateway.start();
@@ -61,6 +65,7 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     await waitFor(() => wakes(model).length === 1, { what: "the bot to work" });
 
     fillDisk();
+    writeFileSync(botJson(), readFileSync(botJson(), "utf8").slice(0, 100));
     gateway.say("dm-alice", "alice", "word-2");
     await waitFor(triedToStart, { what: "the bot to try to start on the full disk" });
     freeDisk();
@@ -81,10 +86,9 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     gateway = new TestGateway({ model, env: ENV });
     const secrets = join(gateway.home, "feishu.env");
     writeFileSync(secrets, `FEISHU_APP_ID=${feishu.appId}\nFEISHU_APP_SECRET=${feishu.appSecret}\n`);
-    const file = join(gateway.botDir, "bot.json");
-    const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: unknown[] };
+    const definition = JSON.parse(readFileSync(botJson(), "utf8")) as { channels: unknown[] };
     definition.channels.push({ id: "feishu", type: "feishu", secrets, domain: feishu.url });
-    writeFileSync(file, JSON.stringify(definition));
+    writeFileSync(botJson(), JSON.stringify(definition));
     await gateway.start();
     await waitFor(() => feishu!.connected, { what: "Feishu" });
 
@@ -104,5 +108,31 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
 
     await waitFor(() => answers().length > 0, { what: "the answer" });
     expect(answers()).toEqual(["word-1"]);
+  });
+
+  it("does not keep a second bot away when the first one cannot stop", async () => {
+    const fifo = () => join(gateway.home, "fifo");
+    model = await startFakeModel((request) => (request.messages.at(-1)!.content.includes("write to the pipe") ? { call: { name: "write", arguments: { path: fifo(), content: "" } } } : answerEachWord(request)));
+    gateway = new TestGateway({ model, env: ENV });
+    execFileSync("mkfifo", [fifo()]);
+    const second = join(gateway.home, "bots", "second");
+    const platform = join(gateway.home, "platform-second");
+    mkdirSync(second);
+    mkdirSync(platform);
+    const definition = JSON.parse(readFileSync(botJson(), "utf8")) as { channels: { dir: string }[] };
+    definition.channels[0]!.dir = platform;
+    writeFileSync(join(second, "bot.json"), JSON.stringify(definition));
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "write to the pipe");
+    await waitFor(() => gateway.query(`SELECT 1 FROM pi_tasks WHERE json_extract(record, '$.state.checkpoint.phase') = 'execute'`).length === 1, { what: "the first bot to write to a pipe that nobody reads" });
+
+    fillDisk();
+    gateway.say("dm-alice", "alice", "more");
+    appendRecordSync(platformFile(platform), { id: "m-1", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "word-1" });
+    await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot start failed"), { what: "the second bot to try to start on the full disk" });
+    freeDisk();
+
+    await waitFor(() => readPlatform(platform).some((record) => record.person === ME), { what: "the second bot's answer" });
+    expect(gateway.output.some((line) => line.bot === BOT && line.message === "bot stopped")).toBe(false);
   });
 });

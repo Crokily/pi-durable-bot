@@ -1,25 +1,40 @@
-# Type check, unused code and all tests on Linux, macOS and Windows for every pull request, and the package installed
-# and run as a person gets it; TLC on the TLA+ models whose spec or code changed. A pull request that changes only pages
-# no code reads runs the first job alone (scripts/changes.ts). Releases run the tests again (release.yml). spec.yml
-# checks that the models keep in step with their code. A pull request's jobs check out GitHub's merge of it into the base
-# branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha stays where the
-# pull request started, so main's later changes would count as the pull request's.
+# A pull request waits for the checks and the tests related to it on three systems, and for TLC on the models it touches.
+# After a merge, main runs all tests and the real installs: that shows what the selection missed, and nobody waits for
+# it. A release and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it
+# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
+# stays where the pull request started, so main's later changes would count as the pull request's.
 name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Run all checks or just the real installs
+        type: choice
+        options: [full, install]
+        default: full
+  workflow_call:
+    inputs:
+      ref:
+        description: The resolved release commit SHA
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ref && 'release' || inputs.mode || github.event_name }}
+  # On main the run that goes on ends, and the newest merge waits: https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # What the rest needs to run: scripts/changes.ts.
   changes:
+    if: inputs.mode != 'install'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -28,6 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v7
@@ -45,15 +61,27 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 2
 
       - uses: ./.github/actions/test-setup
 
       - run: npm run check
 
-      - run: npm test
+      # Vitest follows imports, and no test imports a skill. With no related test, Vitest gets no name and runs all.
+      - name: Run the tests related to a pull request, else all
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git rev-parse --verify HEAD^1)
+            tests=$(npx vitest list --filesOnly --changed "$base")
+            git diff --quiet "$base" HEAD -- skills pi-package || tests="$tests test/skills.test.ts test/pages.test.ts"
+          fi
+          npm test -- $tests
         env:
           POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
 
@@ -83,8 +111,7 @@ jobs:
   # The packed package, installed globally without our lockfile, a bot made with pots init and a fake model, the gateway
   # as a background service, one message and its answer, and the service removed: scripts/install-test.ts.
   install:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +120,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -121,8 +150,7 @@ jobs:
   # test makes the bot: scripts/install-script-test.ts. On Linux also in clean containers of three distributions, as
   # root, where it only installs.
   install-script:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -131,6 +159,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -164,10 +194,11 @@ jobs:
             echo "::endgroup::"
           done
 
-  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes.
+  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes. Not on
+  # main, where a model is as its pull request checked it.
   tla:
     needs: changes
-    if: needs.changes.outputs.tla != '[]'
+    if: needs.changes.outputs.tla != '[]' && !(github.event_name == 'push' && github.ref_name == 'main')
     strategy:
       fail-fast: false
       matrix:
@@ -176,6 +207,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-java@v6
         with:

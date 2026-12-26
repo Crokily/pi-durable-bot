@@ -31,6 +31,7 @@ This folder is the maintained list of every feature a person can reach in Pots, 
 - Mock only the model provider (the fake model). No test-only endpoints or internal setters.
 - Never print a secret value. Check a secrets file with `grep -c '^KEY='`.
 - Report each sub-feature as verified, failed or skipped, with the surface and the entry point used. A skip names the unmet precondition and what covers it elsewhere (a `test/*.test.ts` file, GitHub CI). A vitest run against a fake platform is not a verification on the real platform.
+- A pull request's own CI does not run the real installs, the jobs `install` and `install-script`. They run on main after each merge, before each release, and on request: `gh workflow run ci.yml --ref <branch> -f mode=install`. When a skip points at them, name the run on the commit you verify, or say that there is none.
 - `down` keeps `<evidence>` with `gateway.log`, `model.log`, `model.jsonl`, a copy of `bot.sqlite` and `platform.jsonl`, `browser/` and your saved files.
 - Secrets reach a run only from files in `~/.pots/secrets` (as `slack <id> app-create` does), never as a `verify.ts` argument you would have to print.
 

@@ -4,11 +4,11 @@ How pi-durable-bot is tested and checked, and how to see what a running bot did.
 
 ```sh
 npm run check                              # type check, unused code and comments
-npx vitest run --changed origin/main       # the tests your change touches
+npx vitest run --changed origin/main       # the tests that import what you changed
 node scripts/fails-on-base.ts origin/main  # how your new tests do on the old code
 node scripts/spec.ts origin/main           # whether spec/ keeps in step with your change
 node scripts/changes.ts origin/main        # which jobs and TLA+ models CI runs for your change
-npm test                                   # all tests: CI runs them
+npm test                                   # all tests: main runs them after each merge
 npm run tla                                # all TLA+ models: CI runs the ones your change touches
 ```
 
@@ -20,9 +20,18 @@ npm run tla                                # all TLA+ models: CI runs the ones y
 
 The code in `src/`, `scripts/` and `test/` has a comment only where it links what code cannot say: an issue, an RFC, a vendor's doc. What a comment would say about our own code goes into a name, a type or a test. `scripts/comments.ts`, a step of `npm run check`, fails on any other comment, and on a file it cannot parse. A link is an `http` or `https` address on a host name: not an IP address, localhost or an example name such as example.com. A license header at the top of a file passes, and so does a directive that TypeScript or a source map reads (`// @ts-expect-error`, `/// <reference types="node" />`, `//# sourceMappingURL=…`). An exception goes on the comment's first line, with a real expiry date and who approved it: `// exception until 2027-03-31, approved by Colin: <reason>`; it fails once that date has passed, even when it holds a link.
 
-Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI.
+Before you push, run `npm run check`, the tests your change touches, and verify-pots on the feature you changed ([AGENTS.md](../AGENTS.md) rule 6). A full `npm test` takes about 9 minutes and `npm run tla` about 25, with all the memory they get: on a computer that others share, leave them to CI (`mode=full` below).
 
-CI checks which jobs the change needs (`.github/workflows/ci.yml`). Documentation and media that no code reads can skip the test and install jobs. Otherwise CI runs `npm run check`, `npm test` and the install tests on Linux, macOS and Windows. CI also runs TLC on the models the change touches.
+A pull request waits for `npm run check` and the tests related to it, on Linux, macOS and Windows (`.github/workflows/ci.yml`), and for TLC on the models it touches. Related are the test files that changed and those that import what changed, as `--changed` finds them, and for a change in `skills/` or `pi-package/` also the two tests that read the skills. When there are none, as for `src/bot/bot.ts` alone, all tests run. Documentation and media that no code reads run no tests.
+
+Vitest does not see that a test starts `pots` or reads a file, so the related tests can miss a fault that another test finds. After each merge, main runs all tests and the real installs. Nobody waits for that run. While one goes on, only the newest merge waits for the next, so a fault usually shows there within two hours.
+
+A pull request does not run the real installs. When a change can affect packaging, install, update or service startup, run them before you merge. The branch must be on GitHub:
+
+```sh
+gh workflow run ci.yml --ref <branch> -f mode=install  # install, start, update and remove on the three systems
+gh workflow run ci.yml --ref <branch> -f mode=full     # all checks, tests, real installs and TLA+ models
+```
 
 On Linux, `fails-on-base` compares the cases Vitest collects at the merge base and at `HEAD`. It runs each new case, and each case that was skipped there and runs now, on the old code with its own dependencies and this change's tests and test helpers. A case that skips itself while it runs (`skip()`) counts as skipped there when its test file changes. The job summary and the artifact `fails-on-base` give each result; the job does not fail for them. A test of a fix should fail on the old code. When a new case passes, is skipped or has no result there, say why in the pull request: the reviewer checks each one. A test whose file does not load because the module it tests is new is expected. Cases with the same title in one suite, such as the rows of an `it.each`, run together, and the report cannot tell their results apart: give each a distinct title.
 
@@ -118,4 +127,4 @@ To see the long cache entry work: in `bot.sqlite`, the main conversation's (ID 1
 2. `npm version 0.3.0` sets the version in `package.json` and `package-lock.json`, commits it and tags it `v0.3.0`.
 3. Push the commit and the tag: `git push origin main v0.3.0`.
 
-The tag starts `.github/workflows/release.yml`, whose comments say what each job does. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.
+The tag starts `.github/workflows/release.yml`. It runs everything in CI at the tagged commit, and only when all of it passes, it builds and publishes that commit. A version with a hyphen, such as `0.4.0-beta.1`, goes to the `next` dist-tag. After a failure, use Re-run failed jobs: it finishes a draft release left behind and leaves a published release alone.

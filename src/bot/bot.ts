@@ -709,9 +709,8 @@ export class Bot implements WakeTarget {
     const before = this.#definition;
     for (const channel of next.channels) {
       const old = before.channels.find(({ id }) => id === channel.id);
-      if (!old) continue;
-      if (this.#mustMake(channel, next.name)) await validateChannel(channel);
-      else if (!isDeepStrictEqual(old.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
+      if (old && this.#mustMake(channel, next.name)) await validateChannel(channel);
+      else if (!isDeepStrictEqual(old?.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
     }
     try {
       await this.#configureModel(next);

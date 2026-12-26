@@ -225,6 +225,40 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     forget("channel connect failed");
   });
 
+  it("applies nothing of an edit that it refuses: a wrong wakeFrom on a new channel does not let a new person on another list wake the bot meanwhile", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model });
+    const file = join(gateway.botDir, "bot.json");
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: Record<string, unknown>[] };
+    const listed = (...people: string[]) => ({ ...definition.channels[0], wakeFrom: people.map((person) => `${CHANNEL}:@${person}`) });
+    writeFileSync(file, JSON.stringify({ ...definition, channels: [listed("alice")] }));
+    await gateway.start();
+
+    let asked = 0;
+    const silent = createServer(() => void asked++);
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    try {
+      const secrets = join(gateway.home, "slow.env");
+      writeFileSync(secrets, "EMAIL_PASSWORD=x\n");
+      const server = { host: "127.0.0.1", port: (silent.address() as AddressInfo).port, tls: false };
+      const slow = { id: "slow", type: "email", address: "bot@example.com", secrets, imap: server, smtp: server };
+      writeFileSync(file, JSON.stringify({ ...definition, channels: [listed("alice", "bob"), slow, { id: "wrong", type: "terminal", wakeFrom: ["@alice"] }] }));
+      await waitFor(() => asked > 0 || existsSync(errorFile), { what: "the edit" });
+
+      gateway.say("dm-bob", "bob", "am I on the list?");
+      const heard = () => gateway.query("SELECT text, wake FROM gw_events WHERE kind = 'message' AND person = ? AND wake IS NOT NULL", `${CHANNEL}:@bob`);
+      await waitFor(() => heard().length === 1, { what: "Bob's message in the log" });
+      expect(heard()).toEqual([{ text: null, wake: "unlisted" }]);
+      expect(asked).toBe(0);
+      expect(readFileSync(errorFile, "utf8")).toMatch(/^channel wrong: "@alice" in "wakeFrom" is not an address of this channel/);
+    } finally {
+      await gateway.stop();
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
+      gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => line.message !== "applying bot.json failed" && line.message !== "channel connect failed"));
+    }
+  });
+
   it.each([{ type: "not-in-this-version" }, { type: "slack" }, { type: "feishu", secrets: "feishu.env", domain: "http://example.com" }, { type: "terminal", wakeFrom: ["@alice"] }, { type: "terminal", wakeFrom: "broken:@alice" }])("starts without a channel that cannot be made ($type, wakeFrom $wakeFrom), and says why", async (channel) => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });

@@ -301,6 +301,23 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(JSON.parse(await pots("turn-page", "--note", "a fresh start"))).toEqual({ notesChars: 0 });
   });
 
+  it("turns the page only when the notes are short enough, and says why it did not", async () => {
+    const notes = join(gateway.botDir, "notes.md");
+    const page = () => gateway.query<{ record: string }>("SELECT record FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.reset' ORDER BY id DESC LIMIT 1")[0]?.record;
+    const before = page();
+    writeFileSync(notes, `${"x".repeat(12001)}\n`);
+    expect(await fails("turn-page", "--note", "too long")).toBe(
+      `ERROR\n  the page has not turned: ${notes} has 12001 characters, and a page turns with at most 12000. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file.`,
+    );
+    expect(page()).toBe(before);
+    expect(readFileSync(notes, "utf8")).toHaveLength(12002);
+
+    writeFileSync(notes, `${"y".repeat(12000)}\n`);
+    expect(JSON.parse(await pots("turn-page", "--note", "short enough"))).toEqual({ notesChars: 12000 });
+    expect(page()).toContain(`${"y".repeat(12000)}"`);
+    rmSync(notes);
+  });
+
   it("talks to the bot in its terminal channel", async () => {
     const answer = await pots("chat", "--message", "are you there?", "--timeout", "60");
     expect(answer).toBe("Coworker: ack: [wake] DM\n");

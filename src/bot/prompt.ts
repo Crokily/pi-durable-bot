@@ -215,7 +215,7 @@ export function contextSection(facts: PromptFacts): string {
   return `# Context and turning the page
 - You have one long-lived conversation. Events from all channels go into it.
 - Each wake tells you how many tokens the context uses, how large the window is, and at what point pi compacts it automatically. You can also check at any time with pots context.
-- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page. To turn the page: first write what you will need into ${facts.paths.notes}, and what must outlast this page into memory or AGENTS.md; then run pots turn-page --note "<a message to yourself in the new context>". The first message of the new context is that message and the full notes. After you turn the page the old conversation is out of your context; pi_entries keeps it, and the message log stays.
+- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page. To turn the page: first bring ${facts.paths.notes} up to date, and write what must outlast this page into memory or AGENTS.md; then run pots turn-page --note "<a message to yourself in the new context>". Everything that is still open stays in the notes, if only as a line that says where to look; what is done goes out, and so do details you can look up in the log, in memory or in a file. The page turns only when the notes have at most ${NOTES_CHARS} characters. The first message of the new context is that message and the full notes. After you turn the page the old conversation is out of your context; pi_entries keeps it, and the message log stays.
 - A good time to turn the page is around 400k tokens, or sooner when the window is smaller. Anthropic's Claude Code now compacts its 1M-token models near 400k, and OpenAI's Codex compacts at 90% of a 272k or 500k window. Every request sends the whole context: most of it is read from the provider's prompt cache, which is cheap per token but adds up as the context grows, and once the cache expires after a pause (an hour for your conversation on Claude), the next request writes all of it again, at about 40 times the read price on Claude. Models also attend less well to a very long context.
 - Turning the page takes effect when the current round of tool calls ends, and your current run ends with it: the messages of this run that you have not answered are not given to you again. A wake you set with pots wake before you turn the page comes in the new page.
 
@@ -777,6 +777,12 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
   }
   lines.push(renderContext(status));
   return lines.join("\n");
+}
+
+export const NOTES_CHARS = 12000;
+
+export function renderNotesTooLong(notesPath: string, chars: number): string {
+  return `the page has not turned: ${notesPath} has ${chars} characters, and a page turns with at most ${NOTES_CHARS}. Everything that is still open stays, if only as a line that says where to look; take out what is done, and details you can look up in the log, in memory or in a file.`;
 }
 
 export function renderHandoff(note: string, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {

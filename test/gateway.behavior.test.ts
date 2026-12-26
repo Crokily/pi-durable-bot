@@ -584,7 +584,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
   });
 
   it("shows when a run that failed before a restart ended, not when the gateway started again", async () => {
-    model = await startFakeModel(() => ({ fail: { status: 401, message: "the login expired" } }));
+    let restarted = false;
+    model = await startFakeModel(() => (restarted ? new Promise<FakeReply>(() => {}) : { fail: { status: 401, message: "the login expired" } }));
     gateway = new TestGateway({ model });
     await gateway.start();
     gateway.say("dm-alice", "alice", "are you there?");
@@ -594,6 +595,7 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     expect(before).not.toBeNaN();
     await gateway.kill();
     await pause(2_500);
+    restarted = true;
     await gateway.start();
     expect(Math.abs(shown() - before)).toBeLessThanOrEqual(1_000);
     forget();
@@ -611,6 +613,8 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
 
     await gateway.start();
     await waitFor(() => line()[0]?.state === "sent", { what: "the line taken up again" });
+    const last = (message: string) => gateway.output.findLastIndex((each) => each.message === message);
+    await waitFor(() => last("agent run failed") > last("carrying on where the run stopped") && last("carrying on where the run stopped") >= 0, { what: "the stop of the run that goes on at the start" });
     expect(gateway.sent().map((record) => record.text)).toEqual([LOGIN_LINE]);
     forget();
   });

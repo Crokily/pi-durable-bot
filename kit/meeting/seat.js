@@ -548,7 +548,7 @@
   const PATIENCE = setup.patience ?? 8_000;
   let queue = [];
   let stops = 0;
-  const broken = new Set();
+  const broken = new Map();
   const waited = new Set();
   let atOnce = new Set();
   // What a shown video says has no person. Its own video is not in the sound that is kept for the bot's second ear.
@@ -556,14 +556,26 @@
   const utterances = potsUtterances((event) => emit({ ...event, ...shown.get(event.who) }), setup.pauses);
   let me = "";
   const others = (within) => utterances.speaks(Date.now(), within, me) || Date.now() - loudAt < within;
+  const decoded = (sound) => audio().decodeAudioData(Uint8Array.from(atob(sound), (c) => c.charCodeAt(0)).buffer);
+  // Of words that it cannot read, a voice makes silence, or a noise of up to half a second. Nobody says 50 letters in a
+  // second, and one of Chinese, Japanese or Korean takes longer than two others. So a sound that says its words is loud
+  // for more pieces of 20 ms than they have letters.
+  const says = (text, buffer) => {
+    const sides = Array.from({ length: buffer.numberOfChannels }, (_, n) => buffer.getChannelData(n));
+    const step = Math.round(buffer.sampleRate / 50);
+    let loud = 0;
+    for (let at = 0; at < buffer.length; at += step) if (sides.some((samples) => samples.subarray(at, at + step).some((sample) => Math.abs(sample) > 0.01))) loud++;
+    const letters = text.match(/[\p{L}\p{N}]/gu) ?? [];
+    return loud >= letters.reduce((sum, letter) => sum + (/[\u2e80-\uffef]/.test(letter) ? 2 : 1), 0);
+  };
+  seat.says = async (text, sound) => says(text, await decoded(sound));
   seat.say = async (id, piece, last, text, sound) => {
     const before = stops;
-    const buffer = await audio().decodeAudioData(Uint8Array.from(atob(sound), (c) => c.charCodeAt(0)).buffer);
+    const buffer = await decoded(sound);
     if (before !== stops) return false;
     if (speaking?.id !== id && !queue.some((x) => x.id === id) && piece > 0) return false;
     queue.push({ id, piece, last, text, buffer });
-    const loud = Array.from({ length: buffer.numberOfChannels }, (_, n) => buffer.getChannelData(n)).some((samples) => samples.some((sample) => Math.abs(sample) > 0.001));
-    return loud ? true : "silent";
+    return says(text, buffer) ? true : "silent";
   };
   const drop = (id) => {
     const gone = queue.filter((x) => id === undefined || x.id === id);
@@ -577,7 +589,7 @@
     return [...said, part].join("");
   };
   // The voice makes no more of this one: what is here is said, and then it ends as cut short.
-  seat.breaks = (id) => void broken.add(id);
+  seat.breaks = (id, why) => void broken.set(id, why);
   seat.stop = (why = "stopped", only) => {
     if (only === undefined) stops++;
     const gone = drop(only);
@@ -592,7 +604,7 @@
       node.onended = null;
       node.stop();
     }
-    emit({ e: "cut", id, said, why });
+    emit({ e: "cut", id, said, why, text: broken.get(id) });
     for (const other of new Set(gone.map((x) => x.id))) if (other !== id) emit({ e: "unsaid", id: other, why });
     return true;
   };

@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 export type Voice = (sentence: string, message: string) => Promise<Buffer>;
 
+export class NoSound extends Error {}
+
 const COMMAND_MS = 60_000;
 
 function run(command: string, args: readonly string[] | undefined, input: string | Buffer, env: NodeJS.ProcessEnv): Promise<Buffer> {
@@ -84,17 +86,24 @@ function macVoice(env: NodeJS.ProcessEnv): Voice {
   });
 }
 
-const SAPI = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding = [Text.Encoding]::UTF8; $v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SetOutputToWaveFile($env:POTS_VOICE_FILE); $v.Speak([Console]::In.ReadToEnd()); $v.Dispose()`;
+const SAPI = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding = [Text.Encoding]::UTF8; $v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SetOutputToWaveFile($env:POTS_VOICE_FILE); $v.Speak([Console]::In.ReadToEnd()); [Console]::Out.Write($v.Voice.Name); $v.Dispose()`;
+
+const windowsVoice = (env: NodeJS.ProcessEnv): Voice =>
+  intoFile(async (file, sentence) => {
+    const name = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SAPI], sentence, { ...env, POTS_VOICE_FILE: file });
+    const wav = await readFile(file);
+    if (wav.readUInt32LE(wav.indexOf("data") + 4) === 0) throw new NoSound(`${String(name)}, the voice of this computer, has no sound for these words`);
+  });
 
 export function voiceOf(command: string | undefined, env: NodeJS.ProcessEnv, platform = process.platform): Voice | undefined {
   if (command !== undefined)
     return async (sentence) => {
       const sound = await run(command, undefined, sentence, env);
-      if (sound.length === 0) throw new Error("it wrote no sound to stdout");
+      if (sound.length === 0) throw new NoSound("it wrote no sound to stdout");
       return sound;
     };
   if (platform === "darwin") return macVoice(env);
-  if (platform === "win32") return intoFile((file, sentence) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SAPI], sentence, { ...env, POTS_VOICE_FILE: file }));
+  if (platform === "win32") return windowsVoice(env);
   return undefined;
 }
 
@@ -106,6 +115,26 @@ const SHORTEST = 12;
 const CLAUSE = 24;
 
 const width = (text: string): number => [...text].reduce((sum, char) => sum + (/[\u2e80-\uffef]/.test(char) ? 2 : 1), 0);
+
+const SCRIPTS = ["\\p{sc=Latin}", "\\p{sc=Han}", "[\\p{sc=Hiragana}\\p{sc=Katakana}ー]", "\\p{sc=Hangul}", "\\p{sc=Cyrillic}", "\\p{sc=Greek}", "\\p{sc=Arabic}", "\\p{sc=Hebrew}", "\\p{sc=Devanagari}", "\\p{sc=Thai}"];
+const ANY_OTHER_SCRIPT = `[\\p{L}--[${SCRIPTS.join("")}]]`;
+
+export function wordsByScript(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const letter of [...SCRIPTS, ANY_OTHER_SCRIPT]) {
+    const words = text.match(new RegExp(`${letter}[${letter}\\p{M}'’]*`, "gv"));
+    if (words) found.set(letter, words.join(" "));
+  }
+  return found;
+}
+
+const LONGER_THAN_A_NOISE = 40;
+
+export function longEnough(words: string): string {
+  let out = "";
+  for (const char of `${words} `.repeat(LONGER_THAN_A_NOISE)) if (width(out) < LONGER_THAN_A_NOISE) out += char;
+  return out;
+}
 
 function add(out: string[], text: string): void {
   const part = text.replace(/\s+/g, " ").trim();

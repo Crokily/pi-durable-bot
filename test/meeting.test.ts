@@ -387,6 +387,53 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringContaining("今天是星期四。") });
   });
 
+  const voiceThatReads = (letters: RegExp) => {
+    const file = join(dir, "voice.mjs");
+    writeFileSync(
+      file,
+      `import { appendFileSync, readFileSync } from "node:fs";
+const words = readFileSync(0, "utf8");
+appendFileSync(${JSON.stringify(join(dir, "asked.txt"))}, words + "\\n");
+const bytes = 1_600 * (1 + (words.match(${letters}) ?? []).length);
+const wav = Buffer.alloc(44 + bytes);
+wav.write("RIFF", 0); wav.writeUInt32LE(36 + bytes, 4); wav.write("WAVEfmt ", 8);
+wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8_000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+wav.write("data", 36); wav.writeUInt32LE(bytes, 40);
+for (let at = 0; at < bytes / 2; at++) wav.writeInt16LE(8_000 * Math.sin(at / 4), 44 + 2 * at);
+process.stdout.write(wav);`,
+    );
+    return `node "${file}"`;
+  };
+  const asked = () => readFileSync(join(dir, "asked.txt"), "utf8").trim().split("\n");
+
+  test("a voice that makes only a short noise of the words: the bot is told that nobody heard them", async () => {
+    useMeetScript();
+    const channel = await open({ voice: voiceThatReads(/[a-z]/gi) });
+    const { place } = await join_(channel);
+    await channel.send(place, "The plan is ready. 今天是星期四，明天我们开始。", "s1");
+    expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"今天是星期四，明天我们开始。"$/) });
+  });
+
+  test("a voice that leaves out a part of a sentence: the bot is told which words nobody heard", async () => {
+    useMeetScript();
+    const channel = await open({ voice: voiceThatReads(/[a-z]/gi) });
+    const { place } = await join_(channel);
+    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。", "s1");
+    expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"我把 合并了 里发你链接"$/) });
+  });
+
+  test("a voice that reads all of it is tried once for each script, and the bot is told nothing", async () => {
+    useMeetScript();
+    const channel = await open({ voice: voiceThatReads(/\p{L}/gu) });
+    const { place } = await join_(channel);
+    const sentence = "我把 PR 合并了。";
+    await channel.send(place, sentence, "s1");
+    await channel.send(place, sentence, "s2");
+    await until(async () => ((await inPage(channel, "potsSeat.log.filter((x) => x.e === 'said').length")) as number) === 2);
+    expect(asked().map((words) => words === sentence)).toEqual([true, false, false, true]);
+    expect(happened.filter((each) => each.kind === "system" && each.mentionsMe)).toEqual([]);
+  });
+
   test.skipIf(process.platform === "win32")("Pots stops while it speaks: a stop after that leaves in the log what was heard, and what never had a sound is not said", async () => {
     useMeetScript();
     const before = await open({ voice: `read line; case "$line" in *slow*) sleep 60;; esac; ${TONE.replace("n=8000", "n=64000")}` });
@@ -690,7 +737,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     const channel = await open({ voice: `read line; case "$line" in *Friday*) exit 1;; esac; ${TONE}` });
     const { place } = await join_(channel);
     const { message } = await channel.send(place, "The plan costs twenty thousand. We start with it on Friday.", "s1");
-    await until(() => happened.find((each) => each.mentionsMe && each.text?.startsWith('You were cut short after "The plan costs twenty thousand."')));
+    await until(() => happened.find((each) => each.mentionsMe && each.text?.startsWith('You were cut short after "The plan costs twenty thousand.": exit code 1')));
     expect(happened.filter((each) => each.kind === "edit" && each.message === message).map((each) => each.text)).toEqual(["The plan costs twenty thousand. … (stopped here)"]);
   });
 

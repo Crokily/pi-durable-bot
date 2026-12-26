@@ -182,11 +182,11 @@ describe("what is said is cut into messages", () => {
   });
 });
 
-test.skipIf(process.platform !== "darwin")("on a Mac, words of any language are heard, or the bot is told that there is no voice for them", async () => {
+test.skipIf(process.platform === "linux")("on a Mac or Windows, words of any language are heard, or the bot is told that there is no voice for them", async () => {
   const speak = voiceOf(undefined, process.env)!;
   for (const text of ["今天是星期四。", "今日は木曜日です。", "Today is Thursday.", "Привет, сегодня четверг."]) {
     const sound = await speak(text, text).catch((error: Error) => error.message);
-    if (typeof sound === "string") expect(sound).toContain("this Mac has no voice for the language");
+    if (typeof sound === "string") expect(sound).toMatch(/this Mac has no voice for the language|the voice of this computer, has no sound for these words/);
     else {
       const samples = sound.subarray(sound.indexOf("data") + 8);
       expect(Math.max(...Array.from({ length: samples.length >> 1 }, (_, n) => Math.abs(samples.readInt16LE(n * 2))))).toBeGreaterThan(1_000);

@@ -334,7 +334,7 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(lastPrompt()).toContain("the first index");
     expect(lastPrompt()).not.toContain("the second index");
 
-    expect((await gateway.run(["turn-page", "--note", "a new page"])).status).toBe(0);
+    expect((await gateway.run(["turn-page"])).status).toBe(0);
     gateway.say("general", "alice", `@${ME} and on the new page?`);
     await waitFor(() => gateway.sent().length === 3, { what: "the reply on the new page" });
     expect(lastPrompt()).toContain("the second index");
@@ -383,6 +383,30 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(lastPrompt()).toContain("pots routine list says what runs now");
     expect(lastPrompt()).not.toMatch(/Your routine look starts/);
+  });
+
+  it("gives a look that still has its first text the new one at the upgrade, at the times it has now, and leaves one that was changed", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, look: true });
+    await gateway.start();
+    await gateway.stop();
+    const file = join(gateway.botDir, "bot.sqlite");
+    const setText = (text: string) => {
+      const db = new DatabaseSync(file);
+      db.prepare("UPDATE bot_routines SET child = ?, cron = '0 9 * * *' WHERE name = 'look'").run(text);
+      db.close();
+    };
+    setText(
+      "Nobody asked for this look; your routine starts it at its times. Look for what the people you work for would want to know or have done now, unasked, with what you have: the memory, the message log, your tools and the logins on this computer. The log shows what was said before and how people took it. When you find something worth their attention now, wake the main agent with it and where you found it (pots wake --note); it decides whether and when to tell them. Otherwise end quietly.",
+    );
+    await gateway.start();
+    const look = () => gateway.query<{ child: string; cron: string }>("SELECT child, cron FROM bot_routines WHERE name = 'look'")[0];
+    expect(look()).toEqual({ child: LOOK.child, cron: "0 9 * * *" });
+    expect(LOOK.child).toContain("with what you have: the message log, the memory files, your tools and the logins on this computer. The log shows what was said before and how people took it; before you take something up, search it for whether that was done or raised already. When you find");
+    await gateway.stop();
+    setText("Look at the build.");
+    await gateway.start();
+    expect(look()).toEqual({ child: "Look at the build.", cron: "0 9 * * *" });
   });
 
   it("starts a bot whose folder appears and stops one whose folder goes", async () => {

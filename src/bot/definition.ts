@@ -33,7 +33,6 @@ interface BotSettings {
   compaction: Compaction;
   maxChildren: number;
   autoMemory: boolean;
-  memoryExtraction: boolean;
   memoryTidy: boolean;
 }
 
@@ -45,7 +44,6 @@ const DEFAULT_SETTINGS: BotSettings = {
   compaction: {},
   maxChildren: 50,
   autoMemory: true,
-  memoryExtraction: false,
   memoryTidy: true,
 };
 
@@ -73,7 +71,6 @@ export function botPaths(dir: string) {
     holdChildKeep: join(dir, "hold-child-keep"),
     holdAfterChildStop: join(dir, "hold-after-child-stop"),
     holdChildStart: join(dir, "hold-child-start"),
-    crashBeforeMemoryPass: join(dir, "crash-before-memory-pass"),
     crashAfterModelBack: join(dir, "crash-after-model-back"),
     crashAfterCommandMove: join(dir, "crash-after-command-move"),
     crashAfterCommandOutcome: join(dir, "crash-after-command-outcome"),
@@ -129,7 +126,6 @@ const Definition = Schema.Struct({
     }).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
     maxChildren: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.maxChildren))),
     autoMemory: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.autoMemory))),
-    memoryExtraction: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.memoryExtraction))),
     memoryTidy: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.memoryTidy))),
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
 });

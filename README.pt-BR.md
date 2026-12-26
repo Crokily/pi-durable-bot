@@ -174,11 +174,11 @@ Mais em [docs/schedule.md](docs/schedule.md): o comando `pots routine`, execuç�
 
 ### 📓 Memória própria
 
-Cada bot tem uma única conversa contínua, que abrange todos os canais. A **memória** é feita de arquivos Markdown simples, um para cada lembrança, e de um índice, `MEMORY.md`, que o bot vê no começo de cada página e que aponta para os arquivos. Cada bot tem sua memória em `memory/` dentro da própria pasta. Os bots de uma mesma máquina compartilham também a pasta `~/.pots/memory/`, para informações sobre você. Basta pedir “lembre disso” ou “esqueça isso” na conversa. Esquecer é apagar o arquivo.
+Cada bot tem uma única conversa contínua, que abrange todos os canais, e a **memória dele é o registro de mensagens**: as mensagens dos lugares onde ele está e tudo o que ele disse, fez e viu, em um arquivo no seu disco. Antes de retomar algo antigo, ou de dizer o que alguém queria, ele lê ali o que foi dito. Ao lado do registro, ele mantém arquivos Markdown simples como índice: como as coisas são feitas aqui, onde estão e quem são as pessoas, em `memory/` dentro da própria pasta. Os bots de uma mesma máquina compartilham mais uma pasta assim, `~/.pots/memory/`. Basta pedir “lembre disso” ou “esqueça isso” na conversa; esquecer é tirar dos arquivos, e a mensagem continua no registro, como continua no seu aplicativo de conversa.
 
-Quando o contexto fica cheio, o bot decide quando **virar a página**: escreve notas para si mesmo, abre um novo contexto e leva consigo as notas e a memória. O registro de mensagens completo continua no disco, então nada se perde. O `AGENTS.md`, as responsabilidades e as notas são arquivos simples que ele mesmo edita.
+Quando o contexto fica cheio, o bot decide quando **virar a página**: abre um novo contexto com a lista do que ainda está em aberto, uma linha para cada coisa e onde se falou dela, e lê no registro o que for retomar. O registro de mensagens completo continua no disco, então nada se perde. O `AGENTS.md`, as responsabilidades e essa lista são arquivos simples que ele mesmo edita.
 
-Mais em [docs/memory.md](docs/memory.md): o conteúdo de cada arquivo de memória, a limpeza e a etapa de extração.
+Mais em [docs/memory.md](docs/memory.md): o que cada arquivo contém, como ele vira a página e a limpeza diária.
 
 ### 🛟 Feito para retomar de onde parou
 

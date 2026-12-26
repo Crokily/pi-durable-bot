@@ -125,7 +125,8 @@ describe("moving a command to the background", () => {
     expect(running).toMatchObject({ task: "41", tool: "bash", command: "echo started; sleep 1; echo over" });
     expect(running!.lastOutput).toBeTypeOf("number");
     await until(() => existsSync(running!.log!));
-    await until(() => background.running().length === 0);
+    await until(() => state.commands["41"]!.outcome !== undefined);
+    expect(background.running()).toEqual([]);
     expect(state.commands["41"]!.outcome).toMatchObject({ exitCode: 0, tail: "started\nover\n" });
   });
 });

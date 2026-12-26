@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { imageSize } from "../src/agent/judge-images.ts";
 import { Browser, startChrome } from "../src/channels/meeting/chrome.ts";
+import { loadChannel } from "../src/channels/load.ts";
 import { createChannel } from "../src/channels/meeting/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
 import { chromePath } from "./support/chrome.ts";
@@ -85,8 +86,8 @@ function tone(): Buffer {
   return wav;
 }
 
-test("a meeting refuses wakeFrom", () => {
-  expect(() => createChannel({ id: "meet", type: "meeting", wakeFrom: ["meet:@1"] }, { botDir: dir, botName: "Nova", log: () => {} })).toThrow(/takes no "wakeFrom"/);
+test("a meeting refuses wakeFrom", async () => {
+  await expect(loadChannel({ id: "meet", type: "meeting", wakeFrom: ["meet:@1"] }, { botDir: dir, botName: "Nova", log: () => {} })).rejects.toThrow(/a meeting takes no "wakeFrom"/);
 });
 
 describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for Google Meet", { timeout: 90_000 }, () => {

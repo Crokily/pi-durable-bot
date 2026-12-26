@@ -224,6 +224,7 @@ export interface WorkingSign {
 }
 
 export interface ChannelModule {
+  readonly noWakeFrom?: string;
   validateChannel?(config: ChannelConfig): void;
   createChannel(config: ChannelConfig, env: ChannelEnv): ChannelAdapter | Promise<ChannelAdapter>;
 }

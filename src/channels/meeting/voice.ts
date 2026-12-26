@@ -116,7 +116,10 @@ const CLAUSE = 24;
 
 const width = (text: string): number => [...text].reduce((sum, char) => sum + (/[\u2e80-\uffef]/.test(char) ? 2 : 1), 0);
 
-const SCRIPTS = ["\\p{sc=Latin}", "\\p{sc=Han}", "[\\p{sc=Hiragana}\\p{sc=Katakana}ー]", "\\p{sc=Hangul}", "\\p{sc=Cyrillic}", "\\p{sc=Greek}", "\\p{sc=Arabic}", "\\p{sc=Hebrew}", "\\p{sc=Devanagari}", "\\p{sc=Thai}"];
+const SCRIPTS = [
+  "[\\p{sc=Hiragana}\\p{sc=Katakana}ー]",
+  ..."Latin Han Hangul Cyrillic Greek Arabic Hebrew Devanagari Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao Khmer Myanmar Georgian Armenian Ethiopic".split(" ").map((name) => `\\p{sc=${name}}`),
+];
 const ANY_OTHER_SCRIPT = `[\\p{L}--[${SCRIPTS.join("")}]]`;
 
 export function wordsByScript(text: string): Map<string, string> {

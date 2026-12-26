@@ -48,6 +48,8 @@ A rule that a check enforces is here, with the past mistake the check catches. W
 
 ## Code Review Rules
 
+A finding says who meets it in ordinary use and what they lose. One that cannot say so is a note: it needs no change.
+
 These need judgment: no check enforces them. Report as P1 a change that:
 
 - puts a platform concept outside `src/channels/<platform>/`, or meets a need that is not only one chat app's with settings of one channel (rule 2);

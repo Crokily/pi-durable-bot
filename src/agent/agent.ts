@@ -367,22 +367,25 @@ export class Agent {
             outputs.set(key, Date.now());
             if (!masked) return api.output(chunk, skipped);
             const text = masked.write(typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true }));
-            if (text !== "" || skipped !== undefined) api.output(text, skipped);
+            if (text !== "") api.output(text);
           };
           const flush = () => {
             const rest = masked?.flush();
             if (rest) api.output(rest);
           };
+          // A wrapper that changes the text has no window, or pi reads or skips text past it: https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/harness/types.ts#L345-L351
           const wrapped = new Proxy(api, {
             get: (target, property) =>
               property === "output"
                 ? output
-                : property === "retainedOutput"
-                  ? () => {
-                      flush();
-                      return target.retainedOutput();
-                    }
-                  : Reflect.get(target, property, target),
+                : property === "outputWindow" && masked
+                  ? undefined
+                  : property === "retainedOutput"
+                    ? () => {
+                        flush();
+                        return target.retainedOutput();
+                      }
+                    : Reflect.get(target, property, target),
           });
           try {
             return await tool.execute(args, wrapped, call);

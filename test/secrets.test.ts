@@ -136,8 +136,8 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
       if (last.content.includes("please cat")) return { call: { name: "bash", arguments: { command: `cat '${file}'; printf 'sk-live-01234'; sleep 0.5; printf '56789ABCDEFghij\\n'` } } };
       if (last.content.includes("please look")) return { call: { name: "bash", arguments: { command: `grep -o 'chat-[a-z0-9-]*' '${chat}'; printf 'vnc ${VNC.slice(0, 6)}'; printf '${VNC.slice(6)}\\n'` } } };
       if (last.content.includes("please read it all")) {
-        const command = `cat '${file}'; head -c 200000 /dev/zero | tr '\\0' x`;
-        return { call: { name: "codemode", arguments: { code: `const { output } = await tools.bash({ command: ${JSON.stringify(command)} }); return "script read " + output.length + ": " + output.slice(0, 60);` } } };
+        const secretAcrossHalfAMebibyte = `head -c ${512 * 1_024 - "SHOP_API_KEY=sk-live-012345678".length} /dev/zero | tr '\\0' x; cat '${file}'; head -c 600000 /dev/zero | tr '\\0' y`;
+        return { call: { name: "codemode", arguments: { code: `const { output } = await tools.bash({ command: ${JSON.stringify(secretAcrossHalfAMebibyte)} }); return "script read " + (output.match(/sk-live[\\w-]*/) ?? "no part of it");` } } };
       }
       if (last.content.includes("please script")) {
         return { call: { name: "codemode", arguments: { code: `const r = await tools.bash({ command: ${JSON.stringify(`cat '${file}'`)} }); return "script saw " + JSON.stringify(r);` } } };
@@ -170,7 +170,7 @@ describe("masking in a running bot", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} please read it all`);
     const read = () => agentRequests(model!).flatMap(results).find((text) => text.includes("script read"));
     await waitFor(() => read() !== undefined, { what: "the result of the script with a long output" });
-    expect(read()).toMatch(new RegExp(`script read 2000\\d\\d: SHOP_API_KEY=\\[secret\\]\\nx+`));
+    expect(read()).toContain("script read no part of it");
 
     gateway.say("general", "alice", `@${ME} please look`);
     const looked = () => agentRequests(model!).flatMap(results).find((text) => text.includes("vnc "));

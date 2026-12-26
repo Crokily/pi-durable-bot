@@ -27,6 +27,7 @@ export interface BotOptions {
   readonly promptCacheSeconds?: number;
   readonly longPromptCache?: boolean;
   readonly priced?: boolean;
+  readonly maxTokens?: number;
   readonly env?: Record<string, string | undefined>;
   readonly look?: boolean;
 }
@@ -99,6 +100,7 @@ export class TestGateway {
           models: ["coworker", ...(options.moreModels ? ["helper", "other"] : [])].map((id) => ({
             id,
             contextWindow: 128_000,
+            ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
             input: ["text", "image"],
             ...cache,
             ...(id === "helper" ? { reasoning: true, compat: { supportsReasoningEffort: true } } : {}),

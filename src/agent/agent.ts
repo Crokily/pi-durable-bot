@@ -385,7 +385,11 @@ export class Agent {
                   : Reflect.get(target, property, target),
           });
           try {
-            return await tool.execute(args, wrapped, call);
+            const result = await tool.execute(args, wrapped, call);
+            const forScripts = result.structuredOutput as { truncated?: boolean } | undefined;
+            // pi gives a script the start and the end of a long output from its file, not masked, and the cut can be inside a secret: https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/tools/bash.ts#L207-L245
+            if (!movable || !masked || !forScripts?.truncated) return result;
+            return { ...result, structuredOutput: { ...forScripts, output: wrapped.retainedOutput().text } };
           } finally {
             flush();
             outputs.delete(key);

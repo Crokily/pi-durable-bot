@@ -258,6 +258,7 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 export interface ChildrenHost {
   mainModel(): ModelRef;
   childModel(model: string): Promise<{ model: ModelRef } | { refused: string }>;
+  tryHeld?(model: ModelRef): Promise<void>;
   held?(model: ModelRef): string | undefined;
   max(): number;
   place(): string | undefined;
@@ -641,6 +642,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         const thinkingLevel = args.thinking ?? DEFAULT_CHILD_THINKING;
         const title = args.title!.trim();
         if (caller) await host.beforeStart?.(caller.id);
+        await host.tryHeld?.(model);
         const started = await api.commit(
           (tx) =>
             start(

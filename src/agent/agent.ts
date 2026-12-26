@@ -652,6 +652,7 @@ export class Agent {
     const childrenTools = childrenExtension({
       mainModel: () => self().#model,
       childModel: (model) => childModel(models, model),
+      tryHeld: (model) => availability.tryForChild(model.provider, model.modelId),
       held: (model) => availability.refusesChild(model.provider, model.modelId),
       max: () => options.children.max(),
       place: () => options.children.place(),

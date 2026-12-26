@@ -132,6 +132,9 @@ interface Typing {
   shown?: boolean;
 }
 
+const proveItWrites = (sql: Database) =>
+  sql.run("INSERT INTO bot_state (key, value) VALUES ('started_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(Date.now()));
+
 type HeldModel = HoldInfo & { why: string; children: string[] };
 
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
@@ -359,6 +362,7 @@ export class Bot implements WakeTarget {
   ): Promise<Bot> {
     await sql.exec(WAKES_SCHEMA);
     await addMissingColumns(sql, ADDED_COLUMNS);
+    await proveItWrites(sql);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
     const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
 
@@ -808,6 +812,10 @@ export class Bot implements WakeTarget {
 
   get name(): string {
     return this.#definition.name;
+  }
+
+  get failure(): Error | undefined {
+    return this.#sql.storageError ?? this.#agent.failure;
   }
 
   isWorkingOn(place: Address): boolean {

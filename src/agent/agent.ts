@@ -39,7 +39,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
-import { type SqliteDatabase, SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { type SqliteDatabase, SqliteStorage, type SqliteValue } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { type BashExecution, createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { bool, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
@@ -144,14 +144,42 @@ export interface Compaction {
   backgroundTokens?: number;
 }
 
-export type Database = SqliteDatabase;
+export interface Database extends SqliteDatabase {
+  readonly storageError: Error | undefined;
+}
+
+// SQLite says SQLITE_FULL when the disk is full, and SQLITE_IOERR when a read or a write fails otherwise: https://www.sqlite.org/rescode.html
+const STORAGE_ERRORS: ReadonlySet<number> = new Set([10, 13]);
+
+function storageErrorIn(error: unknown): Error | undefined {
+  if (error instanceof AggregateError) return error.errors.map(storageErrorIn).find((each) => each !== undefined);
+  return error instanceof Error && "errcode" in error && STORAGE_ERRORS.has(Number(error.errcode) & 0xff) ? error : undefined;
+}
 
 export async function openDatabase(path: string): Promise<Database> {
   const database = await openNodeSqliteDatabase(path);
   // pi's setting, NORMAL, can lose the newest commits when the power goes: https://www.sqlite.org/pragma.html#pragma_synchronous
   // On macOS, fsync leaves them in the drive's cache: https://www.sqlite.org/pragma.html#pragma_fullfsync
   await database.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON");
-  return database;
+  let storageError: Error | undefined;
+  const watched = <T>(work: Promise<T>): Promise<T> =>
+    work.catch((error: unknown) => {
+      storageError ??= storageErrorIn(error);
+      throw error;
+    });
+  return {
+    get storageError() {
+      return storageError;
+    },
+    exec: (sql) => watched(database.exec(sql)),
+    run: (sql, ...params) => watched(database.run(sql, ...params)),
+    runCounted: (sql, ...params) => watched(database.runCounted(sql, ...params)),
+    // Node's get() does not look at how the statement ends, which is where a write is committed: https://github.com/nodejs/node/blob/v24.22.1/src/node_sqlite.cc#L3276
+    get: async <T extends object>(sql: string, ...params: SqliteValue[]) => (await watched(database.all<T>(sql, ...params)))[0],
+    all: (sql, ...params) => watched(database.all(sql, ...params)),
+    transaction: (callback) => watched(database.transaction(callback)),
+    close: () => database.close(),
+  };
 }
 
 const callPictures = (from: CallPictures) =>
@@ -269,6 +297,7 @@ export class Agent {
   #startChild?: ChildrenTools["start"];
   #childModel?: (model: string) => Promise<{ model: ModelRef } | { refused: string }>;
   #closing = false;
+  #failure: Error | undefined;
   #unfinishedStops: Stop[] = [];
   #background!: BackgroundCommands;
   #disposeInbox?: () => void;
@@ -736,7 +765,10 @@ export class Agent {
         },
         env: () => (options.scopes ? options.scopes.env({ cwd: options.workspace, shellEnv: options.shellEnv }) : new NodeExecutionEnv({ cwd: options.workspace, shellEnv: options.shellEnv })),
         ...(options.telemetry ? { telemetry: options.telemetry } : {}),
-        onReport: (report) => options.log("pi report", { type: report.kind, error: String(report.error) }),
+        onReport: (report) => {
+          options.log("pi report", { type: report.kind, error: String(report.error) });
+          if (report.kind === "storage_failed" && agent) agent.#failure = report.error instanceof Error ? report.error : new Error(String(report.error));
+        },
       },
       context,
     );
@@ -886,6 +918,10 @@ export class Agent {
     } finally {
       this.#telling.delete(task);
     }
+  }
+
+  get failure(): Error | undefined {
+    return this.#failure;
   }
 
   backgroundCommands(): RunningCommand[] {

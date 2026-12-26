@@ -73,10 +73,10 @@ export async function runGateway(): Promise<void> {
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
-  const running = new Map<string, { bot: Bot; text: string | undefined }>();
+  const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number }>();
   const releases = new ReleaseWatch(log);
   const invalid = new Map<string, string>();
-  const failed = new Map<string, { text: string; at: number }>();
+  const failed = new Map<string, { text: string | undefined; at: number }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
   let control: ControlServer | undefined;
@@ -117,7 +117,12 @@ export async function runGateway(): Promise<void> {
           .map((entry) => entry.name)
       : [];
     for (const [id, entry] of running) {
-      if (ids.includes(id)) continue;
+      const { failure } = entry.bot;
+      if (ids.includes(id) && !failure) continue;
+      if (failure) {
+        print(id)("the bot cannot go on after a storage error; starting it again", { error: String(failure) });
+        failed.set(id, { text: entry.text, at: entry.startedAt });
+      }
       running.delete(id);
       await entry.bot.stop().catch((error) => log("bot stop failed", { bot: id, error: String(error) }));
     }
@@ -150,6 +155,7 @@ export async function runGateway(): Promise<void> {
           await current.bot.applyDefinition(read.definition);
           current.text = read.text;
         } else {
+          const startedAt = Date.now();
           const bot = await Bot.start(
             id,
             paths.dir,
@@ -170,7 +176,7 @@ export async function runGateway(): Promise<void> {
             },
             print(id),
           );
-          running.set(id, { bot, text: read.text });
+          running.set(id, { bot, text: read.text, startedAt });
         }
         failed.delete(id);
         if (read.notice) print(id)(read.notice);
@@ -293,5 +299,6 @@ async function writeWhole(path: string, text: string): Promise<void> {
   const part = `${path}.part`;
   await writeFile(part, text)
     .then(() => rename(part, path))
+    .catch(() => unlink(part))
     .catch(() => {});
 }

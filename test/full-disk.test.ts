@@ -1,0 +1,108 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it } from "vitest";
+import { type FakeModel, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
+import { FakeFeishu } from "./support/feishu.ts";
+import { CHANNEL, TestGateway, waitFor } from "./support/gateway.ts";
+import { WAIT_MS } from "./support/limits.ts";
+
+const ENV = { POTS_TEST_TIME_SCALE: "0.05", NODE_OPTIONS: "--import=data:text/javascript,process.on('SIGXFSZ',()=>{})" };
+
+let model: FakeModel;
+let gateway: TestGateway;
+let feishu: FakeFeishu | undefined;
+
+const answerEachWord = (request: FakeRequest) => {
+  const news = request.messages.slice(request.messages.findLastIndex((message) => message.role !== "user") + 1);
+  const words = news.flatMap((message) => message.content.match(/\bword-\d\b/g) ?? []);
+  return words.length > 0 ? { call: { name: "send", arguments: { to: `${CHANNEL}:#dm-alice`, text: words.join(" ") } } } : { text: "done" };
+};
+const answers = () => gateway.sent().flatMap((message) => message.text!.split(" ")).sort();
+const said = (message: string) => gateway.output.some((line) => line.message === message);
+const triedToStart = () => said("bot start failed");
+
+/** A write past this size fails, as on a full disk: https://man7.org/linux/man-pages/man2/setrlimit.2.html (RLIMIT_FSIZE) */
+const largestFile = (bytes: number | "unlimited") =>
+  execFileSync("prlimit", ["--pid", readFileSync(join(gateway.home, "gateway.pid"), "utf8").trim(), `--fsize=${bytes}:unlimited`]);
+const fillDisk = () => largestFile(40_000);
+const freeDisk = () => largestFile("unlimited");
+
+afterEach(async () => {
+  await gateway?.dispose();
+  await model?.close();
+  await feishu?.close();
+});
+
+it("goes on by itself after another program held its database for longer than a write waits", async () => {
+  model = await startFakeModel(answerEachWord, { delayMs: 1_000 });
+  gateway = new TestGateway({ model, env: ENV });
+  await gateway.start();
+  gateway.say("dm-alice", "alice", "word-1");
+  await waitFor(() => wakes(model).length === 1, { what: "the bot to work" });
+
+  const other = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { timeout: WAIT_MS });
+  other.exec("BEGIN IMMEDIATE");
+  await waitFor(() => said("pi report"), { what: "a write that waited too long" });
+  other.close();
+  gateway.say("dm-alice", "alice", "word-2");
+
+  await waitFor(() => answers().length >= 2, { what: "the answers" });
+  expect(answers()).toEqual(["word-1", "word-2"]);
+});
+
+describe.skipIf(process.platform !== "linux")("a disk that is full for a while", { timeout: 60_000 }, () => {
+  it("costs no answer: the bot starts again by itself, and answers what came before, meanwhile and after once each", async () => {
+    model = await startFakeModel(answerEachWord, { delayMs: 1_000 });
+    gateway = new TestGateway({ model, env: ENV });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "word-1");
+    await waitFor(() => wakes(model).length === 1, { what: "the bot to work" });
+
+    fillDisk();
+    gateway.say("dm-alice", "alice", "word-2");
+    await waitFor(triedToStart, { what: "the bot to try to start on the full disk" });
+    freeDisk();
+    gateway.say("dm-alice", "alice", "word-3");
+
+    await waitFor(() => answers().length >= 3, { what: "the answers" });
+    expect(answers()).toEqual(["word-1", "word-2", "word-3"]);
+  });
+
+  it("costs no message that a chat app could not hand over to a bot at rest: the bot connects again once it can write, and reads it from the history", async () => {
+    feishu = await FakeFeishu.start();
+    const chat = { chat_id: "oc_1", name: "Lab", chat_mode: "group", group_message_type: "chat" };
+    const history: Record<string, unknown>[] = [];
+    feishu.route("GET", "/im/v1/chats", () => ({ items: [chat], has_more: false }));
+    feishu.route("GET", "/im/v1/chats/oc_1", () => chat);
+    feishu.route("GET", "/im/v1/messages", () => ({ items: history, has_more: false }));
+    model = await startFakeModel(answerEachWord);
+    gateway = new TestGateway({ model, env: ENV });
+    const secrets = join(gateway.home, "feishu.env");
+    writeFileSync(secrets, `FEISHU_APP_ID=${feishu.appId}\nFEISHU_APP_SECRET=${feishu.appSecret}\n`);
+    const file = join(gateway.botDir, "bot.json");
+    const definition = JSON.parse(readFileSync(file, "utf8")) as { channels: unknown[] };
+    definition.channels.push({ id: "feishu", type: "feishu", secrets, domain: feishu.url });
+    writeFileSync(file, JSON.stringify(definition));
+    await gateway.start();
+    await waitFor(() => feishu!.connected, { what: "Feishu" });
+
+    fillDisk();
+    const now = String(Date.now());
+    const text = JSON.stringify({ text: "word-1" });
+    history.push({ message_id: "om_1", msg_type: "text", create_time: now, update_time: now, chat_id: "oc_1", sender: { id: "ou_a", id_type: "open_id", sender_type: "user" }, body: { content: text }, mentions: [] });
+    const { code } = await feishu.push({
+      schema: "2.0",
+      header: { event_id: "ev_1", event_type: "im.message.receive_v1", create_time: now, token: "", app_id: feishu.appId, tenant_key: "tenant" },
+      event: { sender: { sender_id: { open_id: "ou_a" }, sender_type: "user" }, message: { message_id: "om_1", create_time: now, chat_id: "oc_1", chat_type: "group", message_type: "text", content: text } },
+    });
+    expect(code).toBe(500);
+    await waitFor(triedToStart, { what: "the bot to try to start on the full disk" });
+    expect(feishu.connections).toBe(1);
+    freeDisk();
+
+    await waitFor(() => answers().length > 0, { what: "the answer" });
+    expect(answers()).toEqual(["word-1"]);
+  });
+});

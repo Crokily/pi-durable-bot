@@ -24,7 +24,7 @@ import { expandHome } from "../../core/env-file.ts";
 import { Browser, SHOWN_MARK, startChrome, type Tab } from "./chrome.ts";
 import { keepPicture, picturePath, Recorder } from "./recordings.ts";
 import { siteScripts, tileOf } from "./scripts.ts";
-import { longEnough, NoSound, sameWords, sentences, transcribed, type Voice, voiceOf, wordsByScript } from "./voice.ts";
+import { longEnough, sameWords, sentences, transcribed, type Voice, voiceOf, wordsByScript } from "./voice.ts";
 
 const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
@@ -766,11 +766,11 @@ class MeetingChannel implements ChannelAdapter {
     if (!waits()) return;
     const fail = (why: string) => this.#unsaid(call, id, why);
     if (parts.length === 0) return fail("there are no words in it");
-    let made = 0;
+    const sounded: string[] = [];
+    const silent: string[] = [];
     try {
       if (await this.#page<boolean>(room, "muted()")) return await fail("your microphone is off in the call");
       let next = this.#voice!(parts[0]!, message);
-      const silent: string[] = [];
       for (const [index, part] of parts.entries()) {
         const sound = await next;
         const last = index === parts.length - 1;
@@ -778,22 +778,21 @@ class MeetingChannel implements ChannelAdapter {
         if (!waits()) return;
         const taken = await room.tab.run<boolean | "silent">(`potsSeat.say(${JSON.stringify(id)}, ${index}, ${last}, ${JSON.stringify(part)}, "${sound.toString("base64")}")`);
         if (!taken) return;
-        made++;
-        if (taken === "silent") silent.push(part);
+        (taken === "silent" ? silent : sounded).push(part);
       }
-      if (silent.length) await this.#tell(call, `silent:${id}`, `${NOBODY_HEARD} "${silent.join(" ")}"`);
-      await this.#tellLeftOut(room, id, parts.filter((part) => !silent.includes(part)).join(" "), message).catch((error: unknown) => this.#env.log("whether the voice left out words is not known", { error: String(error) }));
     } catch (error) {
       if (this.#room !== room) return;
       const why = error instanceof Error ? error.message : String(error);
-      if (made === 0) return fail(why);
+      if (sounded.length + silent.length === 0) return fail(why);
       this.#env.log("the voice made only a part of a message", { error: why });
       await room.tab.run(`potsSeat.breaks(${JSON.stringify(id)}, ${JSON.stringify(why)})`).catch(() => {});
     }
+    await this.#tellUnheard(room, id, message, silent, sounded).catch((error: unknown) => this.#env.log("whether the voice left out words is not known", { error: String(error) }));
   }
 
-  async #tellLeftOut(room: Room, id: Address, said: string, message: string): Promise<void> {
-    for (const [script, words] of wordsByScript(said)) {
+  async #tellUnheard(room: Room, id: Address, message: string, silent: readonly string[], sounded: readonly string[]): Promise<void> {
+    if (silent.length) await this.#tell(room.call, `silent:${id}`, `${NOBODY_HEARD} "${silent.join(" ")}"`);
+    for (const [script, words] of wordsByScript(sounded.join(" "))) {
       if (room.voiceReads.has(script)) continue;
       const why = await this.#leavesOut(room, longEnough(words), message);
       if (this.#room !== room) return;
@@ -807,7 +806,7 @@ class MeetingChannel implements ChannelAdapter {
     try {
       sound = await this.#voice!(words, message);
     } catch (error) {
-      return error instanceof NoSound ? NOBODY_HEARD : `Perhaps nobody heard these words of yours: asked for them alone, your voice failed (${error instanceof Error ? error.message : String(error)}).`;
+      return `Perhaps nobody heard these words of yours: asked for them alone, your voice failed (${error instanceof Error ? error.message : String(error)}).`;
     }
     return (await room.tab.run<boolean>(`potsSeat.says(${JSON.stringify(words)}, "${sound.toString("base64")}")`)) ? undefined : NOBODY_HEARD;
   }

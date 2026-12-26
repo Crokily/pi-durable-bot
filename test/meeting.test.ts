@@ -387,14 +387,14 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringContaining("今天是星期四。") });
   });
 
-  const voiceThatReads = (letters: RegExp) => {
+  const voiceThatReads = (letters: RegExp, noise: "a short noise" | "no sound") => {
     const file = join(dir, "voice.mjs");
     writeFileSync(
       file,
       `import { appendFileSync, readFileSync } from "node:fs";
 const words = readFileSync(0, "utf8");
 appendFileSync(${JSON.stringify(join(dir, "asked.txt"))}, words + "\\n");
-const bytes = 1_600 * (1 + (words.match(${letters}) ?? []).length);
+const bytes = 1_600 * (${noise === "no sound" ? 0 : 1} + (words.match(${letters}) ?? []).length);
 const wav = Buffer.alloc(44 + bytes);
 wav.write("RIFF", 0); wav.writeUInt32LE(36 + bytes, 4); wav.write("WAVEfmt ", 8);
 wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8_000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
@@ -408,23 +408,29 @@ process.stdout.write(wav);`,
 
   test("a voice that makes only a short noise of the words: the bot is told that nobody heard them", async () => {
     useMeetScript();
-    const channel = await open({ voice: voiceThatReads(/[a-z]/gi) });
+    const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "a short noise") });
     const { place } = await join_(channel);
     await channel.send(place, "The plan is ready. 今天是星期四，明天我们开始。", "s1");
     expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"今天是星期四，明天我们开始。"$/) });
   });
 
-  test("a voice that leaves out a part of a sentence: the bot is told which words nobody heard", async () => {
+  test("a voice that leaves out a part of one sentence and all of another: the rest is said, and the bot is told of both", async () => {
     useMeetScript();
-    const channel = await open({ voice: voiceThatReads(/[a-z]/gi) });
+    const channel = await open({ voice: voiceThatReads(/[a-z]/gi, "no sound") });
     const { place } = await join_(channel);
-    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。", "s1");
-    expect(await until(() => happened.find((each) => each.text?.startsWith("Nobody heard these words of yours")))).toMatchObject({ mentionsMe: true, text: expect.stringMatching(/"我把 合并了 里发你链接"$/) });
+    await channel.send(place, "我把 pull request 合并了，Slack 里发你链接。今天是星期四。See you tomorrow.", "s1");
+    const nobodyHeard = await until(() => {
+      const told = happened.filter((each) => each.mentionsMe && each.text?.startsWith("Nobody heard these words of yours"));
+      return told.length === 2 && told;
+    });
+    expect(nobodyHeard.map((each) => each.text!.slice(each.text!.indexOf('"')))).toEqual(['"今天是星期四。"', '"我把 合并了 里发你链接"']);
+    await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'said')"));
+    expect(happened.filter((each) => each.kind === "edit")).toEqual([]);
   });
 
   test("a voice that reads all of it is tried once for each script, and the bot is told nothing", async () => {
     useMeetScript();
-    const channel = await open({ voice: voiceThatReads(/\p{L}/gu) });
+    const channel = await open({ voice: voiceThatReads(/\p{L}/gu, "no sound") });
     const { place } = await join_(channel);
     const sentence = "我把 PR 合并了。";
     await channel.send(place, sentence, "s1");

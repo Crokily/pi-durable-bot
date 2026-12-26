@@ -556,7 +556,8 @@
   const utterances = potsUtterances((event) => emit({ ...event, ...shown.get(event.who) }), setup.pauses);
   let me = "";
   const others = (within) => utterances.speaks(Date.now(), within, me) || Date.now() - loudAt < within;
-  const decoded = (sound) => audio().decodeAudioData(Uint8Array.from(atob(sound), (c) => c.charCodeAt(0)).buffer);
+  // An empty sound is one of words that the voice has no sound for.
+  const decoded = async (sound) => (sound ? audio().decodeAudioData(Uint8Array.from(atob(sound), (c) => c.charCodeAt(0)).buffer) : audio().createBuffer(1, 2_400, 48_000));
   // Of words that it cannot read, a voice makes silence, or a noise of up to half a second. Nobody says 50 letters in a
   // second, and one of Chinese, Japanese or Korean takes longer than two others. So a sound that says its words is loud
   // for more pieces of 20 ms than they have letters.

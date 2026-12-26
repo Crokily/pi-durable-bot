@@ -5,8 +5,6 @@ import { join } from "node:path";
 
 export type Voice = (sentence: string, message: string) => Promise<Buffer>;
 
-export class NoSound extends Error {}
-
 const COMMAND_MS = 60_000;
 
 function run(command: string, args: readonly string[] | undefined, input: string | Buffer, env: NodeJS.ProcessEnv): Promise<Buffer> {
@@ -86,25 +84,22 @@ function macVoice(env: NodeJS.ProcessEnv): Voice {
   });
 }
 
-const SAPI = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding = [Text.Encoding]::UTF8; $v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SetOutputToWaveFile($env:POTS_VOICE_FILE); $v.Speak([Console]::In.ReadToEnd()); [Console]::Out.Write($v.Voice.Name); $v.Dispose()`;
+const SAPI = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding = [Text.Encoding]::UTF8; $v = New-Object System.Speech.Synthesis.SpeechSynthesizer; $v.SetOutputToWaveFile($env:POTS_VOICE_FILE); $v.Speak([Console]::In.ReadToEnd()); $v.Dispose()`;
 
-const windowsVoice = (env: NodeJS.ProcessEnv): Voice =>
-  intoFile(async (file, sentence) => {
-    const name = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SAPI], sentence, { ...env, POTS_VOICE_FILE: file });
-    const wav = await readFile(file);
-    if (wav.readUInt32LE(wav.indexOf("data") + 4) === 0) throw new NoSound(`${String(name)}, the voice of this computer, has no sound for these words`);
-  });
+const WAV_DATA_HEADER = 8;
+
+const emptyWhenNoSound = (sound: Buffer): Buffer => (sound.length > sound.indexOf("data") + WAV_DATA_HEADER ? sound : Buffer.alloc(0));
+
+function makerOf(command: string | undefined, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Voice | undefined {
+  if (command !== undefined) return (sentence) => run(command, undefined, sentence, env);
+  if (platform === "darwin") return macVoice(env);
+  if (platform === "win32") return intoFile((file, sentence) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SAPI], sentence, { ...env, POTS_VOICE_FILE: file }));
+  return undefined;
+}
 
 export function voiceOf(command: string | undefined, env: NodeJS.ProcessEnv, platform = process.platform): Voice | undefined {
-  if (command !== undefined)
-    return async (sentence) => {
-      const sound = await run(command, undefined, sentence, env);
-      if (sound.length === 0) throw new NoSound("it wrote no sound to stdout");
-      return sound;
-    };
-  if (platform === "darwin") return macVoice(env);
-  if (platform === "win32") return windowsVoice(env);
-  return undefined;
+  const make = makerOf(command, env, platform);
+  return make && (async (sentence, message) => emptyWhenNoSound(await make(sentence, message)));
 }
 
 export async function transcribed(command: string, wav: Buffer, env: NodeJS.ProcessEnv): Promise<string> {

@@ -130,7 +130,7 @@ describe("iMessage channel: receiving", () => {
     photon.cut();
     await vi.waitFor(() => expect(store.changes).toEqual([{ state: "dropped", reason: "Photon's event stream: transport close" }]));
     photon.push(received("meanwhile", { id: "pho_msg_in2" }));
-    await vi.waitFor(() => expect(store.changes.at(-1)).toEqual({ state: "back", replayed: true }));
+    await vi.waitFor(() => expect(store.changes.at(-1)).toEqual({ state: "back", replayed: false }));
     await vi.waitFor(() => expect(store.stored.map(({ id }) => id)).toEqual(["message:pho_msg_in1", "message:pho_msg_in2"]));
   });
 

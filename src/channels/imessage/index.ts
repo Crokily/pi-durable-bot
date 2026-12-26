@@ -305,7 +305,7 @@ class IMessageChannel implements ChannelAdapter {
       const content = { type: "reaction", ...(native ? { kind: "native", reaction: native } : { kind: "emoji", reaction: emoji }) };
       return this.#logOwn(await this.#started.change<PhotonMessage>("POST", "messages", { spaceId, senderId, parentMessageId, content }));
     }
-    const { items } = await this.#started.get<{ items: PhotonMessage[] }>("messages", { spaceId, perspectiveUserId: senderId, direction: "dispatched", includeDeleted: false, pageSize: LISTED });
+    const { items } = await this.#started.get<{ items: PhotonMessage[] }>("messages", { spaceId, perspectiveUserId: senderId, direction: "sent", includeDeleted: false, pageSize: LISTED });
     const own = items.find((item) => item.parentMessageId === parentMessageId && item.content.type === "reaction" && bare(emojiOf(item.content)) === bare(emoji));
     if (!own) throw new Error(`no ${emoji} of yours on this message among your last ${LISTED} messages there`);
     await this.#started.change("DELETE", `messages/${own.id}`, undefined);

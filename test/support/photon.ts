@@ -35,10 +35,14 @@ export async function fakePhoton() {
   let next = 1;
   let accepted = KEY;
 
-  const route = ({ method, path, body, headers }: Call): { status: number; json?: unknown; bytes?: Buffer } => {
+  const route = ({ method, path, query, body, headers }: Call): { status: number; json?: unknown; bytes?: Buffer } => {
     if (headers.authorization !== `Bearer ${accepted}`) return problem(401, "NOT_AUTHENTICATED", "The key is not valid.");
     if (method === "GET" && path === "") return { status: 200, json: { projectId: PROJECT } };
-    if (method === "GET" && path === "messages") return { status: 200, json: { items: messages, nextPageToken: null } };
+    if (method === "GET" && path === "messages") {
+      const { direction } = query;
+      if (direction !== undefined && direction !== "received" && direction !== "sent") return problem(422, "VALIDATION_FAILED", `query /direction: Invalid option: ${direction}`);
+      return { status: 200, json: { items: messages.filter(({ sentBy }) => direction === undefined || (sentBy.kind === "agent") === (direction === "sent")), nextPageToken: null } };
+    }
     if (method === "POST" && path === "messages") {
       const key = headers["idempotency-key"] as string | undefined;
       const known = key && answered.get(key);

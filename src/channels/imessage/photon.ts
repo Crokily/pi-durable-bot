@@ -10,7 +10,8 @@ import { download, either, request, within } from "../../core/request.ts";
 /*
  * Photon's API 2.0, by the version 2026-07-01: requests over HTTPS, and events over one outgoing Socket.IO connection
  * (https://photon.codes/docs/beta/message-delivery/websocket). Each event has a cursor. Photon sends again what came
- * after the cursor the channel subscribes with, for 7 days.
+ * after the cursor the channel subscribes with, for 7 days, and says nothing when there was more
+ * (https://photon.codes/docs/beta/api-reference/websocket/cursors), so a connection that is back is never sure to have it all.
  */
 
 export const PHOTON = "https://api.photon.codes";
@@ -224,7 +225,7 @@ export class Photon {
         if (!answer.ok) return void (refused = problemText(answer.error));
         if (from === 0) events.passed(answer.startSeq);
         up = true;
-        if (everUp) return events.changed({ state: "back", replayed: true });
+        if (everUp) return events.changed({ state: "back", replayed: false });
         everUp = true;
         opened.resolve();
       });

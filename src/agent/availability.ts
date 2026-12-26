@@ -185,7 +185,7 @@ interface Hold {
   checked: number;
   pinged: number;
   unchecked: boolean;
-  pinging: boolean;
+  pinging?: Promise<Named | undefined>;
   passive: boolean;
 }
 
@@ -405,6 +405,13 @@ export class Availability {
     return undefined;
   }
 
+  async tryForChild(provider: string, modelId: string): Promise<void> {
+    const hold = this.#holdOf({ provider, id: modelId });
+    if (!hold || this.refusesChild(provider, modelId) === undefined) return;
+    if (!hold.pinging && this.#now() - Math.max(hold.checked, hold.pinged) < CHECK_GAP_MS) return;
+    await (hold.pinging ?? this.#probe(hold));
+  }
+
   holds(): HoldInfo[] {
     return [...this.#holds.values()].map((hold) => this.#info(hold));
   }
@@ -433,7 +440,6 @@ export class Availability {
       checked: now,
       pinged: now - PING_MS,
       unchecked: false,
-      pinging: false,
       passive: true,
     });
     this.#arm();
@@ -648,7 +654,6 @@ export class Availability {
         checked: now,
         pinged: now,
         unchecked: false,
-        pinging: false,
         passive: false,
       });
     }
@@ -711,15 +716,15 @@ export class Availability {
 
   async #probe(hold: Hold): Promise<void> {
     const now = this.#now();
-    hold.pinging = true;
     hold.pinged = now;
     delete hold.askedAt;
     if (hold.until !== undefined && hold.until <= now) {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;
     }
-    const named = await this.#ping(hold.models, hold.model);
-    hold.pinging = false;
+    hold.pinging = this.#ping(hold.models, hold.model);
+    const named = await hold.pinging;
+    delete hold.pinging;
     if (this.#holds.get(hold.key) !== hold) return;
     if (named !== undefined && named.until > this.#now()) {
       hold.until = named.until;

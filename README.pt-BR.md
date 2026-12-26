@@ -39,7 +39,7 @@ Peça pelo celular. Ele só te chama quando precisa. Mais de 30 empresas também
 
 ## Nos apps de conversa que você já usa
 
-Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams e WhatsApp estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
+Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams, WhatsApp e iMessage estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
 
 <p align="center"><img src="docs/media/chat-apps.webp" width="900" alt="Diga qual app você quer usar. O bot se configura lá: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (prévia) e WhatsApp (prévia). Um só bot em vários apps ao mesmo tempo, com a mesma memória em todos."></p>
 
@@ -89,7 +89,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag e Meta Muse são produtos fechado
 | **Código-fonte** | Aberto, MIT | Fechado | Fechado | Fechado | Fechado | Fechado |
 | **Onde roda** | No seu servidor, na sua VM ou no PC do escritório | Nuvem da SpaceXSI; seu desktop, se você permitir | Nuvem da OpenAI; seu computador é opcional | Nuvem da Anthropic; o app de Mac usa os apps que você permitir | Nuvem da Anthropic; runners próprios opcionais, o serviço continua hospedado | Nuvem da Meta; o app de Mac usa o que você permitir |
 | **Modelo** | Qualquer um: sua assinatura, mais de 40 provedores ou um modelo local | A SpaceXSI escolhe por tarefa; sem seletor de modelo | Modelos da OpenAI | Claude | Claude | Modelos da Meta |
-| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams, WhatsApp e chamadas do Google Meet (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X; Slack e Teams para bots de equipe | ChatGPT, Slack, e-mail; mensagens de texto em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
+| **Onde você conversa com ele** | Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal, e-mail (endereço próprio), Microsoft Teams, WhatsApp, iMessage e chamadas do Google Meet (prévias); QQ é o próximo ([Canais](#channels)) | Apps de desktop e celular, Apple Watch, X; Slack e Teams para bots de equipe | ChatGPT, Slack, e-mail; mensagens de texto em beta | App próprio (iOS, Android, Mac) e a web | Slack | App do Muse, WhatsApp, Instagram, Messenger, Facebook |
 | **Seus dados** | Ficam na sua máquina, na pasta de cada bot | Enviados à SpaceXSI | Enviados à OpenAI | Enviados à Anthropic | Enviados à Anthropic | Enviados à Meta |
 | **Personalização** | O que você quiser. Altere o código, adicione ferramentas e conecte seus sistemas | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite | O que o fornecedor permite |
 
@@ -97,7 +97,7 @@ Grok Bot, OpenAI dots, Claude Duet, Claude Tag e Meta Muse são produtos fechado
 
 **Qualquer modelo.** Entre uma vez com uma assinatura que você já paga, use uma chave de API de qualquer um dos mais de 40 provedores que o [pi](https://github.com/earendil-works/pi) aceita, aponte para qualquer endpoint compatível com a OpenAI (vLLM, SGLang ou um proxy) ou rode um modelo local via Ollama, LM Studio ou llama.cpp. O bot usa a mesma camada de modelos do pi: se o pi consegue usar um modelo, o bot também consegue. Com modelos locais tanto para o agente quanto para o avaliador, nada sai da sua máquina. Você não fica preso a um fornecedor.
 
-**Qualquer canal.** O núcleo só precisa entender cinco coisas: canal, local, thread, mensagem e pessoa. Os detalhes de cada plataforma ficam no adaptador correspondente. Hoje funcionam Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal e e-mail; Microsoft Teams e WhatsApp estão em prévia. Para incluir uma plataforma, basta um novo adaptador, sem reescrever o núcleo. Um bot pode estar em vários canais e continua sendo o mesmo em todos. [Veja o que funciona em cada app](docs/channels.md).
+**Qualquer canal.** O núcleo só precisa entender cinco coisas: canal, local, thread, mensagem e pessoa. Os detalhes de cada plataforma ficam no adaptador correspondente. Hoje funcionam Slack, Discord, Telegram, Feishu e Lark, WeChat pessoal e e-mail; Microsoft Teams, WhatsApp e iMessage estão em prévia. Para incluir uma plataforma, basta um novo adaptador, sem reescrever o núcleo. Um bot pode estar em vários canais e continua sendo o mesmo em todos. [Veja o que funciona em cada app](docs/channels.md).
 
 **Do seu jeito.** Dê ao bot suas próprias ferramentas, dados e fluxos de trabalho. É possível executar vários bots em uma máquina, cada um com seu nome, personalidade, responsabilidades e memória. Um bot pode até editar a própria definição ou criar outro bot.
 
@@ -196,7 +196,7 @@ Mais em [docs/when-the-model-cannot-answer.md](docs/when-the-model-cannot-answer
 
 Um bot pode estar em vários apps de conversa ao mesmo tempo, com a mesma memória. Diga a qual app ele deve se conectar. Ele se configura e só pede ajuda no que não consegue fazer sozinho.
 
-**Melhores opções para equipes: Slack, Discord, Feishu e Lark.** Neles, o bot lê todas as mensagens do grupo, qualquer pessoa da equipe pode falar com ele e os bots leem as mensagens uns dos outros. Assim, vários bots podem trabalhar juntos no mesmo grupo. O Telegram funciona em grupos, mas os bots só leem as mensagens uns dos outros quando o modo Bot-to-Bot Communication está ativado. O WeChat pessoal é para uma pessoa e um bot. No WhatsApp, cada pessoa conversa separadamente com um número comercial.
+**Melhores opções para equipes: Slack, Discord, Feishu e Lark.** Neles, o bot lê todas as mensagens do grupo, qualquer pessoa da equipe pode falar com ele e os bots leem as mensagens uns dos outros. Assim, vários bots podem trabalhar juntos no mesmo grupo. O Telegram funciona em grupos, mas os bots só leem as mensagens uns dos outros quando o modo Bot-to-Bot Communication está ativado. O WeChat pessoal é para uma pessoa e um bot. No WhatsApp, cada pessoa conversa separadamente com um número comercial. No iMessage, o bot tem um número de telefone próprio, e cada pessoa que você indicar conversa com ele em particular.
 
 **E-mail.** O bot ganha um endereço de e-mail próprio, como um colega novo: um grátis do AgentMail ou um no seu domínio. Encaminhe um e-mail para ele resolver, ou copie o bot quando marcar um horário com alguém, e ele responde a todos. Ele só acorda com e-mails das pessoas que você permitir.
 
@@ -328,6 +328,7 @@ flowchart LR
     FS[Feishu / Lark]
     WX[WeChat]
     WA[WhatsApp]
+    IM[iMessage]
     EM[E-mail]
     T[Terminal]
   end
@@ -349,6 +350,7 @@ flowchart LR
   FS --> I
   WX --> I
   WA --> I
+  IM --> I
   EM --> I
   T --> I
   K --> A

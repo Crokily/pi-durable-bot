@@ -24,6 +24,7 @@ const HOW: Record<string, Offline> = {
     says: "email: SMTP smtp.example.org: getaddrinfo EAI_AGAIN smtp.example.org",
   },
   feishu: { secrets: { FEISHU_APP_ID: "cli_0123456789abcdef", FEISHU_APP_SECRET: "x" }, says: "Feishu tenant_access_token: Error: getaddrinfo EAI_AGAIN open.feishu.cn" },
+  imessage: { secrets: { PHOTON_API_KEY: "x" }, config: { photon: { project: "pho_prj_1" } }, says: "Photon did not answer: Error: getaddrinfo EAI_AGAIN api.photon.codes" },
   meeting: {},
   slack: { secrets: { SLACK_APP_TOKEN: "xapp-1-A-1-a", SLACK_BOT_TOKEN: "xoxb-1-1-a" }, says: "A request error occurred: getaddrinfo EAI_AGAIN slack.com" },
   teams: { secrets: { CLIENT_ID: "1", CLIENT_SECRET: "x", TENANT_ID: "2" }, says: "Teams did not answer: network_error: Network request failed: fetch failed" },

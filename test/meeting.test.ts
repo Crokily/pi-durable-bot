@@ -570,6 +570,20 @@ process.stdout.write(wav);`,
     expect(await channel.call("join", { url: new URL("abc-defg-hij", meet.url).href, record: true })).toMatchObject({ place, records: true });
   });
 
+  test("a recording that could not start is not said to run: record says why, then starts it", async () => {
+    useMeetScript();
+    mkdirSync(join(dir, "files", "tmp"), { recursive: true });
+    const inTheWay = join(dir, "files", "tmp", "calls");
+    writeFileSync(inTheWay, "");
+    const channel = await open();
+    const { place } = await join_(channel);
+    await until(() => happened.find((each) => each.text?.startsWith("The sound and picture of the call are no longer recorded")));
+    await expect(channel.call("record", { on: true })).rejects.toThrow(/EEXIST|ENOTDIR|ENOENT/);
+    rmSync(inTheWay);
+    expect(await channel.call("record", { on: true })).toEqual({ records: true });
+    await until(async () => (await channel.live!.scene(place))!.recordings.find((each) => each.of === "sound" && existsSync(each.path)));
+  });
+
   test("nobody lets it in: the bot gets the words of the page", async () => {
     useMeetScript();
     const script = join(dir, "meeting", "localhost.js");

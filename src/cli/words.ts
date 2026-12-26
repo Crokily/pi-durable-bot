@@ -9,6 +9,7 @@ export interface Words {
   yes: string;
   no: string;
   otherBots: (ids: readonly string[]) => string;
+  systemIgnored: string;
   stepAI: string;
   stepName: string;
   whichAI: string;
@@ -134,6 +135,7 @@ const en: Words = {
   yes: "yes",
   no: "no",
   otherBots: (ids) => `You already have ${ids.length === 1 ? "a bot" : `${ids.length} bots`} (${ids.join(", ")}). This makes one more.`,
+  systemIgnored: "Pots is already set up on this computer, so --system does nothing here. To make its service a system service (it needs sudo), run: pots service install --system",
   stepAI: "Connect an AI",
   stepName: "Give it a name",
   whichAI: "Which AI do you pay for?",
@@ -261,6 +263,7 @@ const zh: Words = {
   yes: "是",
   no: "否",
   otherBots: (ids) => `你已经有 ${ids.length} 个 bot（${ids.join("、")}）。这会再建一个。`,
+  systemIgnored: "这台电脑已经装好 Pots，所以 --system 在这里不起作用。要把它的服务改成系统服务（需要 sudo），请运行：pots service install --system",
   stepAI: "接上 AI",
   stepName: "起个名字",
   whichAI: "用哪家的 AI？选你已经付费的那家就行",
@@ -386,6 +389,7 @@ const pt: Words = {
   yes: "sim",
   no: "não",
   otherBots: (ids) => `Você já tem ${ids.length === 1 ? "um bot" : `${ids.length} bots`} (${ids.join(", ")}). Isto cria mais um.`,
+  systemIgnored: "O Pots já está configurado neste computador, então --system não faz nada aqui. Para transformar o serviço dele em um serviço do sistema (precisa de sudo), rode: pots service install --system",
   stepAI: "Conecte uma IA",
   stepName: "Dê um nome",
   whichAI: "Qual IA você assina?",

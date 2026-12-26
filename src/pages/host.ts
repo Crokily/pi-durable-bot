@@ -30,13 +30,13 @@ export function privateAddress(ip: string): boolean {
   return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
 }
 
-export function lanAddress(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | undefined {
+export function lanAddress(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(), current?: string): string | undefined {
   const addresses = Object.values(interfaces)
     .flat()
     .filter((each): each is NonNullable<typeof each> => each !== undefined && !each.internal)
     .map((each) => each.address)
     .filter(privateAddress);
-  return addresses.find((ip) => ip.includes(".")) ?? addresses[0];
+  return addresses.find((ip) => ip === current) ?? addresses.find((ip) => ip.includes(".")) ?? addresses[0];
 }
 
 const urlHost = (ip: string) => (ip.includes(":") ? `[${ip}]` : ip);
@@ -66,7 +66,7 @@ export interface PageHostOptions {
   readonly tunnel?: Pick<TunnelOptions, "backoff" | "startTimeoutMs" | "ready">;
   readonly botsDir?: string;
   readonly secretsDir?: string;
-  readonly lanAddress?: () => string | undefined;
+  readonly lanAddress?: typeof lanAddress;
 }
 
 export interface PageServerStatus {
@@ -288,8 +288,8 @@ export class PageHost {
   }
 
   #openLan(): Promise<string> {
-    if (this.#lan) return Promise.resolve(this.#lan.ip);
-    this.#lanOpening ??= this.#listenLan().finally(() => (this.#lanOpening = undefined));
+    if (this.#lan && this.#lan.ip === this.#lanAddress()) return Promise.resolve(this.#lan.ip);
+    this.#lanOpening ??= this.#closeLan().then(() => this.#listenLan()).finally(() => (this.#lanOpening = undefined));
     return this.#lanOpening;
   }
 
@@ -311,7 +311,8 @@ export class PageHost {
 
   async #syncLan(): Promise<void> {
     const live = (await this.#setup?.lanLive().catch(() => true)) || (await Promise.all([...this.#bots.values()].map((bot) => bot.chat.lanLive().catch(() => true)))).some(Boolean);
-    if (live && !this.#lan && this.#server && !this.#stopped) {
+    const ip = this.#lanAddress();
+    if (live && ip && ip !== this.#lan?.ip && this.#server && !this.#stopped) {
       await this.#openLan().catch((error: unknown) => this.#options.print("page server cannot listen on the local network", { error: error instanceof Error ? error.message : String(error) }));
     } else if (!live && this.#lan) await this.#closeLan();
   }
@@ -334,7 +335,7 @@ export class PageHost {
   }
 
   #lanAddress(): string | undefined {
-    return (this.#options.lanAddress ?? lanAddress)();
+    return (this.#options.lanAddress ?? lanAddress)(undefined, this.#lan?.ip);
   }
 
   #ready(): void {

@@ -203,6 +203,7 @@ it.skipIf(!path)("a small mark on a large desktop opens at 1:1 in a computer bro
     return { scale: r.width / c.width, hit: document.elementFromPoint(r.x + 3840, r.y + 1318) === c,
       hint: !document.querySelector('#hint').hidden };
   })()`)).toEqual({ scale: 1, hit: true, hint: true });
+  expect(await page.eval(`[...document.querySelector('#session').childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.data)`)).toEqual([]);
   expect(await page.eval(`(() => {
     document.querySelector('#more-button').click();
     document.querySelector('#menu [data-mode=actual]').click();

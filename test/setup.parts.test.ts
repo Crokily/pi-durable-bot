@@ -58,6 +58,7 @@ interface State {
   botPages?: BotPages;
   tryGate?: Promise<void>;
   echo?: string;
+  lan?: string;
 }
 
 async function waitUntil(check: () => boolean | Promise<boolean>): Promise<void> {
@@ -115,7 +116,7 @@ async function open(dir: string, state: State = { now: Date.now(), failStarts: 0
   const cloudflared = async (): Promise<readonly string[]> => {
     throw new Error("no cloudflared in this test");
   };
-  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir, lanAddress: () => LAN_IP });
+  const host = new PageHost({ home: dir, settingsFile, binDir: join(dir, "bin"), print: () => {}, cloudflared, botsDir, lanAddress: () => state.lan ?? LAN_IP });
   await host.start();
   host.register(pages);
   host.serveSetup(setup);
@@ -360,6 +361,9 @@ describe("the setup link", () => {
     expect(lanAddress({ eth0: [nic("172.32.0.1"), nic("172.20.0.5")] })).toBe("172.20.0.5");
     expect(lanAddress({ eth0: [nic("fd12:3456::1", "IPv6"), nic("10.0.0.3")] })).toBe("10.0.0.3");
     expect(lanAddress({ eth0: [nic("fd12:3456::1", "IPv6")] })).toBe("fd12:3456::1");
+    const plugged = { eth0: [nic("10.0.0.3")], wlan0: [nic("192.168.1.20")] };
+    expect(lanAddress(plugged, "192.168.1.20")).toBe("192.168.1.20");
+    expect(lanAddress(plugged, "192.168.7.7")).toBe("10.0.0.3");
   });
 
   it("keeps a local link and its login link to this computer's address, also behind a proxy that rewrites Host", async () => {
@@ -425,6 +429,18 @@ describe("the setup link", () => {
     await close(f);
     f = await open(f.dir, f.state);
     await vi.waitFor(async () => expect((await http(f, "GET", path, { at: LAN_IP, origin: null }).catch(() => ({ status: 0 }))).status).toBe(200), { interval: 50 });
+  });
+
+  it.runIf(process.platform === "linux")("gives a LAN link the address of the network this computer is on now, and serves the earlier ones when it is back on theirs", async () => {
+    const ask = { local: false, lan: true, language: "en", person: "mia" } as const;
+    const answers = async (url: string) => (await http(f, "GET", new URL(url).pathname, { at: new URL(url).hostname, origin: null }).catch(() => ({ status: 0 }))).status;
+    const home = await f.host.setupLink(ask);
+    f.state.lan = "127.0.0.3";
+    const away = await f.host.setupLink(ask);
+    expect(new URL(away.url).hostname).toBe("127.0.0.3");
+    expect(await answers(away.url)).toBe(200);
+    f.state.lan = LAN_IP;
+    await vi.waitFor(async () => expect(await answers(home.url)).toBe(200), { interval: 50 });
   });
 
   it("never keeps or shows a key the person typed in a reason, nor raw JSON", async () => {

@@ -512,6 +512,13 @@ describe("pots without a running gateway", { timeout: 120_000 }, () => {
     expect(wake).toContain("Other bots already work on this computer: Coworker (coworker), Second Bot (second-bot), Second Bot (second-bot-2)");
   });
 
+  it.runIf(process.platform === "linux")("init --system says that it does nothing where Pots is already set up", async () => {
+    const init = async (home: string) => (await gateway.run(["init", "--system"], { env: { POTS_HOME: home, LC_ALL: "en_US.UTF-8" } })).stdout;
+    const said = "--system does nothing here";
+    expect(await init(gateway.home)).toContain(said);
+    expect(await init(join(gateway.home, "fresh"))).not.toContain(said);
+  });
+
   it("init checks that pi can use the model before it makes a bot", async () => {
     const init = async (model: string) => {
       const result = await gateway.run(["init", "--yes", "--name", "Third", "--model", model, "--no-service", "--no-chat"], { env: { PI_CODING_AGENT_DIR: join(gateway.home, "pi") } });

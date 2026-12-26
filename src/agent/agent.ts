@@ -367,28 +367,29 @@ export class Agent {
             outputs.set(key, Date.now());
             if (!masked) return api.output(chunk, skipped);
             const text = masked.write(typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true }));
-            if (text !== "") api.output(text);
+            if (text !== "" || skipped !== undefined) api.output(text, skipped);
           };
           const flush = () => {
             const rest = masked?.flush();
             if (rest) api.output(rest);
           };
-          // A wrapper that changes the text has no window, or pi reads or skips text past it: https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/harness/types.ts#L345-L351
           const wrapped = new Proxy(api, {
             get: (target, property) =>
               property === "output"
                 ? output
-                : property === "outputWindow" && masked
-                  ? undefined
-                  : property === "retainedOutput"
-                    ? () => {
-                        flush();
-                        return target.retainedOutput();
-                      }
-                    : Reflect.get(target, property, target),
+                : property === "retainedOutput"
+                  ? () => {
+                      flush();
+                      return target.retainedOutput();
+                    }
+                  : Reflect.get(target, property, target),
           });
           try {
-            return await tool.execute(args, wrapped, call);
+            const result = await tool.execute(args, wrapped, call);
+            const forScripts = result.structuredOutput as { truncated?: boolean } | undefined;
+            // pi gives a script the start and the end of a long output from its file, not masked, and the cut can be inside a secret: https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/src/tools/bash.ts#L207-L245
+            if (!movable || !masked || !forScripts?.truncated) return result;
+            return { ...result, structuredOutput: { ...forScripts, output: wrapped.retainedOutput().text } };
           } finally {
             flush();
             outputs.delete(key);

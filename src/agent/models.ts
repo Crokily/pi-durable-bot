@@ -1,8 +1,11 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { AnyModel, Api, AuthInteraction, Model, Models, Provider } from "@earendil-works/pi-ai";
 import { type LazyStreamObserver, lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { type ClientIdentity, type ClientIdentityTarget, mergeClientIdentity } from "@earendil-works/pi-ai/utils/identity";
 import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
+import { lock } from "proper-lockfile";
 import { POTS_HOME } from "../core/home.ts";
 import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
@@ -84,7 +87,7 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
     noThemes: true,
     noContextFiles: true,
   });
-  await loader.reload();
+  await oneInstallAtATime(getAgentDir(), () => loader.reload());
   const { runtime, errors, warnings } = loader.getExtensions();
   for (const { name, config } of runtime.pendingProviderRegistrations) tryRegister(() => models.registerProvider(name, config));
   for (const { provider } of runtime.pendingNativeProviderRegistrations) tryRegister(() => models.registerNativeProvider(provider));
@@ -94,6 +97,19 @@ async function loadExtensionProviders(models: ModelRuntime, sources: readonly st
     providers: [...runtime.pendingProviderRegistrations.map(({ name }) => name), ...runtime.pendingNativeProviderRegistrations.map(({ provider }) => provider.id)],
     problems: [...errors.map(({ error }) => error), ...(warnings ?? []).map(({ warning }) => warning)],
   };
+}
+
+// pi installs the packages that all its processes load this way into one folder, with no lock: https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/core/package-manager.ts
+async function oneInstallAtATime(agentDir: string, install: () => Promise<void>): Promise<void> {
+  const folder = join(agentDir, "tmp");
+  const release = await mkdir(folder, { recursive: true, mode: 0o700 })
+    .then(() => lock(folder, { lockfilePath: join(folder, "pots-extensions.lock"), stale: 30_000, retries: { retries: 600, factor: 1, minTimeout: 1_000 }, onCompromised: () => {} }))
+    .catch(() => undefined);
+  try {
+    await install();
+  } finally {
+    await release?.().catch(() => {});
+  }
 }
 
 export const PI_AGY = { provider: "agy", source: process.env.POTS_PI_AGY ?? "npm:@pots/pi-agy" } as const;

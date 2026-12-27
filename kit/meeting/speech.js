@@ -73,6 +73,10 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
     return words > speech.since && (voice.at > speech.since || words - speech.since >= wordless) ? words : undefined;
   };
 
+  // When someone last spoke. Words come soon after their voice, so words that come long after one are of a voice that was
+  // too low to be found.
+  const spoke = ({ voice, words }) => (words - voice.at >= wordless ? words : voice.at);
+
   // Whether it can go on, apart from the pause that it needs for that, too.
   const free = (t, { voice, words, writes, works }) => {
     const { since, undecided: open, gave, woke } = speech;
@@ -102,7 +106,7 @@ globalThis.potsSpeech = (emit, { play, hush, begins }, { gap = 1_000, stops = 50
       const held = speech.is === "holds";
       if (held && !hurries && !free(t, room)) return;
       message.free ??= t;
-      if (!hurries && t - room.voice.at < gap) {
+      if (!hurries && t - spoke(room) < gap) {
         if (t - message.free <= patience || message.told) return;
         message.told = true;
         return emit({ e: "waits", id: message.id, seconds: Math.round((t - message.free) / 1000), ...(held ? { said: speech.heard } : {}) });

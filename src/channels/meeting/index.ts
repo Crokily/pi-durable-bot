@@ -941,7 +941,7 @@ class MeetingChannel implements ChannelAdapter {
       `heard:${message}`,
       words ? ({ e: "message", message, ears: { second: "done", heard: words }, ...base } satisfies Raw) : ({ e: "lost", ears: { second: words === undefined ? "failed" : "none" }, ...base } satisfies Raw),
     );
-    if (!words) await this.#seat(room.call.place, `decided?.([["${id}", ${line.at}]], false)`);
+    if (words === "") await this.#seat(room.call.place, `decided?.([["${id}", ${line.at}]], false)`);
   }
 
   async #heard(room: Room, from: number, to: number): Promise<string | undefined> {

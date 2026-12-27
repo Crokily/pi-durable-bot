@@ -688,6 +688,20 @@ process.stdout.write(wav);`,
     expect(happened.filter((each) => each.mentionsMe)).toEqual([]);
   });
 
+  test("words that its second ear could not take may be for the bot: what it says is held for them as for words that nobody judged", async () => {
+    useMeetScript();
+    const channel = await open({ voice: TONE.replace("n=8000", "n=48000"), transcribe: "exit 1" });
+    const { place } = await join_(channel);
+    const held = async () => (await channel.live!.scene(place))?.saying?.held === true;
+    await channel.send(place, "The plan costs twenty thousand.", "s1");
+    await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'saying')"));
+    await inPage(channel, "fake.voice(1_500), fake.speaks(2, 1_500), 1");
+    await until(held);
+    const { at } = await until(() => happened.find((each) => each.text?.endsWith("the second ear failed)")));
+    await until(async () => !(await held()));
+    expect(Date.now() - at).toBeGreaterThanOrEqual(10_000);
+  });
+
   test("it is known whether someone speaks on after their words", async () => {
     useMeetScript();
     const channel = await open();

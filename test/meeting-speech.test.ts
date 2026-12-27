@@ -83,6 +83,11 @@ describe("what the bot says gives way to people", () => {
     expect(times(out, "said")).toEqual([8_000]);
   });
 
+  test("it does not begin while words are written for a voice that is too low to be heard, and does not wait for words that come late", () => {
+    expect(times(run([[0, "words"], [800, "words"], [1_600, "words"]], 5_000), "saying")).toEqual([2_600]);
+    expect(times(run([[0, 1_000, "voice"], [1_900, "words"]], 5_000), "saying")).toEqual([2_000]);
+  });
+
   test("half a second of a voice stops it, a shorter one does not, and without words it goes on from the beginning of the clause", () => {
     expect(times(run([[3_000, 3_400, "voice"], [3_600, 4_000, "voice"]], 12_000), "hush")).toEqual([]);
     const out = run([[3_000, 3_800, "voice"]], 20_000);

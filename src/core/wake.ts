@@ -78,7 +78,7 @@ export interface Delivered {
 }
 
 export interface WakeTarget {
-  isWorkingOn(place: Address): boolean;
+  isWorkingOn(place: Address, within?: readonly Address[]): boolean;
   deliver(wake: PlaceWake, caller?: TelemetrySpan): Promise<Delivered>;
   ownMessage?(place: Address, at: number): void;
   beforeSend?(place: Address): Promise<void>;

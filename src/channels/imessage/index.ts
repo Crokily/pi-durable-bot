@@ -21,6 +21,8 @@ import {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import type { MarkdownNode } from "../markdown.ts";
+import { Addresses, normal } from "./addresses.ts";
+import { imsgOf, MacChannel } from "./mac.ts";
 import { NotThere, Photon, PHOTON, type PhotonAttachment, type PhotonContent, type PhotonEvent, type PhotonMessage, type PhotonSpace, type PhotonUser, problemText } from "./photon.ts";
 
 interface Raw extends PhotonEvent {
@@ -39,8 +41,6 @@ interface State {
   readonly cursor: number;
   readonly chats: Readonly<Record<string, Chat>>;
 }
-
-type Parsed = { space: string; message?: string } | { handle: string };
 
 const TYPING_MS = 15_000;
 const LISTED = 200;
@@ -61,15 +61,16 @@ function settingsOf({ id, photon, secrets }: ChannelConfig): { project: string; 
 const keyIn = (secrets: string) => readSecrets(secrets, ["PHOTON_API_KEY"]).PHOTON_API_KEY!;
 
 export function validateChannel(config: ChannelConfig): void {
-  keyIn(settingsOf(config).secrets);
+  if ((config.mac === undefined) === (config.photon === undefined)) throw new Error(`channel ${config.id}: iMessage needs either "photon" or "mac"`);
+  if (config.mac !== undefined) imsgOf(config);
+  else keyIn(settingsOf(config).secrets);
 }
 
 export function createChannel(config: ChannelConfig, env: ChannelEnv, api = PHOTON): ChannelAdapter {
-  return new IMessageChannel(config, env, api);
+  return config.mac === undefined ? new PhotonChannel(config, env, api) : new MacChannel(config, env);
 }
 
-class IMessageChannel implements ChannelAdapter {
-  readonly id: string;
+class PhotonChannel extends Addresses implements ChannelAdapter {
   readonly me: PersonInfo;
   /** Photon keeps an Idempotency-Key for at least 24 hours: https://photon.codes/docs/beta/api-client/retries-and-timeouts#retention-window */
   readonly repeatsDroppedFor = 23 * 60 * 60_000;
@@ -83,8 +84,8 @@ class IMessageChannel implements ChannelAdapter {
   #stopping = new AbortController();
 
   constructor(config: ChannelConfig, env: ChannelEnv, api: string) {
+    super(config.id);
     const { project, secrets } = settingsOf(config);
-    this.id = config.id;
     this.me = { address: `${config.id}:@me`, name: env.botName, bot: true };
     this.#api = api;
     this.#project = project;
@@ -164,37 +165,6 @@ class IMessageChannel implements ChannelAdapter {
   get #started(): Photon {
     if (!this.#photon) throw new NotSent(`channel ${this.id} is not started`);
     return this.#photon;
-  }
-
-  owns(address: Address): boolean {
-    return address.startsWith(`${this.id}:`);
-  }
-
-  placeOf(address: Address): Address | undefined {
-    const parsed = this.#parse(address);
-    return "space" in parsed ? this.place(parsed.space) : undefined;
-  }
-
-  place(space: string): Address {
-    return `${this.id}:#${space}`;
-  }
-
-  message(space: string, message: string): Address {
-    return `${this.id}:#${space}/${message}`;
-  }
-
-  person(handle: string, proven = true): Address {
-    return `${this.id}:${proven ? "@" : "unverified:"}${normal(handle)}`;
-  }
-
-  #parse(address: Address): Parsed {
-    if (!this.owns(address)) throw new Error(`not a ${this.id} address: ${address}`);
-    const rest = address.slice(this.id.length + 1);
-    const [, space, message] = /^#(\w+)(?:\/(\w+))?$/.exec(rest) ?? [];
-    if (space) return { space, ...(message ? { message } : {}) };
-    const [, handle] = /^(?:@|unverified:)([^\s/]+)$/.exec(rest) ?? [];
-    if (handle) return { handle: normal(handle) };
-    throw new Error(`not a ${this.id} address: ${address}`);
   }
 
   async translate(value: unknown, receivedAt = Date.now()): Promise<Happening[]> {
@@ -298,7 +268,7 @@ class IMessageChannel implements ChannelAdapter {
   }
 
   #target(to: Address): { space: string; message?: string; line: string } {
-    const parsed = this.#parse(to);
+    const parsed = this.parse(to);
     const at = "space" in parsed ? parsed : { space: Object.keys(this.#state.chats).findLast((space) => this.#state.chats[space]!.handle === parsed.handle) };
     const line = at.space && this.#state.chats[at.space]?.line;
     if (!at.space || !line) throw new NotSent(`no iMessage of ${to} has come to this bot yet, and on a shared number of Photon's the person writes first`);
@@ -378,7 +348,6 @@ function eventId(event: PhotonEvent): string {
 
 const kindOf = ({ kind }: PhotonSpace) => (kind === "direct" ? "dm" : "group");
 
-const normal = (handle: string) => (handle.includes("@") ? handle.toLowerCase() : handle);
 
 const bare = (emoji: string) => emoji.replaceAll("\ufe0f", "");
 

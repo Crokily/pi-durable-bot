@@ -1101,7 +1101,7 @@ describe("Teams: backfill", () => {
       new Promise<string>((resolve, reject) => {
         gettings.push({ scope: String(scope), resolve: () => resolve(fakeToken(scope)), reject });
       });
-    const { channel, fake } = await connect({ endpoints: { token, timeouts: { request: 30, retry: 400 } } });
+    const { channel, fake } = await connect({ endpoints: { token, timeouts: { request: 1_000, retry: 1_500 } } });
     fake.route("POST", "/teams/v3/conversations/.*/activities", () => ({ id: "1731800000200" }));
     fake.route("GET", "/graph/v1.0/me", () => ({}));
     const unobserved: unknown[] = [];

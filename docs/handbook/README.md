@@ -28,10 +28,18 @@ You do not have to write any of this yourself. The bot sets up the workflow and 
 
 ## What waits for your OK
 
-You decide in each workflow what the bot may do alone. The messages in this handbook use these defaults:
+Before anything that costs money, your bot always stops and asks you, with the amount. What else waits is up to you. Send this once, before your first workflow:
+
+```
+Save this as a rule for yourself: ask me before you send anything outside
+the team, before you give tasks to people, and before you delete or change
+records.
+```
+
+After that:
 
 - **Alone:** read, count, draft, make pages, post in your team channel.
-- **After your OK:** send anything outside the team, give tasks to people, delete or change records. Before anything that costs money, the bot stops and asks you, with the amount.
+- **After your OK:** send anything outside the team, give tasks to people, delete or change records.
 
 The bot asks with buttons in the chat (Slack, Discord, Telegram, Feishu and Lark, and cards on Microsoft Teams, which is a preview) or with a link to a page where you approve or reject. One tap is enough.
 

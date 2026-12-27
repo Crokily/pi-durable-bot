@@ -45,7 +45,8 @@ Save the steps and the checks as a skill, so it is the same every time:
   when, put it under "Open questions". Do not guess.
 For each meeting that your email address is invited to, send the brief here
 at 16:00 the day before.
-Always show me the task list before you send tasks to people.
+Always show me the task list before you send tasks to people, and ask me
+before you send anything to people outside the team.
 Run the fixed steps on a cheaper model if we have one, and tell me which.
 ```
 

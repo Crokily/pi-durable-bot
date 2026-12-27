@@ -203,7 +203,7 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     expect(happened.filter((each) => each.kind === "edit" && each.text?.startsWith("(not said)"))).toHaveLength(2);
   });
 
-  test("Pots stops and starts in the middle of a call: the bot is still in it, and has what was said meanwhile", async () => {
+  test("Pots stops and starts in the middle of a call: the bot is still in it, has what was said meanwhile, and is told the next words as they come", async () => {
     useMeetScript();
     const before = await open();
     const { place } = await join_(before);
@@ -215,6 +215,8 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     const after = await open();
     expect(await until(() => said("we moved it to Friday"))).toMatchObject({ place: { address: place } });
     expect(await after.live!.scene(place)).toMatchObject({ inside: true, people: ["Ann Lee"] });
+    await inPage(after, "potsSeat.since = () => ({ epoch: potsSeat.epoch, events: [] }), fake.says(2, 'at ten in the morning'), 1");
+    await until(() => said("at ten in the morning"));
   });
 
   test("the page has lost a button and the captions: the bot is told, and what is there works", async () => {

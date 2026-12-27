@@ -17,11 +17,12 @@ interface SignAt extends ChildSign {
 }
 
 interface Shown extends SignAt {
+  readonly every: number;
   readonly repeat: NodeJS.Timeout;
   readonly ended: AbortController;
   asking?: Promise<void> | undefined;
   failures: number;
-  skip: number;
+  askAgainAt: number;
   told?: true;
 }
 
@@ -121,13 +122,13 @@ export class Working {
 
   #open(sign: SignAt): void {
     if (this.#shown.has(sign.where)) return;
+    const every = Math.max(1_000, sign.sign.every);
     const repeat = setInterval(() => {
       if (!this.#held().has(shown.where)) this.#end(shown);
-      else if (shown.skip > 0) shown.skip--;
-      else this.#show(shown);
-    }, Math.max(1_000, sign.sign.every));
+      else if (Date.now() >= shown.askAgainAt) this.#show(shown);
+    }, every);
     repeat.unref();
-    const shown: Shown = { ...sign, repeat, ended: new AbortController(), failures: 0, skip: 0 };
+    const shown: Shown = { ...sign, every, repeat, ended: new AbortController(), failures: 0, askAgainAt: 0 };
     this.#shown.set(shown.where, shown);
     this.#show(shown);
   }
@@ -144,7 +145,7 @@ export class Working {
       await shown.sign.show(shown.at, signal);
       shown.failures = 0;
     } catch (error) {
-      shown.skip = 2 ** shown.failures - 1;
+      shown.askAgainAt = Date.now() + shown.every * 2 ** (shown.failures - 1);
       shown.failures++;
       if (shown.told || signal.aborted) return;
       shown.told = true;

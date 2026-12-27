@@ -150,12 +150,26 @@ describe("typing where the bot works", () => {
       if (sign.calls.length > asked.length) asked.push(second);
       shown.afterSend("p:#a");
     }
-    expect(asked).toEqual([0, 1, 3, 7, 15, 31, 63, 127]);
+    expect(asked).toEqual([0, 1, 2, 4, 8, 16, 32, 64, 128]);
     expect(printed).toEqual([{ message: "could not show that the bot works; asks again, each time after a longer wait", data: { place: "p:#a", error: "Error: missing permission" } }]);
     sign.calls.length = 0;
     shown.stop("p:#a");
     await vi.advanceTimersByTimeAsync(200_000);
     expect(sign.calls).toEqual(["stop p:#a/1"]);
+  });
+
+  it("counts the wait after a refusal from the refusal, also when it came late", async () => {
+    const sign = recordedSign(1_000);
+    const { shown } = working(sign.sign);
+    sign.slow();
+    sign.refuse();
+    shown.start("p:#a", "p:#a/1");
+    await vi.advanceTimersByTimeAsync(900);
+    sign.release();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(sign.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(sign.calls).toHaveLength(2);
   });
 
   it("shows nothing where the channel has no sign, and calls no stop for a sign that fades", async () => {

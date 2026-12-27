@@ -25,7 +25,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, bool, num, obj, opt, str } from "@earendil-works/pi-schema";
-import { AN_APP, calledByApp, toldOfApp } from "./app-calls.ts";
+import { AN_APP, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
 
 export type ChildRecord = {
   id: string;
@@ -628,7 +628,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       const caller = Object.values(state.children).find((child) => child.conversationId === api.conversationId);
       const app = caller === undefined && (await calledByApp(api, call));
       const from = caller ? `child ${caller.id}` : app ? AN_APP : "the main agent";
-      const refused = (value: string) => ({ ...text(value), ...(app ? { isError: true } : {}) });
+      const refused = (value: string) => ({ ...text(value), ...(app ? notMade(value) : {}) });
       const root = app ? await api.conversation(ROOT_CONVERSATION_ID, call) : undefined;
       const tellMain = async (tx: Tx, what: string) => {
         await root?.admit(tx, toldOfApp(`app:${api.taskId}`, what, api.now()));

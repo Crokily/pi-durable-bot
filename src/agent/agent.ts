@@ -70,7 +70,7 @@ import {
   personWaits,
   WaitInterrupted,
 } from "./children.ts";
-import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, toldOfApp } from "./app-calls.ts";
+import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfApp } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
@@ -484,7 +484,10 @@ export class Agent {
           const app = await calledByApp(api, call);
           const conversation = app ? `app-call:${api.taskId}` : String(api.conversationId);
           const taken = leases().take(screen.key, { bot: options.screen.bot, name: options.screen.name(), agent: app ? AN_APP : describeAgent(conversation), conversation });
-          if (!taken.ok) return { output: text(renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot)), isError: true };
+          if (!taken.ok) {
+            const busy = renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot);
+            return { output: text(busy), isError: true, ...(app ? notMade(busy) : {}) };
+          }
           try {
             const note = await options.screen.before?.(() => !call.abortSignal?.aborted && taken.held()).catch((error: unknown) => `Pots could not prepare the screen: ${error instanceof Error ? error.message : String(error)}`);
             if (options.screen.before && !taken.held()) {

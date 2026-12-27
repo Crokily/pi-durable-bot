@@ -16,6 +16,8 @@ import {
 export const AN_APP = "an app on this computer";
 const APP_CALL = "bot.app-call";
 const TOOL = "tool";
+const NOT_MADE = "not-made";
+const BEFORE_THE_TOOL = new Set([NOT_MADE, "tool_unavailable", "invalid_arguments", "blocked"]);
 
 type AppCallInput = { request: string; tool: string; arguments: JsonObject };
 type AppCallState = { phase: "ask" } | { phase: "answer" };
@@ -82,9 +84,12 @@ export class AppCalls {
 function valueOf(tool: string, answer: NestedToolExecutionResult): JsonValue {
   const value = answer.structuredOutput;
   if (!answer.isError || (answer.structured && value !== undefined)) return value ?? null;
-  const errors = answer.diagnostics.filter((each) => each.severity === "error").map((each) => each.message);
-  throw new Error([...(typeof value === "string" && value !== "" ? [value] : []), ...errors].join("\n") || `${tool} failed`);
+  const errors = answer.diagnostics.filter((each) => each.severity === "error");
+  const error = new Error((typeof value === "string" && value) || errors.map((each) => each.message).join("\n") || `${tool} failed`);
+  throw errors.some((each) => BEFORE_THE_TOOL.has(each.code ?? "")) ? Object.assign(error, { controlCode: NOT_MADE }) : error;
 }
+
+export const notMade = (message: string) => ({ isError: true, diagnostics: [{ severity: "error" as const, code: NOT_MADE, message }] });
 
 export const toldOfApp = (requestId: string, what: string, at: number) => ({
   type: "write" as const,

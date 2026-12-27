@@ -18,7 +18,7 @@ afterEach(async () => {
   expect(gateway.output.filter((line) => /failed|unhandled/i.test(String(line.message)))).toEqual([]);
 });
 
-type Answer = { ok: true; result: unknown } | { ok: false; error: string };
+type Answer = { ok: true; result: unknown } | { ok: false; error: string; code?: string };
 
 function ask(method: "GET" | "POST", path: string, body?: unknown): Promise<Answer> {
   return new Promise((resolve, reject) => {
@@ -131,9 +131,11 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
   it("say when a call was not made, and give an answer a tool made, also for a command that failed", async () => {
     await setUp();
     await gateway.start();
-    expect(await call("task", { action: "send", child: "c9", message: "hello" })).toEqual({ ok: false, error: "No child c9." });
-    expect(await call("task", { action: "fly" })).toEqual({ ok: false, error: expect.stringContaining("action") });
-    expect(await call("fly", {})).toEqual({ ok: false, error: expect.stringContaining("fly") });
+    expect(await call("task", { action: "send", child: "c9", message: "hello" })).toEqual({ ok: false, code: "not-made", error: "No child c9." });
+    expect(await call("task", { action: "fly" })).toEqual({ ok: false, code: "not-made", error: expect.stringContaining("action") });
+    expect(await call("fly", {})).toEqual({ ok: false, code: "not-made", error: expect.stringContaining("fly") });
+    expect(await call("bash", { command: "echo half > half; sleep 20", timeout: 1 })).toEqual({ ok: false, error: expect.stringContaining("timed out") });
+    expect(existsSync(join(gateway.botDir, "workspace", "half"))).toBe(true);
     expect(await call("send", { to: "nowhere", text: "hello" })).toEqual({ ok: false, error: expect.any(String) });
     expect(await ask("POST", "/tools/call", { name: "task", arguments: ["list"] })).toEqual({ ok: false, error: '"arguments" must be an object' });
     expect(await call("bash", { command: "echo no; exit 3" })).toEqual({ ok: true, result: expect.objectContaining({ output: expect.stringContaining("no"), exitCode: 3 }) });

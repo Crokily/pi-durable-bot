@@ -36,7 +36,7 @@ curl --unix-socket ~/.pots/bots/ada/control.sock http://pots/tools/call \
 
 `task` also gives a child a new message while it works (`send`), ends the command it is in (`interrupt`), stops it, waits for it and gives its answer (`result`). `send`, `react` and `call` act in the chat apps, as the bot.
 
-- `result` is what a script of the bot gets from the same call: for `task` a text, such as `Started c12 ("Paint the wall"), …`, and for a tool with an `outputSchema` a value of that form. `error` says what went wrong. That is not always before the tool did something: a command can fail halfway, and a chat app's answer can get lost after the message went out.
+- `result` is what a script of the bot gets from the same call: for `task` a text, such as `Started c12 ("Paint the wall"), …`, and for a tool with an `outputSchema` a value of that form. `error` says what went wrong. With `"code": "not-made"` beside it, nothing was done: there is no such tool or child, the arguments are wrong, or something is taken, such as the screen. Without it, the tool may have begun: a command can fail halfway, and a chat app's answer can get lost after the message went out.
 - The call runs without a turn of the bot, and takes as long as the tool does.
 - A child learns that a brief or a message came from an app. When an app starts, interrupts or stops a child, or gives it a message, the bot finds that in its conversation at its next step.
 - `screen` has the bot's screen for that one call, and is refused while the bot, a child or another bot uses it.

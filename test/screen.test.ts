@@ -172,7 +172,7 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     writeFileSync(join(workspace, "hold"), "");
     await agent!.submit({ id: "w1", text: "use the screen", steer: false });
     await waitFor(() => existsSync(join(workspace, "started")), { what: "the screen command" });
-    await expect(agent!.callTool("a1", "screen", { command: "touch from-app" })).rejects.toThrow(/the test screen is in use by the main agent, since/);
+    await expect(agent!.callTool("a1", "screen", { command: "touch from-app" })).rejects.toMatchObject({ controlCode: "not-made", message: expect.stringMatching(/the test screen is in use by the main agent, since/) });
     expect(existsSync(join(workspace, "from-app"))).toBe(false);
     rmSync(join(workspace, "hold"));
     await waitFor(() => leases!.holder(SCREEN) === undefined, { what: "the screen to be free" });

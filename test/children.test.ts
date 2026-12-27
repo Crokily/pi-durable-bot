@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, isPing, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
+import { agentRequests, type FakeModel, type FakeReply, type FakeRequest, isChild, isPing, newTexts, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
@@ -17,6 +17,10 @@ afterEach(async () => {
 
 function script(request: FakeRequest): FakeReply {
   const last = request.messages.at(-1);
+  if (request.system.startsWith("You judge events")) {
+    const score = newTexts(request).some((text) => text.includes("how far")) ? 0.9 : 0.1;
+    return { text: JSON.stringify({ related: score, respond: score }) };
+  }
   if (request.model === "helper" && helperSpent) return { fail: { status: 429, message: "you (alice) have reached your weekly usage limit, upgrade for higher limits", ...(helperResets ? { headers: { "retry-after": helperResets } } : {}) } };
   if (request.model === "helper" && helperDown) return { fail: { status: 503, message: "The service is temporarily unavailable" } };
   if (request.model === "coworker" && !isChild(request) && !isPing(request) && mainFails > 0) {
@@ -65,6 +69,10 @@ function script(request: FakeRequest): FakeReply {
   const tell = /please tell (c\d+) more/.exec(last.content);
   if (tell) return { call: { name: "task", arguments: { action: "send", child: tell[1], message: "more" } } };
   const on = /please \w+ on ([\w-]+\/[\w-]+)/.exec(last.content)?.[1];
+  if (last.content.includes("please wait in this thread")) {
+    const place = /message (test:#general\/[\w-]+)/.exec(last.content)![1];
+    return { call: { name: "task", arguments: { action: "start", title: "waiter", brief: "wait for go", place } } };
+  }
   if (last.content.includes("please wait")) {
     const choice = on ? { model: on, thinking: "low" } : {};
     return { call: { name: "task", arguments: { action: "start", title: "waiter", brief: `wait for go, then answer (${on ?? "no model"})`, ...choice } } };
@@ -559,6 +567,29 @@ describe("children", { timeout: 90_000 }, () => {
     const stopped = warms().length;
     await pause(5_000);
     expect(warms()).toHaveLength(stopped);
+  });
+
+  it("brings the bot each message in the thread its child works for, while the judge decides on the rest of the channel", async () => {
+    await setUp({ definition: { judge: "main" } });
+    const decided = (text: string) => gateway.query<{ wake: string | null }>("SELECT wake FROM gw_events WHERE text = ?", text)[0]?.wake;
+    const thread = gateway.say("general", "alice", `@${ME} please wait in this thread`);
+    await waitFor(() => model.requests.some(isChild), { what: "the child" });
+
+    const decide = async (text: string, within?: string) => {
+      gateway.say("general", "bob", text, within);
+      await waitFor(() => Boolean(decided(text)), { what: `the decision on "${text}"` });
+      return decided(text);
+    };
+    expect(await decide("lunch?")).toBe("judge_no");
+    expect(await decide("make it blue", thread)).toBe("steer");
+    expect(await decide("how far is it?", thread)).toBe("relevant");
+
+    await waitFor(() => wakes(model).some((text) => text.includes("how far")), { what: "the wakes" });
+    for (const said of ["make it blue", "how far"]) {
+      expect(wakes(model).find((text) => text.includes(said))).toMatch(new RegExp(`^Your children working for this place \\(1\\):\\n- c1 "waiter": working, for \\d+ s, for test:#general/${thread}$`, "m"));
+    }
+    go();
+    await waitFor(() => ended("c1"), { what: "the child's end" });
   });
 
   it("shows what a child that hangs in a command does, and interrupt ends only the command: the child takes the message that waited", async () => {

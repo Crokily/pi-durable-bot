@@ -227,7 +227,7 @@ class IMessageChannel implements ChannelAdapter {
         return { ...about, ...by(actor), kind: "delete", message: address };
       case "message.delivered":
       case "message.accepted":
-        if (content.type === "reaction") return undefined;
+        if (content.type === "reaction" || NOT_SAID.test(content.type)) return undefined;
         return { ...about, ...by(addressedTo, true), kind: "receipt", message: address, text: raw.type === "message.delivered" ? "delivered" : "sent" };
       case "message.failed":
         return { ...about, ...by(addressedTo, true), kind: "system", message: content.type === "reaction" && parent ? parent : address, text: `iMessage did not deliver this ${content.type === "reaction" ? "reaction of yours" : "message"}: ${problemText(failure)}` };

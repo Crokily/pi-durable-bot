@@ -235,7 +235,9 @@ describe("iMessage channel: translate", () => {
   it("gives what became of the bot's message, and what Photon could not do as a system event of the chat, with the person, so that a wakeFrom list lets it through", async () => {
     await started(received("hi"));
     expect(await says(event("message.delivered", ours("done")))).toMatchObject({ kind: "receipt", message: message("pho_msg_out1"), person: alice, text: "delivered" });
-    expect(await channel.translate(event("message.accepted", ours({ type: "reaction", kind: "native", reaction: "like" }, { parentMessageId: "pho_msg_in1" })))).toEqual([]);
+    for (const content of [{ type: "reaction", kind: "native", reaction: "like" }, { type: "poll.vote" }]) {
+      expect(await channel.translate(event("message.accepted", ours(content, { parentMessageId: "pho_msg_in1" })))).toEqual([]);
+    }
     const read = { spaceId: SPACE, read: { userId: PERSON.id, lastReadMessageId: "pho_msg_out1" } };
     expect(await says(event("space.reads.updated", undefined, read))).toMatchObject({ kind: "receipt", place: dm, message: message("pho_msg_out1"), person: alice, text: "read" });
     const failed = ours("done", { status: "failed", failure: { code: "recipient_unreachable", message: "The recipient can't be reached." } });

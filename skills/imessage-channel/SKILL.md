@@ -34,7 +34,7 @@ Tell the person these, and let them decide:
    ```
    It connects within a few seconds: the gateway's output says `channel connected`, or `channel connect failed` with why.
 5. **The person.** `call imessage "POST platforms/imessage/assignments" {"handle": "<what Messages sends from, a phone number as +61…>", "firstName": "…"}`. The answer's `assignedPhoneNumber` is the number they write to.
-6. **The first message is theirs**; until then Photon refuses yours. Give them the number and ask for a "hi". It is right when the number turns blue in Messages; green is an SMS abroad, which can cost them. When it comes, answer, and send your contact card (a `.vcf` file with your name, picture and that number), so that they see you and not a number.
+6. **The first message is theirs**; until then Photon refuses yours. Give them the number and ask for a "hi". It is right when the number turns blue in Messages; green is an SMS to a US number, which can cost them. When it comes, answer, and send your contact card (a `.vcf` file with your name, picture and that number), so that they see you and not a number.
 
 ## More people
 
@@ -46,6 +46,7 @@ Only people you registered reach you, so the channel needs no `wakeFrom`. Regist
 - `imessage:unverified:…` is someone whose message came as an SMS, where the sender's number can be forged.
 - Messages shows bold, italic and struck-through text, headings in bold, and lists. It has no tables and no code: a table comes as lines with `|` between the cells, code as plain text. An address alone in a message becomes a card with a preview.
 - One text has at most 10,000 characters.
+- A photo reaches you smaller than it was sent: one of 4800 × 3000 pixels came as 2048 × 1280, one of 640 × 640 as 320 × 320.
 - What became of a message of yours comes as a receipt (`delivered`, `read`), and as a system event when it did not arrive. That can be seconds after your send went through.
 
 ## call

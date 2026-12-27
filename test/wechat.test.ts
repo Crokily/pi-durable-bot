@@ -402,6 +402,7 @@ describe("WeChat channel: sending", () => {
     wechat.push(textMessage("52", "hi"));
     await channel.start(sink());
     await vi.waitFor(() => expect(wechat.calls("getupdates").length).toBeGreaterThan(1));
+    expect(channel.working!.where!(`wechat:#${ALICE}/52`)).toBe(`wechat:#${ALICE}`);
     await channel.working!.show(`wechat:#${ALICE}/52`);
     await channel.working!.show(`wechat:#${ALICE}/52`);
     await channel.working!.stop!(`wechat:#${ALICE}/52`);

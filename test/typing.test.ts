@@ -162,11 +162,11 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     expect(signs()).toEqual([]);
   });
 
-  it("shows again where a child that works there wakes the bot", async () => {
+  it("goes on where a child works, through its wake, until the bot sends what it found", async () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please research and tell`);
-    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && stopped() && steps().length >= 4, { what: "the report" });
-    expect(steps()).toEqual([`show test:#general/${id}`, `stop test:#general/${id}`, `show test:#general/${id}`, `stop test:#general/${id}`]);
+    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && stopped(), { what: "the report" });
+    expect(steps()).toEqual([`show test:#general/${id}`, `stop test:#general/${id}`]);
   });
 
   it("moves to a new mention in the place while the bot works, but not to a message without one", async () => {
@@ -241,27 +241,22 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
 
   it("shows a child's wake on the message the child was started for, not on a newer one in the place", async () => {
     await setUp();
+    const at = (message: string) => signs().filter((sign) => sign.to === `test:#general/${message}`).map((sign) => sign.type).filter((type, index, all) => type !== all[index - 1]);
     const first = gateway.say("general", "alice", `@${ME} please research slowly`);
-    await waitFor(() => stopped() && steps().length === 2, { what: "the first run's end" });
+    await waitFor(() => gateway.output.some((line) => line.message === "agent idle"), { what: "the first run's end" });
     const second = gateway.say("general", "bob", `@${ME} please stay quiet`);
-    await waitFor(() => stopped() && steps().length === 4, { what: "the second run's end" });
+    await waitFor(() => steps().includes(`stop test:#general/${second}`), { what: "the second run's end" });
     go();
-    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && stopped() && steps().length === 6, { what: "the report" });
-    expect(steps()).toEqual([
-      `show test:#general/${first}`,
-      `stop test:#general/${first}`,
-      `show test:#general/${second}`,
-      `stop test:#general/${second}`,
-      `show test:#general/${first}`,
-      `stop test:#general/${first}`,
-    ]);
+    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && at(first).at(-1) === "stop", { what: "the report" });
+    expect(at(first)).toEqual(["show", "stop"]);
+    expect(at(second)).toEqual(["show", "stop"]);
   });
 
   it("keeps the message for a child that the bot starts when an earlier child's report wakes it", async () => {
     await setUp();
     const id = gateway.say("general", "alice", `@${ME} please research twice`);
-    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 43") && stopped() && steps().length >= 6, { what: "the second report" });
-    expect(steps()).toEqual(Array.from({ length: 3 }, () => [`show test:#general/${id}`, `stop test:#general/${id}`]).flat());
+    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 43") && stopped(), { what: "the second report" });
+    expect(new Set(signs().map((sign) => sign.to))).toEqual(new Set([`test:#general/${id}`]));
   });
 
   it("does not hold up the reply when the platform refuses, and says so once", async () => {
@@ -270,7 +265,7 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     gateway.say("general", "alice", `@${ME} please answer`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(signs()).toEqual([]);
-    expect(gateway.output.filter((line) => line.message === "could not show that the bot works; stopped there")).toHaveLength(1);
+    expect(gateway.output.filter((line) => line.message === "could not show that the bot works; asks again, each time after a longer wait")).toHaveLength(1);
   });
 });
 

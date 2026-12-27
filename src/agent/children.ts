@@ -591,7 +591,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     name: "task",
     description:
       "Children: agents that work in the background, so you stay free to talk. action start: a new child with a short title and a brief " +
-      "(place: the address of the place it works for, by default the place you work on; model: \"provider/modelId\", which it keeps, by default yours; " +
+      "(place: the address of the place or thread it works for, where people see you typing until it ends if the app can show it there, by default the place you work on; model: \"provider/modelId\", which it keeps, by default yours; " +
       "thinking: its thinking level, which it keeps, by default xhigh); it starts with an empty conversation and the brief, and has this tool too. " +
       "list: your children and the children they started, and what each one that works does now. result: a child's last final message (child: its ID). " +
       "wait: waits until all the children listed in children have ended, or any one of them (any: true), or until seconds have passed, " +

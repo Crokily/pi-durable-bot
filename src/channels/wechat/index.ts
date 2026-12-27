@@ -446,6 +446,7 @@ class WeChatChannel implements ChannelAdapter {
 
   readonly working: WorkingSign = {
     every: 5_000,
+    where: (at) => this.place(this.#userOf(at)),
     show: async (at, signal) => {
       const user = this.#userOf(at);
       const ticket = await this.#ticket(user, signal);

@@ -15,7 +15,7 @@ Every event in every place the bot is in goes into its log. That includes messag
 - `send-unknown` a send whose outcome is not known is not posted a second time (no step here: `npx vitest run test/send-outcome.test.ts` covers it against fakes).
 - `react` adds or removes a reaction.
 - `call` a chat app's own method; the token stays in the gateway.
-- `typing` the working sign while the bot works after a DM or a mention.
+- `typing` the working sign while the bot works after a DM or a mention, and while a child works for that message or thread.
 
 ## How to get to it (user POV)
 
@@ -36,7 +36,7 @@ Preconditions:
 - **Person.** Run `verify.ts pots <id> send test:@bob "hi bob"`. The record is in place `dm-bob`.
 - **Send once.** Run `verify.ts pots <id> send test:#general "only once" --id s1` twice. `platform` shows one record, and `verify.ts db <id> "SELECT send_id, state FROM gw_outbox WHERE send_id = 's1'"` one row.
 - **React and call.** Run `verify.ts pots <id> react "test:#general/<message ID>" eyes`, then `verify.ts pots <id> call test post '{"to": "test:#general", "text": "posted with call"}'`. The platform has a `reaction_added` record of `bot` and a message of `bot`.
-- **Typing.** After a DM, `<run dir>/platform/working.jsonl` gets `show` records for that place, then a `stop`.
+- **Typing.** After a DM, `<run dir>/platform/working.jsonl` gets `show` records for that place, then a `stop`. While a child works for a message or thread, `show` records for that address go on after the bot's own message there, until the child has ended.
 - **Order.** Start the run with `--script .agents/skills/verify-pots/journeys/burst-sends.ts`, then `verify.ts slack <id> app-create` and `verify.ts slack <id> say "burst a1"`. `verify.ts slack <id> history` shows `a1 part 1 of 5` to `part 5 of 5` in order.
 - **Crash.** Start the run with `--script .agents/skills/verify-pots/journeys/slow-answer.ts --env SLOW_MS=20000`, send a DM that says `slow` and run `verify.ts gateway <id> kill` during the wait, then `verify.ts gateway <id> start`. The platform has one `ack:` for that DM, not two.
 - **Slack and email.** `verify.ts slack <id> say "hello"` and `slack <id> history`. For email (chat-apps.md), the person's inbox writes with AgentMail's `POST /v0/inboxes/<person inbox>/messages/send` and reads the answer with `GET /v0/inboxes/<person inbox>/messages`. verify.ts lacks both.

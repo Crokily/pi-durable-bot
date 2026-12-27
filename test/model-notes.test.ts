@@ -161,7 +161,6 @@ describe("Pots' notes on models", () => {
     const noted = [{ note: "A note.", models: [{ ref: "anthropic/claude-opus-5-6", provider: "anthropic", paid: { subscription: "Anthropic (Claude Pro/Max)" } }] }];
     for (const section of [workSection(facts, noted), childSection(facts, noted)]) expect(section).toContain("  - anthropic/claude-opus-5-6: A note.\n");
     for (const section of [workSection(facts), childSection(facts)]) expect(section).not.toContain("Pots' notes on the models");
-    expect(workSection(facts)).toContain("Keep what a person says about which model or command line does which work in your AGENTS.md.");
   });
 
   it("has the first start ask about models and coding agents' command lines, when there is a choice", () => {

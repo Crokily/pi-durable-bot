@@ -458,8 +458,8 @@ describe("what the agent reads about a moved command", () => {
   });
 
   it("lists the commands that still run in a new page's handoff", () => {
-    const text = renderHandoff("go on", "", "/bot/notes.md", [], [{ task: "48211", tool: "bash", command: "grep -r\n  -i poteto-raw", startedAt: Date.now() - 240_000, movedAt: Date.now() - 230_000, lastOutput: Date.now() - 180_000, log: "/tmp/x.log" }]);
+    const text = renderHandoff({ from: 1, to: 9 }, "", "/bot/notes.md", [], [{ task: "48211", tool: "bash", command: "grep -r\n  -i poteto-raw", startedAt: Date.now() - 240_000, movedAt: Date.now() - 230_000, lastOutput: Date.now() - 180_000, log: "/tmp/x.log" }]);
     expect(text).toContain("\nYour commands running in the background (1):\n- 48211 bash, for 4 min (moved after 10 s): grep -r -i poteto-raw\n  Last output 3 min ago. Output: /tmp/x.log\n");
-    expect(renderHandoff("go on", "", "/bot/notes.md", [], [{ task: "1", tool: "screen", command: "x", startedAt: Date.now(), movedAt: Date.now() }])).toContain("\n- 1 screen, for 0 s (moved after 0 s): x\n  No output yet.\n");
+    expect(renderHandoff({ from: 1, to: 9 }, "", "/bot/notes.md", [], [{ task: "1", tool: "screen", command: "x", startedAt: Date.now(), movedAt: Date.now() }])).toContain("\n- 1 screen, for 0 s (moved after 0 s): x\n  No output yet.\n");
   });
 });

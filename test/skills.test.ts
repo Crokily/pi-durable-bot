@@ -275,12 +275,13 @@ describe("the prompt", () => {
     const paths = botPaths(join(awkward, "bots", "ada"));
     mkdirSync(paths.dir, { recursive: true });
     const db = new DatabaseSync(paths.db);
-    db.exec("CREATE TABLE messages (n INTEGER); INSERT INTO messages VALUES (42)");
+    db.exec("CREATE TABLE gw_messages (at INTEGER, address TEXT, place TEXT, thread TEXT, person TEXT, text TEXT); INSERT INTO gw_messages VALUES (1, 'test:#a/1', 'test:#a', NULL, 'test:@ana', 'the first'), (2, 'test:#b/2', 'test:#b', NULL, 'test:@ana', 'the second')");
     db.close();
     const example = logSection({ ...facts, paths }).split("\n").find((line) => line.trimStart().startsWith("node -e "))!;
-    const read = inBash(example.replace("SELECT ...", "SELECT n FROM messages"));
+    const read = inBash(example.replace("<address>", "test:#b/2"));
     expect(read.stderr).toBe("");
-    expect(read.stdout).toContain("n: 42");
+    expect(read.stdout).toContain("text: 'the second'");
+    expect(read.stdout).not.toContain("the first");
   });
 
   it("writes pots in full so that a shell runs it also when the path has a space, a quote, a $ and a backslash", () => {

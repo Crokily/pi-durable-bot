@@ -90,21 +90,21 @@ describe("a routine's child", { timeout: 60_000 }, () => {
     check("hangs");
     const late = "the check of fake/helper did not end in 0.2 s: its provider did not answer.";
     expect(await agent!.childChoiceProblem({ model: "fake/helper" })).toBe(late);
-    expect(await agent!.startChild("digest", "sum up the day", { model: "fake/helper" })).toEqual({ refused: late });
+    expect(await agent!.startChild({ routine: "digest" }, "sum up the day", { model: "fake/helper" })).toEqual({ refused: late });
     check("signed in");
-    expect(await agent!.startChild("digest", "sum up the day", { model: "fake/helper" })).toEqual({ id: "c1" });
+    expect(await agent!.startChild({ routine: "digest" }, "sum up the day", { model: "fake/helper" })).toEqual({ id: "c1" });
   });
 
   it("finds the routine's earlier child working before it refuses a model signed out since", async () => {
     const { check } = await setUp();
-    expect(await agent!.startChild("digest", "sum up the day", { model: "fake/helper" })).toEqual({ id: "c1" });
+    expect(await agent!.startChild({ routine: "digest" }, "sum up the day", { model: "fake/helper" })).toEqual({ id: "c1" });
     while (!model!.requests.some(isChild)) await new Promise((resolve) => setTimeout(resolve, 20));
     for (const how of ["signed out", "hangs"] as const) {
       check(how);
-      expect(await agent!.startChild("digest", "sum up the day", { model: "fake/helper" })).toEqual({ working: "c1" });
+      expect(await agent!.startChild({ routine: "digest" }, "sum up the day", { model: "fake/helper" })).toEqual({ working: "c1" });
     }
     check("signed out");
-    expect(await agent!.startChild("other", "look around", { model: "fake/helper" })).toEqual({
+    expect(await agent!.startChild({ routine: "other" }, "look around", { model: "fake/helper" })).toEqual({
       refused: 'fake/helper is not signed in on this computer: pi has no login or key for "fake". A person signs in with pots login in their terminal; a codemode script lists the models you can use with models.getAvailableOfType("chat").',
     });
   });

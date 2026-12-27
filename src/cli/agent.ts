@@ -97,12 +97,12 @@ const context = Command.make("context", { bot }, (input) =>
   }),
 ).pipe(Command.withDescription("How much of the context window the conversation uses."));
 
-const turnPage = Command.make("turn-page", { note: Flag.String("note").pipe(Flag.withDescription("A message to yourself in the new context.")), bot }, (input) =>
+const turnPage = Command.make("turn-page", { bot }, (input) =>
   Effect.gen(function* () {
     const id = yield* resolveBot(input.bot);
-    yield* printResult(yield* control(id, "POST", "/turn-page", { note: input.note }));
+    yield* printResult(yield* control(id, "POST", "/turn-page"));
   }),
-).pipe(Command.withDescription("Start a fresh context. Write notes.md first."));
+).pipe(Command.withDescription("Start a fresh context, which begins with notes.md."));
 
 const children = Command.make(
   "children",

@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { isNewer, takeReleaseNotice } from "../src/core/release.ts";
 import { VERSION } from "../src/core/version.ts";
-import { type FakeModel, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
+import { agentRequests, type FakeModel, isChild, startFakeModel, wakes } from "./support/fake-model.ts";
 import { TestGateway, waitFor } from "./support/gateway.ts";
 
 let model: FakeModel | undefined;
@@ -190,7 +190,10 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     expect(await gateway.command("status")).not.toContain("Update available:");
   });
 
-  it("tells the bot once that Pots now runs another version than before", async () => {
+  const LIST =
+    "Your notes.md is now the list of what is open: one line for each thing, its name and where it was talked about. How things stand is no longer in it: you read that in the message log. Turn yours into that list once, now: every open thing gets a line of its own, the small ones and those for later too.";
+
+  it("tells the bot once that Pots now runs another version than before, and what its notes.md is since then", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model });
     const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
@@ -198,7 +201,7 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     db.close();
     await gateway.start();
     const firstWake = await wakeFromDm("hello");
-    expect(firstWake).toContain(`Pots now runs ${VERSION}; it ran 0.0.1 before. What changed: https://github.com/Crokily/pi-durable-bot/blob/v${VERSION}/CHANGELOG.md`);
+    expect(firstWake).toContain(`Pots now runs ${VERSION}; it ran 0.0.1 before. ${LIST} What changed: https://github.com/Crokily/pi-durable-bot/blob/v${VERSION}/CHANGELOG.md`);
     expect(firstWake).toContain("Report back only if you handled the update for someone.");
     expect(await wakeFromDm("and again")).not.toContain("Pots now runs");
     await gateway.stop();
@@ -210,7 +213,21 @@ describe("a new release of Pots", { timeout: 90_000 }, () => {
     older.prepare("UPDATE bot_state SET value = '0.0.2' WHERE key = 'prompt_version'").run();
     older.close();
     await gateway.start();
-    expect(await wakeFromDm("back from an older Pots")).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before.`);
+    expect(await wakeFromDm("back from an older Pots")).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before. What changed: `);
+  });
+
+  it("does not tell a bot that began with notes.md as the list of what is open to turn its notes into it", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    await wakeFromDm("hello");
+    expect(agentRequests(model)[0]!.system).toContain("- notes.md: the list of what is open, one line for each thing you took on");
+    await gateway.stop();
+    const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"));
+    db.prepare("UPDATE bot_state SET value = '0.0.2' WHERE key = 'prompt_version'").run();
+    db.close();
+    await gateway.start();
+    expect(await wakeFromDm("and now?")).toContain(`Pots now runs ${VERSION}; it ran 0.0.2 before. What changed: `);
   });
 
   it("needs both an upgrade and a week before the next offer, and never offers after a rollback", () => {

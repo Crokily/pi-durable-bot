@@ -196,7 +196,7 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 
 一个 bot 可以同时在几个聊天软件里，共用一份记忆。告诉它加入哪个软件，它会自己去那里装好，只在它做不了的事情上找你。
 
-**团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。iMessage 要经过一家叫 Photon 的公司，你指定的人各自跟它私聊。
+**团队用，最适合 Slack、Discord，以及飞书和 Lark。** 在这些软件里，bot 能读到群里的每条消息，团队里谁都能跟它说话，bot 之间也能互相听到，所以几个 bot 可以在一个群里一起干活。Telegram 也能用在群里，但它的 bot 之间要打开 Telegram 的 Bot-to-Bot Communication Mode 才能互相听到。个人微信是一个人对一个 bot。WhatsApp 是一个商家号码，每个人各自跟它聊。iMessage 要经过一家叫 Photon 的公司，你指定的人各自跟它私聊；如果 bot 就在一台 Mac 上，也可以直接用那台 Mac 的“信息”，还能进群。
 
 **邮件。** bot 有自己的邮箱地址，就像新来的同事：可以用 AgentMail 免费的，也可以用你自己域名的。把邮件转给它去办，或者跟别人约时间时抄送它，它会回复所有人。只有你允许的人发来的信，才会叫醒它。
 

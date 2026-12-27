@@ -3,14 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel, validateChannel } from "../src/channels/imessage/index.ts";
 import { type ChannelAdapter, type ChannelSink, type ConnectionChange, NotSent, Unclear } from "../src/core/channel.ts";
-import type { PlaceWake } from "../src/core/wake.ts";
-import { Gateway } from "../src/gateway/gateway.ts";
-import { FILES_DIR, SETTINGS } from "./support/core.ts";
 import { WAIT_MS } from "./support/limits.ts";
 import { ALICE, BROKEN, deleted, edited, event, fakePhoton, KEY, LATER, LINE, ours, PERSON, PROJECT, received, REFUSED, said, SAID_AT, SPACE } from "./support/photon.ts";
+import { runGateway } from "./support/running.ts";
 
 let dir: string;
 let photon: Awaited<ReturnType<typeof fakePhoton>>;
@@ -92,7 +89,7 @@ const says = async (raw: unknown) => {
 describe("iMessage channel: config", () => {
   it("takes a project of Photon's and an env file with its key", () => {
     validateChannel(config());
-    expect(() => validateChannel(config({ photon: undefined }))).toThrow('channel imessage: "photon" must give the project at Photon, such as { "project": "pho_prj_…" }');
+    expect(() => validateChannel(config({ photon: {} }))).toThrow('channel imessage: "photon" must give the project at Photon, such as { "project": "pho_prj_…" }');
     expect(() => validateChannel(config({ secrets: undefined }))).toThrow('channel imessage: "secrets" must name the env file with PHOTON_API_KEY');
     writeFileSync(join(dir, "photon.env"), "OTHER=1\n");
     expect(() => validateChannel(config())).toThrow("missing PHOTON_API_KEY");
@@ -339,25 +336,7 @@ describe("iMessage channel: sending", () => {
 });
 
 describe("iMessage channel in the gateway", () => {
-  async function gateway(wakeFrom?: string[]) {
-    const sql = await openDatabase(join(dir, "bot.sqlite"));
-    const wakes: PlaceWake[] = [];
-    const opened = await Gateway.open(sql, {
-      bot: "coworker",
-      judge: () => undefined,
-      settings: () => SETTINGS,
-      ...(wakeFrom ? { wakeFrom: () => new Set(wakeFrom) } : {}),
-      fireTimer: async () => ({ submission: "timer" }),
-      filesDir: FILES_DIR,
-      print: () => {},
-    });
-    const deliver = async (wake: PlaceWake) => {
-      wakes.push(wake);
-      return { submission: "s" };
-    };
-    await opened.start({ name: "Coworker", isWorkingOn: () => false, deliver, responsibilities: async () => "" }, [channel]);
-    return { gateway: opened, wakes, sql, close: async () => (await opened.stop(), await sql.close()) };
-  }
+  const gateway = (wakeFrom?: string[]) => runGateway(dir, channel, wakeFrom);
 
   it("posts once when the answer to a send was lost and the bot sends it again", async () => {
     const { gateway: running, wakes, close } = await gateway();

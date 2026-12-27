@@ -1080,7 +1080,7 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   /** A reply has no idempotency key, so the bot looks for the words it sent: https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/drive-v1/file-comment-reply/create */
-  async findSent(to: Address, sendId: string, since: number, text: string, ofOtherSends: ReadonlySet<Address>): Promise<SentMessage | undefined> {
+  async findSent(to: Address, sendId: string, since: number, text: string, ofOtherSends: ReadonlySet<Address>): Promise<SentMessage> {
     const { file, comment } = this.#commentOf(to)!;
     const wanted: CommentReply = { content: { elements: commentElements(text, this.#mentionPattern()) } };
     const until = Date.now() + COMMENT_LAG_MS;
@@ -1089,7 +1089,7 @@ export class FeishuChannel implements ChannelAdapter {
         if (reply.user_id !== this.#bot?.openId || (msOf(reply.create_time) ?? 0) < since - SENT_CLOCK_SKEW_MS || !sameWords(reply, wanted)) continue;
         if (!ofOtherSends.has(this.#docReply(file, comment, reply.reply_id))) return this.#sentComment(file, comment, reply, sendId);
       }
-      if (Date.now() >= until) return undefined;
+      if (Date.now() >= until) throw new Unclear("the comment does not show the reply");
       await sleep(1_000, undefined, { signal: this.#stopping.signal });
     }
   }

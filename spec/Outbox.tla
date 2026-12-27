@@ -26,18 +26,18 @@
 (*   of words to say: a send is done before its words are said. Words that *)
 (*   stay unsaid come to the bot as an event.                              *)
 (* - Pots' own automatic line is posted again when its outcome is not      *)
-(*   known, also on email, on iMessage on a Mac and without CanLook.       *)
-(*   Outage.tla shows that repeat, this model does not.                    *)
+(*   known, also on email, on iMessage on a Mac, in a comment on a Feishu  *)
+(*   document and without CanLook. Outage.tla shows that repeat, this      *)
+(*   model does not.                                                       *)
 (* - Discord (a nonce), a Feishu chat (a uuid) and iMessage through Photon *)
 (*   (a key) drop a repeat of a send ID for some time. In that time the    *)
 (*   outbox posts again there, and after it does as without CanLook. This  *)
 (*   model does not show the repeat.                                       *)
 (* - On Feishu, only a reply in a comment on a document is with CanLook    *)
 (*   (canFindSent): the bot's own reply with the same words, that no other *)
-(*   send wrote. Feishu may show a new reply late, so findSent looks for 6 *)
-(*   seconds before it says that there is none. iMessage on a Mac looks    *)
-(*   for the same words in the database of Messages, and fails when they   *)
-(*   are not there.                                                        *)
+(*   send wrote. iMessage on a Mac looks for the same in the database of   *)
+(*   Messages. Both fail when they find none. Feishu may show a new reply  *)
+(*   late, so findSent looks for 6 seconds there.                          *)
 (* - One call at a time per send ID (one tool call). A second concurrent   *)
 (*   call fails on the primary key of gw_outbox and sends nothing.         *)
 (* - A send ID has one address. A call again with a send ID that gw_outbox *)
@@ -205,7 +205,7 @@ Refused(s) ==
     /\ Leave(s)
     /\ UNCHANGED <<posted, done, crashes, retried, asked, kept, given, mismatched>>
 
-\* findSent fails, or finds no copy of an email: the call fails, gw_outbox stays "sending".
+\* findSent fails, or finds no copy where that proves nothing: the call fails, gw_outbox stays "sending".
 LookFailed(s) ==
     /\ Failures
     /\ CanLook

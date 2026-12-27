@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel } from "../src/channels/feishu/index.ts";
-import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent } from "../src/core/channel.ts";
+import { type ChannelAdapter, type ChannelSink, type ConnectionChange, type Happening, NotSent, Unclear } from "../src/core/channel.ts";
 import { noAnswer } from "../src/core/not-connected.ts";
 import { MessageLog } from "../src/gateway/log.ts";
 import { Bytes, FakeFeishu, Reply, Stall } from "./support/feishu.ts";
@@ -716,7 +716,7 @@ describe("Feishu channel: document comments", () => {
     expect(fake.requested("POST", "/drive/v1/files/.*/replies")).toHaveLength(1);
   });
 
-  it("finds a reply whose outcome was lost, but not one it wrote with another send, and cannot tell for a chat", async () => {
+  it("finds a reply whose outcome was lost, but not one it wrote with another send, does not take a missing one for one that was not sent, and cannot tell for a chat", async () => {
     const { docs, channel } = await connectDocs();
     const { comment } = docs.comment(DOC, ALICE, "", [said("done?")]);
     const to = `${DOC_PLACE}/${comment}`;
@@ -729,7 +729,7 @@ describe("Feishu channel: document comments", () => {
     expect(found!.place).toBe(DOC_PLACE);
     expect(found!.message).not.toBe(other.message);
     expect(await channel.translate(found!.raw)).toMatchObject([{ fromMe: true, sendId: "send-2", text: "Yes <3" }]);
-    expect(await channel.findSent!(to, "send-3", since, "No", others)).toBeUndefined();
+    await expect(channel.findSent!(to, "send-3", since, "No", others)).rejects.toThrow(Unclear);
     expect(channel.canFindSent!(to)).toBe(true);
     expect(channel.canFindSent!(`feishu:#${GROUP}/om_1`)).toBe(false);
   });

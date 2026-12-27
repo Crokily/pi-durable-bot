@@ -637,12 +637,20 @@ process.stdout.write(wav);`,
     expect(await channel.call("speak", {})).toEqual({ done: false, why: "nothing of yours waits to be said" });
   });
 
+  const isHeld = (channel: ChannelAdapter) => inPage(channel, "potsSeat.now().saying?.held === true");
+  const wakeWith = async (channel: ChannelAdapter, place: string, words: Happening) => {
+    const scene = await channel.live!.scene(place);
+    await channel.working!.show(place);
+    channel.live!.decided([words], true);
+    return scene!;
+  };
+
   test("it stops for a voice and not for a tone, goes on by itself when that was not for the bot, and when the bot is done with it otherwise", async () => {
     useMeetScript();
     const channel = await open({ voice: TONE.replace("n=8000", "n=16000") });
     const { place } = await join_(channel);
     const log = async () => (await inPage(channel, "potsSeat.log.filter((x) => ['saying', 'said', 'cut', 'unsaid'].includes(x.e)).map((x) => x.e)")) as string[];
-    const held = async () => (await channel.live!.scene(place))?.saying?.held === true;
+    const held = () => isHeld(channel);
     const says = async (id: string) => {
       const before = (await log()).length;
       const sent = await channel.send(place, "The plan costs twenty thousand. We start with it on Friday.", id);
@@ -652,8 +660,7 @@ process.stdout.write(wav);`,
     const speaksInto = async (words: string) => {
       await inPage(channel, `fake.voice(1_200), fake.says(2, ${JSON.stringify(words)}), 1`);
       await until(held);
-      const { message, at } = await until(() => said(words));
-      return [{ message: message!, person: "meet:@2", at }];
+      return until(() => said(words));
     };
     await says("s1");
     await inPage(channel, "fake.tone(1_500), fake.held = 0, setInterval(() => { if (potsSeat.now().saying?.held) fake.held++; }, 20), 1");
@@ -662,14 +669,12 @@ process.stdout.write(wav);`,
     await inPage(channel, "fake.voice(900), 1");
     await until(held);
     await until(async () => !(await held()));
-    channel.live!.decided(await speaksInto("Ann, close the door"), false);
+    channel.live!.decided([await speaksInto("Ann, close the door")], false);
     await until(async () => (await log()).length === 2);
     expect(await log()).toEqual(["saying", "said"]);
 
     await says("s2");
-    const forBot = await speaksInto("Nova, what was that?");
-    await channel.working!.show(place);
-    channel.live!.decided(forBot, true);
+    expect(await wakeWith(channel, place, await speaksInto("Nova, what was that?"))).toMatchObject({ saying: { held: true } });
     await sleep(3_000);
     expect(await held()).toBe(true);
     channel.live!.runEnded(place);
@@ -677,10 +682,12 @@ process.stdout.write(wav);`,
     expect((await log()).at(-1)).toBe("said");
 
     const third = await says("s3");
-    const again = await speaksInto("Nova, and the design?");
-    await channel.working!.show(place);
-    channel.live!.decided(again, true);
-    await sleep(300);
+    const beside = await speaksInto("Ann, and the door?");
+    await inPage(channel, "fake.types('Ann Lee', 'Nova, that is the wrong plan')");
+    await wakeWith(channel, place, await until(() => said("(typed in the chat) Nova, that is the wrong plan")));
+    channel.live!.decided([beside], false);
+    await sleep(2_500);
+    expect(await held()).toBe(true);
     await channel.send(place, "The design is ready.", "s4");
     await until(async () => (await log()).length === 8);
     expect((await log()).slice(4)).toEqual(["saying", "cut", "saying", "said"]);
@@ -688,18 +695,19 @@ process.stdout.write(wav);`,
     expect(happened.filter((each) => each.mentionsMe)).toEqual([]);
   });
 
-  test("words that its second ear could not take may be for the bot: what it says is held for them as for words that nobody judged", async () => {
+  test("words that its second ear could not take may be for the bot: what it says is held until that is judged", async () => {
     useMeetScript();
     const channel = await open({ voice: TONE.replace("n=8000", "n=48000"), transcribe: "exit 1" });
     const { place } = await join_(channel);
-    const held = async () => (await channel.live!.scene(place))?.saying?.held === true;
     await channel.send(place, "The plan costs twenty thousand.", "s1");
     await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'saying')"));
     await inPage(channel, "fake.voice(1_500), fake.speaks(2, 1_500), 1");
-    await until(held);
-    const { at } = await until(() => happened.find((each) => each.text?.endsWith("the second ear failed)")));
-    await until(async () => !(await held()));
-    expect(Date.now() - at).toBeGreaterThanOrEqual(10_000);
+    await until(() => isHeld(channel));
+    const unheard = await until(() => happened.find((each) => each.text?.endsWith("the second ear failed)")));
+    await sleep(3_000);
+    expect(await isHeld(channel)).toBe(true);
+    channel.live!.decided([unheard], false);
+    await until(async () => !(await isHeld(channel)), 10_000);
   });
 
   test("it is known whether someone speaks on after their words", async () => {
@@ -713,12 +721,15 @@ process.stdout.write(wav);`,
     expect(await speaksOn(half)).toBe(false);
     await inPage(channel, "fake.voice(1_500), fake.speaks(2, 1_500), 1");
     await until(() => speaksOn(half));
+    expect(await speaksOn({ ...half, at: Date.now() })).toBe(true);
     await until(async () => !(await speaksOn(half)));
     await inPage(channel, "fake.comes(3, 'Bo Chan'), 1");
     await until(() => happened.find((each) => each.kind === "join"));
-    await inPage(channel, "fake.voice(3_000), fake.speaks(3, 3_000), 1");
-    await sleep(1_500);
-    expect(await speaksOn({ ...half, at: Date.now() - 1_000 })).toBe(false);
+    await inPage(channel, "fake.voice(5_000), fake.speaks(2, 300), 1");
+    await until(() => speaksOn(half));
+    await inPage(channel, "fake.speaks(3, 5_000), 1");
+    await sleep(3_000);
+    expect(await speaksOn(half)).toBe(false);
     expect(await channel.live!.speaksOn({ message: half.message!, person: "meet:@3", at: Date.now() - 1_000 })).toBe(true);
     await inPage(channel, "fake.types('Ann Lee', 'here it is')");
     expect(channel.live!.spokenAloud((await until(() => said("(typed in the chat) here it is"))).message!)).toBe(false);
@@ -751,9 +762,16 @@ process.stdout.write(wav);`,
     expect(after.live!.stoodBack(place)).toBeUndefined();
     expect(await doing(after)).toBe("rests");
     expect((await after.live!.scene(place))!.stoodBack).toBeUndefined();
+    await after.call("stepBack", {});
+    await inPage(after, "document.getElementById('end').click()");
+    await until(() => happened.find((each) => each.text?.startsWith("You are not in the call")));
+    await sleep(500);
+    expect((await join_(after)).place).toBe(place);
+    expect(after.live!.stoodBack(place)).toMatchObject({ names: ["Nova"] });
+    await until(async () => (await doing(after)) === "stands back");
   });
 
-  test("it is back when it says, types, reacts or presents something itself, and not by what it said before or only takes away", async () => {
+  test("it is back when it says, types, reacts or presents something itself, and not by what it said before, only takes away or nobody hears", async () => {
     useMeetScript();
     const channel = await open();
     const { place } = await join_(channel);
@@ -778,8 +796,14 @@ process.stdout.write(wav);`,
       await channel.call("stepBack", {});
       expect(await isBack(), name).toBe(false);
       await act();
-      expect(await isBack(), name).toBe(true);
+      await until(isBack);
     }
+    const microphone = (now: string, then: string) => inPage(channel, `document.querySelector('[aria-label="Turn ${now} microphone"]').setAttribute("aria-label", "Turn ${then} microphone"), 1`);
+    await channel.call("stepBack", {});
+    await microphone("off", "on");
+    const unheard = await channel.send(place, "Is anybody there?", "s5");
+    await until(() => happened.find((each) => each.kind === "edit" && each.message === unheard.message));
+    expect(await isBack()).toBe(false);
   });
 
   test("what the script does not know of the page goes to the bot as it is there, with its buttons", async () => {

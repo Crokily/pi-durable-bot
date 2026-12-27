@@ -6,6 +6,8 @@
   const setup = window.potsSetup ?? {};
   const seat = (window.potsSeat = { epoch: Date.now().toString(36), log: [], heardFrom: Date.now(), sound: [], name: setup.name ?? "Bot" });
   const LEASH = setup.leash ?? 5 * 60_000;
+  // Pots looks here every two seconds.
+  const AWAY = 10_000;
 
   let count = 0;
   const emit = (event) => {
@@ -601,7 +603,7 @@
   const utterances = potsUtterances((event) => {
     emit({ ...event, ...shown.get(event.who) });
     // Words that Meet did not write can still come from the bot's second ear.
-    if (event.e === "lost" ? ring : someone(event.who)) speech.gave(event.e === "lost" ? `lost-${count}` : String(event.id), event.at);
+    if (event.e === "lost" ? ring : someone(event.who)) speech.gave(event.e === "lost" ? `lost-${event.at}` : String(event.id), event.at);
   }, setup.pauses);
   let me = "";
   // An empty sound is one of words that the voice has no sound for.
@@ -622,8 +624,9 @@
     const before = stops;
     const buffer = await decoded(sound);
     if (before !== stops) return false;
-    if (!speech.add(id, piece === 0, last, { text, seconds: buffer.duration, sound: buffer })) return false;
-    return says(text, buffer) ? true : "silent";
+    const silent = !says(text, buffer);
+    if (!speech.add(id, piece === 0, last, { text, seconds: buffer.duration, sound: buffer, silent })) return false;
+    return silent ? "silent" : true;
   };
   seat.hurry = speech.hurry;
   seat.breaks = speech.breaks;
@@ -720,15 +723,21 @@
     people: present,
     ...speech.now(Date.now()),
   });
-  // Whether they have gone on since words of theirs that went out at that time. When they are not alone with the bot,
-  // a voice is theirs only if Meet marks them.
+  // What a wake says of the call, which also tells the bot that it paused in what it said.
+  seat.told = () => {
+    speech.told(Date.now());
+    return seat.now();
+  };
+  // Whether they have gone on since words of theirs that went out at that time. The words of the bot's second ear come
+  // later than the captions of the same sound, so what counts is when those went out. When they are not alone with the
+  // bot, a voice is theirs only while Meet marks them.
   seat.speaksOn = (who, at) => {
     const now = Date.now();
     if (utterances.writes((each) => each === who)) return true;
     const { gave, marked } = utterances.lastOf(who);
-    const theirs = marked > at || present.filter((p) => !p.me).length < 2;
-    const sign = Math.max(gave, theirs ? voice.at : -Infinity);
-    return sign > at && now - sign < 2_000;
+    const theirs = present.filter((p) => !p.me).length > 1 ? Math.min(marked, voice.at) : voice.at;
+    const sign = Math.max(gave, theirs);
+    return sign > Math.min(at, gave) && now - sign < 2_000;
   };
 
   setInterval(() => {
@@ -741,7 +750,7 @@
       utterances.sound(voice.at);
     }
     utterances.tick(now);
-    speech.tick(now, { voice, words: wordsAt, writes: utterances.writes(someone) || (ring !== undefined && utterances.waits(now)), works: now < worksUntil });
+    speech.tick(now, { voice, words: wordsAt, writes: utterances.writes(someone) || (ring !== undefined && utterances.waits(now)), works: now < worksUntil && now - seat.heardFrom < AWAY });
     if (speaks && now - captioned > 3_000) deaf += 50;
     else if (now - captioned <= 3_000) deaf = 0;
     if (!toldDeaf && deaf >= (captioned ? DEAF_LATER : DEAF_AT_FIRST)) {

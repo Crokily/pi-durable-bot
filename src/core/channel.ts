@@ -191,10 +191,14 @@ export interface StoodBack {
   readonly names: readonly string[];
 }
 
-export interface Words {
+export interface Heard {
+  readonly message?: Address;
+  readonly at: number;
+}
+
+export interface Words extends Heard {
   readonly message: Address;
   readonly person?: Address;
-  readonly at: number;
 }
 
 export interface LiveCalls {
@@ -204,7 +208,7 @@ export interface LiveCalls {
   leave(): Promise<void>;
   spokenAloud(message: Address): boolean;
   speaksOn(words: Words): Promise<boolean>;
-  decided(words: readonly Words[], woke: boolean): void;
+  decided(heard: readonly Heard[], woke: boolean): void;
   runEnded(place: Address): void;
   stoodBack(place: Address): StoodBack | undefined;
   comesBack(place: Address, since: number): Promise<void>;

@@ -12,6 +12,7 @@ import {
   type ChannelEnv,
   type ChannelSink,
   type Happening,
+  type Heard,
   type LiveCalls,
   NotSent,
   type PersonInfo,
@@ -19,7 +20,6 @@ import {
   type Scene,
   type SentMessage,
   type StoodBack,
-  type Words,
   type WorkingSign,
 } from "../../core/channel.ts";
 import { expandHome } from "../../core/env-file.ts";
@@ -159,6 +159,8 @@ const others = (room: Room) => room.people.filter((person) => !person.me);
 
 const typed = (call: Call, to: Address) => to.startsWith(`${call.place}/chat`);
 
+const sentAt = (spoken: Address) => parseInt(spoken.slice(spoken.lastIndexOf("-") + 1), 36);
+
 function earsText({ captions, second, heard }: Ears): string {
   if (!second) return captions || "(Meet took these words back)";
   if ((second === "done" || second === "none") && captions && heard && sameWords(captions, heard)) return `Captions and second ear: ${captions}`;
@@ -219,7 +221,7 @@ class MeetingChannel implements ChannelAdapter {
     },
     spokenAloud: (message) => this.#inside(message) && !typed(this.#room!.call, message),
     speaksOn: ({ message, person, at }) => this.#seat(message, `speaksOn?.(${JSON.stringify(person?.slice(this.id.length + 2))}, ${at})`).then((speaks) => speaks === true),
-    decided: (words, woke) => void this.#decided(words, woke),
+    decided: (heard, woke) => void this.#decided(heard, woke),
     runEnded: (place) => void this.#seat(place, "runEnded?.()"),
     stoodBack: (place) => (this.#last?.place === place ? this.#last.stoodBack : undefined),
     comesBack: (place, since) => this.#comesBack(place, since),
@@ -292,9 +294,9 @@ class MeetingChannel implements ChannelAdapter {
     if (!room || !this.#inside(to)) throw new NotSent(NOT_IN_A_CALL);
     const { call } = room;
     const { place } = call;
-    const since = call.stoodBack?.since;
     const about = { at: Date.now(), place: this.#place(call), sendId, ...(this.me ? { person: this.me } : {}) };
     if (line || typed(call, to)) {
+      const since = call.stoodBack?.since;
       const id = await this.#type(room, message);
       const address = `${place}/chat/${id}`;
       if (!line) await this.#comesBack(place, since);
@@ -307,7 +309,6 @@ class MeetingChannel implements ChannelAdapter {
     const kept = ready.then(() => true, () => false);
     room.voiceWork = Promise.all([room.voiceWork, kept]).then(([, isKept]) => (isKept ? this.#say(room, address, message) : undefined));
     await ready;
-    await this.#comesBack(place, since);
     return { message: address, place, raw: { ...about, e: "own", message: address, text: message } satisfies Raw };
   }
 
@@ -402,14 +403,14 @@ class MeetingChannel implements ChannelAdapter {
     await this.#seat(at, `thinks(${on})`);
   }
 
-  async #decided(words: readonly Words[], woke: boolean): Promise<void> {
+  async #decided(heard: readonly Heard[], woke: boolean): Promise<void> {
     const room = this.#room;
     if (!room) return;
+    if (!woke) await Promise.all(heard.map(({ message }) => message && room.listening.get(message)));
+    const known = heard.filter(({ message, at }) => woke || !message || !((room.stretches.get(message)?.correctedAt ?? 0) > at));
     const before = `${room.call.place}/${room.call.epoch}-`;
-    const mine = words.filter(({ message }) => message.startsWith(before));
-    if (!woke) await Promise.all(mine.map(({ message }) => room.listening.get(message)));
-    const known = mine.filter(({ message, at }) => woke || !((room.stretches.get(message)?.correctedAt ?? 0) > at));
-    if (known.length && this.#room === room) await this.#seat(room.call.place, `decided?.(${JSON.stringify(known.map(({ message, at }) => [message.slice(before.length), at]))}, ${woke})`);
+    const idOf = ({ message, at }: Heard) => (!message || message.startsWith(`${before}lost-`) ? `lost-${at}` : message.slice(before.length));
+    if (this.#room === room) await this.#seat(room.call.place, `decided?.(${JSON.stringify(known.map((each) => [idOf(each), each.at]))}, ${woke})`);
   }
 
   async #stepBack(room: Room, params: Params): Promise<unknown> {
@@ -485,6 +486,7 @@ class MeetingChannel implements ChannelAdapter {
         keeps: typeof params.record === "boolean" ? params.record : same ? before.keeps : true,
         sound: 0,
         spoken: {},
+        ...(same && before.stoodBack ? { stoodBack: before.stoodBack } : {}),
         ...(text(params.language) ? { language: text(params.language)! } : {}),
       };
       this.#last = call;
@@ -673,8 +675,11 @@ class MeetingChannel implements ChannelAdapter {
       case "deaf":
         await receive({ secondEar: this.#transcribe !== undefined });
         return;
-      case "saying":
+      case "saying": {
+        const { stoodBack } = call;
+        if (stoodBack && sentAt(String(id)) >= stoodBack.since) await this.#comesBack(call.place, stoodBack.since);
         return;
+      }
       default:
         await receive();
     }
@@ -763,7 +768,7 @@ class MeetingChannel implements ChannelAdapter {
     if (!room || !this.#inside(place)) return { inside: false, people: [], sends: "Nothing can be said or typed there now.", recordings: [] };
     void this.#thinks(place, true);
     const { spoken } = room.call;
-    const [shot, now] = await Promise.all([this.#pictureNow(room, FRESH_PICTURE_MS), room.tab.run<SeatNow>("potsSeat.now()").catch(() => undefined)]);
+    const [shot, now] = await Promise.all([this.#pictureNow(room, FRESH_PICTURE_MS), room.tab.run<SeatNow>("(potsSeat.told ?? potsSeat.now)()").catch(() => undefined)]);
     const saying = now?.saying && spoken[now.saying.id] !== undefined ? { text: spoken[now.saying.id]!, soFar: now.saying.soFar, ...(now.saying.held ? { held: true as const } : {}) } : undefined;
     const waiting = Object.entries(spoken).flatMap(([id, message]) => (id === now?.saying?.id ? [] : [message]));
     return {
@@ -941,7 +946,7 @@ class MeetingChannel implements ChannelAdapter {
       `heard:${message}`,
       words ? ({ e: "message", message, ears: { second: "done", heard: words }, ...base } satisfies Raw) : ({ e: "lost", ears: { second: words === undefined ? "failed" : "none" }, ...base } satisfies Raw),
     );
-    if (words === "") await this.#seat(room.call.place, `decided?.([["${id}", ${line.at}]], false)`);
+    if (words === "") await this.#seat(room.call.place, `decided?.([["lost-${line.at}", ${line.at}]], false)`);
   }
 
   async #heard(room: Room, from: number, to: number): Promise<string | undefined> {

@@ -17,6 +17,7 @@ interface Speech {
   stop(at: number, why: string): boolean;
   hurry(ids: readonly string[]): void;
   gave(words: string, at: number): void;
+  told(at: number): void;
   decided(words: readonly (readonly [string, number])[], woke: boolean): void;
   done(): void;
   instead(at: number): boolean;
@@ -74,6 +75,9 @@ function run(steps: readonly Step[], until: number, ids = ["plan"]): Out[] {
 const played = (out: readonly Out[]) => out.filter(({ e }) => e === "play").map(({ sound, from }) => [CLAUSES.indexOf(String(sound)), from]);
 const times = (out: readonly Out[], e: string) => out.filter((event) => event.e === e).map(({ at }) => at);
 const gave = (id: string): ((speech: Speech, at: number) => unknown) => (speech, at) => speech.gave(id, at);
+const told = (speech: Speech, at: number) => speech.told(at);
+const woke = (speech: Speech) => speech.decided([], true);
+const done = (speech: Speech) => speech.done();
 
 describe("what the bot says gives way to people", () => {
   test("it begins when nobody has spoken for a second, and says its clauses one after the other", () => {
@@ -89,12 +93,25 @@ describe("what the bot says gives way to people", () => {
   });
 
   test("half a second of a voice stops it, a shorter one does not, and without words it goes on from the beginning of the clause", () => {
-    expect(times(run([[3_000, 3_400, "voice"], [3_600, 4_000, "voice"]], 12_000), "hush")).toEqual([]);
+    expect(times(run([[3_000, 3_400, "voice"], [3_800, 4_200, "voice"]], 12_000), "hush")).toEqual([]);
     const out = run([[3_000, 3_800, "voice"]], 20_000);
     expect(times(out, "hush")).toEqual([3_500]);
     expect(played(out)).toEqual([[0, 0], [1, 0], [1, 0], [2, 0]]);
-    expect(out.findLast(({ sound }) => sound === CLAUSES[1])!.at).toBe(5_800);
+    expect(out.findLast(({ sound }) => sound === CLAUSES[1])!.at).toBe(5_500);
     expect(out.at(-1)).toMatchObject({ e: "said" });
+  });
+
+  test("short words stop it, too: their half second goes on over the gaps between them, which do not count", () => {
+    const words = [3_000, 3_400, 3_800].map((at): Step => [at, at + 200, "voice"]);
+    expect(times(run(words, 12_000), "hush")).toEqual([3_900]);
+  });
+
+  test("a voice that goes on without words, or comes back again and again, does not hold it for good: it goes on at a pause, or the bot is told", () => {
+    const heard = ({ e }: Out) => ["hush", "waits", "said"].includes(e);
+    expect(run([[3_000, 60_000, "voice"]], 60_000).filter(heard)).toMatchObject([{ e: "hush" }, { at: 13_550, e: "waits", seconds: 8, said: "We begin on Friday,Ann does the t" }]);
+    expect(run([[3_000, 60_000, "voice"], [3_500, 60_000, "writes"]], 60_000).filter(heard).map(({ e }) => e)).toEqual(["hush", "waits"]);
+    const television = Array.from({ length: 16 }, (_, n): Step => [3_000 + n * 3_500, 5_000 + n * 3_500, "voice"]);
+    expect(run(television, 60_000).filter(heard).map(({ e }) => e)).toEqual(["hush", "said"]);
   });
 
   test("after a stop that had no words, only words stop the same message again", () => {
@@ -121,22 +138,22 @@ describe("what the bot says gives way to people", () => {
     expect(times(out, "play")).toEqual([0, 2_000, 5_500, 7_500]);
   });
 
-  test("words that woke the bot hold it until the bot is done, however long that takes", () => {
-    const steps: Step[] = [[3_000, 4_000, "voice"], [4_550, gave("ann")], [5_500, (speech) => speech.decided([["ann", 4_550]], true)], [5_000, 60_000, "works"]];
-    expect(times(run(steps, 70_000), "play")).toEqual([0, 2_000, 60_050, 62_050]);
-    expect(times(run([...steps, [30_000, (speech) => speech.done()]], 70_000), "play")).toEqual([0, 2_000, 30_000, 32_000]);
+  test("a wake that told the bot of it holds it until the bot is done, whatever woke it, and nothing else does", () => {
+    const others: Step[] = [[7_000, gave("bob")], [8_000, (speech) => speech.decided([["bob", 7_000]], false)]];
+    for (const words of [[], [[3_600, gave("ann")]], [[3_600, gave("ann")], ...others]] as Step[][]) {
+      const steps: Step[] = [[3_000, 4_000, "voice"], ...words, [4_600, told], [5_500, (speech) => speech.decided([["ann", 3_600]], true)], [5_500, 60_000, "works"]];
+      expect(times(run([...steps, [50_000, done]], 60_000), "play")).toEqual([0, 2_000, 50_000, 52_000]);
+    }
   });
 
-  test("a later word that is not for the bot does not let it go on while the bot works on the one that was", () => {
-    const steps: Step[] = [
-      [3_000, 4_000, "voice"],
-      [4_550, gave("ann")],
-      [5_500, (speech) => speech.decided([["ann", 4_550]], true)],
-      [5_000, 20_000, "works"],
-      [7_000, gave("bob")],
-      [8_000, (speech) => speech.decided([["bob", 7_000]], false)],
-    ];
-    expect(times(run(steps, 30_000), "play")).toEqual([0, 2_000, 20_050, 22_050]);
+  test("the end of a run before does not end what the next wake holds", () => {
+    const steps: Step[] = [[3_000, 4_000, "voice"], [4_600, told], [5_000, done], [5_500, woke], [20_000, done]];
+    expect(times(run(steps, 30_000), "play")).toEqual([0, 2_000, 20_000, 22_000]);
+  });
+
+  test("words that go out in the same moment in which their voice stops it are not lost", () => {
+    const steps: Step[] = [[3_000, 3_500, "voice"], [3_500, gave("ann")], [9_000, (speech) => speech.decided([["ann", 3_500]], false)]];
+    expect(times(run(steps, 20_000), "play")).toEqual([0, 2_000, 9_000, 11_000]);
   });
 
   test("an answer about words as they were does not let it go on when they have gone on since", () => {
@@ -144,13 +161,16 @@ describe("what the bot says gives way to people", () => {
     expect(times(run([...steps, [9_000, (speech) => speech.decided([["ann", 6_000]], false)]], 20_000), "play")).toEqual([0, 2_000, 9_000, 11_000]);
   });
 
-  test("when nobody tells for whom the words were, it goes on ten seconds after them", () => {
-    expect(times(run([[3_000, 4_000, "voice"], [4_550, gave("ann")]], 30_000), "play")).toEqual([0, 2_000, 14_550, 16_550]);
+  test("when Pots is away it goes on by itself: half a minute after the words, after the wake, or after the last sign of the bot's work", () => {
+    const steps: Step[] = [[3_000, 4_000, "voice"], [4_000, gave("ann")]];
+    expect(times(run(steps, 45_000), "play")).toEqual([0, 2_000, 34_000, 36_000]);
+    expect(times(run([...steps, [5_000, told]], 45_000), "play")).toEqual([0, 2_000, 35_000, 37_000]);
+    expect(times(run([...steps, [5_000, told], [5_500, (speech) => speech.decided([["ann", 4_000]], true)], [5_500, 40_000, "works"]], 80_000), "play")).toEqual([0, 2_000, 70_000, 72_000]);
   });
 
   test("something else that the bot says now takes the place of what it held, and of what waited behind that", () => {
-    const woke: Step[] = [[3_000, 4_000, "voice"], [4_550, gave("ann")], [5_500, (speech) => speech.decided([["ann", 4_550]], true)], [5_000, 9_000, "works"]];
-    const out = run([...woke, [7_000, (speech, at) => speech.instead(at)]], 30_000, ["plan", "more"]);
+    const steps: Step[] = [[3_000, 4_000, "voice"], [5_000, told], [5_500, woke], [5_500, 9_000, "works"]];
+    const out = run([...steps, [7_000, (speech, at) => speech.instead(at)]], 30_000, ["plan", "more"]);
     expect(out.slice(-2)).toMatchObject([
       { at: 7_000, e: "cut", id: "plan", said: "We begin on Friday,Ann does the t", why: "stopped" },
       { at: 7_000, e: "unsaid", id: "more", why: "stopped" },
@@ -172,7 +192,7 @@ describe("what the bot says gives way to people", () => {
   test("when nobody pauses for long the bot is told once, also when a part of it was heard", () => {
     const talk = Array.from({ length: 40 }, (_, n): Step => [3_000 + n * 1_000, 3_600 + n * 1_000, "voice"]);
     const decided: Step[] = [[4_000, gave("ann")], [4_500, (speech) => speech.decided([["ann", 4_000]], false)]];
-    expect(run([...talk, ...decided], 40_000).filter(({ e }) => e === "waits")).toMatchObject([{ at: 12_550, seconds: 8, said: "We begin on Friday,Ann does the t" }]);
+    expect(run([...talk, ...decided], 40_000).filter(({ e }) => e === "waits")).toMatchObject([{ at: 13_550, seconds: 8, said: "We begin on Friday,Ann does the t" }]);
     expect(run([[0, 30_000, "voice"]], 30_000)).toMatchObject([{ at: 8_050, e: "waits", seconds: 8 }]);
   });
 });

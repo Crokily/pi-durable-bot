@@ -371,6 +371,23 @@ describe("someone who has not finished", () => {
     );
   });
 
+  it.effect("wakes the bot once when the rest came as new captions while the judge decided, and typed words stay apart", () => {
+    let answer = (_: JudgeAnswer) => {};
+    let asked = 0;
+    const judge = { judge: async () => (++asked === 1 ? new Promise<JudgeAnswer>((resolve) => (answer = resolve)) : YES) };
+    return talk({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        yield* say(half());
+        yield* say(message("call-1", "we made on Friday?"));
+        yield* say(message("call-1", "the soup is hot", { person: "ann" }));
+        yield* say(typed("and the notes, please"));
+        answer(YES);
+        yield* advance(20_000, 200);
+        assert.deepStrictEqual(texts(recorder), [["could you open the plan that we", "we made on Friday?"], ["the soup is hot", "(typed in the chat) and the notes, please"]]);
+      }),
+    );
+  });
+
   it.effect("is waited for ten seconds at most, also while something else is judged", () => {
     let asked = 0;
     return talk({ judge: { judge: async () => (asked++ ? new Promise<JudgeAnswer>(() => {}) : YES) } }, (recorder, speaking) =>

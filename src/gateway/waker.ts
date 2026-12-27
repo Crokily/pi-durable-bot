@@ -247,7 +247,7 @@ export class Waker extends Context.Service<
             Effect.gen(function* () {
               const waits = call ? yield* takeHeld(place.address) : undefined;
               const shown = [...(waits?.batch.events ?? []), ...all];
-              const came = call ? [...shown, ...takeWaitingEdits(place.address, shown)] : shown;
+              const came = call ? [...shown, ...takeWaitingWords(place.address, shown)] : shown;
               const events = call ? newestOfEach(came) : came;
               const ids = came.map((event) => event.id);
               const files = yield* Effect.forEach(events, (event) => attachments.files(event), { concurrency: "unbounded" });
@@ -326,10 +326,13 @@ export class Waker extends Context.Service<
         );
       };
 
-      const takeWaitingEdits = (key: string, shown: readonly UndecidedEvent[]): UndecidedEvent[] => {
+      const takeWaitingWords = (key: string, shown: readonly UndecidedEvent[]): UndecidedEvent[] => {
         const batch = batches.get(key);
         if (!batch) return [];
-        const taken = batch.events.filter((event) => event.kind === "edit" && shown.some(({ message }) => message === event.message));
+        const live = liveAt(key);
+        const aloud = ({ person, message }: UndecidedEvent) => person !== null && message !== null && live?.spokenAloud(message) === true;
+        const speakers = new Set(shown.filter(aloud).map(({ person }) => person));
+        const taken = batch.events.filter((event) => (event.kind === "edit" && shown.some(({ message }) => message === event.message)) || (aloud(event) && speakers.has(event.person)));
         const events = batch.events.filter((event) => !taken.includes(event));
         if (events.length) batches.set(key, { ...batch, events });
         else batches.delete(key);

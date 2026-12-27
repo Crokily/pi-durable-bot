@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromeEnv } from "./chrome.ts";
 import { WAIT_MS } from "./limits.ts";
+import { voice, wav } from "./voice.ts";
 
 const PAGE = `<!doctype html><html lang="en"><head><title>Meet - Weekly plan</title></head><body>
 <div id="lobby"><button id="go">Join now</button></div>
@@ -70,6 +71,10 @@ const zipped = async (list) => [...new Uint8Array(await new Response(new Blob([n
 fake.sends = (list) => channel.dispatchEvent(new MessageEvent("message", { data: new Uint8Array(list).buffer }));
 fake.caption = async (id, device, text) => { if (el("captions").hidden) return; const body = bytes(part(3, string(text)), part(6, string("spaces/x/devices/" + device))); const caption = part(1, bytes(part(1, id), part(2, 1), part(3, body))); fake.sends(caption.length > 290 ? part(2, await zipped(caption)) : part(1, caption)); };
 fake.speaks = (device, ms) => { const bars = document.querySelector('[data-participant-id$="/' + device + '"] .bars'); let n = 0; const timer = setInterval(() => (bars.className = "bars " + (n++ % 2 ? "a" : "b")), 60); setTimeout(clearInterval, ms, timer); };
+const voices = new AudioContext();
+const recorded = fetch("/voice.wav").then((r) => r.arrayBuffer()).then((sound) => voices.decodeAudioData(sound));
+fake.voice = async (ms) => { const buffer = await recorded; const source = voices.createBufferSource(); Object.assign(source, { buffer, loop: true }); source.connect(voices.destination); fake.voiceBegan = Date.now(); source.start(); source.stop(voices.currentTime + ms / 1000); };
+fake.tone = (ms) => { const tone = voices.createOscillator(); tone.connect(voices.destination); tone.start(); tone.stop(voices.currentTime + ms / 1000); };
 fake.says = async (device, text) => { const id = ++fake.ids; const words = text.split(" "); fake.speaks(device, words.length * 120); for (let n = 1; n <= words.length; n++) { fake.caption(id, device, words.slice(0, n).join(" ")); await new Promise((r) => setTimeout(r, 120)); } return id; };
 </script></body></html>`;
 
@@ -79,7 +84,9 @@ export interface FakeMeet {
 }
 
 export async function startFakeMeet(): Promise<FakeMeet> {
-  const server: Server = createServer((_request, response) => {
+  const recorded = wav(voice(10_000));
+  const server: Server = createServer(({ url }, response) => {
+    if (url === "/voice.wav") return void response.end(recorded);
     response.setHeader("content-type", "text/html; charset=utf-8");
     response.end(PAGE);
   });

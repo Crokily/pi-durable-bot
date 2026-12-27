@@ -561,7 +561,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
   let why: string;
   switch (wake.reason) {
     case "mention":
-      why = wake.place.kind === "call" ? "something in the call that concerns you" : "someone mentioned you";
+      why = wake.place.kind !== "call" ? "someone mentioned you" : wake.events.some((event) => event.mentionsMe) ? "something in the call that concerns you" : "someone said your name in the call";
       break;
     case "dm":
       why = "DM";
@@ -585,12 +585,16 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
   const place = wake.place;
   const { scene, since } = wake;
   const lines = [
-    `${wake.reason === "steer" ? "[new events]" : "[wake]"} ${why}`,
+    `${wake.reason === "steer" ? "[new events]" : "[wake]"} ${why}${scene?.stoodBack ? `. You had stepped back at ${formatClock(scene.stoodBack.since, undefined, true)}; that is over now` : ""}`,
     `Now: ${formatTime(Date.now())}`,
     `Place: ${place.name ?? "?"} (${place.address}, ${PLACE_KINDS[place.kind]})`,
     ...(me ? [`You here: ${me.address}`] : []),
     ...(scene ? [scene.inside ? `In it now: ${listed([...scene.people, "you"])}` : "You are not in it now.", scene.sends] : []),
-    ...(scene?.saying ? [`You are saying: "${inside(scene.saying.text)}" Heard of it so far: "${scene.saying.soFar}"`] : []),
+    ...(scene?.saying
+      ? [
+          `${scene.saying.held ? "You paused in this, because someone spoke" : "You are saying"}: "${inside(scene.saying.text)}" Heard of it so far: "${scene.saying.soFar}"${scene.saying.held ? " It goes on when you are done, unless you stop it or say something else." : ""}`,
+        ]
+      : []),
     ...(scene?.waiting ?? []).map((text) => `This of yours still waits to be said: "${inside(text)}"`),
     ...(since ? [`Since you last looked (${since.count}${since.count > since.newest.length ? `; here are the newest ${since.newest.length}, the others are in gw_events` : ""}):`, ...since.newest.map(renderHappened)] : []),
     `New events (${wake.events.length}):`,

@@ -1159,7 +1159,7 @@ function happenings(raw: Raw): Happening[] {
         told(
           raw.said === undefined
             ? `This still waits to be said, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" It is said at the next pause. speak says it now, stop drops it.`
-            : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause. speak says it now, stop ends it.`,
+            : `You paused in this because someone spoke, and it has not gone on, because nobody has paused for a second in the last ${raw.seconds} s: "${raw.text}" Heard of it so far: "${raw.said}" It goes on at the next pause after you are done. speak says it now, stop ends it.`,
         ),
       ];
     case "drew":

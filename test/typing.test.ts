@@ -265,7 +265,7 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     gateway.say("general", "alice", `@${ME} please answer`);
     await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
     expect(signs()).toEqual([]);
-    expect(gateway.output.filter((line) => line.message === "could not show that the bot works; stopped there")).toHaveLength(1);
+    expect(gateway.output.filter((line) => line.message === "could not show that the bot works; asks again, each time after a longer wait")).toHaveLength(1);
   });
 });
 

@@ -192,7 +192,7 @@ describe("typing while a child works", () => {
     await isOff(message);
   });
 
-  it("comes back after the chat app dropped requests, and nothing is logged", async () => {
+  it("comes back after the chat app dropped requests, which the log says once", async () => {
     const { ask, complaints, gateway, go, goesOn, isOff } = await setUp();
     const message = await ask("alpha", "alpha");
     await goesOn(message);
@@ -202,6 +202,6 @@ describe("typing while a child works", () => {
     await goesOn(message);
     go("alpha");
     await isOff(message);
-    expect(complaints()).toEqual([]);
+    expect(complaints()).toHaveLength(1);
   });
 });

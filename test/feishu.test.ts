@@ -997,7 +997,7 @@ describe("Feishu channel: chat Typing reactions", () => {
     }
   });
 
-  it("asks an app that refuses the hint 7 times, each time after a longer wait, and says so once", async () => {
+  it("asks an app that refuses the hint again after a wait that doubles each time, and says so once", async () => {
     const { fake, channel, dir, envLogs } = await connect();
     fake.route("POST", path, () => new Reply(400, { code: 230002, msg: "The bot can not be outside the group." }));
     const start = Date.now();
@@ -1015,7 +1015,7 @@ describe("Feishu channel: chat Typing reactions", () => {
     } finally {
       clock.mockRestore();
     }
-    expect(asked).toEqual([0, 1, 2, 4, 8, 16, 32]);
+    expect(asked).toEqual([0, 1, 2, 4, 8, 16, 32, 64]);
     expect(envLogs.filter((line) => line.includes("could not add Typing reaction"))).toHaveLength(1);
   });
 

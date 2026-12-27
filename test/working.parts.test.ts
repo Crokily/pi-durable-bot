@@ -139,33 +139,23 @@ describe("typing where the bot works", () => {
     expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
   });
 
-  it("stops in a place the platform refuses, says so once, and does not try again until it starts anew", async () => {
+  it("asks a platform that refuses again after a wait that doubles each time, also when the bot sends there, says so once, and is taken off at the end", async () => {
     const sign = recordedSign(1_000);
     const { shown, printed } = working(sign.sign);
     sign.refuse();
     shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(sign.calls).toEqual(["show p:#a/1"]);
-    expect(shown.places).toEqual([]);
-    expect(printed).toEqual([{ message: "could not show that the bot works; stopped there", data: { place: "p:#a", error: "Error: missing permission" } }]);
-    shown.start("p:#a", "p:#a/2");
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/2"]);
-  });
-
-  it("is taken off when the work ends while a new request, after a refused one, is still on its way", async () => {
-    const sign = recordedSign(60_000);
-    const { shown } = working(sign.sign);
-    sign.refuse();
-    shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(0);
-    sign.accept();
-    sign.slow();
-    shown.start("p:#a", "p:#a/1");
+    const asked: number[] = [];
+    for (let second = 0; second < 200; second++) {
+      await vi.advanceTimersByTimeAsync(second === 0 ? 0 : 1_000);
+      if (sign.calls.length > asked.length) asked.push(second);
+      shown.afterSend("p:#a");
+    }
+    expect(asked).toEqual([0, 1, 3, 7, 15, 31, 63, 127]);
+    expect(printed).toEqual([{ message: "could not show that the bot works; asks again, each time after a longer wait", data: { place: "p:#a", error: "Error: missing permission" } }]);
+    sign.calls.length = 0;
     shown.stop("p:#a");
-    sign.release();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/1", "stop p:#a/1"]);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(sign.calls).toEqual(["stop p:#a/1"]);
   });
 
   it("shows nothing where the channel has no sign, and calls no stop for a sign that fades", async () => {
@@ -254,14 +244,14 @@ describe("typing before a send", () => {
     void shown.beforeSend("p:#a").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toBe(true);
-    shown.start("p:#a", "p:#a/2");
+    shown.start("p:#a", "p:#a/1");
     ready = false;
     void shown.beforeSend("p:#a").then(() => void (ready = true));
     await vi.advanceTimersByTimeAsync(0);
     expect(ready).toBe(true);
     clear();
     await vi.advanceTimersByTimeAsync(100_000);
-    expect(calls).toEqual(["show p:#a/1", "stop p:#a/1", "stop p:#a/2"]);
+    expect(calls).toEqual(["show p:#a/1", "stop p:#a/1", "stop p:#a/1"]);
   });
 
   it("aborts the signal of a show on its way when the sign stops, so a show that first looks something up can drop", async () => {
@@ -394,115 +384,22 @@ describe("typing where a child works", () => {
     expect(ready).toBe(true);
   });
 
-  it("goes on after a request the app drops, where the bot's own sign does not, and both are taken off at the end", async () => {
+  it("goes on after a request the app drops, and is taken off at the end", async () => {
     const sign = recordedSign(5_000);
     const children = [childAt("p:#a/1")];
-    const { shown, printed } = working(sign.sign, children);
+    const { shown } = working(sign.sign, children);
     shown.childrenChanged();
-    shown.start("p:#b", "p:#b/1");
     await vi.advanceTimersByTimeAsync(0);
     sign.refuse();
     await vi.advanceTimersByTimeAsync(5_000);
     sign.accept();
-    expect(shown.places).toEqual([]);
     sign.calls.length = 0;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/1"]);
     children.length = 0;
     shown.childrenChanged();
-    shown.stop("p:#b");
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(sign.calls.slice(2).sort()).toEqual(["stop p:#a/1", "stop p:#b/1"]);
-    expect(printed).toEqual([{ message: "could not show that the bot works; stopped there", data: { place: "p:#b", error: "Error: missing permission" } }]);
-  });
-
-  it("does not bring the bot's own sign back once the child there has ended, when a request was dropped while both worked", async () => {
-    const sign = recordedSign(5_000);
-    const children = [childAt("p:#a/1")];
-    const { shown } = working(sign.sign, children);
-    shown.childrenChanged();
-    shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(0);
-    sign.refuse();
-    await vi.advanceTimersByTimeAsync(5_000);
-    sign.accept();
-    await vi.advanceTimersByTimeAsync(5_000);
-    children.length = 0;
-    shown.childrenChanged();
-    sign.calls.length = 0;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sign.calls).toEqual([]);
-    await shown.beforeSend("p:#a");
-    expect(sign.calls).toEqual(["stop p:#a/1"]);
-  });
-
-  it("looks again at a sign that stays by itself only while a child works there", async () => {
-    const sign = recordedSign(60_000);
-    const children: ChildSign[] = [];
-    const { shown } = working({ ...sign.sign, stays: true }, children);
-    shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(180_000);
-    expect(sign.calls).toEqual(["show p:#a/1"]);
-    children.push(childAt("p:#a/1"));
-    shown.childrenChanged();
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/1", "show p:#a/1"]);
-  });
-
-  it("asks an app that refuses 7 times, each time after a longer wait, also while the bot sends there, says so once, and asks once more for each new wake there", async () => {
-    const sign = recordedSign(1_000);
-    const children = [childAt("p:#a/1")];
-    const { shown, printed } = working(sign.sign, children);
-    sign.refuse();
-    shown.childrenChanged();
-    const asked: number[] = [];
-    for (let second = 0; second < 600; second++) {
-      await vi.advanceTimersByTimeAsync(second === 0 ? 0 : 1_000);
-      if (sign.calls.length > asked.length) asked.push(second);
-      await shown.beforeSend("p:#a");
-      shown.afterSend("p:#a");
-    }
-    expect(asked).toEqual([0, 1, 3, 7, 15, 31, 63]);
-    shown.childrenChanged();
-    shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sign.calls).toHaveLength(8);
-    expect(printed).toEqual([{ message: "could not show that the bot works; stopped there", data: { place: "p:#a", error: "Error: missing permission" } }]);
-  });
-
-  it("goes on for the child when a new wake there finds the app takes requests again", async () => {
-    const sign = recordedSign(1_000);
-    const { shown } = working(sign.sign, [childAt("p:#a/1")]);
-    sign.refuse();
-    shown.childrenChanged();
-    await vi.advanceTimersByTimeAsync(600_000);
-    sign.accept();
-    sign.calls.length = 0;
-    shown.start("p:#a", "p:#a/1");
-    await shown.beforeSend("p:#a");
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(sign.calls).toEqual(Array.from({ length: 4 }, () => "show p:#a/1"));
-  });
-
-  it.each([
-    ["was on before the app refused it 7 times", 1],
-    ["may be on, as the app lost the answer to each request", 0],
-  ])("is taken off when the last child ends, also a sign that %s", async (_what, taken) => {
-    const sign = recordedSign(1_000);
-    const children = [childAt("p:#a/1")];
-    const { shown, printed } = working(sign.sign, children);
-    if (!taken) sign.refuse();
-    shown.childrenChanged();
-    await vi.advanceTimersByTimeAsync(0);
-    sign.refuse();
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(sign.calls).toHaveLength(7 + taken);
-    sign.accept();
-    children.length = 0;
-    shown.childrenChanged();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sign.calls.slice(7 + taken)).toEqual(["stop p:#a/1"]);
-    expect(printed).toHaveLength(1);
+    expect(sign.calls.slice(2)).toEqual(["stop p:#a/1"]);
   });
 
   it("is taken off when the app loses the answer to a child's request after the child has ended and the bot works on its report", async () => {

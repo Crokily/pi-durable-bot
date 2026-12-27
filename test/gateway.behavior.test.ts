@@ -1152,7 +1152,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
     writeFileSync(join(gateway.home, "pi", "models.json"), JSON.stringify(models, null, 2));
   };
 
-  it("switches to the first signed-in fallback on usage limit, uses its thinking level, leaves bot.json untouched, persists state, and tells status and the bot", async () => {
+  it("switches to the first signed-in fallback on usage limit, uses its thinking level, leaves bot.json untouched, and tells status and the bot", async () => {
     model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
     const botJson = writeBotJson({ thinking: "low", fallback: ["locked/model", { model: "fake/helper", thinking: "high" }, "fake/other"] });
@@ -1166,8 +1166,6 @@ describe("fallback models", { timeout: 90_000 }, () => {
     expect(helper.system).toContain("<model>\nYou are powered by the model helper (provider: fake).\nYou are using fallback model fake/helper instead of fake/coworker (usage limit reached; also skipped locked/model (not signed in)).\n</model>");
     expect(readFileSync(join(gateway.botDir, "bot.json"), "utf8")).toBe(botJson);
     expect(gateway.pots("status")).toContain("coworker: Coworker, fake/helper (fallback for fake/coworker: usage limit reached; also skipped locked/model (not signed in))");
-    const saved = gateway.query<{ value: string }>("SELECT value FROM bot_state WHERE key = 'active_fallback'");
-    expect(JSON.parse(saved[0]!.value)).toMatchObject({ model: "fake/helper", thinking: "high" });
     expect(agentRequests(model).some((request) => request.model === "other")).toBe(false);
     forget();
   });
@@ -1299,6 +1297,77 @@ describe("fallback models", { timeout: 90_000 }, () => {
     const back = agentRequests(model).filter((request) => request.model === "coworker")[1]!;
     expect(back.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again/);
     expect(back.messages.at(-1)!.content).toContain("I stopped: my model's usage limit is reached.");
+    forget();
+  });
+
+  it("goes on where it stopped when someone adds a fallback list after the stop", async () => {
+    const reset = Date.now() + 600_000;
+    model = await startFakeModel((request) => (request.model === "coworker" ? limited(reset) : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
+    expect(agentRequests(model).at(-1)!.model).toBe("helper");
+    forget();
+  });
+
+  it("goes on with a fallback that another bot had used up once it answers again, at the time its line named", async () => {
+    const until = { coworker: Date.now() + 600_000, helper: Date.now() + 25_000 };
+    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    const other = join(gateway.home, "platform-other");
+    mkdirSync(join(gateway.home, "bots", "other"), { recursive: true });
+    writeFileSync(join(gateway.home, "bots", "other", "bot.json"), JSON.stringify({ name: "Other", model: "fake/helper", judge: "off", channels: [{ id: CHANNEL, type: "test", dir: other, me: ME }] }));
+    await gateway.start();
+    appendRecordSync(platformFile(other), { id: "m-bob", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "use it up" });
+    await waitFor(async () => (await gateway.command("status")).includes("model fake/helper: held"), { what: "fake/helper to be held" });
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 2, { what: "the stopped line and the answer" });
+    expect(gateway.sent()[0]!.text).toMatch(/^I stopped: .* I will carry on by myself at about /);
+    expect(agentRequests(model).at(-1)!.model).toBe("helper");
+    forget();
+  });
+
+  it("stays on the fallback after a restart until its own model answers", async () => {
+    let spent = true;
+    model = await startFakeModel((request) => (request.model === "coworker" && spent ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: [{ model: "fake/helper", thinking: "high" }] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => gateway.sent().length === 1, { what: "the first answer" });
+    await gateway.stop();
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "two");
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer after the restart" });
+    expect(agentRequests(model).filter((request) => request.model === "coworker")).toHaveLength(1);
+    expect(agentRequests(model).at(-1)!.thinking).toBe("high");
+    spent = false;
+    await waitFor(async () => (await gateway.command("status")).includes("coworker: Coworker, fake/coworker,"), { what: "the return" });
+    forget();
+  });
+
+  it("keeps the fallback when only the thinking level changes, and does not take one that the list no longer has", async () => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ thinking: "low", fallback: ["fake/helper", "fake/other"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => gateway.sent().length === 1, { what: "the first answer" });
+    writeBotJson({ thinking: "high" });
+    await waitFor(() => gateway.output.some((line) => line.message === "definition applied"), { what: "the thinking level" });
+    gateway.say("dm-alice", "alice", "two");
+    await waitFor(() => gateway.sent().length === 2, { what: "the second answer" });
+    expect(agentRequests(model).filter((request) => request.model === "coworker")).toHaveLength(1);
+    expect(agentRequests(model).at(-1)).toMatchObject({ model: "helper", thinking: "high" });
+    writeBotJson({ fallback: ["fake/other"] });
+    await waitFor(async () => (await gateway.command("status")).includes("fake/other (fallback for fake/coworker"), { what: "the other fallback" });
+    gateway.say("dm-alice", "alice", "three");
+    await waitFor(() => gateway.sent().length === 3, { what: "the third answer" });
+    expect(agentRequests(model).at(-1)!.model).toBe("other");
     forget();
   });
 

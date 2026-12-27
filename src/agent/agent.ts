@@ -196,6 +196,22 @@ const callPictures = (from: CallPictures) =>
     },
   });
 
+export type StandIn = {
+  model: string;
+  why: string;
+  since: number;
+};
+
+const StandInDoc = defineDoc<{ now?: StandIn }>({
+  checkpointWhen: () => false,
+  kind: "bot.stand-in",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+});
+
 export interface AgentOptions {
   callPictures?: CallPictures;
   database: Database;
@@ -206,6 +222,7 @@ export interface AgentOptions {
   cacheWarming?: () => CacheWarmingMode;
   model: string;
   thinking: Thinking;
+  standIn?: (kept: StandIn) => { model: string; thinking: Thinking } | undefined;
   compaction: () => Compaction;
   workspace: string;
   shellEnv: NodeJS.ProcessEnv;
@@ -784,10 +801,14 @@ export class Agent {
       },
       context,
     );
-    const model = modelRef(options.model);
-    const root = await harness.root(context, { agent: { model, thinkingLevel: options.thinking } });
-    await root.configure({ model, thinkingLevel: options.thinking, cwd: options.workspace }, context);
+    const root = await harness.root(context, { agent: { model: modelRef(options.model), thinkingLevel: options.thinking } });
+    const kept = (await harness.snapshot(StandInDoc, ROOT_CONVERSATION_ID, context))?.now;
+    const start = (kept && options.standIn?.(kept)) ?? options;
+    const model = modelRef(start.model);
+    await root.configure({ model, thinkingLevel: start.thinking, cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
+    agent.#model = model;
+    agent.#thinking = start.thinking;
     agent.#background = background;
     agent.#warming = warming;
     agent.#retentions = retentions;
@@ -1344,23 +1365,6 @@ export class Agent {
     return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context), pricedIn(this.#models));
   }
 
-  async lastErrorModel(): Promise<string | undefined> {
-    let cursor: Cursor | undefined;
-    for (let pages = 0; pages < 20; pages++) {
-      const page = await this.#root.entries({}, 20, cursor, context);
-      for (const entry of page.items) {
-        if (entry.kind === MODEL_BACK_ENTRY || entry.kind === MODEL_SWITCH_ENTRY || entry.head !== undefined) return undefined;
-        if (!AssistantEntry.is(entry)) continue;
-        const message = entry.model?.[0];
-        if (message?.role !== "assistant" || message.stopReason === "deferred" || message.stopReason === "aborted") continue;
-        return message.stopReason === "error" ? `${message.provider}/${message.model}` : undefined;
-      }
-      if (page.next === undefined) break;
-      cursor = page.next;
-    }
-    return undefined;
-  }
-
   async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[]; endedAt?: number } | undefined> {
     const failure = (await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.runFailure;
     if (!failure) return undefined;
@@ -1441,23 +1445,18 @@ export class Agent {
     };
   }
 
-  async configure(model: string, thinking: Thinking): Promise<void> {
+  async configure(model: string, thinking: Thinking, standIn?: StandIn): Promise<void> {
     await requireChatModel(this.#models, model);
-    this.#model = modelRef(model);
-    this.#thinking = thinking;
-    this.#warming?.cancel();
-    await this.#root.configure({ model: this.#model, thinkingLevel: thinking }, context);
-    await this.#configureChildren();
-  }
-
-  async switchModel(model: string, thinking: Thinking, info: { from: string; why: string }): Promise<void> {
-    await requireChatModel(this.#models, model);
+    const from = `${this.#model.provider}/${this.#model.modelId}`;
     this.#model = modelRef(model);
     this.#thinking = thinking;
     this.#warming?.cancel();
     await this.#root.commit(async (tx) => {
       await configure(tx, ROOT_CONVERSATION_ID, { model: this.#model, thinkingLevel: thinking });
-      await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from: info.from, to: model, why: info.why } });
+      const kept = await tx.doc(StandInDoc, ROOT_CONVERSATION_ID);
+      if (standIn) kept.now = { ...standIn };
+      else delete kept.now;
+      if (from !== model) await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from, to: model, ...(standIn ? { why: standIn.why } : {}) } });
     }, context);
     await this.#configureChildren();
   }

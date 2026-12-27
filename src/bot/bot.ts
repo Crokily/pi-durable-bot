@@ -9,7 +9,7 @@ import type { Models } from "@earendil-works/pi-ai";
 import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
-import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
+import { Agent, type Database, openDatabase, type StandIn, type Told } from "../agent/agent.ts";
 import type { CommandRecord } from "../agent/background.ts";
 import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, namedWait, NOTICE_MS } from "../agent/availability.ts";
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
@@ -135,12 +135,7 @@ interface Typing {
 
 type HeldModel = HoldInfo & { why: string; children: string[] };
 
-interface ActiveFallback {
-  model: string;
-  thinking?: BotDefinition["thinking"];
-  why: string;
-  since: number;
-}
+type ActiveFallback = FallbackModel & Pick<StandIn, "why" | "since">;
 
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
 
@@ -184,18 +179,10 @@ function fallbackWhy(skipped: readonly { model: string; why: string }[], primary
   return `${first}; also skipped ${others.map((each) => `${each.model} (${each.why})`).join(", ")}`;
 }
 
-function parseActiveFallback(raw: string | undefined, definition: BotDefinition): ActiveFallback | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as Partial<ActiveFallback>;
-    if (typeof parsed.model !== "string" || typeof parsed.why !== "string" || typeof parsed.since !== "number") return undefined;
-    if (parsed.model === definition.model) return undefined;
-    const entry = definition.fallback?.find((each) => each.model === parsed.model);
-    if (!entry) return undefined;
-    return { model: parsed.model, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }), why: parsed.why, since: parsed.since };
-  } catch {
-    return undefined;
-  }
+function standInOf(definition: BotDefinition, models: Models, kept: StandIn): ActiveFallback | undefined {
+  const entry = modelChain(definition).slice(1).find((each) => each.model === kept.model);
+  const { provider, modelId } = modelRef(kept.model);
+  return entry && models.getModel(provider, modelId) ? { ...entry, why: kept.why, since: kept.since } : undefined;
 }
 
 export interface BotEnvironment {
@@ -296,9 +283,9 @@ export class Bot implements WakeTarget {
   readonly #submissionAt = new Map<string, Address>();
   #lastError: { at: number; error: string; over?: number } | undefined;
   #activeFallback: ActiveFallback | undefined;
+  readonly #unanswered = new Set<string>();
   #takenOver: { run: string; answers: readonly string[] } | undefined;
   readonly #typingAtEnd = new Map<string, Typing>();
-  #recheckFallback = false;
   #switchQueue: Promise<void> = Promise.resolve();
   #mayCarryOn = false;
   #carriedOnAt = 0;
@@ -402,14 +389,13 @@ export class Bot implements WakeTarget {
             if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
             this.#mayCarryOn = false;
             this.#carryOnAfter = false;
-            if (!this.#agent.runInputs && this.#activeFallback) await this.#recheckHigherPriorityNow();
+            await this.#chooseModel();
             return;
           }
           this.#lastError = { at: endedAt, error };
           this.#print("agent run failed", { error });
           await this.#tellEndedNow(ran, error, endedAt);
           await this.#takeOver();
-          if (!this.#agent.runInputs && this.#recheckFallback && this.#activeFallback) await this.#recheckHigherPriorityNow();
         }),
       );
     });
@@ -457,22 +443,14 @@ export class Bot implements WakeTarget {
     await addMissingColumns(sql, ADDED_COLUMNS);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
     const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
-    const savedFallback = parseActiveFallback((await sql.get<{ value: string }>("SELECT value FROM bot_state WHERE key = 'active_fallback'"))?.value, definition);
-    const activeFallback =
-      savedFallback && env.models.getModel(modelRef(savedFallback.model).provider, modelRef(savedFallback.model).modelId) ? savedFallback : undefined;
-    if (!activeFallback && (await sql.get("SELECT 1 AS x FROM bot_state WHERE key = 'active_fallback'"))) {
-      await sql.run("DELETE FROM bot_state WHERE key = 'active_fallback'");
-    }
-    const startModel = activeFallback?.model ?? definition.model;
-    const startThinking = activeFallback?.thinking ?? definition.thinking;
-
+    const start: { fallback?: ActiveFallback | undefined } = {};
     let bot: Bot | undefined;
     const self = () => {
       if (!bot) throw new Error("the bot is still starting");
       return bot;
     };
     const current = () => (bot ? bot.#definition : definition);
-    const currentModel = () => (bot ? bot.#activeModel() : startModel);
+    const currentModel = () => (bot ? bot.#activeModel() : (start.fallback?.model ?? definition.model));
     const settings = () => current().settings;
     const judge = createJudge(definition.judge, env.models, currentModel);
     const ownJudge = createJudge("main", env.models, currentModel)!;
@@ -617,8 +595,12 @@ export class Bot implements WakeTarget {
       ...(env.availability ? { availability: env.availability } : {}),
       modelBack: (failing, now, switched) => self().#modelBack(failing, now, switched),
       ...(env.cacheWarming ? { cacheWarming: env.cacheWarming } : {}),
-      model: startModel,
-      thinking: startThinking,
+      model: definition.model,
+      thinking: definition.thinking,
+      standIn: (kept) => {
+        start.fallback = standInOf(definition, env.models, kept);
+        return start.fallback && { model: start.fallback.model, thinking: start.fallback.thinking ?? definition.thinking };
+      },
       compaction: () => settings().compaction,
       workspace: paths.workspace,
       shellEnv,
@@ -701,7 +683,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined, activeFallback });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined, activeFallback: start.fallback });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -749,6 +731,15 @@ export class Bot implements WakeTarget {
         unlinkSync(paths.firstWake);
       }
       await gateway.start(bot, adapters);
+      if (start.fallback) {
+        const { model: active, why, since } = start.fallback;
+        const chain = modelChain(definition).map(({ model }) => model);
+        for (const model of chain.slice(0, chain.indexOf(active))) {
+          const { provider, modelId } = modelRef(model);
+          bot.#unanswered.add(model);
+          env.availability?.watch(provider, modelId, { cause: "limit", error: why, since });
+        }
+      }
       await agent.resume();
       bot.#restoreTyping();
       if (agent.retry) bot.#tellStuck();
@@ -760,26 +751,24 @@ export class Bot implements WakeTarget {
       if (env.availability) {
         bot.#unlisten.push(
           env.availability.onWorks((provider, model, ended) => {
+            bot!.#unanswered.delete(`${provider}/${model}`);
             void bot!.#enqueue(async () => {
-              const before = bot!.#activeModel();
-              if (bot!.#activeFallback) await bot!.#recheckHigherPriorityNow();
-              await bot!.#carryOn(bot!.#activeModel() === before ? provider : undefined);
+              const changed = ended.length > 0 && (await bot!.#chooseModel());
+              await bot!.#carryOn(changed ? undefined : provider, changed);
             });
             void bot!.#childrenBack(`${provider}/${model}`, ended);
           }),
           env.availability.onLoginsChanged(() => {
+            bot!.#unanswered.clear();
             void bot!.#enqueue(async () => {
-              if (bot!.#activeFallback) await bot!.#recheckHigherPriorityNow();
-              await bot!.#carryOn();
+              await bot!.#carryOn(undefined, await bot!.#chooseModel());
             });
             watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#activeModel()), bot!.#activeModel());
           }),
           env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
           env.availability.keepChecking((provider, model, all) => bot!.#shouldKeepChecking(provider, model, all)),
         );
-        if (bot.#activeFallback) env.availability.ensureChecking();
         if (bot.#mayCarryOn) void bot!.#enqueue(() => bot!.#carryOn());
-        else if (bot.#activeFallback && !agent.runInputs) void bot!.#enqueue(() => bot!.#recheckHigherPriorityNow());
         watchChildren(env.availability, stoppedChildren(agent.children, bot.#activeModel()), bot.#activeModel());
       }
       await timers.start();
@@ -826,7 +815,13 @@ export class Bot implements WakeTarget {
     this.#print("bot stopped");
   }
 
-  async applyDefinition(next: BotDefinition): Promise<void> {
+  applyDefinition(next: BotDefinition): Promise<void> {
+    const applied = this.#switchQueue.then(() => this.#apply(next));
+    this.#switchQueue = applied.catch(() => {});
+    return applied;
+  }
+
+  async #apply(next: BotDefinition): Promise<void> {
     const before = this.#definition;
     const beforeFallback = this.#activeFallback;
     for (const channel of next.channels) {
@@ -834,20 +829,16 @@ export class Bot implements WakeTarget {
       if (this.#mustMake(channel, next.name)) await validateChannel(channel);
       else if (!isDeepStrictEqual(old?.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
     }
-    const primaryChanged = before.model !== next.model || before.thinking !== next.thinking;
-    const matchedEntry = !primaryChanged && beforeFallback ? next.fallback?.find((entry) => entry.model === beforeFallback.model) : undefined;
-    const nextFallback: ActiveFallback | undefined = matchedEntry
-      ? { model: matchedEntry.model, ...(matchedEntry.thinking === undefined ? {} : { thinking: matchedEntry.thinking }), why: beforeFallback!.why, since: beforeFallback!.since }
-      : undefined;
-    const targetModel = nextFallback ? nextFallback.model : next.model;
-    const targetThinking = nextFallback ? (nextFallback.thinking ?? next.thinking) : next.thinking;
+    const kept = beforeFallback && before.model === next.model ? standInOf(next, this.#env.models, beforeFallback) : undefined;
+    this.#activeFallback = kept;
     try {
-      await this.#configureModel(targetModel, targetThinking);
+      await this.#configureModel(kept?.model ?? next.model, kept?.thinking ?? next.thinking);
       this.#wakeFrom = wakeFromSets(next);
       await this.#configureChannels(next);
     } catch (error) {
       this.#wakeFrom = wakeFromSets(before);
-      const restoreErrors = await this.#restoreDefinition(before, beforeFallback);
+      this.#activeFallback = beforeFallback;
+      const restoreErrors = await this.#restoreDefinition(before);
       if (restoreErrors.length) {
         const detail = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
         throw new AggregateError([error, ...restoreErrors], `${detail(error)}; restoring the previous definition failed: ${restoreErrors.map(detail).join("; ")}`);
@@ -855,19 +846,12 @@ export class Bot implements WakeTarget {
       throw error;
     }
     this.#definition = next;
-    if (!isDeepStrictEqual(beforeFallback, nextFallback)) {
-      this.#activeFallback = nextFallback;
-      await this.#saveActiveFallback(nextFallback);
-    }
     if (before.judge !== next.judge) this.#judge = createJudge(next.judge, this.#env.models, () => this.#activeModel());
-    if (before.model !== next.model) void this.#enqueue(() => this.#carryOn());
-    if (!isDeepStrictEqual(before.fallback, next.fallback)) {
-      this.#env.availability?.ensureChecking();
-      if (!this.#activeFallback && next.fallback?.length && heldModel(this.#env.availability, next.model)?.cause === "limit") {
-        void this.#enqueue(() => this.#tryFallbackFromCurrent());
-      } else if (this.#activeFallback) {
-        void this.#enqueue(() => this.#recheckHigherPriorityNow());
-      }
+    if (before.model !== next.model || !isDeepStrictEqual(before.fallback, next.fallback)) {
+      void this.#enqueue(async () => {
+        const changed = await this.#chooseModel();
+        await this.#carryOn(undefined, changed);
+      });
     }
     this.#print("definition applied", { name: next.name, model: next.model, judge: next.judge, channels: next.channels.map((channel) => channel.id) });
   }
@@ -876,7 +860,7 @@ export class Bot implements WakeTarget {
     const next = liveModel(model, thinking);
     if (this.#live.model === next) return;
     this.#live.model = undefined;
-    await this.#agent.configure(model, thinking);
+    await this.#agent.configure(model, thinking, this.#standIn());
     this.#live.model = next;
     this.#idleCache.look();
   }
@@ -911,11 +895,9 @@ export class Bot implements WakeTarget {
     }
   }
 
-  async #restoreDefinition(definition: BotDefinition, fallback: ActiveFallback | undefined): Promise<unknown[]> {
+  async #restoreDefinition(definition: BotDefinition): Promise<unknown[]> {
     const errors: unknown[] = [];
-    const model = fallback?.model ?? definition.model;
-    const thinking = fallback?.thinking ?? definition.thinking;
-    await this.#configureModel(model, thinking).catch((error) => errors.push(error));
+    await this.#configureModel(this.#activeModel(), this.#activeThinking()).catch((error) => errors.push(error));
     await this.#configureChannels(definition, errors);
     return errors;
   }
@@ -1119,7 +1101,6 @@ export class Bot implements WakeTarget {
     more: { person?: boolean; command?: string; dm?: boolean; told?: string } = {},
   ): Promise<Delivered> {
     const again = await this.#agent.submitted(id);
-    if (!this.#agent.runInputs && this.#recheckFallback && this.#activeFallback) await this.#enqueue(() => this.#recheckHigherPriorityNow());
     const channel = place === undefined ? undefined : this.#gateway.channels.find((each) => each.owns(place));
     await this.#configureModel(this.#activeModel(), callThinking(this.#activeThinking(), channel?.live));
     const down = this.#gateway.downChannels.filter((channel) => channel.reason !== undefined && channel.id !== more.told);
@@ -1210,16 +1191,19 @@ export class Bot implements WakeTarget {
     return this.#activeFallback?.thinking ?? this.#definition.thinking;
   }
 
-  #higherPriorityModels(): string[] {
-    if (!this.#activeFallback || !this.#definition.fallback?.length) return [];
-    const chain = modelChain(this.#definition);
-    const index = chain.findIndex((entry) => entry.model === this.#activeFallback!.model);
-    return index <= 0 ? [] : chain.slice(0, index).map((entry) => entry.model);
+  #standIn(): StandIn | undefined {
+    return this.#activeFallback && { model: this.#activeFallback.model, why: this.#activeFallback.why, since: this.#activeFallback.since };
+  }
+
+  #rank(model: string): number {
+    return modelChain(this.#definition).findIndex((entry) => entry.model === model);
   }
 
   #shouldKeepChecking(provider: string, model: string, all: boolean): boolean {
     const held = `${provider}/${model}`;
-    return this.#higherPriorityModels().some((candidate) => candidate === held || (all && candidate.startsWith(`${provider}/`)));
+    if (!this.#activeFallback) return false;
+    const above = modelChain(this.#definition).slice(0, this.#rank(this.#activeFallback.model));
+    return above.some(({ model: candidate }) => candidate === held || (all && candidate.startsWith(`${provider}/`)));
   }
 
   #enqueue(work: () => Promise<void>): Promise<void> {
@@ -1228,122 +1212,52 @@ export class Bot implements WakeTarget {
     return next;
   }
 
-  async #saveActiveFallback(fallback: ActiveFallback | undefined): Promise<void> {
-    if (!fallback) {
-      await this.#sql.run("DELETE FROM bot_state WHERE key = 'active_fallback'");
-      return;
-    }
-    await this.#sql.run(
-      "INSERT INTO bot_state (key, value) VALUES ('active_fallback', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      JSON.stringify(fallback),
-    );
-  }
-
-  async #pickModel(options: { excluding?: string } = {}): Promise<{ entry: FallbackModel; why: string } | undefined> {
-    const chain = modelChain(this.#definition);
-    const used = await this.#agent.contextUsed();
-    const availableByProvider = new Map<string, ReturnType<typeof availableModels>>();
-    const availableFor = (provider: string): ReturnType<typeof availableModels> => {
-      let cached = availableByProvider.get(provider);
-      if (!cached) {
-        cached = availableModels(this.#env.models, provider);
-        availableByProvider.set(provider, cached);
-      }
-      return cached;
-    };
-    const skipped: { model: string; why: string }[] = [];
-    for (const entry of chain) {
-      if (entry.model === options.excluding) {
-        const hold = heldModel(this.#env.availability, entry.model);
-        skipped.push({ model: entry.model, why: hold ? skipReason(hold) : "usage limit reached" });
-        continue;
-      }
-      const hold = heldModel(this.#env.availability, entry.model);
-      if (hold) {
-        skipped.push({ model: entry.model, why: skipReason(hold) });
-        continue;
-      }
-      const { provider, modelId } = modelRef(entry.model);
-      if (!this.#env.models.getModel(provider, modelId)) {
-        skipped.push({ model: entry.model, why: "unknown model" });
-        continue;
-      }
-      const checked = await availableFor(provider);
-      if (checked.status !== "ok") {
-        skipped.push({ model: entry.model, why: checked.status === "timeout" ? "availability check timed out" : "availability check failed" });
-        continue;
-      }
-      if (!checked.ids.has(modelId)) {
-        skipped.push({ model: entry.model, why: "not signed in" });
-        continue;
-      }
-      const { compactAt } = this.#agent.compactLimits(entry.model);
-      if (!(used < compactAt)) {
-        skipped.push({ model: entry.model, why: "context too large" });
-        continue;
-      }
-      return { entry, why: fallbackWhy(skipped, this.#definition.model) };
-    }
-    return undefined;
-  }
-
-  async #switchModel(entry: FallbackModel, why: string, from: string): Promise<void> {
-    const isPrimary = entry.model === this.#definition.model;
-    const thinking = isPrimary ? this.#definition.thinking : (entry.thinking ?? this.#definition.thinking);
-    const fallback: ActiveFallback | undefined = isPrimary
-      ? undefined
-      : { model: entry.model, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }), why, since: Date.now() };
-    this.#live.model = undefined;
-    await this.#agent.switchModel(entry.model, thinking, { from, why: isPrimary ? "higher-priority model available" : why });
-    this.#activeFallback = fallback;
-    await this.#saveActiveFallback(fallback);
-    this.#live.model = liveModel(entry.model, thinking);
-    this.#recheckFallback = false;
-    this.#idleCache.look();
-    if (fallback) this.#env.availability?.ensureChecking();
-    this.#print(isPrimary ? "returned to primary model" : "switched to fallback model", { from, to: entry.model, ...(isPrimary ? {} : { why }) });
-  }
-
-  async #recheckHigherPriorityNow(): Promise<void> {
-    if (!this.#activeFallback) {
-      this.#recheckFallback = false;
-      return;
-    }
-    if (this.#agent.runInputs !== undefined) {
-      this.#recheckFallback = true;
-      return;
-    }
-    const chain = modelChain(this.#definition);
-    const currentIndex = chain.findIndex((entry) => entry.model === this.#activeFallback!.model);
-    if (currentIndex <= 0) {
-      this.#recheckFallback = false;
-      return;
-    }
-    const picked = await this.#pickModel();
-    if (!picked) {
-      this.#recheckFallback = false;
-      return;
-    }
-    if (this.#agent.runInputs !== undefined) {
-      this.#recheckFallback = true;
-      return;
-    }
-    const pickedIndex = chain.findIndex((entry) => entry.model === picked.entry.model);
-    if (pickedIndex < 0 || pickedIndex >= currentIndex) {
-      this.#recheckFallback = false;
-      return;
-    }
-    await this.#switchModel(picked.entry, picked.why, this.#activeFallback.model);
-  }
-
-  async #tryFallbackFromCurrent(): Promise<void> {
-    if (!this.#definition.fallback?.length || this.#agent.runInputs !== undefined) return;
+  async #chooseModel(atLimit = false): Promise<boolean> {
     const active = this.#activeModel();
-    const hold = heldModel(this.#env.availability, active);
-    if (!hold || hold.cause !== "limit") return;
-    const picked = await this.#pickModel({ excluding: active });
-    if (!picked || picked.entry.model === active || this.#agent.runInputs !== undefined) return;
-    await this.#switchModel(picked.entry, picked.why, active);
+    const limited = atLimit || heldModel(this.#env.availability, active)?.cause === "limit";
+    const skipped: { model: string; why: string }[] = [];
+    const lookups = new Map<string, ReturnType<typeof availableModels>>();
+    for (const entry of modelChain(this.#definition)) {
+      if (entry.model === active && !limited) return false;
+      const why = entry.model === active ? "usage limit reached" : await this.#cannotTake(entry.model, lookups);
+      if (why !== undefined) {
+        skipped.push({ model: entry.model, why });
+        continue;
+      }
+      if (!limited && this.#agent.runInputs !== undefined) return false;
+      await this.#switchModel(entry, fallbackWhy(skipped, this.#definition.model));
+      return true;
+    }
+    return false;
+  }
+
+  async #cannotTake(model: string, lookups: Map<string, ReturnType<typeof availableModels>>): Promise<string | undefined> {
+    const hold = heldModel(this.#env.availability, model);
+    if (hold) return skipReason(hold);
+    if (this.#unanswered.has(model)) return "usage limit reached";
+    const { provider, modelId } = modelRef(model);
+    if (!this.#env.models.getModel(provider, modelId)) return "unknown model";
+    const lookup = lookups.get(provider) ?? availableModels(this.#env.models, provider);
+    lookups.set(provider, lookup);
+    const available = await lookup;
+    if (available.status !== "ok") return available.status === "timeout" ? "availability check timed out" : "availability check failed";
+    if (!available.ids.has(modelId)) return "not signed in";
+    return (await this.#agent.contextUsed()) < this.#agent.compactLimits(model).compactAt ? undefined : "context too large";
+  }
+
+  async #switchModel(entry: FallbackModel, why: string): Promise<void> {
+    const before = this.#activeFallback;
+    const from = this.#activeModel();
+    const primary = entry.model === this.#definition.model;
+    this.#activeFallback = primary ? undefined : { ...entry, why, since: Date.now() };
+    try {
+      await this.#configureModel(this.#activeModel(), this.#activeThinking());
+    } catch (error) {
+      this.#activeFallback = before;
+      throw error;
+    }
+    if (!primary) this.#env.availability?.ensureChecking();
+    this.#print(primary ? "returned to primary model" : "switched to fallback model", { from, to: entry.model, ...(primary ? {} : { why }) });
   }
 
   async #stuck(): Promise<void> {
@@ -1364,23 +1278,17 @@ export class Bot implements WakeTarget {
 
   async #tellEndedNow(inputs: readonly string[], error: string, endedAt: number): Promise<void> {
     const ended = endedBy(error);
-    const failedModel = stopOf(error)?.model ?? (await this.#agent.lastErrorModel().catch(() => undefined)) ?? this.#activeModel();
-    if (ended === "noUsage" && this.#definition.fallback?.length) {
-      const active = this.#activeModel();
-      if (failedModel !== active && !heldModel(this.#env.availability, active)) {
-        this.#mayCarryOn = true;
-        this.#carryOnAfter = false;
-        await this.#carryOn(undefined, true);
-        return;
+    const failedModel = stopOf(error)?.model ?? this.#activeModel();
+    const changed = await this.#chooseModel(ended === "noUsage");
+    const active = this.#activeModel();
+    if (carriesOn(ended) && active !== failedModel && !heldModel(this.#env.availability, active)) {
+      if (!changed) {
+        this.#live.model = undefined;
+        await this.#configureModel(active, this.#activeThinking());
       }
-      const picked = await this.#pickModel({ excluding: failedModel });
-      if (picked) {
-        await this.#switchModel(picked.entry, picked.why, failedModel);
-        this.#mayCarryOn = true;
-        this.#carryOnAfter = false;
-        await this.#carryOn(undefined, true);
-        return;
-      }
+      this.#mayCarryOn = true;
+      this.#carryOnAfter = false;
+      return this.#carryOn(undefined, true);
     }
     const again = this.#carryOnAfter;
     this.#carryOnAfter = false;

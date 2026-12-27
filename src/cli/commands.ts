@@ -106,7 +106,7 @@ const status = Command.make("status", {}, () =>
               ? `next check ${hold.next === undefined ? "now" : time(hold.next)}`
               : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd)}`;
       const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
-      const state = hold.passive ? "checked for the children that stopped for it" : "held";
+      const state = !hold.passive ? "held" : hold.children.length > 0 ? "checked for the children that stopped for it" : "checked for a bot that is on a fallback for it";
       yield* Console.log(`model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: ${state}, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`);
     }
   }),

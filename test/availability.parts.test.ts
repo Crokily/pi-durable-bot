@@ -6,6 +6,7 @@ import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-s
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Availability, CHECKS_MS, causeOf, COSTLY_MS, type Failing, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, mayHaveCost, PING_MS, priced, readFailing, readTries } from "../src/agent/availability.ts";
+import { availableModels } from "../src/bot/bot.ts";
 import { readDefinition } from "../src/bot/definition.ts";
 import { renderModelBack, renderModelReturn } from "../src/bot/prompt.ts";
 import { carriesOn, endedBy, endedLine, GAVE_UP, noUsageLeft, OUTAGE_LINES, outageLines, stopError, stopOf, TOO_SLOW, waitingLine } from "../src/core/outage.ts";
@@ -959,5 +960,32 @@ describe("the note the agent reads when its model answers again", () => {
     const note = renderModelBack(failing([{ at: at - MINUTE, error: "401: the login expired" }, { at, error: TOO_SLOW }]), [], at + MINUTE, status);
     expect(note).toMatch(/\n2 runs ended without an answer: .+ \(401: the login expired\); .+ \(Pots stopped trying: 3 requests .+ may have cost money\)\. The wakes of those runs are earlier in this conversation, with no answer\.\n/);
     expect(note).not.toContain(".).");
+  });
+});
+
+describe("fallback availability checks", () => {
+  it("distinguishes signed-out providers, timeouts (even when signal is ignored), and failures", async () => {
+    const ok = { getAvailable: async () => [{ id: "helper" }] } as unknown as Models;
+    expect(await availableModels(ok, "fake", 100)).toEqual({ status: "ok", ids: new Set(["helper"]) });
+
+    const signedOut = { getAvailable: async () => [] } as unknown as Models;
+    expect(await availableModels(signedOut, "locked", 100)).toEqual({ status: "ok", ids: new Set() });
+
+    const hung = { getAvailable: () => new Promise(() => {}) } as unknown as Models;
+    expect(await availableModels(hung, "slow", 20)).toEqual({ status: "timeout" });
+
+    const aborted = {
+      getAvailable: (_provider: string, options?: { signal?: AbortSignal }) =>
+        new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal!.reason));
+        }),
+    } as unknown as Models;
+    expect(await availableModels(aborted, "slow", 20)).toEqual({ status: "timeout" });
+
+    const broken = { getAvailable: async () => { throw new Error("boom"); } } as unknown as Models;
+    expect(await availableModels(broken, "broken", 100)).toEqual({ status: "failed" });
+
+    const throwing = { getAvailable: () => { throw new Error("sync boom"); } } as unknown as Models;
+    expect(await availableModels(throwing, "broken", 100)).toEqual({ status: "failed" });
   });
 });

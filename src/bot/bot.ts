@@ -21,7 +21,7 @@ import type { WindowsLock } from "../windows/lock.ts";
 import type { OwnVnc } from "../windows/ultravnc.ts";
 import { createJudge } from "../agent/judge.ts";
 import { Mcp, type Seen } from "../agent/mcp.ts";
-import { modelRef, piLoginHelpers } from "../agent/models.ts";
+import { modelRef, piLoginHelpers, within } from "../agent/models.ts";
 import { openResources } from "../agent/resources.ts";
 import { CommandScopes, outlivingCommand, scopeSupport } from "../agent/scopes.ts";
 import type { CacheWarmingMode } from "../agent/warming.ts";
@@ -147,7 +147,19 @@ interface CarriedWaits {
 
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
 
-const FALLBACK_CHECK_MS = 5_000;
+const FALLBACK_CHECK_MS = 20_000;
+
+export async function availableModels(
+  models: Models,
+  provider: string,
+  wait = FALLBACK_CHECK_MS,
+): Promise<{ status: "ok"; ids: Set<string> } | { status: "timeout" | "failed" }> {
+  const signal = AbortSignal.timeout(wait);
+  const lookup = (async () => models.getAvailable(provider, { signal }))();
+  return within(lookup, wait)
+    .then((list) => (list === undefined ? ({ status: "timeout" } as const) : ({ status: "ok", ids: new Set(list.map((each) => each.id)) } as const)))
+    .catch(() => (signal.aborted ? ({ status: "timeout" } as const) : ({ status: "failed" } as const)));
+}
 
 function modelChain(definition: BotDefinition): FallbackModel[] {
   const seen = new Set<string>([definition.model]);
@@ -749,8 +761,9 @@ export class Bot implements WakeTarget {
         bot.#unlisten.push(
           env.availability.onWorks((provider, model, ended) => {
             void bot!.#enqueue(async () => {
+              const before = bot!.#activeModel();
               if (bot!.#activeFallback) await bot!.#recheckHigherPriorityNow();
-              await bot!.#carryOn(provider);
+              await bot!.#carryOn(bot!.#activeModel() === before ? provider : undefined);
             });
             void bot!.#childrenBack(`${provider}/${model}`, ended);
           }),
@@ -1263,14 +1276,11 @@ export class Bot implements WakeTarget {
   async #pickModel(options: { excluding?: string } = {}): Promise<{ entry: FallbackModel; why: string } | undefined> {
     const chain = modelChain(this.#definition);
     const used = await this.#agent.contextUsed();
-    const availableByProvider = new Map<string, Promise<Set<string>>>();
-    const availableFor = (provider: string): Promise<Set<string>> => {
+    const availableByProvider = new Map<string, ReturnType<typeof availableModels>>();
+    const availableFor = (provider: string): ReturnType<typeof availableModels> => {
       let cached = availableByProvider.get(provider);
       if (!cached) {
-        const signal = AbortSignal.timeout(FALLBACK_CHECK_MS);
-        cached = Promise.resolve(this.#env.models.getAvailable(provider, { signal }))
-          .then((list) => new Set(list.map((each) => each.id)))
-          .catch(() => new Set<string>());
+        cached = availableModels(this.#env.models, provider);
         availableByProvider.set(provider, cached);
       }
       return cached;
@@ -1292,7 +1302,12 @@ export class Bot implements WakeTarget {
         skipped.push({ model: entry.model, why: "unknown model" });
         continue;
       }
-      if (!(await availableFor(provider)).has(modelId)) {
+      const checked = await availableFor(provider);
+      if (checked.status !== "ok") {
+        skipped.push({ model: entry.model, why: checked.status === "timeout" ? "availability check timed out" : "availability check failed" });
+        continue;
+      }
+      if (!checked.ids.has(modelId)) {
         skipped.push({ model: entry.model, why: "not signed in" });
         continue;
       }

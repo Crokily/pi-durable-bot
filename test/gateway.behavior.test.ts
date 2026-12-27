@@ -1391,6 +1391,57 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
+  it("carries on a stopped run when onWorks of the fallback provider switches to a higher-priority model on another provider", async () => {
+    let midSignedIn = false;
+    let helperAttempts = 0;
+    model = await startFakeModel((request) => {
+      if (request.model === "coworker") {
+        return { fail: { status: 429, message: "you (alice) have reached your session usage limit, upgrade for higher limits", headers: { "retry-after": "3600" } } };
+      }
+      if (request.model === "helper") {
+        if (isPing(request)) {
+          if (!midSignedIn) {
+            midSignedIn = true;
+            writeFileSync(join(gateway.home, "pi", "auth.json"), JSON.stringify({ mid: { type: "api_key", key: "mid-key" } }));
+          }
+          return { text: "OK" };
+        }
+        helperAttempts++;
+        return spentReply();
+      }
+      return coworker(request);
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.02" } });
+    writeModels(
+      model.url,
+      [{ id: "coworker", contextWindow: 128_000 }],
+      {
+        mid: { baseUrl: model.url, api: "openai-completions", models: [{ id: "model", contextWindow: 128_000 }] },
+        backup: { baseUrl: model.url, api: "openai-completions", apiKey: "fake", models: [{ id: "helper", contextWindow: 128_000 }] },
+      },
+    );
+    writeBotJson({ fallback: ["mid/model", "backup/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    expect(helperAttempts).toBe(1);
+    expect(gateway.sent()[0]!.text).toBe(noUsageLine());
+
+    await waitFor(() => gateway.sent().length === 2, { what: "the reply carried on by mid/model", timeout: 30_000 });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] DM");
+    const switchToMid = gateway.output.findIndex((line) => line.message === "switched to fallback model" && line.from === "backup/helper" && line.to === "mid/model");
+    expect(switchToMid).toBeGreaterThanOrEqual(0);
+    const afterMid = gateway.output.slice(switchToMid + 1);
+    const carryAt = afterMid.findIndex((line) => line.message === "carrying on where the run stopped");
+    expect(carryAt).toBeGreaterThanOrEqual(0);
+    expect(afterMid[carryAt]!.model).toBe("mid/model");
+    const returnedAt = afterMid.findIndex((line) => line.message === "returned to primary model");
+    expect(returnedAt === -1 || carryAt < returnedAt).toBe(true);
+    expect(agentRequests(model).some((request) => request.model === "model")).toBe(true);
+    forget();
+  });
+
   it("writes invalid fallback errors to bot.json.error", async () => {
     model = await startFakeModel();
     gateway = new TestGateway({ model, moreModels: true });

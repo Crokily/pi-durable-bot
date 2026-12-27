@@ -279,15 +279,13 @@ O bot usa servidores [MCP](https://modelcontextprotocol.io) por meio do suporte 
 
 Mais em [docs/computer.md](docs/computer.md#mcp-servers): os comandos `pots mcp` e como fazer login.
 
-<a id="community-projects"></a>
+<a id="plugins"></a>
 
-## Projetos da comunidade
+## Plugins
 
-Feitos por outras pessoas; não fazem parte do Pots. Eles podem ler as conversas dos seus bots e usar suas chaves SSH, então rode só aquilo em que você confia.
+O [pots.sh/plugins](https://pots.sh/plugins) lista o que as pessoas fizeram para o Pots: apps, skills e ferramentas, cada um no repositório do próprio autor. Copie lá a mensagem de um plugin e mande para o seu bot. Ele lê o código, pergunta antes se algo parecer arriscado e instala. Listamos os plugins antes de verificá-los, então instale só aquilo em que você confia.
 
-- [Herbotz](https://github.com/hertz-hwang/herbotz), de hertz-hwang: um app nativo de Mac para os bots do seu Mac e dos seus servidores SSH. Converse com eles, leia as conversas deles em outros apps e edite as configurações e a memória.
-
-Fez algo para o Pots? Mostre no [nosso Discord](https://discord.gg/xuEDHaRts3).
+Fez algo para o Pots? [Coloque lá](docs/plugins.md).
 
 <a id="how-it-decides-to-act"></a>
 

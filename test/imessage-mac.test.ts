@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -31,6 +31,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   await channel.stop();
   await imsg.close();
   rmSync(dir, { recursive: true, force: true });
@@ -196,10 +197,13 @@ describe.skipIf(process.platform === "win32")("iMessage channel on the person's 
     expect(await heard(store, 1)).toMatchObject([{ person: { address: `imessage:unverified:${ALICE}` } }]);
   });
 
-  it("gives a photo with its file, and reads only files of Messages", async () => {
+  it("gives a photo with its file, also in a home folder behind a link, and reads only files of Messages", async () => {
+    mkdirSync(join(dir, "disk"));
+    symlinkSync(join(dir, "disk"), join(dir, "home"));
+    vi.stubEnv("HOME", join(dir, "home"));
     const store = sink();
     await channel.start(store);
-    const path = join(homedir(), "Library", "Messages", "Attachments", "a", "photo.jpg");
+    const path = join(dir, "home", "Library", "Messages", "Attachments", "a", "photo.jpg");
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, "a photo");
     imsg.add("\ufffc", { attachments: [{ transfer_name: "photo.jpg", mime_type: "image/jpeg", total_bytes: 7, original_path: path }] });

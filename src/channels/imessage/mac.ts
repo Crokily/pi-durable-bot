@@ -35,7 +35,6 @@ const JUST_BEFORE_MS = 10 * 60_000;
 const LOOKED_BACK = 200;
 const OUTCOME_AFTER_MS = [15_000, 45_000, 240_000];
 const OUTCOME_WITHIN_MS = 24 * 60 * 60_000;
-const ATTACHMENTS = join(homedir(), "Library", "Messages", "Attachments");
 const GROUP_NAMED = 2;
 const WATCH_ENDED = new Set(["watch.overflow", "error"]);
 
@@ -228,7 +227,8 @@ export class MacChannel extends Addresses implements ChannelAdapter {
 
   async fetchFile({ url }: FileInfo): Promise<Readable> {
     const path = url?.startsWith("file:") ? await realpath(fileURLToPath(url)) : "";
-    if (!path.startsWith(`${ATTACHMENTS}${sep}`)) throw new Error(`not a file of Messages: ${url}`);
+    const attachments = await realpath(join(homedir(), "Library", "Messages", "Attachments"));
+    if (!path.startsWith(`${attachments}${sep}`)) throw new Error(`not a file of Messages: ${url}`);
     return createReadStream(path);
   }
 

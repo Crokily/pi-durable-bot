@@ -1,11 +1,11 @@
 ---
 name: imessage-channel
-description: iMessage for a Pots bot, through a phone number of its own at Photon. Who can use it (people who write from an iPhone, iPad or Mac), what Photon costs and sees, how to connect it yourself (the person approves one link), adding people, and files, edits, polls and effects with call. Use when you connect iMessage, or need more there than plain text.
+description: iMessage for a Pots bot, through Photon. Who can use it (people who write from an iPhone, iPad or Mac), what Photon costs and sees, how to connect it yourself (the person approves one link), adding people, and files, edits, polls and effects with call. Use when you connect iMessage, or need more there than plain text.
 ---
 
 # iMessage
 
-You get a phone number of your own, and people have you as a contact in Messages. The number is Photon's, a company in San Francisco whose Macs send and receive for you. To read or answer the person's own iMessages is another job, not this channel. It is a preview: Photon marks its API as one too.
+People talk with you in Messages, in a DM each. Photon, a company in San Francisco, sends and receives for you on its Macs, and gives each person a number to write to. You are a contact of your own there, not the person's account: to read or answer their own iMessages is another job, not this channel. It is a preview: Photon marks its API as one too.
 
 ## Before you connect
 
@@ -13,7 +13,8 @@ Tell the person these, and let them decide:
 
 - They need an iPhone, iPad or Mac to write to you. There is no iMessage on Android.
 - What you write to each other passes through Photon.
-- Photon is free for up to 25 people, each in a DM with you. You cannot be added to a group; for that, Photon rents a number for $250 a month.
+- The number is Photon's, and other bots share it. It reaches you only from the phone number or email address you registered. Someone they pass it on to does not reach you, nor do they from another address of theirs.
+- Photon is free for up to 25 such addresses. You cannot be added to a group; for that, and for a number of your own that anyone can write to, Photon takes $250 a month.
 - Apple does not allow iMessage for commercial activities, and can block a number. For a bot that talks with a business's customers, take WhatsApp.
 
 ## Connect
@@ -34,11 +35,11 @@ Tell the person these, and let them decide:
    ```
    It connects within a few seconds: the gateway's output says `channel connected`, or `channel connect failed` with why.
 5. **The person.** `call imessage "POST platforms/imessage/assignments" {"handle": "<what Messages sends from, a phone number as +61…>", "firstName": "…"}`. The answer's `assignedPhoneNumber` is the number they write to.
-6. **The first message is theirs**; until then Photon refuses yours. Give them the number and ask for a "hi". It is right when the number turns blue in Messages; green is an SMS to a US number, which can cost them. When it comes, answer, and send your contact card (a `.vcf` file with your name, picture and that number), so that they see you and not a number.
+6. **The first message is theirs**; until then Photon refuses yours. Give them the number and ask for a "hi". It is right when the number turns blue in Messages; green is an SMS to a US number, which can cost them. When it comes, answer, and send them your contact card (a `.vcf` file with your name, picture and that number), so that they see you and not a number.
 
 ## More people
 
-Only people you registered reach you, so the channel needs no `wakeFrom`. Register someone new as in step 5 and pass on the number in the answer: it can be another one than you have for the others. `GET platforms/imessage/assignments` lists them, and `DELETE platforms/imessage/assignments/<id>` ends one.
+Only people you registered reach you, so the channel needs no `wakeFrom`. Register someone new as in step 5 and give them the number in the answer: it can be another one than the others write to. `GET platforms/imessage/assignments` lists them, and `DELETE platforms/imessage/assignments/<id>` ends one.
 
 ## What is different there
 

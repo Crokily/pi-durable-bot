@@ -39,9 +39,9 @@ export async function fakePhoton() {
     if (headers.authorization !== `Bearer ${accepted}`) return problem(401, "NOT_AUTHENTICATED", "The key is not valid.");
     if (method === "GET" && path === "") return { status: 200, json: { projectId: PROJECT } };
     if (method === "GET" && path === "messages") {
-      const { direction } = query;
+      const { direction, updatedSince = "" } = query;
       if (direction !== undefined && direction !== "received" && direction !== "sent") return problem(422, "VALIDATION_FAILED", `query /direction: Invalid option: ${direction}`);
-      return { status: 200, json: { items: messages.filter(({ sentBy }) => direction === undefined || (sentBy.kind === "agent") === (direction === "sent")), nextPageToken: null } };
+      return { status: 200, json: { items: messages.filter(({ sentBy, updatedAt }) => updatedAt >= updatedSince && (direction === undefined || (sentBy.kind === "agent") === (direction === "sent"))), nextPageToken: null } };
     }
     if (method === "POST" && path === "messages") {
       const key = headers["idempotency-key"] as string | undefined;
@@ -63,6 +63,8 @@ export async function fakePhoton() {
     const [, id, content] = /^attachments\/(\w+)(\/content)?$/.exec(path) ?? [];
     const file = id && files.get(id);
     if (file) return content ? { status: 200, bytes: file.bytes } : { status: 200, json: { id, filename: file.filename, contentType: file.contentType, sizeBytes: file.bytes.length } };
+    const message = method === "GET" && messages.find((each) => path === `messages/${each.id}`);
+    if (message) return { status: 200, json: message };
     if (/^messages\/\w+$/.test(path) && (method === "DELETE" || method === "PATCH")) return { status: 202 };
     return problem(404, "NOT_FOUND", `no route ${method} ${path}`);
   };
@@ -115,6 +117,10 @@ export async function fakePhoton() {
     script: (...answers: Answer[]) => void scripted.push(...answers),
     push(...more: Record<string, any>[]) {
       for (const event of more) {
+        const { object } = event.data;
+        const known = messages.findIndex(({ id }) => id === object?.id);
+        if (known >= 0 && messages[known]!.updatedAt < object.updatedAt) messages[known] = object;
+        if (known < 0 && object?.content && object.content.type !== "typing") messages.push(object);
         events.push({ seq: ++seq, event });
         for (const socket of live) socket.emit("delivery", event, { seq });
       }
@@ -164,6 +170,10 @@ let events = 1;
 export function event(type: string, object: Record<string, unknown> | undefined, data: Record<string, unknown> = {}, source = "imessage.photon") {
   return { id: `pho_evt_${events++}`, apiVersion: "2026-07-01", type, source, timestamp: SAID_AT, data: { projectId: PROJECT, ...(object ? { object } : {}), ...data } };
 }
+
+export const LATER = "2026-12-26T11:19:58.000Z";
+export const edited = (content: string | Record<string, unknown>, more: Record<string, unknown> = {}, actorId = PERSON.id) => event("message.updated", { ...said(content), updatedAt: LATER, ...more }, { actorId });
+export const deleted = (content: string | Record<string, unknown>, more: Record<string, unknown> = {}) => event("message.deleted", { ...said(content), updatedAt: LATER, deletedAt: LATER, ...more }, { actorId: PERSON.id });
 
 export const received = (content: string | Record<string, unknown>, more: Record<string, unknown> = {}) => event("message.received", said(content, more));
 

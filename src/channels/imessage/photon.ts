@@ -55,6 +55,8 @@ export interface PhotonMessage {
   parentMessageId?: string;
   content: PhotonContent;
   createdAt: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
   metadata?: { transport?: string };
   sentBy?: PhotonUser;
   receivedBy?: PhotonUser;

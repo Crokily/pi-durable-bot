@@ -10,7 +10,7 @@ import type { PlaceWake } from "../src/core/wake.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
 import { FILES_DIR, SETTINGS } from "./support/core.ts";
 import { WAIT_MS } from "./support/limits.ts";
-import { ALICE, BROKEN, event, fakePhoton, KEY, LINE, ours, PERSON, PROJECT, received, REFUSED, said, SAID_AT, SPACE } from "./support/photon.ts";
+import { ALICE, BROKEN, deleted, edited, event, fakePhoton, KEY, LATER, LINE, ours, PERSON, PROJECT, received, REFUSED, said, SAID_AT, SPACE } from "./support/photon.ts";
 
 let dir: string;
 let photon: Awaited<ReturnType<typeof fakePhoton>>;
@@ -77,12 +77,16 @@ async function started(...events: Record<string, unknown>[]) {
   return store;
 }
 
+const all = async (raw: unknown) =>
+  (await channel.translate(JSON.parse(JSON.stringify(raw)))).map(({ raw: kept, ...rest }) => {
+    expect(kept).toBeDefined();
+    return rest;
+  });
+
 const says = async (raw: unknown) => {
-  const [happening, ...more] = await channel.translate(JSON.parse(JSON.stringify(raw)));
+  const [happening, ...more] = await all(raw);
   expect(more).toEqual([]);
-  const { raw: kept, ...rest } = happening!;
-  expect(kept).toBeDefined();
-  return rest;
+  return happening!;
 };
 
 describe("iMessage channel: config", () => {
@@ -152,7 +156,7 @@ describe("iMessage channel: receiving", () => {
     await started(received("hi"));
   });
 
-  it("starts from now when the bot moves to another project, and leaves alone a typing sign and events of the project's other platforms", async () => {
+  it("starts from now when the bot moves to another project, and leaves alone the events of the project's other platforms", async () => {
     await started(received("hi"));
     await channel.stop();
     writeFileSync(join(dir, "channels", "imessage.json"), JSON.stringify({ ...state(), project: "pho_prj_other" }));
@@ -160,16 +164,16 @@ describe("iMessage channel: receiving", () => {
     const store = sink();
     await channel.start(store);
     expect(photon.subscribed.at(-1)!.startSeq).toBe(0);
-    const last = photon.push(event("message.received", said("an SMS"), {}, "sms.photon"), received({ type: "typing", active: true }));
+    const last = photon.push(event("message.received", said("an SMS"), {}, "sms.photon"));
     await vi.waitFor(() => expect(state().cursor).toBe(last));
     expect(store.stored).toEqual([]);
   });
 
-  it("reads what people wrote since the loss from the list of messages, under the IDs that the stream gives", async () => {
+  it("reads what people wrote and changed since the loss from the list of messages, under the IDs that the stream gives", async () => {
     const store = await started(received("both ways"));
-    photon.messages.push(said("both ways"), said("only in the list", { id: "pho_msg_in2" }));
+    photon.messages.push(said("only in the list", { id: "pho_msg_in2" }));
     await channel.backfill!(store, { since: Date.parse("2026-12-26T10:00:00Z"), read: async () => {}, signal: AbortSignal.timeout(WAIT_MS) });
-    expect(photon.calls.at(-1)!.query).toEqual({ createdSince: "2026-12-26T10:00:00.000Z", direction: "received", platform: "imessage", includeDeleted: "false", order: "asc", pageSize: "200" });
+    expect(photon.calls.at(-1)!.query).toEqual({ updatedSince: "2026-12-26T10:00:00.000Z", orderBy: "updated_at", order: "asc", direction: "received", platform: "imessage", pageSize: "200" });
     expect(store.stored.map(({ id }) => id)).toEqual(["message:pho_msg_in1", "message:pho_msg_in2"]);
     const [streamed, listed] = store.stored.map(({ raw }) => raw);
     expect(await says(listed)).toEqual({ ...(await says(streamed)), message: message("pho_msg_in2"), text: "only in the list" });
@@ -221,27 +225,30 @@ describe("iMessage channel: translate", () => {
     const on = { parentMessageId: "pho_msg_out1" };
     expect(await says(received(like, on))).toEqual({ kind: "reaction_added", at, place: expect.anything(), message: message("pho_msg_out1"), person: alice, fromMe: false, text: "‼️" });
     expect(await says(received({ type: "reaction", kind: "emoji", reaction: "☕" }, on))).toMatchObject({ kind: "reaction_added", text: "☕" });
-    expect(await says(event("message.deleted", said(like, on), { actorId: PERSON.id }))).toMatchObject({ kind: "reaction_removed", message: message("pho_msg_out1"), person: alice, text: "‼️" });
+    expect(await says(deleted(like, on))).toMatchObject({ kind: "reaction_removed", message: message("pho_msg_out1"), person: alice, text: "‼️" });
   });
 
   it("gives an edit, an unsend, and a vote in the bot's poll by the person who made it", async () => {
-    expect(await says(event("message.updated", said("fixed"), { actorId: PERSON.id }))).toMatchObject({ kind: "edit", message: message("pho_msg_in1"), person: alice, fromMe: false, text: "fixed" });
-    expect(await says(event("message.deleted", said("oops")))).toMatchObject({ kind: "delete", message: message("pho_msg_in1"), person: alice, fromMe: false });
-    expect(await says(event("message.updated", ours("fixed"), { actorId: LINE.id }))).toMatchObject({ kind: "edit", person: me, fromMe: true });
+    const first = { kind: "message", at, message: message("pho_msg_in1"), person: alice };
+    const later = Date.parse(LATER);
+    expect(await all(edited("fixed"))).toMatchObject([{ ...first, text: "fixed" }, { kind: "edit", at: later, message: message("pho_msg_in1"), person: alice, fromMe: false, text: "fixed" }]);
+    expect(await all(deleted("oops"))).toMatchObject([{ ...first, past: true }, { kind: "delete", at: later, message: message("pho_msg_in1"), person: alice, fromMe: false }]);
+    expect((await all(event("message.updated", ours("fixed", { updatedAt: LATER }), { actorId: LINE.id }))).at(-1)).toMatchObject({ kind: "edit", person: me, fromMe: true });
     const poll = { type: "poll", options: [{ id: "a", text: "Saturday" }, { id: "b", text: "Sunday" }], votes: [{ userId: PERSON.id, optionIds: ["b"] }] };
-    expect(await says(event("message.updated", ours(poll, { metadata: { transport: "imessage" } }), { actorId: PERSON.id }))).toMatchObject({ kind: "edit", message: message("pho_msg_out1"), person: alice, fromMe: false, text: "[poll]\n- Saturday (0 voted)\n- Sunday (1 voted)" });
+    expect((await all(event("message.updated", ours(poll, { updatedAt: LATER }), { actorId: PERSON.id }))).at(-1)).toMatchObject({ kind: "edit", message: message("pho_msg_out1"), person: alice, fromMe: false, text: "[poll]\n- Saturday (0 voted)\n- Sunday (1 voted)" });
   });
 
   it("gives what became of the bot's message, and what Photon could not do as a system event of the chat, with the person, so that a wakeFrom list lets it through", async () => {
     await started(received("hi"));
     expect(await says(event("message.delivered", ours("done")))).toMatchObject({ kind: "receipt", message: message("pho_msg_out1"), person: alice, text: "delivered" });
-    for (const content of [{ type: "reaction", kind: "native", reaction: "like" }, { type: "poll.vote" }]) {
-      expect(await channel.translate(event("message.accepted", ours(content, { parentMessageId: "pho_msg_in1" })))).toEqual([]);
-    }
+    const tapback = ours({ type: "reaction", kind: "native", reaction: "like" }, { parentMessageId: "pho_msg_in1" });
+    expect(await says(event("message.accepted", tapback))).toMatchObject({ kind: "state", message: message("pho_msg_in1"), text: "reaction sent" });
     const read = { spaceId: SPACE, read: { userId: PERSON.id, lastReadMessageId: "pho_msg_out1" } };
     expect(await says(event("space.reads.updated", undefined, read))).toMatchObject({ kind: "receipt", place: dm, message: message("pho_msg_out1"), person: alice, text: "read" });
-    const failed = ours("done", { status: "failed", failure: { code: "recipient_unreachable", message: "The recipient can't be reached." } });
-    expect(await says(event("message.failed", failed))).toMatchObject({ kind: "system", place: dm, message: message("pho_msg_out1"), person: alice, fromMe: false, text: "iMessage did not deliver this message: The recipient can't be reached. (recipient_unreachable)" });
+    const failed = ours("done", { status: "failed", failure: { code: "RECIPIENT_UNREACHABLE", title: "Recipient Unreachable" } });
+    expect(await says(event("message.failed", failed))).toMatchObject({ kind: "system", place: dm, message: message("pho_msg_out1"), person: alice, fromMe: false, text: "iMessage did not deliver this message: Recipient Unreachable (RECIPIENT_UNREACHABLE)" });
+    const unknown = ours("done", { failure: { code: "MESSAGE_SUBMISSION_UNKNOWN", title: "Message Submission Unknown" } });
+    expect((await says(event("message.failed", unknown))).text).toBe("Photon does not know whether this message went out: it may have gone through (a message may have been sent)");
     await channel.stop();
     await channel.start(sink({ logged: async (address) => (address === message("pho_msg_out1") ? [{}] : []) }));
     const late = { actorId: LINE.id, target: { messageId: "pho_msg_out1" }, error: { code: "MESSAGE_NOT_EDITABLE", title: "Message Not Editable" } };
@@ -250,7 +257,7 @@ describe("iMessage channel: translate", () => {
 
   it("keeps in the log only what no one said, and gives what it has no word for with its data", async () => {
     expect(await says(event("space.created", { id: SPACE, kind: "direct", name: null }))).toMatchObject({ kind: "state", place: { address: place, kind: "dm" }, text: "space.created" });
-    expect(await says(received({ type: "space.profile.share" }))).toMatchObject({ kind: "state", person: alice, text: "space.profile.share" });
+    for (const type of ["space.profile.share", "typing"]) expect(await says(received({ type }))).toMatchObject({ kind: "state", person: alice, text: type });
     expect(await says(received({ type: "hologram" }))).toMatchObject({ kind: "message", text: "[hologram]" });
     expect(await says(event("platform.connection.status.changed", { platform: "imessage", status: "disconnected" }))).toMatchObject({ kind: "other", text: "platform.connection.status.changed" });
   });
@@ -349,7 +356,7 @@ describe("iMessage channel in the gateway", () => {
       return { submission: "s" };
     };
     await opened.start({ name: "Coworker", isWorkingOn: () => false, deliver, responsibilities: async () => "" }, [channel]);
-    return { gateway: opened, wakes, close: async () => (await opened.stop(), await sql.close()) };
+    return { gateway: opened, wakes, sql, close: async () => (await opened.stop(), await sql.close()) };
   }
 
   it("posts once when the answer to a send was lost and the bot sends it again", async () => {
@@ -359,7 +366,23 @@ describe("iMessage channel in the gateway", () => {
     photon.script("lose the answer");
     await expect(running.send("s1", place, "Dinner at 7")).rejects.toThrow("it may have gone through");
     expect(await running.send("s1", place, "Dinner at 7")).toMatchObject({ message: message("pho_msg_sent1") });
-    expect(photon.messages.map(({ content }) => content.text)).toEqual(["Dinner at 7"]);
+    expect(photon.messages.filter(({ sentBy }) => sentBy.kind === "agent").map(({ content }) => content.text)).toEqual(["Dinner at 7"]);
+    await close();
+  });
+
+  it("takes what comes again as it is now: the words after an edit, and no wake for what was unsent, in any order", async () => {
+    const { wakes, sql, close } = await gateway();
+    const gone = { id: "pho_msg_gone" };
+    const early = { id: "pho_msg_early" };
+    const [then, later] = [received("send it to A"), edited("send it to B")];
+    photon.messages.push(later.data.object as never);
+    photon.push(received("book the flight", gone), deleted("book the flight", gone), deleted("call him", early), received("call him", early), then, later, received("done?", { id: "pho_msg_last" }));
+    const said = () => wakes.flatMap(({ events }) => events.map(({ kind, text }) => [kind, text]));
+    await vi.waitFor(() => expect(said().at(-1)).toEqual(["message", "done?"]));
+    expect(said()).toEqual([["message", "send it to B"], ["edit", "send it to B"], ["message", "done?"]]);
+    const rows = await sql.all<{ text: string; deleted: number }>("SELECT text, deleted_at IS NOT NULL AS deleted FROM gw_messages ORDER BY address");
+    expect(rows).toContainEqual({ text: "book the flight", deleted: 1 });
+    expect(rows).not.toContainEqual({ text: "call him", deleted: 0 });
     await close();
   });
 
@@ -367,9 +390,9 @@ describe("iMessage channel in the gateway", () => {
     const { wakes, close } = await gateway([`imessage:@${ALICE}`]);
     photon.push(received("hi"), received("a forged one", { id: "pho_msg_in2", metadata: { transport: "sms" } }));
     await vi.waitFor(() => expect(wakes).toHaveLength(1));
-    photon.push(event("message.failed", ours("done", { failure: { code: "message_expired", message: "It was not delivered in time." } })));
+    photon.push(event("message.failed", ours("done", { failure: { code: "MESSAGE_EXPIRED", title: "Message Expired" } })));
     await vi.waitFor(() => expect(wakes).toHaveLength(2));
-    expect(wakes.flatMap(({ events }) => events.map(({ kind, text }) => [kind, text]))).toEqual([["message", "hi"], ["system", "iMessage did not deliver this message: It was not delivered in time. (message_expired)"]]);
+    expect(wakes.flatMap(({ events }) => events.map(({ kind, text }) => [kind, text]))).toEqual([["message", "hi"], ["system", "iMessage did not deliver this message: Message Expired (MESSAGE_EXPIRED)"]]);
     await close();
   });
 });

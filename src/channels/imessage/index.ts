@@ -11,6 +11,7 @@ import {
   type ChannelSink,
   type FileInfo,
   type Happening,
+  MAY_HAVE_BEEN_SENT,
   type MissedMessages,
   NotSent,
   type PersonInfo,
@@ -48,7 +49,7 @@ const LISTED = 200;
 const TAPBACKS: Readonly<Record<string, string>> = { love: "❤️", like: "👍", dislike: "👎", laugh: "😂", emphasize: "‼️", question: "❓" };
 
 /** What Photon also gives as a message's content, but no one said: https://photon.codes/docs/beta/api-reference/messages/list-messages */
-const NOT_SAID = /^(?:message|space)\.|^(?:profile|poll\.vote)$/;
+const NOT_SAID = /^(?:message|space)\.|^(?:typing|profile|poll\.vote)$/;
 
 function settingsOf({ id, photon, secrets }: ChannelConfig): { project: string; secrets: string } {
   const project = (photon as { project?: unknown } | undefined)?.project;
@@ -114,18 +115,25 @@ class IMessageChannel implements ChannelAdapter {
   }
 
   async backfill(sink: ChannelSink, { since, signal }: MissedMessages): Promise<void> {
-    const query = { createdSince: new Date(since).toISOString(), direction: "received", platform: "imessage", includeDeleted: false, order: "asc", pageSize: LISTED };
+    const query = { updatedSince: new Date(since).toISOString(), orderBy: "updated_at", order: "asc", direction: "received", platform: "imessage", pageSize: LISTED };
     let pageToken: string | undefined;
     do {
       const page: { items: PhotonMessage[]; nextPageToken?: string | null } = await this.#started.get("messages", { ...query, ...(pageToken ? { pageToken } : {}) }, signal);
-      for (const object of page.items) await this.#take({ type: "message.received", timestamp: object.timestamps?.receivedAt ?? object.createdAt, data: { object } }, sink);
+      for (const object of page.items) await this.#store({ type: "message.received", timestamp: object.timestamps?.receivedAt ?? object.createdAt, data: { object } }, sink);
       pageToken = page.nextPageToken ?? undefined;
     } while (pageToken);
   }
 
+  /** An event carries the message as it was then, may come days later, and not in order: https://photon.codes/docs/beta/message-delivery/event-types#messages-spaces-and-calls */
   async #take(event: PhotonEvent, sink: ChannelSink): Promise<void> {
+    const then = messageOf(event);
+    const changes = then && then.content.type !== "typing" && (event.type === "message.received" || event.type === "message.updated");
+    const now = changes ? await this.#started.get<PhotonMessage>(`messages/${then.id}`).catch(() => then) : then;
+    await this.#store(now ? { ...event, data: { ...event.data, object: now } } : event, sink);
+  }
+
+  async #store(event: PhotonEvent, sink: ChannelSink): Promise<void> {
     const message = messageOf(event);
-    if (message?.content.type === "typing") return;
     if (message) this.#learn(message);
     const ids = message && event.type === "message.received" ? attachmentsOf(message.content) : [];
     const found = await Promise.all(ids.map((id) => this.#started.get<PhotonAttachment>(`attachments/${id}`).catch(() => undefined)));
@@ -193,11 +201,10 @@ class IMessageChannel implements ChannelAdapter {
     const raw = value as Raw;
     const base = { at: Date.parse(raw.timestamp) || receivedAt, fromMe: false, raw: value };
     const message = messageOf(raw);
-    const happening = message ? this.#aboutMessage(raw, message, base) : await this.#aboutOther(raw, base);
-    return happening ? [happening] : [];
+    return message ? this.#aboutMessage(raw, message, base) : [await this.#aboutOther(raw, base)];
   }
 
-  #aboutMessage(raw: Raw, message: PhotonMessage, { at, raw: value }: { at: number; raw: unknown }): Happening | undefined {
+  #aboutMessage(raw: Raw, message: PhotonMessage, { at, raw: value }: { at: number; raw: unknown }): Happening[] {
     const { content, sentBy, receivedBy, addressedTo, parentMessageId, space, failure } = message;
     const address = this.message(space.id, message.id);
     const parent = parentMessageId === undefined ? undefined : this.message(space.id, parentMessageId);
@@ -206,34 +213,33 @@ class IMessageChannel implements ChannelAdapter {
     const by = (user: PhotonUser | undefined, sure = proven) =>
       user?.kind === "agent" ? { person: this.me, fromMe: true } : { ...(user?.handle ? { person: this.#personOf(user.handle, sure) } : {}), fromMe: false };
     const actor = raw.data.actorId === undefined ? sentBy : [sentBy, receivedBy, addressedTo].find((user) => user?.id === raw.data.actorId);
+    const said = content.type !== "reaction" && !NOT_SAID.test(content.type);
     const mentions = mentionsIn(content);
-    const said = {
+    const words = {
       message: address,
       text: textOf(content),
       ...(mentions.length ? { mentions: mentions.map(({ handle }) => this.person(handle)), mentionsMe: mentions.some(({ handle }) => receivedBy?.handle !== undefined && normal(handle) === normal(receivedBy.handle)) } : {}),
     };
-    switch (raw.type) {
-      case "message.received":
-      case "message.dispatched": {
-        if (content.type === "reaction" && parent) return { ...about, ...by(sentBy), kind: "reaction_added", message: parent, text: emojiOf(content) };
-        if (NOT_SAID.test(content.type)) return { ...about, ...by(sentBy), kind: "state", text: content.type };
-        const files = attachmentsOf(content).map((id) => this.#fileOf(id, raw.files?.[id]));
-        return { ...about, ...by(sentBy), ...said, kind: "message", ...(parent ? { replyTo: parent } : {}), ...(files.length ? { files } : {}), ...(raw.sendId ? { sendId: raw.sendId } : {}) };
-      }
-      case "message.updated":
-        return { ...about, ...by(actor), ...said, kind: "edit" };
-      case "message.deleted":
-        if (content.type === "reaction" && parent) return { ...about, ...by(actor), kind: "reaction_removed", message: parent, text: emojiOf(content) };
-        return { ...about, ...by(actor), kind: "delete", message: address };
-      case "message.delivered":
-      case "message.accepted":
-        if (content.type === "reaction" || NOT_SAID.test(content.type)) return undefined;
-        return { ...about, ...by(addressedTo, true), kind: "receipt", message: address, text: raw.type === "message.delivered" ? "delivered" : "sent" };
-      case "message.failed":
-        return { ...about, ...by(addressedTo, true), kind: "system", message: content.type === "reaction" && parent ? parent : address, text: `iMessage did not deliver this ${content.type === "reaction" ? "reaction of yours" : "message"}: ${problemText(failure)}` };
-      default:
-        return { ...about, ...by(actor), kind: "state", message: address, text: raw.type };
+    const state = stateOf(raw.type, message);
+    if (state && !said) {
+      if (!parent || content.type !== "reaction") return [{ ...about, ...by(sentBy), kind: "state", text: content.type }];
+      return [{ ...about, ...by(actor), kind: state === "deleted" ? "reaction_removed" : "reaction_added", message: parent, text: emojiOf(content) }];
     }
+    if (state) {
+      const files = attachmentsOf(content).map((id) => this.#fileOf(id, raw.files?.[id]));
+      const first = { ...about, ...by(sentBy), ...words, at: Date.parse(message.timestamps?.receivedAt ?? message.createdAt), kind: "message", ...(parent ? { replyTo: parent } : {}), ...(files.length ? { files } : {}), ...(raw.sendId ? { sendId: raw.sendId } : {}) };
+      if (state === "edited") return [first, { ...about, ...by(actor), ...words, at: Date.parse(message.updatedAt!), kind: "edit" }];
+      if (state === "deleted") return [{ ...first, past: true }, { ...about, ...by(actor), at: Date.parse(message.deletedAt!), kind: "delete", message: address }];
+      return [first];
+    }
+    const own = { ...about, ...by(addressedTo, true), message: said ? address : (parent ?? address) };
+    const outcome = { "message.delivered": "delivered", "message.accepted": "sent" }[raw.type];
+    if (outcome) return [said ? { ...own, kind: "receipt", text: outcome } : { ...own, kind: "state", text: `${content.type} ${outcome}` }];
+    if (raw.type !== "message.failed") return [{ ...own, kind: "state", text: raw.type }];
+    const what = said ? "this message" : `your ${content.type} on this message`;
+    // https://photon.codes/docs/beta/api-reference/problems/catalog#message-submission-unknown
+    const text = failure?.code === "MESSAGE_SUBMISSION_UNKNOWN" ? `Photon does not know whether ${what} went out: ${MAY_HAVE_BEEN_SENT}` : `iMessage did not deliver ${what}: ${problemText(failure)}`;
+    return [{ ...own, kind: "system", text }];
   }
 
   async #aboutOther({ type, data }: Raw, base: { at: number; fromMe: boolean; raw: unknown }): Promise<Happening> {
@@ -353,10 +359,21 @@ const dispatched = (object: PhotonMessage): PhotonEvent => ({ type: "message.dis
 
 const messageOf = ({ data: { object } }: PhotonEvent): PhotonMessage | undefined => (object && "content" in object ? object : undefined);
 
+type MessageState = "new" | "edited" | "deleted";
+
+/** Photon also gives the message as it is now, so its times say more than the type of the event: https://photon.codes/docs/beta/api-reference/messages/list-messages */
+function stateOf(type: string, { createdAt, updatedAt = createdAt, deletedAt }: PhotonMessage): MessageState | undefined {
+  if (type === "message.dispatched") return "new";
+  if (type !== "message.received" && type !== "message.updated" && type !== "message.deleted") return undefined;
+  if (deletedAt) return "deleted";
+  return type === "message.updated" || updatedAt !== createdAt ? "edited" : "new";
+}
+
 function eventId(event: PhotonEvent): string {
   const message = messageOf(event);
-  const first = message && (event.type === "message.received" || event.type === "message.dispatched");
-  return first ? `message:${message.id}` : event.id!;
+  const state = message && stateOf(event.type, message);
+  if (!state) return event.id!;
+  return state === "edited" ? `edited:${message.id}:${message.updatedAt}` : `${state === "new" ? "message" : state}:${message.id}`;
 }
 
 const kindOf = ({ kind }: PhotonSpace) => (kind === "direct" ? "dm" : "group");

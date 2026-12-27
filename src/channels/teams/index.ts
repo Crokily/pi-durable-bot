@@ -1016,6 +1016,11 @@ export class TeamsChannel implements ChannelAdapter {
   /** Clients show a typing activity for three seconds (https://github.com/microsoft/botframework-sdk/blob/ed8adc25069b8f94c18ff34cf834741f993dc360/specs/botframework-activity/botframework-activity.md#typing-activity). */
   readonly working: WorkingSign = {
     every: 3_000,
+    where: (at) => {
+      const parsed = this.#parse(at);
+      const inChat = "conversation" in parsed && !parsed.root && placeKind(parsed.conversation, this.#state.conversations[parsed.conversation]?.type) !== "channel";
+      return inChat ? this.place(parsed.conversation) : at;
+    },
     show: async (at) => {
       const target = await this.#target(at);
       const conversationId = target.root ? `${target.conversation};messageid=${target.root}` : target.conversation;

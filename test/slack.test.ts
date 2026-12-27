@@ -1314,14 +1314,14 @@ describe("sending", () => {
 });
 
 describe("Slack typing", () => {
-  it("sets the status of the thread of the message that woke the bot, every 90 seconds, and clears it with an empty one", async () => {
+  it("sets the status of the thread of the message that woke the bot, every 5 seconds, and clears it with an empty one", async () => {
     const { fake, channel } = await connect();
     fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });
     fake.post(GENERAL.id, { user: BOB.id, text: "in the thread", ts: "1793080261.000100", thread_ts: TS });
     fake.post(GENERAL.id, { user: BOB.id, text: "no thread", ts: "1793080262.000100" });
     fake.route("assistant.threads.setStatus", () => ({}));
     const working = channel.working!;
-    expect(working.every).toBe(90_000);
+    expect(working.every).toBe(5_000);
     await working.show("slack:#C0GENERAL/1793080261.000100");
     await working.show("slack:#C0GENERAL/1793080261.000100");
     await working.stop!("slack:#C0GENERAL/1793080261.000100");

@@ -834,16 +834,17 @@ export class Bot implements WakeTarget {
     }
   }
 
-  isWorkingOn(place: Address): boolean {
-    if (this.#workingChildren(place).length > 0) return true;
+  isWorkingOn(place: Address, within: readonly Address[] = []): boolean {
+    const here = [place, ...within];
+    if (this.#workingChildren(here).length > 0) return true;
     const inputs = this.#agent.runInputs;
     if (!inputs) return false;
     if (this.#touched.has(place)) return true;
-    return inputs.some((submission) => this.#submissionPlaces.get(submission) === place);
+    return inputs.some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
   }
 
-  #workingChildren(place?: Address) {
-    return this.#agent.children.filter((child) => child.since !== undefined && child.stoppedAt === undefined && (place === undefined || child.place === place));
+  #workingChildren(here?: readonly Address[]) {
+    return this.#agent.children.filter((child) => child.since !== undefined && child.stoppedAt === undefined && (here === undefined || here.some((address) => address === child.place)));
   }
 
   #currentAt(place: Address): Address | undefined {
@@ -862,7 +863,8 @@ export class Bot implements WakeTarget {
 
   async deliver(wake: PlaceWake, caller?: TelemetrySpan): Promise<Delivered> {
     const channel = this.#gateway.channels.find((channel) => channel.owns(wake.place.address));
-    const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
+    const here = [wake.place.address, ...wake.events.flatMap(({ thread, message }) => [thread, message]).filter((address) => address !== undefined)];
+    const children = await this.#agent.childrenNow(this.#workingChildren(here));
     const text = renderPlaceWake(wake, await this.#agent.contextStatus(), channel?.me, children, this.#agent.backgroundCommands());
     const event = waitedOn(wake);
     const shows = event ?? (showsWork(this.#gateway, wake.place.address) ? wake.events.at(-1) : undefined);
@@ -1270,7 +1272,7 @@ export class Bot implements WakeTarget {
     let newest: Typing | undefined;
     for (const typing of this.#typing.values()) if (typing.place === place && typing.shown && (!newest || later(typing, newest))) newest = typing;
     if (newest) this.#working.start(place, newest.at, newest.since);
-    else if (!showsWork(this.#gateway, place) || this.#workingChildren(place).length === 0) this.#working.stop(place);
+    else if (!showsWork(this.#gateway, place) || this.#workingChildren([place]).length === 0) this.#working.stop(place);
   }
 
   #followRun(inputs: readonly string[] | undefined): void {

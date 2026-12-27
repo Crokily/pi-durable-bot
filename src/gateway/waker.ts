@@ -42,6 +42,8 @@ function answersMe(event: UndecidedEvent): boolean {
   return ANSWER_KINDS.has(event.kind);
 }
 
+const within = ({ thread, message }: UndecidedEvent) => [thread, message].filter((address) => address !== null);
+
 const known = (event: UndecidedEvent) => event.kind !== "other";
 
 function atOnce(event: UndecidedEvent): boolean {
@@ -192,7 +194,7 @@ export class Waker extends Context.Service<
           config.print("judge", { place: place.address, events: ids.length, related, respond });
           const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
           if (wanted(answer.success, settings)) return yield* deliver("relevant", "relevant", { ...answer.success, ...by });
-          if (!call && bot.isWorkingOn(place.address)) return yield* deliver("steer", "steer");
+          if (!call && bot.isWorkingOn(place.address, events.flatMap(within))) return yield* deliver("steer", "steer");
           yield* log.setWake(ids, "judge_no");
           yield* Effect.annotateCurrentSpan({ reason: "judge_no" });
         }).pipe(

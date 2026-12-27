@@ -54,3 +54,11 @@ it("keeps what it wrote when the power goes: SQLite waits for the disk at each c
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("does not give back a row that SQLite could not keep", async () => {
+  const sql = await openDatabase(":memory:");
+  await sql.exec("PRAGMA foreign_keys = ON; CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (a INTEGER REFERENCES a (id) DEFERRABLE INITIALLY DEFERRED)");
+  await expect(sql.get("INSERT INTO b (a) VALUES (1) RETURNING a")).rejects.toThrow("FOREIGN KEY constraint failed");
+  expect(await sql.all("SELECT * FROM b")).toEqual([]);
+  await sql.close();
+});

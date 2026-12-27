@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, statfs, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -149,6 +149,8 @@ export interface BotEnvironment {
 }
 
 const MACHINE = describeMachine();
+// SQLite lets its write-ahead log grow to about 4 MB before it writes it back: https://www.sqlite.org/wal.html#ckpt
+const ROOM_TO_WORK = 8 * 1024 * 1024;
 const NO_PROJECT_CONTEXT = "Project-specific instructions and guidelines: none found.";
 const NO_SKILLS = "Skills: none found.";
 const WORKING_MIN_RESPOND = 0.8;
@@ -810,6 +812,28 @@ export class Bot implements WakeTarget {
     return this.#definition.name;
   }
 
+  get definition(): BotDefinition {
+    return this.#definition;
+  }
+
+  get failure(): Error | undefined {
+    return this.#sql.storageError ?? this.#agent.failure;
+  }
+
+  async canWrite(): Promise<boolean> {
+    try {
+      const { bavail, bsize } = await statfs(dirname(this.paths.db));
+      if (bavail * bsize < ROOM_TO_WORK) return false;
+      const sql = await openDatabase(this.paths.db, { busyTimeoutMs: 0 });
+      await sql
+        .run("INSERT INTO bot_state (key, value) VALUES ('storage_back_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(Date.now()))
+        .finally(() => sql.close());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   isWorkingOn(place: Address): boolean {
     if (this.#workingChildren(place).length > 0) return true;
     const inputs = this.#agent.runInputs;
@@ -1438,6 +1462,7 @@ export class Bot implements WakeTarget {
         ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
+        ...(this.failure ? { failure: this.failure.message } : {}),
         ...definitionError(this.paths.definitionError),
         channels: channelStates(this.#gateway),
       };

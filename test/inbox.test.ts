@@ -449,6 +449,18 @@ describe("wakeFrom", () => {
     ),
   );
 
+  it.effect("does not wake the bot for a deleted message whose first copy comes again, but does for one that was only logged before", () => {
+    const at = 1_793_080_400_000;
+    const by = message("dm-alice", "", { person: "alice" });
+    const events: Record<string, Partial<Happening>[]> = {
+      history: [{ message: "mem:#dm-alice/1", text: "book the flight", past: true }, { message: "mem:#dm-alice/2", text: "are you there?", past: true }],
+      deleted: [{ kind: "delete", message: "mem:#dm-alice/1", at }],
+      live: [{ message: "mem:#dm-alice/1", text: "book the flight" }, { message: "mem:#dm-alice/2", text: "are you there?" }],
+    };
+    const channel = new Scripted(({ id }) => events[id]!.map((each) => ({ ...by, ...each })));
+    return withCore({}, () => Effect.map(deliver(channel, Object.keys(events)), ({ logged }) => assert.deepStrictEqual(logged, ["are you there?"])));
+  });
+
   it.effect("judges an edit or another change to a message the log keeps by the list as it is now, so someone taken off it cannot bring new words through an old message", () => {
     const lists: Record<string, string[]> = {};
     return withCore({ wakeFrom: lists }, (recorder, sql) =>

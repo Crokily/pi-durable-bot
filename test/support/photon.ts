@@ -29,6 +29,7 @@ export async function fakePhoton() {
   const messages: Record<string, any>[] = [];
   const files = new Map<string, { filename: string; contentType: string; bytes: Buffer }>();
   const scripted: Answer[] = [];
+  const lookups: Answer[] = [];
   const answered = new Map<string, Record<string, any>>();
   const subscribed: { startSeq: number; apiVersion: string }[] = [];
   let seq = 100;
@@ -81,7 +82,7 @@ export async function fakePhoton() {
       body: raw.length ? (json ? JSON.parse(raw.toString()) : raw.toString("latin1")) : undefined,
     };
     calls.push(call);
-    const script = call.method === "GET" ? undefined : scripted.shift();
+    const script = call.method !== "GET" ? scripted.shift() : /^messages\//.test(call.path) ? lookups.shift() : undefined;
     const { status, json: answer, bytes } = typeof script === "object" ? (script as { status: number; json?: unknown; bytes?: Buffer }) : route(call);
     if (script === "lose the answer") return void response.socket!.destroy();
     if (script === "never answer") return;
@@ -115,6 +116,7 @@ export async function fakePhoton() {
     files,
     posted: () => calls.filter(({ method, path }) => method === "POST" && path === "messages").map(({ body }) => body),
     script: (...answers: Answer[]) => void scripted.push(...answers),
+    scriptLookup: (...answers: Answer[]) => void lookups.push(...answers),
     push(...more: Record<string, any>[]) {
       for (const event of more) {
         const { object } = event.data;

@@ -386,6 +386,18 @@ describe("iMessage channel in the gateway", () => {
     await close();
   });
 
+  it("waits for Photon to say how a message is now, instead of taking the old words, and goes on when Photon has no such message", async () => {
+    const { wakes, close } = await gateway();
+    const said = () => wakes.flatMap(({ events }) => events.map(({ text }) => text));
+    photon.scriptLookup(BROKEN, "lose the answer");
+    photon.push(received("send the old draft"), deleted("send the old draft"), received("new question", { id: "pho_msg_in2" }));
+    await vi.waitFor(() => expect(said()).toEqual(["new question"]));
+    photon.scriptLookup({ status: 404, json: { code: "MESSAGE_NOT_FOUND" } });
+    photon.push(received("one more", { id: "pho_msg_in3" }));
+    await vi.waitFor(() => expect(said()).toEqual(["new question", "one more"]));
+    await close();
+  });
+
   it("wakes the bot for a message that was not delivered, also when wakeFrom lists only people", async () => {
     const { wakes, close } = await gateway([`imessage:@${ALICE}`]);
     photon.push(received("hi"), received("a forged one", { id: "pho_msg_in2", metadata: { transport: "sms" } }));

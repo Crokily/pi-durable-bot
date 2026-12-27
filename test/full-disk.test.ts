@@ -68,7 +68,7 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     writeFileSync(botJson(), readFileSync(botJson(), "utf8").slice(0, 100));
     gateway.say("dm-alice", "alice", "word-2");
     await waitFor(() => said(cannotGoOn), { what: "Pots to see it" });
-    expect(await gateway.command("status")).toMatch(/^coworker: .*; cannot work until its bot\.sqlite can be written again: /m);
+    expect(await gateway.command("status")).toMatch(/^coworker: .*; cannot work \(.+\), and starts again by itself /m);
     freeDisk();
     gateway.say("dm-alice", "alice", "word-3");
 

@@ -76,7 +76,7 @@ const status = Command.make("status", {}, () =>
           const error = bot.lastError
             ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}${bot.lastError.over === undefined ? "" : ` (a run ended well since, ${new Date(bot.lastError.over).toLocaleString()})`}: ${bot.lastError.error}`
             : "";
-          const failure = bot.failure === undefined ? "" : `; cannot work until its bot.sqlite can be written again: ${bot.failure}`;
+          const failure = bot.failure === undefined ? "" : `; cannot work (${bot.failure}), and starts again by itself once its bot.sqlite can be written and its disk has 8 MB of room`;
           const wait = bot.waiting;
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`

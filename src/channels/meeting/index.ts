@@ -418,7 +418,6 @@ class MeetingChannel implements ChannelAdapter {
       this.#last = call;
       await tab.send("Page.enable");
       await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: scripts.source });
-      await tab.send("Runtime.addBinding", { name: "toPots" });
       room = await this.#enter(call, browser, tab, undefined);
       await tab.send("Page.navigate", { url: url.href });
       for (const until = at + 30_000; !(await tab.run<boolean>("!!window.potsSite && document.readyState !== 'loading'").catch(() => false)); await sleep(100))
@@ -469,6 +468,7 @@ class MeetingChannel implements ChannelAdapter {
     };
     await browser.send("Target.setDiscoverTargets", { discover: true });
     await tab.send("Runtime.enable");
+    await tab.send("Runtime.addBinding", { name: "toPots" });
     await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     if (call.epoch) {
       const now = await tab.run<SeatNow>("potsSeat.now()");

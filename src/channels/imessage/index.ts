@@ -286,7 +286,7 @@ class IMessageChannel implements ChannelAdapter {
   async send(to: Address, text: string, sendId: string): Promise<SentMessage> {
     const { space, message: parentMessageId, line } = this.#target(to);
     await this.#sink?.sending(this.place(space));
-    const content = { type: "text", format: "markdown", text: withoutHtml(text) };
+    const content = { type: "text", format: "markdown", text: outgoing(text) };
     const sent = await this.#started.change<PhotonMessage>("POST", "messages", { spaceId: space, senderId: line, ...(parentMessageId ? { parentMessageId } : {}), content }, { sendId });
     return { message: this.message(space, sent.id), place: this.place(space), raw: { ...dispatched({ ...sent, content: { ...content, text } }), sendId } satisfies Raw };
   }
@@ -405,15 +405,18 @@ function mentionsIn({ type, format, text, parts = [] }: PhotonContent): { handle
 }
 
 /** Photon refuses Markdown with HTML in it: https://photon.codes/docs/beta/core-concepts/messages#choose-a-text-format */
-function withoutHtml(markdown: string): string {
-  const cuts: number[] = [];
-  const visit = ({ type, position, children = [] }: MarkdownNode) => {
-    const from = position?.start.offset ?? 0;
-    if (type === "html") for (const { index } of markdown.slice(from, position?.end.offset).matchAll(/</g)) cuts.push(from + index);
+function outgoing(markdown: string): string {
+  const edits: { from: number; to: number; text: string }[] = [];
+  const visit = ({ type, url, position, children = [] }: MarkdownNode) => {
+    const [from, to] = [position?.start.offset ?? 0, position?.end.offset ?? 0];
+    if (type === "html") for (const { index } of markdown.slice(from, to).matchAll(/</g)) edits.push({ from: from + index, to: from + index, text: "\\" });
+    const words = type === "link" && markdown[from] === "[" ? children.at(-1)?.position?.end.offset : undefined;
+    if (words) edits.push({ from, to: from + 1, text: "" });
     children.forEach(visit);
+    if (words) edits.push({ from: words, to, text: markdown.slice(from + 1, words) === url ? "" : ` (${url})` });
   };
   visit(parseMarkdown(markdown) as MarkdownNode);
-  return [0, ...cuts].map((from, i) => `${i ? "\\" : ""}${markdown.slice(from, cuts[i])}`).join("");
+  return edits.map(({ from, text }, i) => `${markdown.slice(edits[i - 1]?.to ?? 0, from)}${text}`).join("") + markdown.slice(edits.at(-1)?.to ?? 0);
 }
 
 function readState(file: string, project: string): State {

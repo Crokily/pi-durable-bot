@@ -44,7 +44,7 @@ Only people you registered reach you, so the channel needs no `wakeFrom`. Regist
 
 - A phone number and an email of the same person are two people to iMessage, and two DMs.
 - `imessage:unverified:…` is someone whose message came as an SMS, where the sender's number can be forged.
-- Your Markdown shows as bold, italic, struck-through text and plain lists. Send code that people should copy, and tables, as a file or a page.
+- Messages shows bold, italic and struck-through text, headings in bold, and lists. It has no tables and no code: a table comes as lines with `|` between the cells, code as plain text. An address alone in a message becomes a card with a preview.
 - One text has at most 10,000 characters.
 - What became of a message of yours comes as a receipt (`delivered`, `read`), and as a system event when it did not arrive. That can be seconds after your send went through.
 

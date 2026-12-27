@@ -275,6 +275,12 @@ describe("iMessage channel: sending", () => {
     expect((await says(raw)).text).toBe(markdown);
   });
 
+  it("writes a link as its words and its address, as Messages has no words with a link behind them", async () => {
+    await started(received("hi"));
+    await channel.send(place, "See [the **docs**, <b>](https://a.example/x_y_z), [https://b.example](https://b.example) and https://c.example.", "s-1");
+    expect(photon.posted()[0].content.text).toBe("See the **docs**, \\<b> (https://a.example/x_y_z), https://b.example and https://c.example.");
+  });
+
   it("says why a message did not go out, and when it may have", async () => {
     await expect(channel.send(place, "hi", "s-0")).rejects.toThrow(NotSent);
     await started(received("hi"));

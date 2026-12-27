@@ -47,7 +47,7 @@ Do not put the secret in a chat message, a log or any other file.
 
 ## Comments on documents
 
-A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you work, the reply that mentioned you has the `Typing` reaction.
+A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you or a child work for it, the reply that mentioned you has the `Typing` reaction.
 
 | Address | What it is |
 |---|---|
@@ -110,7 +110,7 @@ To send a file, upload it with `call`, then post its key:
 
 - Run an app in one place only: Feishu gives each event to one of the app's connections.
 - A post or a card has at most 30 KB in its request body, a text message 150 KB. A longer text is refused, not cut: send it in parts.
-- In chats, people see a `Typing` reaction on the message you work on. This is a reaction, not Feishu's own typing line. Pots takes it away when you send to the chat, stop working, or reach the 10-minute limit. A reaction that Feishu does not remove is tried again in the background, also after a restart. If the tenant runs out of calls, Pots pauses the chat hint and resumes its cleanup after the monthly reset. If the app lacks permission to add chat reactions, it pauses the chat hint until the channel starts again.
+- In chats, people see a `Typing` reaction on the message you work on. This is a reaction, not Feishu's own typing line. Pots takes it away when you send to the chat, stop working, or reach the 10-minute limit; while a child works for that message, it stays until the child ends. A reaction that Feishu does not remove is tried again in the background, also after a restart. If the tenant runs out of calls, Pots pauses the chat hint and resumes its cleanup after the monthly reset. If the app lacks permission to add chat reactions, it pauses the chat hint until the channel starts again.
 - An app's `Typing` in chat is a working sign, even when the app adds it itself by API. In `gw_events` it is `state` with `working_started` or `working_stopped`. It wakes no bot, does not go to the judge, and does not count as having seen the chat. A person's `Typing` and every other reaction are unchanged.
 - The chat hint is on by default. Set `"chatTyping": false` in that Feishu or Lark entry in `bot.json` to turn it off, without changing the hint in document comments. Adding and removing a hint normally takes two OpenAPI calls. If Pots has to find a reaction it already added, such as after a crash, it also uses a call to list the reactions. The standard app scopes in step 3 already include what the hint needs.
 - A click on a card and a comment on a document while you are not running are lost; messages from that time come when you start again.

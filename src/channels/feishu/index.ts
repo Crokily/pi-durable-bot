@@ -111,6 +111,7 @@ const TYPING_REQUEST_MS = 5_000;
 const TYPING_UNCERTAIN_MS = 30_000;
 const TYPING_RETRY_MAX_MS = 24 * 60 * 60_000;
 const TYPING_CLEANUP_LIMIT = 4;
+const TYPING_MOST_REFUSALS = 7;
 const REACTION_SCOPE_DENIED = 99991672;
 const REACTION_BUSY = 231015;
 const MESSAGE_GONE = new Set([230110, 231003, 231005]);
@@ -214,6 +215,7 @@ export class FeishuChannel implements ChannelAdapter {
   readonly #typingOn = new Set<Address>();
   readonly #typingJobs = new Map<Address, Promise<void>>();
   readonly #typingRetry = new Map<Address, { at: number; delay: number }>();
+  readonly #typingRefused = new Map<Address, { times: number; again: number }>();
   #chatTypingDenied = false;
   #typingReady = false;
   #typingTimer?: NodeJS.Timeout;
@@ -317,6 +319,7 @@ export class FeishuChannel implements ChannelAdapter {
     ws?.close({ force: true });
     this.#typingReady = false;
     this.#typingOn.clear();
+    this.#typingRefused.clear();
     clearTimeout(this.#typingTimer);
     const finalTyping = AbortSignal.timeout(1_000);
     while (!finalTyping.aborted) {
@@ -1151,14 +1154,17 @@ export class FeishuChannel implements ChannelAdapter {
     every: 60_000,
     on: "message",
     show: async (at, signal) => {
-      if (!this.#typingReady || signal?.aborted || this.#typingOn.has(at)) return;
+      if (!this.#typingReady || signal?.aborted) return;
       const target = this.#typingTarget(at);
       if (!target || !this.#canShowTyping(target)) return;
       this.#typingOn.add(at);
-      if (!this.#typingJobs.has(at) && this.#state.typing[at] === undefined) this.#addTyping(at, target);
+      if (this.#typingJobs.has(at) || this.#state.typing[at] === 0) return;
+      const { times = 0, again = 0 } = this.#typingRefused.get(at) ?? {};
+      if (times < TYPING_MOST_REFUSALS && Date.now() >= Math.max(again, this.#state.typing[at] ?? 0)) this.#addTyping(at, target);
     },
     stop: async (at) => {
       this.#typingOn.delete(at);
+      this.#typingRefused.delete(at);
       this.#scheduleTypingCleanup();
     },
   };
@@ -1177,6 +1183,7 @@ export class FeishuChannel implements ChannelAdapter {
   #addTyping(at: Address, target: "chat" | "doc"): void {
     this.#typingJob(at, async () => {
       if (!this.#typingOn.has(at) || !this.#canShowTyping(target)) return;
+      const mayBeThere = this.#state.typing[at] !== undefined;
       // Feishu can still be processing an add after the caller lost its result: https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create
       this.#state.typing[at] = Date.now() + TYPING_UNCERTAIN_MS;
       if (!this.#flushState()) {
@@ -1184,15 +1191,19 @@ export class FeishuChannel implements ChannelAdapter {
         return;
       }
       try {
+        if (mayBeThere) await this.#placeTyping(at, true, AbortSignal.timeout(TYPING_REQUEST_MS));
         await this.#placeTyping(at, false, AbortSignal.timeout(TYPING_REQUEST_MS));
         this.#state.typing[at] = 0;
+        this.#typingRefused.delete(at);
       } catch (error) {
-        if (error instanceof FeishuError && error.code !== REACTION_BUSY) delete this.#state.typing[at];
+        if (error instanceof FeishuError && error.code !== REACTION_BUSY && !mayBeThere) delete this.#state.typing[at];
+        const times = (this.#typingRefused.get(at)?.times ?? 0) + 1;
+        if (this.#typingOn.has(at)) this.#typingRefused.set(at, { times, again: Date.now() + TYPING_UNCERTAIN_MS * 2 ** (times - 1) });
         if (target === "chat") {
           this.#pauseChatTypingOnQuota(error);
           if (error instanceof FeishuError && (error.code === REACTION_SCOPE_DENIED || error.status === 403 && error.code === undefined)) this.#chatTypingDenied = true;
         }
-        if (!this.#stopping.signal.aborted) this.#env.log("could not add Typing reaction", { at, error: String(error) });
+        if (times === 1 && !this.#stopping.signal.aborted) this.#env.log("could not add Typing reaction", { at, error: String(error) });
       }
       this.#flushState();
     });

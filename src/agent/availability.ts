@@ -94,6 +94,7 @@ export async function readTries(
   pages: EntryPages,
   pricedBy: (message: AssistantMessage) => boolean = () => true,
   limit = 5_000,
+  onOneModel = true,
 ): Promise<{ failing?: Failing; cut?: { since: number; costly: number } }> {
   let newest: AssistantMessage | undefined;
   let oldest: AssistantMessage | undefined;
@@ -111,7 +112,7 @@ export async function readTries(
   search: do {
     const page = await pages(cursor);
     for (const entry of page.items) {
-      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || entry.kind === MODEL_SWITCH_ENTRY || entry.head !== undefined) break search;
+      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || (onOneModel && entry.kind === MODEL_SWITCH_ENTRY) || entry.head !== undefined) break search;
       if (!AssistantEntry.is(entry)) continue;
       const message = entry.model?.[0];
       if (message?.role !== "assistant" || message.stopReason === "deferred") continue;

@@ -202,7 +202,7 @@ export interface AgentOptions {
   secrets?: KnownSecrets;
   models: Models;
   availability?: Availability;
-  modelBack?: (failing: Failing, now: number) => Promise<{ text: string; dropped: () => void } | undefined>;
+  modelBack?: (failing: Failing, now: number, switched: boolean) => Promise<{ text: string; dropped: () => void } | undefined>;
   cacheWarming?: () => CacheWarmingMode;
   model: string;
   thinking: Thinking;
@@ -600,11 +600,14 @@ export class Agent {
           ...(secrets ? { mask: (text: string) => secrets.mask(text), protect: secrets.paths() } : {}),
           native: (conversation === String(ROOT_CONVERSATION_ID) || child !== undefined) && !options.toolPolicy,
         });
-        const { failing, cut } = await readTries((cursor) => api.entries({}, 20, cursor as Cursor | undefined, hookContext), pricedIn(models));
-        availability.request(signal, failing, cut);
-        if (!failing || !signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const pages = (cursor: unknown) => api.entries({}, 20, cursor as Cursor | undefined, hookContext);
+        const tries = await readTries(pages, pricedIn(models));
+        availability.request(signal, tries.failing, tries.cut);
+        if (!signal || api.conversationId !== ROOT_CONVERSATION_ID || !options.modelBack) return undefined;
+        const { failing } = await readTries(pages, pricedIn(models), undefined, false);
+        if (!failing) return undefined;
         const now = Date.now();
-        const back = await options.modelBack(failing, now).catch((error: unknown) => {
+        const back = await options.modelBack(failing, now, failing.since !== tries.failing?.since).catch((error: unknown) => {
           options.log("could not write the note about the model's failures", { error: String(error) });
           return undefined;
         });

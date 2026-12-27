@@ -615,7 +615,7 @@ export class Bot implements WakeTarget {
       secrets,
       models: env.models,
       ...(env.availability ? { availability: env.availability } : {}),
-      modelBack: (failing, now) => self().#modelBack(failing, now),
+      modelBack: (failing, now, switched) => self().#modelBack(failing, now, switched),
       ...(env.cacheWarming ? { cacheWarming: env.cacheWarming } : {}),
       model: startModel,
       thinking: startThinking,
@@ -1496,7 +1496,7 @@ export class Bot implements WakeTarget {
     return { waiting: { since: failing.since, cause: this.#lines()[failing.cause], ...(until === undefined ? {} : { until }), ...(next === undefined ? {} : { next }), error: failing.error } };
   }
 
-  async #modelBack(failing: Failing, now: number): Promise<{ text: string; dropped: () => void } | undefined> {
+  async #modelBack(failing: Failing, now: number, switched: boolean): Promise<{ text: string; dropped: () => void } | undefined> {
     const posted = await this.#sql.all<PostedLine>(
       `SELECT o.to_address AS place, p.name AS name, o.text AS text, o.state AS state, o.created_at AS at FROM gw_outbox o LEFT JOIN gw_places p ON p.address = o.to_address WHERE ${LINE_IDS} AND o.created_at >= ? ORDER BY o.created_at`,
       failing.since,
@@ -1506,7 +1506,8 @@ export class Bot implements WakeTarget {
       this.#toldBack,
       stoppedChildren(this.#agent.children, this.#activeModel()).filter(({ model }) => !heldModel(this.#env.availability, model)),
     );
-    if (now - failing.since < NOTICE_MS && failing.ended.length === 0 && posted.length === 0 && children.length === 0) return undefined;
+    const unnoticed = switched || (now - failing.since < NOTICE_MS && failing.ended.length === 0);
+    if (unnoticed && posted.length === 0 && children.length === 0) return undefined;
     const told = children.map(toldKey);
     for (const each of told) this.#toldBack.add(each);
     const dropped = () => told.forEach((each) => this.#toldBack.delete(each));

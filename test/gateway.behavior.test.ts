@@ -1288,6 +1288,20 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
+  it("tells the bot that it had stopped and what Pots said for it, when every model was at its limit and one answers again", async () => {
+    const until = { coworker: Date.now() + 15_000, helper: Date.now() + 600_000 };
+    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 2, { what: "the stopped line and the answer" });
+    const back = agentRequests(model).filter((request) => request.model === "coworker")[1]!;
+    expect(back.messages.at(-1)!.content).toMatch(/^\[wake\] your model answers again/);
+    expect(back.messages.at(-1)!.content).toContain("I stopped: my model's usage limit is reached.");
+    forget();
+  });
+
   it("resets the failure count after switching to a fallback model so the first network error does not stop the run", async () => {
     let helperAttempts = 0;
     model = await startFakeModel((request) => {
@@ -1497,7 +1511,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
     expect(gateway.sent()[0]!.text).toBe(noUsageLine());
 
     await waitFor(() => gateway.sent().length === 2, { what: "the reply carried on by mid/model", timeout: 30_000 });
-    expect(gateway.sent()[1]!.text).toBe("ack: [wake] DM");
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
     const switchToMid = gateway.output.findIndex((line) => line.message === "switched to fallback model" && line.from === "backup/helper" && line.to === "mid/model");
     expect(switchToMid).toBeGreaterThanOrEqual(0);
     const afterMid = gateway.output.slice(switchToMid + 1);

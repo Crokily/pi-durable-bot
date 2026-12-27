@@ -17,12 +17,10 @@ interface SignAt extends ChildSign {
 }
 
 interface Shown extends SignAt {
-  readonly every: number;
-  readonly repeat: NodeJS.Timeout;
   readonly ended: AbortController;
+  next?: NodeJS.Timeout;
   asking?: Promise<void> | undefined;
   failures: number;
-  askAgainAt: number;
   told?: true;
 }
 
@@ -122,13 +120,7 @@ export class Working {
 
   #open(sign: SignAt): void {
     if (this.#shown.has(sign.where)) return;
-    const every = Math.max(1_000, sign.sign.every);
-    const repeat = setInterval(() => {
-      if (!this.#held().has(shown.where)) this.#end(shown);
-      else if (Date.now() >= shown.askAgainAt) this.#show(shown);
-    }, every);
-    repeat.unref();
-    const shown: Shown = { ...sign, every, repeat, ended: new AbortController(), failures: 0, askAgainAt: 0 };
+    const shown: Shown = { ...sign, ended: new AbortController(), failures: 0 };
     this.#shown.set(shown.where, shown);
     this.#show(shown);
   }
@@ -140,12 +132,16 @@ export class Working {
   async #ask(shown: Shown): Promise<void> {
     const { signal } = shown.ended;
     if (signal.aborted) return;
+    clearTimeout(shown.next);
     this.#onTheirWay.add(shown);
+    const every = Math.max(1_000, shown.sign.every);
+    const asked = Date.now();
     try {
       await shown.sign.show(shown.at, signal);
       shown.failures = 0;
+      this.#lookAgain(shown, asked + every - Date.now());
     } catch (error) {
-      shown.askAgainAt = Date.now() + shown.every * 2 ** (shown.failures - 1);
+      this.#lookAgain(shown, every * 2 ** (shown.failures - 1));
       shown.failures++;
       if (shown.told || signal.aborted) return;
       shown.told = true;
@@ -155,9 +151,15 @@ export class Working {
     }
   }
 
+  #lookAgain(shown: Shown, wait: number): void {
+    if (shown.ended.signal.aborted) return;
+    shown.next = setTimeout(() => (this.#held().has(shown.where) ? this.#show(shown) : this.#end(shown)), wait);
+    shown.next.unref();
+  }
+
   #end(shown: Shown): void {
     const { place, at, sign, where } = shown;
-    clearInterval(shown.repeat);
+    clearTimeout(shown.next);
     this.#shown.delete(where);
     shown.ended.abort();
     if (!sign.stop) return;

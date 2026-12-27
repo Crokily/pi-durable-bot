@@ -158,18 +158,22 @@ describe("typing where the bot works", () => {
     expect(sign.calls).toEqual(["stop p:#a/1"]);
   });
 
-  it("counts the wait after a refusal from the refusal, also when it came late", async () => {
-    const sign = recordedSign(1_000);
-    const { shown } = working(sign.sign);
-    sign.slow();
+  it("makes one refused request good within half the time between two requests, whenever it was refused", async () => {
+    const sign = recordedSign(8_000);
+    const { shown } = working(sign.sign, [{ place: "p:#a", at: "p:#a/1" }]);
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
     sign.refuse();
-    shown.start("p:#a", "p:#a/1");
-    await vi.advanceTimersByTimeAsync(900);
-    sign.release();
-    await vi.advanceTimersByTimeAsync(999);
-    expect(sign.calls).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(101);
+    shown.afterSend("p:#a");
+    await vi.advanceTimersByTimeAsync(3_999);
     expect(sign.calls).toHaveLength(2);
+    sign.accept();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sign.calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(sign.calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sign.calls).toHaveLength(4);
   });
 
   it("shows nothing where the channel has no sign, and calls no stop for a sign that fades", async () => {

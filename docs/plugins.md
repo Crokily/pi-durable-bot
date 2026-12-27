@@ -27,6 +27,8 @@ The answer is JSON: `{"ok": true, "result": â€¦}`, or `{"ok": false, "error": "â
 
 ### Do what the bot does
 
+This part needs a Pots newer than 0.9.13; an older one answers `unknown command`. `GET /status` says which version runs. The rest of this page works with 0.9.13 too.
+
 `GET /tools` lists the bot's tools as they are now: `tools`, each with its `name`, its `description`, and the JSON Schema of its arguments in `inputSchema`. The tools of its MCP servers are in it, and `codemode`, which runs scripts that call the others, is not: your app is such a script. `POST /tools/call` calls one. This starts a child:
 
 ```sh

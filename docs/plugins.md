@@ -36,9 +36,10 @@ curl --unix-socket ~/.pots/bots/ada/control.sock http://pots/tools/call \
 
 `task` also gives a child a new message while it works (`send`), ends the command it is in (`interrupt`), stops it, waits for it and gives its answer (`result`). `send`, `react` and `call` act in the chat apps, as the bot.
 
-- `result` is what a script of the bot gets from the same call: for `task` a text, such as `Started c12 ("Paint the wall"), …`, and for a tool with an `outputSchema` a value of that form. `error` says why a call was not made.
+- `result` is what a script of the bot gets from the same call: for `task` a text, such as `Started c12 ("Paint the wall"), …`, and for a tool with an `outputSchema` a value of that form. `error` says what went wrong. That is not always before the tool did something: a command can fail halfway, and a chat app's answer can get lost after the message went out.
 - The call runs without a turn of the bot, and takes as long as the tool does.
 - A child learns that a brief or a message came from an app. When an app starts a child, gives it a message or stops it, the bot finds that in its conversation at its next step.
+- `screen` has the bot's screen for that one call, and is refused while the bot, a child or another bot uses it.
 - When the connection breaks, the call may have been made. Look before you make it again.
 
 ### See what the bot sees
@@ -49,7 +50,7 @@ curl --unix-socket ~/.pots/bots/ada/control.sock http://pots/tools/call \
 SELECT id, json_extract(record, '$.model[0]') AS message FROM pi_entries WHERE conversation_id = ? ORDER BY id
 ```
 
-`message` is [pi's message](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md): `role`, `content` (text, tool calls and their results), and, on an answer of the model, `usage` with its tokens and `cost`. To learn that something is new, look at `PRAGMA data_version`: the number changes with each change of the file, and a look takes microseconds.
+`message` is [pi's message](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md): `role`, `content` (text, tool calls and their results), and, on an answer of the model, `usage` with its tokens and `cost`. To learn that something is new, keep the file open and look at `PRAGMA data_version` on that connection: the number changes when Pots has written, and a look takes microseconds.
 
 ### See what it does now
 

@@ -13,6 +13,7 @@ import {
   ToolTask,
 } from "@earendil-works/pi-durable";
 
+export const AN_APP = "an app on this computer";
 const APP_CALL = "bot.app-call";
 const TOOL = "tool";
 
@@ -84,6 +85,12 @@ function valueOf(tool: string, answer: NestedToolExecutionResult): JsonValue {
   const errors = answer.diagnostics.filter((each) => each.severity === "error").map((each) => each.message);
   throw new Error([...(typeof value === "string" && value !== "" ? [value] : []), ...errors].join("\n") || `${tool} failed`);
 }
+
+export const toldOfApp = (requestId: string, what: string, at: number) => ({
+  type: "write" as const,
+  requestId,
+  entry: { kind: "bot.app", model: [{ role: "user" as const, content: `[${AN_APP} ${what}`, timestamp: at }] },
+});
 
 export async function calledByApp(api: { taskId: TaskId; getTask(id: TaskId, context: Context): Promise<TaskRecord<JsonValue, JsonValue, unknown> | undefined> }, context: Context): Promise<boolean> {
   const input = (await api.getTask(api.taskId, context))?.input as { kind?: unknown; parent?: TaskId } | undefined;

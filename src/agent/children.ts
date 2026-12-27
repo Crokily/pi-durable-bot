@@ -25,7 +25,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, bool, num, obj, opt, str } from "@earendil-works/pi-schema";
-import { calledByApp } from "./app-calls.ts";
+import { AN_APP, calledByApp, toldOfApp } from "./app-calls.ts";
 
 export type ChildRecord = {
   id: string;
@@ -41,6 +41,7 @@ export type ChildRecord = {
   since?: number;
   endedAt?: number;
   stoppedAt?: number;
+  stoppedByApp?: true;
   stopFinished?: boolean;
   reporters: string[];
   reported: EntryId[];
@@ -268,7 +269,7 @@ export interface ChildrenHost {
   last(conversationId: ConversationId, context: Context): Promise<string | undefined>;
   failed(failure: ChildFailure, context: Context): Promise<string>;
   withdraw(submission: string, conversationId?: ConversationId): Promise<void>;
-  stop(id: string, tellMain?: (tx: Tx) => Promise<void>): Promise<string>;
+  stop(id: string, byApp: boolean): Promise<string>;
   activity(conversationId: ConversationId): Promise<ChildActivity | undefined>;
   interrupt(child: ChildInfo): Promise<string>;
   settled(conversationId: string): void;
@@ -627,10 +628,10 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       const state = (await api.snapshot(Children, ROOT_CONVERSATION_ID, call)) ?? { next: 1, children: {}, live: {} };
       const caller = Object.values(state.children).find((child) => child.conversationId === api.conversationId);
       const app = caller === undefined && (await calledByApp(api, call));
-      const from = caller ? `child ${caller.id}` : app ? "an app on this computer" : "the main agent";
+      const from = caller ? `child ${caller.id}` : app ? AN_APP : "the main agent";
       const root = app ? await api.conversation(ROOT_CONVERSATION_ID, call) : undefined;
       const tellMain = async (tx: Tx, what: string) => {
-        await root?.admit(tx, { type: "write", requestId: `app:${api.taskId}`, entry: { kind: "bot.app", model: [{ role: "user", content: `[an app on this computer ${what}`, timestamp: api.now() }] } });
+        await root?.admit(tx, toldOfApp(`app:${api.taskId}`, what, api.now()));
       };
       const mine = (child: Readonly<ChildRecord> | ChildInfo) => caller === undefined || child.parent === caller.id;
       const all = Object.values(state.children).map(childInfo);
@@ -750,7 +751,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       if (!args.child) return refused(`${args.action} needs a child ID.`);
       const child = Object.hasOwn(state.children, args.child) && mine(state.children[args.child]!) ? state.children[args.child] : undefined;
       if (!child) return refused(`No child ${args.child}${caller ? " of yours" : ""}.`);
-      if (args.action === "stop") return text(await host.stop(child.id, (tx) => tellMain(tx, `stopped your child ${child.id} "${child.title}"]`)));
+      if (args.action === "stop") return text(await host.stop(child.id, app));
       if (args.action === "result") return text(await api.commit((tx) => resultText(tx, child, api.now()), call));
       if (child.stoppedAt !== undefined) return refused(`${child.id} was stopped; start a new child.`);
       if (args.action === "interrupt") {

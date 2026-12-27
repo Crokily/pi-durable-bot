@@ -65,7 +65,8 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
       return answer.ok ? (answer.result as { tools: { name: string }[] }).tools.map((tool) => tool.name).sort() : answer.error;
     };
     const own = ["bash", "call", "edit", "find", "grep", "react", "read", "screen", "send", "task", "write"];
-    expect(await names()).toEqual(own);
+    const inScripts = ["pi.codemode.models.classify", "pi.codemode.models.generateImages"];
+    expect(await names()).toEqual([...own, ...inScripts].sort());
     writeFileSync(join(gateway.home, "pi", "mcp.json"), JSON.stringify({ mcpServers: { shouter: { command: process.execPath, args: [SHOUTER] } } }));
     expect(await names()).toEqual(expect.arrayContaining([...own, "mcp__shouter__shout"]));
     expect(await call("mcp__shouter__shout", { text: "hello" })).toEqual({ ok: true, result: { content: [expect.objectContaining({ text: expect.stringMatching(/^HELLO!/) })] } });
@@ -95,6 +96,36 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
       '[an app on this computer stopped your child c1 "Wall"]',
     ]);
     expect(told[3]).toContain("how is the wall?");
+  });
+
+  it("stop a child in the middle of its work, also one that the app waits for", async () => {
+    await setUp();
+    await gateway.start();
+    await task({ action: "start", title: "Wall", brief: "paint it red" });
+    await waitFor(async () => (await task({ action: "list" })).includes(UNTIL_GO), { what: "the child's command" });
+    const waited = task({ action: "wait", children: ["c1"] });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await task({ action: "stop", child: "c1" })).toMatch(/^Stopped c1/);
+    expect(await waited).toContain("It was stopped before it gave a final message.");
+    expect(await task({ action: "list" })).toMatch(/^c1 "Wall": stopped/);
+    gateway.say("general", "alice", `@${ME} how is the wall?`);
+    await waitFor(() => mains().length > 0, { what: "the bot's turn" });
+    expect(mains()[0]!.messages.map((message) => message.content)).toContain('[an app on this computer stopped your child c1 "Wall"]');
+  });
+
+  it("tell the bot that an app stopped its child also when the gateway dies in the middle of the stop", async () => {
+    await setUp();
+    await gateway.start();
+    await task({ action: "start", title: "Wall", brief: "paint it red" });
+    await waitFor(async () => (await task({ action: "list" })).includes(UNTIL_GO), { what: "the child's command" });
+    gateway.crashAfterNextChildStop();
+    void task({ action: "stop", child: "c1" }).catch(() => {});
+    await gateway.exited();
+    await gateway.start();
+    await waitFor(async () => (await task({ action: "stop", child: "c1" })).includes("was stopped before"), { what: "the end of the stop" });
+    gateway.say("general", "alice", `@${ME} how is the wall?`);
+    await waitFor(() => mains().length > 0, { what: "the bot's turn" });
+    expect(mains()[0]!.messages.filter((message) => message.content.startsWith("[an app on this computer stopped"))).toHaveLength(1);
   });
 
   it("say when a call was not made, and give an answer a tool made, also for a command that failed", async () => {

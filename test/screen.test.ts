@@ -167,6 +167,19 @@ describe("the screen tool in a codemode script", { timeout: 60_000 }, () => {
     expect(existsSync(join(workspace, "started"))).toBe(false);
   });
 
+  it("is not shared with an app that calls it while the bot has it, and the app gives it back after its call", async () => {
+    const { workspace } = await setUp();
+    writeFileSync(join(workspace, "hold"), "");
+    await agent!.submit({ id: "w1", text: "use the screen", steer: false });
+    await waitFor(() => existsSync(join(workspace, "started")), { what: "the screen command" });
+    await expect(agent!.callTool("a1", "screen", { command: "touch from-app" })).rejects.toThrow(/the test screen is in use by the main agent, since/);
+    expect(existsSync(join(workspace, "from-app"))).toBe(false);
+    rmSync(join(workspace, "hold"));
+    await waitFor(() => leases!.holder(SCREEN) === undefined, { what: "the screen to be free" });
+    expect(await agent!.callTool("a2", "screen", { command: "echo from the app" })).toMatchObject({ output: "from the app\n", exitCode: 0 });
+    expect(leases!.holder(SCREEN)).toBeUndefined();
+  });
+
   it("does not run the command while another agent holds the screen", async () => {
     const { workspace, results } = await setUp();
     const other = leases!.take(SCREEN, { bot: "/other-home/bots/b", name: "B", agent: "the main agent", conversation: "root" });

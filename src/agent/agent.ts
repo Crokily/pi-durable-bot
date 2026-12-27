@@ -36,7 +36,6 @@ import {
   section,
   type ToolRegistration,
   ToolTask,
-  type Tx,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -71,7 +70,7 @@ import {
   personWaits,
   WaitInterrupted,
 } from "./children.ts";
-import { AppCalls, type AppTool, appTool } from "./app-calls.ts";
+import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, toldOfApp } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
@@ -482,12 +481,9 @@ export class Agent {
         execute: async (args, api, call) => {
           const screen = options.screen.current();
           if (screen.key === undefined) return { output: text(NO_SCREEN), isError: true };
-          const taken = leases().take(screen.key, {
-            bot: options.screen.bot,
-            name: options.screen.name(),
-            agent: describeAgent(String(api.conversationId)),
-            conversation: String(api.conversationId),
-          });
+          const app = await calledByApp(api, call);
+          const conversation = app ? `app-call:${api.taskId}` : String(api.conversationId);
+          const taken = leases().take(screen.key, { bot: options.screen.bot, name: options.screen.name(), agent: app ? AN_APP : describeAgent(conversation), conversation });
           if (!taken.ok) return { output: text(renderBusy(screen, taken.lease, leases().idleMs, options.screen.bot)), isError: true };
           try {
             const note = await options.screen.before?.(() => !call.abortSignal?.aborted && taken.held()).catch((error: unknown) => `Pots could not prepare the screen: ${error instanceof Error ? error.message : String(error)}`);
@@ -499,6 +495,7 @@ export class Agent {
             return await createBashTool({ prepare: environment({ ...screen.env, ...(await childEnv(api.conversationId, () => api.snapshot(Children, ROOT_CONVERSATION_ID, call))) }) }).execute(args, api, call);
           } finally {
             taken.done();
+            if (app) self().#releaseScreen(conversation);
           }
         },
       }),
@@ -702,7 +699,7 @@ export class Agent {
       withdraw: async (submission, conversation = ROOT_CONVERSATION_ID) => {
         await self().#harness.abortSubmission(Number(submission) as SubmissionId, context, conversation);
       },
-      stop: (id, tellMain) => self().stopChild(id, undefined, tellMain),
+      stop: (id, byApp) => self().stopChild(id, undefined, byApp),
       activity: (conversation) => self().#activity(conversation),
       interrupt: (child) => self().interruptChild(child),
       settled: (conversation) => self().#releaseScreen(conversation),
@@ -1022,22 +1019,13 @@ export class Agent {
     this.#options.mcp?.reload();
     await this.#options.mcp?.ready("api()", undefined);
     const { callable } = await this.#root.agent(context);
-    return callable.filter((tool) => !this.#insideScripts(tool.name)).map(appTool);
-  }
-
-  #insideScripts(name: string): boolean {
-    return this.#options.codemode.tools.slice(1).some((tool) => tool.name === name);
+    return callable.map(appTool);
   }
 
   async callTool(request: string, name: string, args: JsonObject): Promise<JsonValue> {
     this.#options.mcp?.reload();
     await this.#options.mcp?.ready(name, undefined);
-    if (this.#insideScripts(name)) throw new Error(`Tool ${name} is not available`);
-    try {
-      return await this.#appCalls.call(this.#harness, request, name, args, context);
-    } finally {
-      if (name === "screen" && this.#runInputs === undefined && !this.#background.screenRuns()) this.#releaseScreen(String(ROOT_CONVERSATION_ID));
-    }
+    return this.#appCalls.call(this.#harness, request, name, args, context);
   }
 
   async interruptChild(child: ChildInfo): Promise<string> {
@@ -1090,12 +1078,12 @@ export class Agent {
     }, context);
   }
 
-  async stopChild(id: string, by?: string, tellMain?: (tx: Tx) => Promise<void>): Promise<string> {
+  async stopChild(id: string, by?: string, byApp = false): Promise<string> {
     const found = await this.#root.commit(async (tx) => {
       const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
       const record = Object.hasOwn(state.children, id) ? state.children[id] : undefined;
       if (!record || (by !== undefined && record.parent !== by)) return undefined;
-      if (record.stoppedAt === undefined) await tellMain?.(tx);
+      if (byApp && record.stoppedAt === undefined) record.stoppedByApp = true;
       const records = [record, ...descendants(state, id).map((below) => state.children[below]!)].filter((each) => !each.stopFinished);
       for (const each of records) {
         for (const reporter of stopOf(state, each).live) {
@@ -1133,7 +1121,9 @@ export class Agent {
     this.#releaseScreen(String(stop.conversationId));
     await this.#root.commit(async (tx) => {
       const record = (await tx.doc(Children, ROOT_CONVERSATION_ID)).children[stop.id];
-      if (record) record.stopFinished = true;
+      if (!record) return;
+      if (record.stoppedByApp) await this.#root.admit(tx, toldOfApp(`app-stop:${stop.id}`, `stopped your child ${stop.id} "${record.title}"]`, Date.now()));
+      record.stopFinished = true;
     }, context);
   }
 

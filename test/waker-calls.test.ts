@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import type { ChannelSink, Happening, LiveCalls, Scene, StoodBack, Words } from "../src/core/channel.ts";
+import type { ChannelSink, Happening, Heard, LiveCalls, Scene, StoodBack } from "../src/core/channel.ts";
 import { renderPlaceWake } from "../src/bot/prompt.ts";
 import type { JudgeAnswer, JudgeInput } from "../src/core/judge.ts";
 import { Channels } from "../src/gateway/channels.ts";
@@ -253,10 +253,10 @@ const typed = (text: string): Happening => {
 };
 
 describe("someone who has not finished", () => {
-  const talk = (options: CoreOptions, body: (recorder: Recorder, speaking: Set<string>, decided: [Words[], boolean][]) => ReturnType<Parameters<typeof inCall>[1]>) =>
+  const talk = (options: CoreOptions, body: (recorder: Recorder, speaking: Set<string>, decided: [Heard[], boolean][]) => ReturnType<Parameters<typeof inCall>[1]>) =>
     inCall(options, (recorder, channel) => {
       const speaking = new Set<string>();
-      const decided: [Words[], boolean][] = [];
+      const decided: [Heard[], boolean][] = [];
       channel.live = {
         ...channel.live!,
         speaksOn: async ({ person }) => speaking.has(person!),
@@ -343,6 +343,39 @@ describe("someone who has not finished", () => {
       }),
     ));
 
+  it.effect("wakes the bot once when the rest came while the judge decided about the middle", () => {
+    let answer = (_: JudgeAnswer) => {};
+    let asked = 0;
+    const judge = { judge: async () => (++asked === 2 ? new Promise<JudgeAnswer>((resolve) => (answer = resolve)) : YES) };
+    return talk({ judge }, (recorder, speaking) =>
+      Effect.gen(function* () {
+        const first = half();
+        speaking.add("mem:@alice");
+        yield* say(first);
+        yield* say(goesOn(first, "could you open the plan that we made"));
+        yield* say(goesOn(first, "could you open the plan that we made on Friday?"));
+        speaking.clear();
+        answer(YES);
+        yield* advance(20_000, 200);
+        assert.deepStrictEqual(texts(recorder), [["could you open the plan that we made on Friday?"]]);
+      }),
+    );
+  });
+
+  it.effect("is waited for ten seconds at most, also while something else is judged", () => {
+    let asked = 0;
+    return talk({ judge: { judge: async () => (asked++ ? new Promise<JudgeAnswer>(() => {}) : YES) } }, (recorder, speaking) =>
+      Effect.gen(function* () {
+        speaking.add("mem:@alice");
+        yield* say(half());
+        yield* advance(9_000, 200);
+        yield* say({ ...typed("the coffee is ready, Ann"), at: 9_000 });
+        yield* advance(12_000, 200);
+        assert.deepStrictEqual(recorder.wakes.map(({ wake, at }) => [wake.events[0]!.text, at]), [["could you open the plan that we", 10_000]]);
+      }),
+    );
+  });
+
   it.effect("is waited for without a judge, too", () =>
     talk({}, (recorder, speaking) =>
       Effect.gen(function* () {
@@ -413,6 +446,24 @@ describe("a bot that has stepped back", () => {
       }),
     ));
 
+  const hangs = { judge: () => new Promise<JudgeAnswer>(() => {}) };
+  it.effect.each([
+    ["the judge finds the rest is not for it", {}],
+    ["nobody judges the rest in time", { judge: hangs, callJudge: hangs }],
+  ] as const)("is not woken by a name that the captions have corrected away, when %s", ([, options]) =>
+    steppedBack(options, (recorder, live) =>
+      Effect.gen(function* () {
+        live.speaking = "mem:@alice";
+        const misheard = message("call-1", "Bob", { at });
+        yield* say(misheard);
+        delete live.speaking;
+        yield* say({ ...goesOn(misheard, "pop the balloon"), at: 3_000 });
+        yield* advance(20_000, 200);
+        assert.deepStrictEqual(texts(recorder), []);
+        assert.isDefined(live.back);
+      }),
+    ));
+
   it.effect("is woken by typed words with its name, too, and not by a part of another word, nor by what was said before it stepped back", () =>
     steppedBack({}, (recorder, _, judge) =>
       Effect.gen(function* () {
@@ -479,25 +530,30 @@ describe("a bot that has stepped back", () => {
     );
   });
 
-  it.effect("is not woken by everything when nobody is there to judge, and still by its name", () =>
-    inCall({}, (recorder, channel) =>
-      Effect.gen(function* () {
-        channel.live = { ...channel.live!, stoodBack: () => ({ since: 1_000, names: ["Bob"] }) };
-        yield* say(message("call-1", "the lamp is broken", { at }));
-        assert.deepStrictEqual(texts(recorder), []);
-        yield* say(message("call-1", "Bob, are you there?", { at }));
-        assert.deepStrictEqual(texts(recorder), [["Bob, are you there?"]]);
-        assert.deepStrictEqual(recorder.wakes[0]!.wake.since?.newest.map(({ text }) => text), ["the lamp is broken"]);
-      }),
-    ));
+  it.effect("is not woken by everything when nobody is there to judge or every judge fails, and still by its name", () =>
+    Effect.gen(function* () {
+      const fails = { judge: async () => Promise.reject(new Error("429")) };
+      for (const options of [{}, { judge: fails, callJudge: fails }])
+        yield* inCall(options, (recorder, channel) =>
+          Effect.gen(function* () {
+            channel.live = { ...channel.live!, stoodBack: () => ({ since: 1_000, names: ["Bob"] }) };
+            yield* say(message("call-1", "the lamp is broken", { at }));
+            assert.deepStrictEqual(texts(recorder), []);
+            yield* say(message("call-1", "Bob, are you there?", { at }));
+            assert.deepStrictEqual(texts(recorder), [["Bob, are you there?"]]);
+            assert.deepStrictEqual(recorder.wakes[0]!.wake.since?.newest.map(({ text }) => text), ["the lamp is broken"]);
+          }),
+        );
+    }));
 
-  it.effect("does not wait for its name with a judge that wanted to be asked later", () => {
-    const callJudge = answers({ ...NO, again: { inMs: 60_000, words: [] } });
+  it.effect("does not wait for its name with a judge that wanted to be asked later, nor for what is said when it is back", () => {
+    const callJudge = answers({ ...NO, again: { inMs: 60_000, words: [] } }, YES);
     return steppedBack({ judge: undefined, callJudge } as CoreOptions, (recorder) =>
       Effect.gen(function* () {
         yield* say(message("call-1", "the lamp is broken", { at }));
         yield* say(message("call-1", "Bob?", { at }));
-        assert.deepStrictEqual(texts(recorder), [["Bob?"]]);
+        yield* say(message("call-1", "what does the plan cost?", { at }));
+        assert.deepStrictEqual(texts(recorder), [["Bob?"], ["what does the plan cost?"]]);
       }),
     );
   });

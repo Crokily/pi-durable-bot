@@ -1,5 +1,5 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
-import type { Address, FileInfo, Happening, LiveCalls, PlaceInfo, StoodBack, Words } from "../core/channel.ts";
+import type { Address, FileInfo, Happening, Heard, LiveCalls, PlaceInfo, StoodBack, Words } from "../core/channel.ts";
 import { type Judge, type JudgeAnswer, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, OwnMessage, Happened, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -73,6 +73,7 @@ interface WaitedImage {
 
 interface AskAgain {
   readonly at: number;
+  readonly stoodBackSince: number | undefined;
   readonly words: readonly string[];
 }
 
@@ -159,7 +160,7 @@ export class Waker extends Context.Service<
           const live = liveAt(wake.place.address);
           const back = wake.called && wake.scene?.stoodBack;
           if (live && back) yield* quietly("the bot did not come back in the call", () => live.comesBack(wake.place.address, back.since));
-          live?.decided(wordsOf(wake.events), true);
+          live?.decided(heardIn(wake.events), true);
           yield* log.wakeDelivered(wake.id);
           if (span) wakeSpans.remember(submission, span, telemetry.spanOfCarrier(run));
           yield* Effect.annotateCurrentSpan({ reason: wake.reason, wake: wake.id, submission });
@@ -220,7 +221,7 @@ export class Waker extends Context.Service<
       const nameSaid = (back: StoodBack | undefined, events: readonly UndecidedEvent[]) =>
         Effect.gen(function* () {
           if (!back) return false;
-          for (const event of events) {
+          for (const event of newestOfEach(events)) {
             if (event.message === null || !event.text || !back.names.some((name) => saysName(event.text!, name))) continue;
             if (((yield* log.message(event.message))?.at ?? event.at) >= back.since) return true;
           }
@@ -274,8 +275,9 @@ export class Waker extends Context.Service<
               Effect.tapError((failure) => Effect.sync(() => config.print("judge failed", { place: place.address, error: failureText(failure) }))),
               Effect.result,
             );
+          const named = yield* nameSaid(live?.stoodBack(place.address), all);
+          const unjudged = (verdict: Verdict): Verdict | Unwanted => (live?.stoodBack(place.address) ? "log" : verdict);
           const judging: Effect.Effect<Verdict | Unwanted, LogError> = Effect.gen(function* () {
-            if (yield* nameSaid(live?.stoodBack(place.address), all)) return { reason: "mention" };
             const now = yield* Clock.currentTimeMillis;
             const set = config.judge();
             const judge = call && judgeFailed && now < judgeFailed.at + JUDGE_REST_MS ? undefined : set;
@@ -285,20 +287,25 @@ export class Waker extends Context.Service<
             const own = call && (!answer || Result.isFailure(answer)) ? config.callJudge?.() : undefined;
             if (own) answer = yield* ask(own);
             const again = answer && Result.isSuccess(answer) ? answer.success.again : undefined;
-            if (again) askAgain.set(place.address, { at: now + again.inMs, words: again.words });
+            const back = live?.stoodBack(place.address);
+            if (again) askAgain.set(place.address, { at: now + again.inMs, stoodBackSince: back?.since, words: again.words });
             else askAgain.delete(place.address);
-            const back = live?.stoodBack(place.address) !== undefined;
-            if (!answer) return back ? "log" : { reason: "heard" };
-            if (Result.isFailure(answer)) return { reason: "relevant", judged: { error: failureText(answer.failure) } };
+            if (!answer) return unjudged({ reason: "heard" });
+            if (Result.isFailure(answer)) return unjudged({ reason: "relevant", judged: { error: failureText(answer.failure) } });
             const { related, respond } = answer.success;
             config.print("judge", { place: place.address, events: ids.length, related, respond });
             const by = own ? { by: "own model" as const, ...(set && judgeFailed ? { judgeError: judgeFailed.error } : {}) } : {};
             const needed = back ? { ...settings, judgeThreshold: Math.max(STOOD_BACK_THRESHOLD, settings.judgeThreshold) } : settings;
             return wanted(answer.success, needed) ? { reason: "relevant", judged: { ...answer.success, ...by } } : "judge_no";
           });
-          const verdict = before
-            ? yield* Effect.timeoutOrElse(judging, { duration: Math.max(0, before.until - (yield* Clock.currentTimeMillis)), orElse: () => Effect.succeed(before.verdict) })
-            : yield* judging;
+          const waits = before ?? (call ? held.get(place.address) : undefined);
+          const inTime = waits
+            ? Effect.timeoutOrElse(judging, {
+                duration: Math.max(0, waits.until - (yield* Clock.currentTimeMillis)),
+                orElse: () => Effect.succeed(before?.verdict.reason === "mention" ? unjudged({ reason: "heard" }) : waits.verdict),
+              })
+            : judging;
+          const verdict = named ? ({ reason: "mention" } as const) : yield* inTime;
           if (typeof verdict !== "string") {
             if (live) {
               const until = holdsUntil(live, batch);
@@ -311,7 +318,7 @@ export class Waker extends Context.Service<
           }
           if (!call && bot.isWorkingOn(place.address, events.flatMap(within))) return yield* deliver("steer", "steer");
           yield* log.setWake(ids, verdict);
-          live?.decided(wordsOf(events), false);
+          live?.decided(heardIn(events), false);
           yield* Effect.annotateCurrentSpan({ reason: verdict });
         }).pipe(
           Effect.ensuring(Effect.forEach(events, (event) => attachments.drop(event), { discard: true })),
@@ -331,7 +338,7 @@ export class Waker extends Context.Service<
 
       const gathersFor = (key: string, batch: Batch, now: number): number => {
         const again = askAgain.get(key);
-        if (!again) return 0;
+        if (!again || again.stoodBackSince !== liveAt(key)?.stoodBack(key)?.since) return 0;
         const said = (event: UndecidedEvent, word: string) => event.text?.toLowerCase().includes(word.toLowerCase());
         if (batch.events.some((event) => atOnce(event) || again.words.some((word) => said(event, word)))) return 0;
         return Math.max(0, again.at - now);
@@ -709,11 +716,9 @@ function newestOfEach(events: readonly UndecidedEvent[]): UndecidedEvent[] {
 
 const wanted = ({ related, respond }: JudgeAnswer, { judgeThreshold }: WakerSettings) => related >= judgeThreshold && respond >= judgeThreshold;
 
-const wordsOf = (events: readonly (UndecidedEvent | WakeEvent)[]): Words[] =>
-  events.flatMap(({ message, person, at }) => {
-    const speaker = typeof person === "object" ? person?.address : person;
-    return message ? [{ message, at, ...(speaker ? { person: speaker } : {}) }] : [];
-  });
+const wordsOf = (events: readonly UndecidedEvent[]): Words[] => events.flatMap(({ message, person, at }) => (message ? [{ message, at, ...(person ? { person } : {}) }] : []));
+
+const heardIn = (events: readonly (UndecidedEvent | WakeEvent)[]): Heard[] => events.map(({ message, at }) => ({ at, ...(message ? { message } : {}) }));
 
 const hasWords = (live: LiveCalls, { events }: Batch) => events.some(({ message }) => message !== null && live.spokenAloud(message));
 

@@ -47,7 +47,7 @@ Do not put the secret in a chat message, a log or any other file.
 
 ## Comments on documents
 
-A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you or a child work for it, the reply that mentioned you has the `Typing` reaction.
+A person who mentions you in a comment on a document or a sheet wakes you, and you answer in that comment. The wake shows the text the comment is on (`About this text`) and what was said in the comment before. While you work for it, the reply that mentioned you has the `Typing` reaction. A child keeps it there when you start it without a `place` as you work on that comment, or with that reply's address; with the comment's address as its `place`, nothing shows.
 
 | Address | What it is |
 |---|---|

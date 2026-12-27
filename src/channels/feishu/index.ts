@@ -1153,6 +1153,7 @@ export class FeishuChannel implements ChannelAdapter {
   readonly working: WorkingSign = {
     every: 60_000,
     on: "message",
+    stays: true,
     show: async (at, signal) => {
       if (!this.#typingReady || signal?.aborted) return;
       const target = this.#typingTarget(at);

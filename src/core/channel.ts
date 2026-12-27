@@ -218,6 +218,7 @@ export interface ChannelAdapter {
 export interface WorkingSign {
   readonly every: number;
   readonly on?: "message";
+  readonly stays?: true;
   readonly whileWorking?: true;
   where?(at: Address): Address;
   show(at: Address, signal?: AbortSignal): Promise<void>;

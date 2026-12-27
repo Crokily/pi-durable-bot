@@ -153,6 +153,21 @@ describe("typing where the bot works", () => {
     expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/2"]);
   });
 
+  it("is taken off when the work ends while a new request, after a refused one, is still on its way", async () => {
+    const sign = recordedSign(60_000);
+    const { shown } = working(sign.sign);
+    sign.refuse();
+    shown.start("p:#a", "p:#a/1");
+    await vi.advanceTimersByTimeAsync(0);
+    sign.accept();
+    sign.slow();
+    shown.start("p:#a", "p:#a/1");
+    shown.stop("p:#a");
+    sign.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/1", "stop p:#a/1"]);
+  });
+
   it("shows nothing where the channel has no sign, and calls no stop for a sign that fades", async () => {
     const none = new Working({ sign: () => undefined, print: () => {} });
     none.start("p:#a", "p:#a/1");
@@ -488,6 +503,22 @@ describe("typing where a child works", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sign.calls.slice(7 + taken)).toEqual(["stop p:#a/1"]);
     expect(printed).toHaveLength(1);
+  });
+
+  it("is taken off when the app loses the answer to a child's request after the child has ended and the bot works on its report", async () => {
+    const sign = recordedSign(60_000);
+    const children = [childAt("p:#a/1")];
+    const { shown } = working(sign.sign, children);
+    sign.slow();
+    sign.refuse();
+    shown.childrenChanged();
+    children.length = 0;
+    shown.childrenChanged();
+    shown.start("p:#a", "p:#a/1");
+    sign.release();
+    await vi.advanceTimersByTimeAsync(0);
+    await shown.beforeSend("p:#a");
+    expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
   });
 
   it("is not held up by a slow request for another thread of the place, whether the bot's own or a child's", async () => {

@@ -16,13 +16,23 @@ interface Shown extends ChildSign {
   readonly where: Address;
   readonly repeat: NodeJS.Timeout;
   readonly stopped: AbortController;
-  showing?: Promise<void>;
-  wasShown: boolean;
+  showing?: Promise<void> | undefined;
   failures: number;
   skip: number;
+  mayBeOn?: boolean;
 }
 
-const gaveUp = (shown: Shown) => shown.failures >= MOST_FAILURES;
+interface Own {
+  readonly where: Address;
+  readonly cap: NodeJS.Timeout;
+  refused?: true;
+}
+
+async function within(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
+}
 
 export class Working {
   readonly #signOf: (at: Address) => WorkingSign | undefined;
@@ -30,9 +40,10 @@ export class Working {
   readonly #print: Print;
   readonly #capMs: number;
   readonly #shown = new Map<Address, Shown>();
-  readonly #own = new Map<Address, { readonly where: Address; readonly cap: NodeJS.Timeout }>();
+  readonly #own = new Map<Address, Own>();
+  readonly #lastOwn = new Map<Address, Address>();
   readonly #calls = new Map<Address, Promise<void>>();
-  readonly #late = new Map<Address, Promise<void>>();
+  readonly #onTheirWay = new Set<Shown>();
   #closed = false;
 
   constructor(options: { sign: (at: Address) => WorkingSign | undefined; children?: () => readonly ChildSign[]; print: Print; capMs?: number }) {
@@ -49,12 +60,14 @@ export class Working {
     if (left <= 0 || this.#own.get(place)?.where !== where) this.stop(place);
     if (left <= 0) return;
     const before = this.#shown.get(where);
-    if (before && gaveUp(before)) this.#show(before);
-    if (!before && !this.#open({ place, at })) return;
+    const shown = before ?? this.#open({ place, at });
+    if (!shown) return;
     clearTimeout(this.#own.get(place)?.cap);
     const cap = setTimeout(() => this.stop(place), left);
     cap.unref();
     this.#own.set(place, { where, cap });
+    if (!before) this.#afterLastOwn(place, where);
+    if (!before || before.failures > 0) this.#show(shown);
   }
 
   stop(place: Address): void {
@@ -62,33 +75,27 @@ export class Working {
     if (!own) return;
     clearTimeout(own.cap);
     this.#own.delete(place);
+    this.#lastOwn.set(place, own.where);
     this.#endUnlessHeld(own.where);
   }
 
   childrenChanged(): void {
     if (this.#closed) return;
-    for (const child of this.#children()) if (!this.#shown.has(this.#where(child.at))) this.#open(child);
-    const held = this.#held();
-    for (const where of this.#shown.keys()) if (!held.has(where)) setTimeout(() => this.#endUnlessHeld(where), CHILD_END_WAIT_MS).unref();
+    for (const child of this.#children()) {
+      const shown = this.#shown.has(this.#where(child.at)) ? undefined : this.#open(child);
+      if (shown) this.#show(shown);
+    }
+    for (const where of this.#shown.keys()) if (!this.#held(where)) setTimeout(() => this.#endUnlessHeld(where), CHILD_END_WAIT_MS).unref();
   }
 
   async beforeSend(place: Address, waitMs = SHOW_WAIT_MS): Promise<void> {
     this.stop(place);
-    const late = this.#late.get(place);
-    if (!late) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([late, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
-    clearTimeout(timer);
+    const late = [...this.#onTheirWay].filter((shown) => shown.place === place && shown.stopped.signal.aborted);
+    if (late.length > 0) await within(waitMs, Promise.all(late.map(({ showing }) => showing)));
   }
 
   afterSend(place: Address): void {
-    if (this.#closed) return;
-    for (const child of this.#children()) {
-      if (child.place !== place) continue;
-      const shown = this.#shown.get(this.#where(child.at));
-      if (shown) this.#show(shown);
-      else this.#open(child);
-    }
+    for (const shown of this.#shown.values()) if (shown.place === place && shown.failures === 0 && this.#childAt(shown.where)) this.#show(shown);
   }
 
   stopAll(): void {
@@ -103,7 +110,7 @@ export class Working {
   }
 
   get places(): Address[] {
-    return [...this.#own.keys()];
+    return [...this.#own].filter(([, { refused }]) => !refused).map(([place]) => place);
   }
 
   #sign(at: Address): WorkingSign | undefined {
@@ -122,14 +129,16 @@ export class Working {
     }
   }
 
-  #childrenAt(): Set<Address> {
-    return new Set(this.#children().map(({ at }) => this.#where(at)));
+  #childAt(where: Address): boolean {
+    return this.#children().some(({ at }) => this.#where(at) === where);
   }
 
-  #held(): Set<Address> {
-    const held = this.#childrenAt();
-    for (const { where } of this.#own.values()) held.add(where);
-    return held;
+  #ownAt(where: Address): Own | undefined {
+    return [...this.#own.values()].find((own) => own.where === where);
+  }
+
+  #held(where: Address): boolean {
+    return this.#ownAt(where) !== undefined || this.#childAt(where);
   }
 
   #open({ place, at }: ChildSign): Shown | undefined {
@@ -137,91 +146,86 @@ export class Working {
     if (!sign) return undefined;
     const repeat = setInterval(() => this.#repeat(shown), Math.max(1_000, sign.every));
     repeat.unref();
-    const shown: Shown = { place, at, where: this.#where(at), repeat, stopped: new AbortController(), wasShown: false, failures: 0, skip: 0 };
+    const shown: Shown = { place, at, where: this.#where(at), repeat, stopped: new AbortController(), failures: 0, skip: 0 };
     this.#shown.set(shown.where, shown);
-    this.#show(shown);
     return shown;
   }
 
+  #afterLastOwn(place: Address, where: Address): void {
+    const last = this.#lastOwn.get(place);
+    const leaving = last !== undefined && !this.#shown.has(last) && this.#calls.get(last);
+    if (leaving) void this.#call(where, () => within(SHOW_WAIT_MS, leaving));
+  }
+
   #repeat(shown: Shown): void {
-    if (!this.#held().has(shown.where)) this.#end(shown);
-    else if (shown.skip > 0) shown.skip--;
-    else if (!gaveUp(shown)) this.#show(shown);
+    if (!this.#childAt(shown.where)) {
+      const own = this.#ownAt(shown.where);
+      if (!own) this.#end(shown);
+      if (!own || own.refused || this.#sign(shown.at)?.stays) return;
+    }
+    if (shown.skip > 0) shown.skip--;
+    else if (shown.failures < MOST_FAILURES) this.#show(shown);
   }
 
   #show(shown: Shown): void {
     if (shown.showing) return;
-    const { place, at } = shown;
+    shown.showing = this.#call(shown.where, () => this.#request(shown)).finally(() => (shown.showing = undefined));
+  }
+
+  async #request(shown: Shown): Promise<void> {
     const { signal } = shown.stopped;
-    const waits = this.#calls.has(place);
-    let started = false;
-    const call = this.#call(place, async () => {
-      if (waits && signal.aborted) return;
-      started = true;
-      await this.#sign(at)?.show(at, signal);
-    });
-    shown.showing = new Promise<void>((resolve) => {
-      if (waits) signal.addEventListener("abort", () => started || resolve(), { once: true });
-      call.then(resolve, resolve);
-    });
-    call.then(
-      () => {
-        shown.showing = undefined;
-        shown.wasShown = true;
-        shown.failures = 0;
-        shown.skip = 0;
-      },
-      (error: unknown) => {
-        shown.showing = undefined;
-        this.#failed(shown, error);
-      },
-    );
+    if (signal.aborted) return;
+    const wasOff = !shown.mayBeOn && !this.#childAt(shown.where);
+    shown.mayBeOn = true;
+    this.#onTheirWay.add(shown);
+    try {
+      await this.#sign(shown.at)?.show(shown.at, signal);
+      shown.failures = 0;
+      shown.skip = 0;
+    } catch (error) {
+      if (wasOff) shown.mayBeOn = false;
+      if (!signal.aborted) this.#failed(shown, error);
+    } finally {
+      this.#onTheirWay.delete(shown);
+    }
   }
 
   #failed(shown: Shown, error: unknown): void {
-    if (this.#shown.get(shown.where) !== shown || gaveUp(shown)) return;
-    const child = this.#childrenAt().has(shown.where);
-    shown.failures = child || shown.wasShown ? shown.failures + 1 : MOST_FAILURES;
-    if (!gaveUp(shown)) {
-      shown.skip = 2 ** (shown.failures - 1) - 1;
-      return;
-    }
     const { place, where } = shown;
-    if (!child && this.#own.get(place)?.where === where) this.stop(place);
-    this.#print("could not show that the bot works; stopped there", { place, error: String(error) });
+    const own = this.#ownAt(where);
+    const child = this.#childAt(where);
+    if (own) own.refused = true;
+    shown.failures = child ? shown.failures + 1 : 1;
+    shown.skip = 2 ** (shown.failures - 1) - 1;
+    if (child ? shown.failures === MOST_FAILURES : own) this.#print("could not show that the bot works; stopped there", { place, error: String(error) });
   }
 
   #endUnlessHeld(where: Address): void {
     const shown = this.#shown.get(where);
-    if (shown && !this.#held().has(where)) this.#end(shown);
+    if (shown && !this.#held(where)) this.#end(shown);
   }
 
   #end(shown: Shown): void {
-    const { place, at, where, showing } = shown;
+    const { place, at, where } = shown;
     clearInterval(shown.repeat);
     this.#shown.delete(where);
-    if (showing) {
-      this.#late.set(place, showing);
-      void showing.then(() => {
-        if (this.#late.get(place) === showing) this.#late.delete(place);
-      });
-    }
     shown.stopped.abort();
     const sign = this.#sign(at);
-    if (!sign?.stop || gaveUp(shown)) return;
-    this.#call(place, () => sign.stop!(at)).catch((error: unknown) => this.#print("could not stop showing that the bot works", { place, error: String(error) }));
+    if (!sign?.stop || shown.mayBeOn === false) return;
+    void this.#call(where, async () => {
+      try {
+        await sign.stop!(at);
+      } catch (error) {
+        if (shown.failures < MOST_FAILURES) this.#print("could not stop showing that the bot works", { place, error: String(error) });
+      }
+    });
   }
 
-  #call(place: Address, work: () => Promise<void>): Promise<void> {
-    const next = (this.#calls.get(place) ?? Promise.resolve()).then(work);
-    const settled = next.then(
-      () => {},
-      () => {},
-    );
-    this.#calls.set(place, settled);
-    void settled.then(() => {
-      if (this.#calls.get(place) === settled) this.#calls.delete(place);
+  #call(where: Address, work: () => Promise<void>): Promise<void> {
+    const call = (this.#calls.get(where)?.then(work) ?? work()).finally(() => {
+      if (this.#calls.get(where) === call) this.#calls.delete(where);
     });
-    return next;
+    this.#calls.set(where, call);
+    return call;
   }
 }

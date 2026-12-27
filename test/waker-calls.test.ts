@@ -336,13 +336,14 @@ describe("someone who has not finished", () => {
 });
 
 describe("a bot that has stepped back", () => {
-  const steppedBack = (options: CoreOptions, body: (recorder: Recorder, live: { back?: StoodBack | undefined }, judge: ReturnType<typeof answers>) => ReturnType<Parameters<typeof inCall>[1]>, list: JudgeAnswer[] = [NO]) => {
+  const steppedBack = (options: CoreOptions, body: (recorder: Recorder, live: { back?: StoodBack | undefined; speaking?: string }, judge: ReturnType<typeof answers>) => ReturnType<Parameters<typeof inCall>[1]>, list: JudgeAnswer[] = [NO]) => {
     const judge = answers(...list);
     return inCall({ judge, ...options }, (recorder, channel) => {
-      const live: { back?: StoodBack | undefined } = { back: { since: 1_000, names: ["Bob", "鲍勃"] } };
+      const live: { back?: StoodBack | undefined; speaking?: string } = { back: { since: 1_000, names: ["Bob", "鲍勃"] } };
       const more: Partial<LiveCalls> = {
         scene: async () => ({ inside: true, people: ["Ann"], sends: "said aloud", recordings: [], ...(live.back ? { stoodBack: live.back } : {}) }),
         stoodBack: () => live.back,
+        speaksOn: async ({ person }) => person === live.speaking,
         comesBack: async (_, since) => {
           if (live.back?.since === since) live.back = undefined;
         },
@@ -371,6 +372,24 @@ describe("a bot that has stepped back", () => {
           }),
         );
     }));
+
+  it.effect("is woken once by its name, with all of what that person says, and without the judge", () =>
+    steppedBack({}, (recorder, live, judge) =>
+      Effect.gen(function* () {
+        live.speaking = "mem:@alice";
+        const called = message("call-1", "Bob", { at });
+        yield* say(called);
+        yield* advance(2_000, 200);
+        assert.deepStrictEqual(texts(recorder), []);
+        delete live.speaking;
+        yield* say({ ...goesOn(called, "Bob, when is our next meeting?"), at: 4_000 });
+        yield* advance(20_000, 200);
+        assert.deepStrictEqual(texts(recorder), [["Bob, when is our next meeting?"]]);
+        assert.strictEqual(judge.asked.length, 0);
+        assert.match(first(recorder), /someone said your name in the call/);
+        assert.isUndefined(live.back);
+      }),
+    ));
 
   it.effect("is woken by typed words with its name, too, and not by a part of another word, nor by what was said before it stepped back", () =>
     steppedBack({}, (recorder, _, judge) =>

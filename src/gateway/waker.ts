@@ -266,7 +266,6 @@ export class Waker extends Context.Service<
           if (place.kind === "dm" && events.some(known)) return yield* deliver("dm", "dm");
           if (events.some((event) => event.mentions_me)) return yield* deliver("mention", "mention");
           if (events.some(answersMe)) return yield* deliver("interaction", "interaction");
-          if (yield* nameSaid(live?.stoodBack(place.address), all)) return yield* deliver("mention", "mention");
 
           const settings = config.settings();
           const ask = (judge: Judge) =>
@@ -275,6 +274,7 @@ export class Waker extends Context.Service<
               Effect.result,
             );
           const judging: Effect.Effect<Verdict | Unwanted, LogError> = Effect.gen(function* () {
+            if (yield* nameSaid(live?.stoodBack(place.address), all)) return { reason: "mention" };
             const now = yield* Clock.currentTimeMillis;
             const set = config.judge();
             const judge = call && judgeFailed && now < judgeFailed.at + JUDGE_REST_MS ? undefined : set;

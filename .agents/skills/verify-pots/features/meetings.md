@@ -15,7 +15,7 @@ Someone sends the bot the link of a Google Meet call in a chat. The bot goes in,
 - `meet-stop` it stops talking when told by voice, in the call's chat or in a DM.
 - `meet-pause` someone speaks into what it says: it is quiet within about 0.7 s, and goes on by itself when that was not for it. A cough, typing or music does not stop it.
 - `meet-whole` someone pauses to think and goes on: one wake, with the whole sentence.
-- `meet-step-back` people talk with each other: it steps back when that is clear, its picture shows it, its name or a clear request brings it back, and then nobody needs its name.
+- `meet-step-back` people talk with each other: it steps back when that is clear, its picture shows it, its name or a clear request wakes it. A wake that was not for it leaves it back; its name or its own answer brings it back, and then nobody needs its name.
 - `meet-offer` the first time, the offer; what is then set up works in the same call.
 - `meet-shows-work` its picture starts to move within about a second of the last word when it wakes, and stops when its work ends, a child's too. The bot can show something else there, or draw it.
 - `meet-takes-back` "send it to them", a pause, "no, don't": the last words reach it, also when they are one word.

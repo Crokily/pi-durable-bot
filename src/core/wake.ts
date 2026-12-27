@@ -69,6 +69,7 @@ export interface PlaceWake {
   readonly receipts?: readonly OwnMessage[];
   readonly judged?: (JudgeAnswer & { readonly by?: "own model"; readonly judgeError?: string }) | { readonly error: string };
   readonly scene?: Scene;
+  readonly called?: true;
   readonly since?: { readonly count: number; readonly newest: readonly Happened[] };
 }
 

@@ -1,5 +1,5 @@
 import { Cause, Clock, Context, Deferred, Effect, Fiber, FiberMap, FiberSet, Layer, Option, Result, type Tracer } from "effect";
-import type { Address, FileInfo, Happening, LiveCalls, PlaceInfo, Words } from "../core/channel.ts";
+import type { Address, FileInfo, Happening, LiveCalls, PlaceInfo, StoodBack, Words } from "../core/channel.ts";
 import { type Judge, type JudgeAnswer, JudgeRefused } from "../core/judge.ts";
 import type { MessageShown, OwnMessage, Happened, PlaceWake, PlaceWakeReason, Receipt, WakeEvent, WakeFile, WakeTarget } from "../core/wake.ts";
 import { Channels } from "./channels.ts";
@@ -157,7 +157,7 @@ export class Waker extends Context.Service<
           const { submission, run } = delivered;
           hooks.afterDeliver?.(wake.id);
           const live = liveAt(wake.place.address);
-          const back = wake.scene?.stoodBack;
+          const back = wake.called && wake.scene?.stoodBack;
           if (live && back) yield* quietly("the bot did not come back in the call", () => live.comesBack(wake.place.address, back.since));
           live?.decided(wordsOf(wake.events), true);
           yield* log.wakeDelivered(wake.id);
@@ -217,9 +217,8 @@ export class Waker extends Context.Service<
           );
         });
 
-      const nameSaid = (live: LiveCalls, place: Address, { events }: Batch) =>
+      const nameSaid = (back: StoodBack | undefined, events: readonly UndecidedEvent[]) =>
         Effect.gen(function* () {
-          const back = live.stoodBack(place);
           if (!back) return false;
           for (const event of events) {
             if (event.message === null || !event.text || !back.names.some((name) => saysName(event.text!, name))) continue;
@@ -246,16 +245,18 @@ export class Waker extends Context.Service<
           const deliver = (reason: PlaceWakeReason, decision: string, judged?: PlaceWake["judged"]) =>
             Effect.gen(function* () {
               const waits = call ? yield* takeHeld(place.address) : undefined;
-              const events = waits ? newestOfEach([...waits.batch.events, ...all]) : call ? newestOfEach(all) : all;
-              const ids = [...(waits?.batch.events ?? []), ...all].map((event) => event.id);
+              const came = [...(waits?.batch.events ?? []), ...all];
+              const events = call ? newestOfEach(came) : came;
+              const ids = came.map((event) => event.id);
               const files = yield* Effect.forEach(events, (event) => attachments.files(event), { concurrency: "unbounded" });
               if (reason !== "steer" && bot.isWorkingOn(place.address)) {
                 reason = "steer";
                 decision = "steer";
                 judged = undefined;
               }
-              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
-              const wake: PlaceWake = { id: `${reason}:${place.address}:${ids.at(-1)}`, reason, place, ...content, ...(judged ? { judged } : {}), ...now };
+              const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed<Pick<PlaceWake, "scene" | "since">>({})], { concurrency: "unbounded" });
+              const called = yield* nameSaid(now.scene?.stoodBack, came);
+              const wake: PlaceWake = { id: `${reason}:${place.address}:${ids.at(-1)}`, reason, place, ...content, ...(judged ? { judged } : {}), ...now, ...(called ? { called } : {}) };
               yield* log.recordWake(wake, ids, decision);
               yield* handOver(bot, wake);
             });
@@ -265,7 +266,7 @@ export class Waker extends Context.Service<
           if (place.kind === "dm" && events.some(known)) return yield* deliver("dm", "dm");
           if (events.some((event) => event.mentions_me)) return yield* deliver("mention", "mention");
           if (events.some(answersMe)) return yield* deliver("interaction", "interaction");
-          if (live && (yield* nameSaid(live, place.address, batch))) return yield* deliver("mention", "mention");
+          if (yield* nameSaid(live?.stoodBack(place.address), all)) return yield* deliver("mention", "mention");
 
           const settings = config.settings();
           const ask = (judge: Judge) =>
@@ -597,7 +598,7 @@ export class Waker extends Context.Service<
           if (!newest) return;
           const live = liveAt(key);
           const now = yield* Clock.currentTimeMillis;
-          const wait = held.has(key) || (live && (yield* nameSaid(live, key, newest))) ? 0 : gathersFor(key, newest, now);
+          const wait = held.has(key) || (yield* nameSaid(live?.stoodBack(key), newest.events)) ? 0 : gathersFor(key, newest, now);
           if (wait > 0) return void (yield* FiberMap.run(timers, key, Effect.andThen(Effect.sleep(wait), flush(key))));
           yield* FiberMap.remove(timers, key);
           batches.delete(key);

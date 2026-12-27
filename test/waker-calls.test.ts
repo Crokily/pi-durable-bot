@@ -352,7 +352,8 @@ describe("a bot that has stepped back", () => {
     });
   };
   const at = 2_000;
-  const first = ({ wakes }: Recorder) => renderPlaceWake(wakes[0]!.wake, { used: 1, window: 2, compactAt: 2 }).split("\n")[0]!;
+  const first = ({ wakes }: Recorder, wake = 0) => renderPlaceWake(wakes[wake]!.wake, { used: 1, window: 2, compactAt: 2 }).split("\n")[0]!;
+  const fromThePage = { ...message("call-1", "Bob, your microphone is off", { at }), mentionsMe: true, kind: "system", message: undefined, person: undefined } as Happening;
 
   it.effect("is woken by its name at once, without the judge, and is back then", () =>
     Effect.gen(function* () {
@@ -385,17 +386,55 @@ describe("a bot that has stepped back", () => {
       }),
     ));
 
-  it.effect("is woken without its name only when the judge is sure that both hold, and then no name is needed", () => {
-    const list = [{ related: 0.9, respond: 0.6 }, { related: 0.6, respond: 0.9 }, { related: 0.7, respond: 0.7 }, { related: 0.5, respond: 0.5 }];
+  it.effect("is woken without its name only when the judge is sure that both hold, and still stands back then, until it answers", () => {
+    const list = [{ related: 0.9, respond: 0.6 }, { related: 0.6, respond: 0.9 }, { related: 0.7, respond: 0.7 }, { related: 0.6, respond: 0.6 }];
     return steppedBack(
       {},
-      (recorder) =>
+      (recorder, live) =>
         Effect.gen(function* () {
           for (const words of ["one", "two", "three", "four"]) yield* say(message("call-1", words, { at }));
-          assert.deepStrictEqual(texts(recorder), [["three"], ["four"]]);
-          assert.match(first(recorder), /found that .* \(related 0\.70, respond 0\.70\)\. You had stepped back at/);
+          assert.deepStrictEqual(texts(recorder), [["three"]]);
+          assert.match(first(recorder), /found that .* \(related 0\.70, respond 0\.70\)\. You have stepped back at .*; that ends when you say or show something in the call$/);
+          live.back = undefined;
+          yield* say(message("call-1", "five", { at }));
+          assert.deepStrictEqual(texts(recorder), [["three"], ["five"]]);
         }),
       list,
+    );
+  });
+
+  it.effect("is back when its name is said while it works there, and not by anything else that comes then", () =>
+    steppedBack(
+      {},
+      (recorder, live) =>
+        Effect.gen(function* () {
+          recorder.working.add("mem:#call-1");
+          yield* say(message("call-1", "could you turn it on", { at }));
+          yield* say(fromThePage);
+          for (const wake of [0, 1]) assert.match(first(recorder, wake), /^\[new events\] .*\. You have stepped back at/);
+          assert.isDefined(live.back);
+          yield* say(message("call-1", "I mean you, Bob", { at }));
+          assert.match(first(recorder, 2), /^\[new events\] .*\. You had stepped back at .*; that is over now$/);
+          assert.isUndefined(live.back);
+        }),
+      [YES],
+    ));
+
+  it.effect("is back when its name and something else that wakes it come together", () => {
+    let answer = (_: JudgeAnswer) => {};
+    const judge = { judge: () => new Promise<JudgeAnswer>((resolve) => (answer = resolve)) };
+    return steppedBack({ judge }, (recorder, live) =>
+      Effect.gen(function* () {
+        yield* say(message("call-1", "the lamp is broken", { at }));
+        yield* say(message("call-1", "Bob, can you hear us?", { at }));
+        yield* say(fromThePage);
+        answer(NO);
+        yield* settle;
+        yield* settle;
+        assert.deepStrictEqual(texts(recorder), [["Bob, can you hear us?", "Bob, your microphone is off"]]);
+        assert.match(first(recorder), /^\[wake\] something in the call that concerns you\. You had stepped back at .*; that is over now$/);
+        assert.isUndefined(live.back);
+      }),
     );
   });
 

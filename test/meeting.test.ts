@@ -739,6 +739,35 @@ process.stdout.write(wav);`,
     expect((await after.live!.scene(place))!.stoodBack).toBeUndefined();
   });
 
+  test("it is back when it says, types, reacts or presents something itself, and not by what it said before or only takes away", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await inPage(channel, "fake.says(2, 'the lamp is broken'), 1");
+    const { message } = await until(() => said("the lamp is broken"));
+    const shown = join(dir, "page.html");
+    writeFileSync(shown, "<title>The plan</title><h1>Twenty thousand</h1>");
+    const isBack = async () => channel.live!.stoodBack(place) === undefined && (await inPage(channel, "potsSeat.now().doing")) !== "stands back";
+    await channel.send(place, "I leave you two alone.", "s1");
+    await channel.call("stepBack", {});
+    await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'said')"));
+    await channel.call("present", { stop: true });
+    await channel.send(`${place}/chat`, "(a line of Pots)", "s2", { answering: message! });
+    expect(await isBack()).toBe(false);
+    const own = {
+      types: () => channel.send(`${place}/chat`, "Here is the plan.", "s3"),
+      reacts: () => channel.react(message!, "👍", false),
+      presents: () => channel.call("present", { file: shown }),
+      says: () => channel.send(place, "The plan is ready.", "s4"),
+    };
+    for (const [name, act] of Object.entries(own)) {
+      await channel.call("stepBack", {});
+      expect(await isBack(), name).toBe(false);
+      await act();
+      expect(await isBack(), name).toBe(true);
+    }
+  });
+
   test("what the script does not know of the page goes to the bot as it is there, with its buttons", async () => {
     useMeetScript();
     const channel = await open();
@@ -1075,6 +1104,12 @@ process.stdout.write(wav);`,
       judged = { related: 0.8, respond: 0.8 };
       await run("fake.says(2, 'please close the plan now'), 1");
       expect(await decided("please close the plan now")).toBe("relevant");
+      await until(() => wakes().length > 3);
+      expect(wakes()[3]).toMatch(/^\[wake\] no mention\. .* You have stepped back at .*; that ends when you say or show something in the call\n/);
+      await until(async () => (await run("potsSeat.now().doing")) === "stands back");
+      judged = { related: 0.6, respond: 0.6 };
+      await run("fake.says(2, 'and turn the lamp off'), 1");
+      expect(await decided("and turn the lamp off")).toBe("judge_no");
     } finally {
       await call("leave", {}).catch(() => {});
       await gateway.stop();

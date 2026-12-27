@@ -584,8 +584,9 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
   }
   const place = wake.place;
   const { scene, since } = wake;
+  const back = scene?.stoodBack && formatClock(scene.stoodBack.since, undefined, true);
   const lines = [
-    `${wake.reason === "steer" ? "[new events]" : "[wake]"} ${why}${scene?.stoodBack ? `. You had stepped back at ${formatClock(scene.stoodBack.since, undefined, true)}; that is over now` : ""}`,
+    `${wake.reason === "steer" ? "[new events]" : "[wake]"} ${why}${back ? (wake.called ? `. You had stepped back at ${back}; that is over now` : `. You have stepped back at ${back}; that ends when you say or show something in the call`) : ""}`,
     `Now: ${formatTime(Date.now())}`,
     `Place: ${place.name ?? "?"} (${place.address}, ${PLACE_KINDS[place.kind]})`,
     ...(me ? [`You here: ${me.address}`] : []),

@@ -292,10 +292,12 @@ class MeetingChannel implements ChannelAdapter {
     if (!room || !this.#inside(to)) throw new NotSent(NOT_IN_A_CALL);
     const { call } = room;
     const { place } = call;
+    const since = call.stoodBack?.since;
     const about = { at: Date.now(), place: this.#place(call), sendId, ...(this.me ? { person: this.me } : {}) };
     if (line || typed(call, to)) {
       const id = await this.#type(room, message);
       const address = `${place}/chat/${id}`;
+      if (!line) await this.#comesBack(place, since);
       return { message: address, place, raw: { ...about, e: "own", message: address, text: TYPED + message } satisfies Raw };
     }
     this.#newestSpoken = Math.max(about.at, this.#newestSpoken + 1);
@@ -305,6 +307,7 @@ class MeetingChannel implements ChannelAdapter {
     const kept = ready.then(() => true, () => false);
     room.voiceWork = Promise.all([room.voiceWork, kept]).then(([, isKept]) => (isKept ? this.#say(room, address, message) : undefined));
     await ready;
+    await this.#comesBack(place, since);
     return { message: address, place, raw: { ...about, e: "own", message: address, text: message } satisfies Raw };
   }
 
@@ -312,7 +315,9 @@ class MeetingChannel implements ChannelAdapter {
     const room = this.#room;
     if (!room || !this.#inside(message)) throw new NotSent(NOT_IN_A_CALL);
     if (remove) throw new Error("a reaction in a call goes away by itself");
+    const since = room.call.stoodBack?.since;
     done(await this.#press(room, `react(${JSON.stringify(emoji)})`));
+    await this.#comesBack(room.call.place, since);
     const at = Date.now();
     await this.#sink?.receive(`own-reaction:${at}`, { e: "reacted", at, place: this.#place(room.call), message, emoji } satisfies Raw);
   }
@@ -325,8 +330,12 @@ class MeetingChannel implements ChannelAdapter {
     switch (method) {
       case "leave":
         return this.#leave(room);
-      case "present":
-        return this.#present(room, params);
+      case "present": {
+        const since = room.call.stoodBack?.since;
+        const shown = (await this.#present(room, params)) as Answer;
+        if (shown.done && params.stop !== true) await this.#comesBack(room.call.place, since);
+        return shown;
+      }
       case "stop":
         return this.#stopSpeaking(room);
       case "speak":
@@ -415,12 +424,12 @@ class MeetingChannel implements ChannelAdapter {
     return { done: true, wakesAtOnce: names };
   }
 
-  async #comesBack(place: Address, since: number): Promise<void> {
+  async #comesBack(place: Address, since: number | undefined): Promise<void> {
     const call = this.#last;
-    if (call?.place !== place || call.stoodBack?.since !== since) return;
+    if (!call?.stoodBack || call.place !== place || call.stoodBack.since !== since) return;
     call.stoodBack = undefined;
     if (this.#room?.call !== call) return;
-    await this.#save(this.#room);
+    await this.#save(this.#room).catch((error: unknown) => this.#env.log("that the bot is back in the call was not kept", { error: String(error) }));
     await this.#seat(place, "back?.(false)");
   }
 

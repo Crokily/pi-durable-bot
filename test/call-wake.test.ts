@@ -49,10 +49,14 @@ describe("a wake from a call", () => {
     expect(text).toContain("No picture of the call: it took too long");
   });
 
-  it("says that it paused in what it says, and that it had stepped back", () => {
-    const { scene } = wakeWith("x");
+  it("says that it paused in what it says, that it has stepped back, and that its name ended that", () => {
+    const { scene, ...wake } = wakeWith("x");
     const saying = { text: "It costs twenty thousand.", soFar: "It costs", held: true } as const;
-    const text = renderPlaceWake({ ...wakeWith("x"), reason: "mention", scene: { ...scene!, saying, stoodBack: { since: at, names: ["Nova"] } } }, STATUS);
+    const back = { ...wake, scene: { ...scene!, saying, stoodBack: { since: at, names: ["Nova"] } } };
+    expect(renderPlaceWake({ ...back, judged: { related: 0.8, respond: 0.9 } }, STATUS)).toMatch(
+      /^\[wake\] no mention\. The judge found .* \(related 0\.80, respond 0\.90\)\. You have stepped back at \d\d:\d\d:\d\d \(.*\); that ends when you say or show something in the call\n/,
+    );
+    const text = renderPlaceWake({ ...back, reason: "mention", called: true }, STATUS);
     expect(text).toMatch(/^\[wake\] someone said your name in the call\. You had stepped back at \d\d:\d\d:\d\d \(.*\); that is over now\n/);
     expect(text).toContain('You paused in this, because someone spoke: "It costs twenty thousand." Heard of it so far: "It costs" It goes on when you are done, unless you stop it or say something else.');
   });

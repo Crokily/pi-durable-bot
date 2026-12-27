@@ -766,7 +766,6 @@ export class Bot implements WakeTarget {
             watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#activeModel()), bot!.#activeModel());
           }),
           env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
-          env.availability.keepChecking((provider, model, all) => bot!.#shouldKeepChecking(provider, model, all)),
         );
         if (bot.#mayCarryOn) void bot!.#enqueue(() => bot!.#carryOn());
         watchChildren(env.availability, stoppedChildren(agent.children, bot.#activeModel()), bot.#activeModel());
@@ -1017,15 +1016,10 @@ export class Bot implements WakeTarget {
     const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
     const dm = wake.place.kind === "dm" && wrote;
     if (wrote && this.#env.availability) {
-      const active = this.#activeModel();
-      const { provider, modelId } = modelRef(active);
-      this.#env.availability.allowTry(provider, modelId);
-      if (heldModel(this.#env.availability, active)) {
-        for (const entry of modelChain(this.#definition)) {
-          if (entry.model === active) continue;
-          const ref = modelRef(entry.model);
-          this.#env.availability.allowTry(ref.provider, ref.modelId);
-        }
+      for (const { model } of modelChain(this.#definition)) {
+        const { provider, modelId } = modelRef(model);
+        if (model === this.#activeModel()) this.#env.availability.allowTry(provider, modelId);
+        else this.#env.availability.ask(provider, modelId);
       }
     }
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
@@ -1195,17 +1189,6 @@ export class Bot implements WakeTarget {
     return this.#activeFallback && { model: this.#activeFallback.model, why: this.#activeFallback.why, since: this.#activeFallback.since };
   }
 
-  #rank(model: string): number {
-    return modelChain(this.#definition).findIndex((entry) => entry.model === model);
-  }
-
-  #shouldKeepChecking(provider: string, model: string, all: boolean): boolean {
-    const held = `${provider}/${model}`;
-    if (!this.#activeFallback) return false;
-    const above = modelChain(this.#definition).slice(0, this.#rank(this.#activeFallback.model));
-    return above.some(({ model: candidate }) => candidate === held || (all && candidate.startsWith(`${provider}/`)));
-  }
-
   #enqueue(work: () => Promise<void>): Promise<void> {
     const next = this.#switchQueue.then(work).catch((error: unknown) => this.#print("fallback check failed", { error: String(error) }));
     this.#switchQueue = next;
@@ -1256,7 +1239,6 @@ export class Bot implements WakeTarget {
       this.#activeFallback = before;
       throw error;
     }
-    if (!primary) this.#env.availability?.ensureChecking();
     this.#print(primary ? "returned to primary model" : "switched to fallback model", { from, to: entry.model, ...(primary ? {} : { why }) });
   }
 
@@ -1297,27 +1279,29 @@ export class Bot implements WakeTarget {
       if (again) await this.#carryOn();
     }
     const lines = this.#lines();
-    const hold = heldModel(this.#env.availability, failedModel);
     let text: string = lines[ended];
     if (ended === "stopped" || ended === "noUsage") {
       const cause = stopOf(error)?.cause ?? (await this.#agent.failing().catch(() => undefined))?.cause ?? "other";
-      let until = namedWait(error) ?? hold?.until;
-      if (ended === "noUsage" && this.#definition.fallback?.length) {
-        const holds = modelChain(this.#definition)
-          .map((entry) => heldModel(this.#env.availability, entry.model))
-          .filter((each): each is HoldInfo => each !== undefined);
-        until = holds.length > 0 && holds.every((each) => each.until !== undefined) ? Math.min(...holds.map((each) => each.until!)) : undefined;
-      }
-      text = hold?.unchecked ? lines.unchecked : endedLine(lines, ended, cause, until);
+      const holds = this.#awaited();
+      const checked = holds.filter((each) => !each.unchecked);
+      const soonest = checked.every((each) => each.until !== undefined) ? Math.min(...checked.map((each) => each.until!)) : undefined;
+      const until = checked.length > 1 ? soonest : (namedWait(error) ?? checked[0]?.until);
+      text = holds.length > 0 && checked.length === 0 ? lines.unchecked : endedLine(lines, ended, cause, until);
     }
     for (const [place, answering] of await this.#waitedPlaces(inputs)) {
       this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, this.#answers(inputs));
     }
   }
 
+  #awaited(): HoldInfo[] {
+    const active = heldModel(this.#env.availability, this.#activeModel());
+    if (active?.cause !== "limit") return active ? [active] : [];
+    return modelChain(this.#definition).flatMap(({ model }) => heldModel(this.#env.availability, model) ?? []);
+  }
+
   async #tellUnchecked(): Promise<void> {
     const hold = heldModel(this.#env.availability, this.#activeModel());
-    if (!hold?.unchecked || !this.#mayCarryOn || this.#agent.runInputs) return;
+    if (!hold || this.#awaited().some((each) => !each.unchecked) || !this.#mayCarryOn || this.#agent.runInputs) return;
     try {
       const rows = await this.#sql.all<{ place: string; answering: string | null; since: number }>(
         `SELECT to_address AS place, answering, coalesce(sent_at, created_at) AS since FROM gw_outbox

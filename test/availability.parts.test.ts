@@ -560,38 +560,27 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
-  it("keeps pinging a held model past 6 hours while keepChecking asks for it, omits checksEnd then, and resumes an unchecked hold", async () => {
+  it("asks a model it no longer checks once more when ask() says so, within a minute, and no more after it", async () => {
     const spent = { status: 429, message: { errorMessage: OLLAMA, timestamp: now } };
     const { models, requests } = provider(...Array.from({ length: 100 }, () => spent));
     const availability = new Availability({ now: clock });
-    let keep = true;
-    const stop = availability.keepChecking((providerId, id, all) => keep && (all ? providerId === "anthropic" : `${providerId}/${id}` === "anthropic/opus"));
-    const unchecked: string[] = [];
-    availability.onUnchecked((providerId, id) => unchecked.push(`${providerId}/${id}`));
-    const watched = availability.wrap(models);
-    await run(availability, watched, model("opus"), failingOf());
-    expect(availability.held("anthropic", "opus")?.checksEnd).toBeUndefined();
-    for (let each = 0; each < 80; each++) {
-      now += PING_MS;
-      await availability.checkHolds();
-    }
-    expect(unchecked).toEqual([]);
-    expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: false });
-    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(80);
-
-    keep = false;
-    expect(availability.held("anthropic", "opus")?.checksEnd).toBe(now - 80 * PING_MS + CHECKS_MS);
+    await run(availability, availability.wrap(models), model("opus"), failingOf());
+    now += CHECKS_MS;
+    await availability.checkHolds();
+    expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
+    const pings = () => requests.filter((each) => each.startsWith("ping")).length;
+    const before = pings();
+    availability.allowTry("anthropic", "opus");
     now += PING_MS;
     await availability.checkHolds();
-    expect(unchecked).toEqual(["anthropic/opus"]);
-    expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
-
-    keep = true;
-    availability.ensureChecking();
-    expect(availability.held("anthropic", "opus")).toMatchObject({ unchecked: false, next: now });
+    expect(pings()).toBe(before);
+    for (let each = 0; each < 3; each++) availability.ask("anthropic", "opus");
+    now += PING_MS;
     await availability.checkHolds();
-    expect(requests.filter((each) => each.startsWith("ping")).length).toBe(81);
-    stop();
+    now += PING_MS;
+    await availability.checkHolds();
+    expect(pings()).toBe(before + 1);
+    expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
   });
 
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {
@@ -884,7 +873,7 @@ describe("the lines Pots posts while the model cannot answer", () => {
       expect(() => readDefinition(file)).toThrow(/"outage" must be an object of texts, each one a line Pots posts for you while your model cannot answer: waiting, limit, /);
       writeFileSync(file, JSON.stringify({ name: "Kit", channels: [], outage: { gaveUp: "我不试了。", tooSlow: "我暂停了。", limit: "模型用量到上限了" } }));
       const read = readDefinition(file);
-        expect(read.definition.outage).toEqual({ limit: "模型用量到上限了" });
+      expect(read.definition.outage).toEqual({ limit: "模型用量到上限了" });
       expect(read.notice).toMatch(/^"gaveUp" and "tooSlow" in bot.json's "outage" are no longer used, and ignored/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

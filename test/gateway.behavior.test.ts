@@ -1432,29 +1432,37 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
-  it("keeps checking a higher-priority model with no reset time past 6 hours and returns to it by itself", async () => {
-    let coworkerSpent = true;
-    model = await startFakeModel((request) => (request.model === "coworker" && coworkerSpent ? spentReply() : coworker(request)));
-    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
+  it("stops checking its own model 6 hours after a limit without a time, asks it again when someone writes, and goes back once it answers", async () => {
+    let spent = true;
+    model = await startFakeModel((request) => (request.model === "coworker" && spent ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.0005" } });
     writeBotJson({ fallback: ["fake/helper"] });
     await gateway.start();
-
-    gateway.say("dm-alice", "alice", "first");
-    await waitFor(() => gateway.sent().length === 1, { what: "reply on fallback" });
-    const firstHoldAt = model.requests.find((request) => request.model === "coworker")!.at;
-    await waitFor(() => model.requests.some((request) => request.model === "coworker" && isPing(request) && request.at - firstHoldAt >= 2_500), {
-      what: "pings past 6 simulated hours",
-      timeout: 30_000,
-    });
-    expect(gateway.pots("status")).not.toContain("no checks since");
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => gateway.sent().length === 1, { what: "the answer on the fallback" });
+    await waitFor(async () => (await gateway.command("status")).includes("no checks since"), { what: "the checks to end" });
+    spent = false;
+    await pause(1_000);
     expect(gateway.pots("status")).toContain("fake/helper (fallback for fake/coworker");
+    gateway.say("dm-alice", "alice", "two");
+    await waitFor(async () => (await gateway.command("status")).includes("coworker: Coworker, fake/coworker,"), { what: "the return" });
+    expect(gateway.sent().map((line) => line.text)).toEqual(["ack: [wake] DM", "ack: [wake] DM"]);
+    forget();
+  });
 
-    coworkerSpent = false;
-    await waitFor(() => gateway.pots("status").includes("coworker: Coworker, fake/coworker,"), { what: "automatic return past 6 hours" });
-    const before = agentRequests(model).filter((request) => request.model === "coworker").length;
-    gateway.say("dm-alice", "alice", "second");
-    await waitFor(() => gateway.sent().length === 2, { what: "reply back on primary" });
-    expect(agentRequests(model).filter((request) => request.model === "coworker").length).toBeGreaterThan(before);
+  it("asks its own model again before the named time when someone writes, and goes back once it answers", async () => {
+    const until = Date.now() + 600_000;
+    let spent = true;
+    model = await startFakeModel((request) => (request.model === "coworker" && spent ? limited(until) : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => gateway.sent().length === 1, { what: "the answer on the fallback" });
+    spent = false;
+    gateway.say("dm-alice", "alice", "I added usage");
+    await waitFor(async () => (await gateway.command("status")).includes("coworker: Coworker, fake/coworker,"), { what: "the return" });
+    expect(model.requests.filter((request) => request.model === "coworker").map(isPing)).toEqual([false, true]);
     forget();
   });
 

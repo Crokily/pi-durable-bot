@@ -300,7 +300,6 @@ export class Availability {
   readonly #works = new Set<(provider: string, model: string, ended: readonly string[]) => void>();
   readonly #logins = new Set<() => void>();
   readonly #unchecked = new Set<(provider: string, model: string) => void>();
-  readonly #keepChecking = new Set<(provider: string, model: string, all: boolean) => boolean>();
   readonly #files: string[];
   readonly #now: () => number;
   #stamp: string | undefined;
@@ -375,34 +374,6 @@ export class Availability {
     return () => this.#unchecked.delete(listener);
   }
 
-  keepChecking(check: (provider: string, model: string, all: boolean) => boolean): () => void {
-    this.#keepChecking.add(check);
-    return () => this.#keepChecking.delete(check);
-  }
-
-  ensureChecking(): void {
-    const now = this.#now();
-    let changed = false;
-    for (const hold of this.#holds.values()) {
-      if (!hold.unchecked || hold.until !== undefined || !this.#mustCheck(hold)) continue;
-      hold.unchecked = false;
-      hold.pinged = now - PING_MS;
-      changed = true;
-    }
-    if (changed) this.#arm();
-  }
-
-  #mustCheck(hold: Hold): boolean {
-    const all = hold.key === hold.model.provider;
-    for (const check of this.#keepChecking) {
-      try {
-        if (check(hold.model.provider, hold.model.id, all)) return true;
-      } catch {
-      }
-    }
-    return false;
-  }
-
   request(signal: AbortSignal | undefined, failing: Failing | undefined, cut?: { since: number; costly: number }): void {
     if (!signal) return;
     const counted: Failing | undefined =
@@ -447,6 +418,13 @@ export class Availability {
     return [...this.#holds.values()].map((hold) => this.#info(hold));
   }
 
+  ask(provider: string, modelId: string): void {
+    const hold = this.#holdOf({ provider, id: modelId });
+    if (!hold || (hold.until === undefined && !hold.unchecked)) return;
+    hold.askedAt ??= this.#now();
+    this.#arm();
+  }
+
   allowTry(provider: string, modelId: string): void {
     const now = this.#now();
     const hold = this.#holdOf({ provider, id: modelId });
@@ -487,7 +465,7 @@ export class Availability {
       stop: stopText(hold.model, hold.cause, hold.until),
       ...(hold.until === undefined ? {} : { until: hold.until }),
       ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
-      ...(hold.until === undefined && !this.#mustCheck(hold) ? { checksEnd: hold.checksEnd } : {}),
+      ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
       unchecked: hold.unchecked,
       passive: hold.passive,
     };
@@ -698,7 +676,8 @@ export class Availability {
       const due = reset !== undefined && end < reset ? reset + SECOND : end;
       return hold.askedAt === undefined ? due : Math.min(due, hold.askedAt + CHECK_GAP_MS);
     }
-    return hold.unchecked ? undefined : hold.pinged + PING_MS;
+    if (hold.unchecked) return hold.askedAt === undefined ? undefined : hold.askedAt + CHECK_GAP_MS;
+    return hold.pinged + PING_MS;
   }
 
   #arm(): void {
@@ -723,17 +702,13 @@ export class Availability {
       if (due === undefined || due > now) continue;
       const account = this.#holds.get(hold.model.provider);
       const accountChecks = account !== undefined && account !== hold && !account.unchecked;
-      const checksOver = hold.until === undefined && now >= hold.checksEnd;
+      const checksOver = hold.until === undefined && !hold.unchecked && now >= hold.checksEnd;
       if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         delete hold.askedAt;
         continue;
       }
       if (checksOver) {
-        if (this.#mustCheck(hold)) {
-          pings.push(this.#probe(hold));
-          continue;
-        }
         hold.unchecked = true;
         for (const listener of this.#unchecked) {
           try {

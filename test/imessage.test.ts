@@ -312,8 +312,9 @@ describe("iMessage channel: sending", () => {
     await expect(channel.react(message("pho_msg_in1"), "👍", true)).rejects.toThrow("no 👍 of yours on this message");
   });
 
-  it("shows that it types, and stops", async () => {
+  it("shows that it types, one sign for the whole chat, and stops", async () => {
     await started(received("hi"));
+    expect(channel.working!.where!(message("pho_msg_in1"))).toBe(place);
     await channel.working!.show(message("pho_msg_in1"));
     await channel.working!.stop!(place);
     expect(photon.posted().map(({ content }) => content)).toEqual([{ type: "typing", active: true }, { type: "typing", active: false }]);

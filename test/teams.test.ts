@@ -1167,6 +1167,17 @@ describe("Teams: backfill", () => {
 });
 
 describe("Teams typing", () => {
+  it("is one sign for a chat, whose requests Teams counts together, and one for each thread of a channel", async () => {
+    const { sockets, channel } = await connect();
+    await sockets.send(inChannel({}));
+    await sockets.send(activity({ id: "1731800000003", from: BOB }));
+    const where = channel.working!.where!;
+    expect(where(`teams:#${CHAT}/1731800000003`)).toBe(`teams:#${CHAT}`);
+    expect(where(`teams:#${CHAT}`)).toBe(`teams:#${CHAT}`);
+    expect(where(`teams:#${CHANNEL}/1731800000001`)).toBe(`teams:#${CHANNEL}/1731800000001`);
+    expect(where(`teams:#${CHANNEL}/1731800000001/1731800000009`)).toBe(`teams:#${CHANNEL}/1731800000001/1731800000009`);
+  });
+
   it("posts a typing activity in the thread or chat of the message, every 3 seconds, and only once when Teams refuses", async () => {
     const { sockets, channel, fake } = await connect();
     await sockets.send(inChannel({}));

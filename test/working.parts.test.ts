@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkingSign } from "../src/core/channel.ts";
-import { WORKING_CAP_MS, Working } from "../src/gateway/working.ts";
+import { type ChildSign, WORKING_CAP_MS, Working } from "../src/gateway/working.ts";
 
 function recordedSign(every: number, options: { stop?: boolean } = {}) {
   const calls: string[] = [];
@@ -28,9 +28,9 @@ function recordedSign(every: number, options: { stop?: boolean } = {}) {
   };
 }
 
-function working(sign: WorkingSign) {
+function working(sign: WorkingSign, children: ChildSign[] = []) {
   const printed: { message: string; data?: Record<string, unknown> }[] = [];
-  const shown = new Working({ sign: () => sign, print: (message, data) => void printed.push({ message, ...(data ? { data } : {}) }) });
+  const shown = new Working({ sign: () => sign, children: () => children, print: (message, data) => void printed.push({ message, ...(data ? { data } : {}) }) });
   return { shown, printed };
 }
 
@@ -45,7 +45,7 @@ afterEach(() => {
 describe("typing where the bot works", () => {
   it.each([
     ["Discord", 8_000],
-    ["Slack", 90_000],
+    ["Slack", 5_000],
     ["Telegram", 4_000],
     ["Teams", 3_000],
   ])("shows %s's sign at once, then again every %i ms until it stops", async (_platform, every) => {
@@ -276,5 +276,183 @@ describe("typing of a bot that stops", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
     expect(shown.places).toEqual([]);
+  });
+});
+
+describe("typing where a child works", () => {
+  const childAt = (at: string): ChildSign => ({ place: "p:#a", at });
+
+  it("stays on through the bot's own start, stop and send there, and is shown again at once after the send", async () => {
+    const sign = recordedSign(60_000);
+    const { shown } = working(sign.sign, [childAt("p:#a/1")]);
+    shown.start("p:#a", "p:#a/1");
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1"]);
+    await shown.beforeSend("p:#a");
+    sign.calls.push("send");
+    shown.afterSend("p:#a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1", "send", "show p:#a/1"]);
+    expect(shown.places).toEqual([]);
+  });
+
+  it("has no limit of 10 minutes, and asks whether the child still works before it shows again", async () => {
+    const sign = recordedSign(5_000);
+    const children = [childAt("p:#a/1")];
+    const { shown } = working(sign.sign, children);
+    shown.start("p:#a", "p:#a/1");
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(WORKING_CAP_MS * 3);
+    expect(sign.calls).toHaveLength(1 + (WORKING_CAP_MS * 3) / 5_000);
+    children.length = 0;
+    await vi.advanceTimersByTimeAsync(WORKING_CAP_MS);
+    expect(sign.calls.slice(1 + (WORKING_CAP_MS * 3) / 5_000)).toEqual(["stop p:#a/1"]);
+  });
+
+  it("is at each message with a child, and goes a second after the last child there has ended", async () => {
+    const sign = recordedSign(60_000);
+    const children = [childAt("p:#a/1"), childAt("p:#a/1"), childAt("p:#a/2")];
+    const { shown } = working(sign.sign, children);
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1", "show p:#a/2"]);
+    children.shift();
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sign.calls).toHaveLength(2);
+    children.shift();
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sign.calls.slice(2)).toEqual(["stop p:#a/1"]);
+  });
+
+  it("does not go off and on again when the child's report reaches the bot within that second", async () => {
+    const sign = recordedSign(60_000);
+    const children = [childAt("p:#a/1")];
+    const { shown } = working(sign.sign, children);
+    shown.childrenChanged();
+    children.length = 0;
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(500);
+    shown.start("p:#a", "p:#a/1");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sign.calls).toEqual(["show p:#a/1"]);
+    await shown.beforeSend("p:#a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
+  });
+
+  it("is one sign where the app shows one for the whole chat, until the last child of the chat has ended", async () => {
+    const sign = recordedSign(5_000);
+    const children = [childAt("p:#a/1"), childAt("p:#a/2")];
+    const { shown } = working({ ...sign.sign, where: () => "p:#a" }, children);
+    shown.childrenChanged();
+    shown.start("p:#a", "p:#a/3");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sign.calls).toEqual(["show p:#a/1"]);
+    children.shift();
+    shown.childrenChanged();
+    await shown.beforeSend("p:#a");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(sign.calls).toEqual(["show p:#a/1"]);
+    children.shift();
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sign.calls.at(-1)).toBe("stop p:#a/1");
+  });
+
+  it("does not hold up the bot's message for a show on its way that may come after it", async () => {
+    const sign = recordedSign(5_000);
+    const { shown } = working(sign.sign, [childAt("p:#a/1")]);
+    sign.slow();
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    let ready = false;
+    void shown.beforeSend("p:#a").then(() => void (ready = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).toBe(true);
+  });
+
+  it("goes on after a request the app drops, as the bot's own sign does once it was shown", async () => {
+    let drop = false;
+    let asked = 0;
+    const sign: WorkingSign = {
+      every: 5_000,
+      show: async () => {
+        asked++;
+        if (drop) throw new Error("socket hang up");
+      },
+    };
+    const { shown, printed } = working(sign, [childAt("p:#a/1")]);
+    shown.childrenChanged();
+    shown.start("p:#b", "p:#b/1");
+    await vi.advanceTimersByTimeAsync(0);
+    drop = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    drop = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(asked).toBe(6);
+    expect(shown.places).toEqual(["p:#b"]);
+    expect(printed).toEqual([]);
+  });
+
+  it("asks an app that refuses 7 times, each time after a longer wait, says so once, and asks once more for each new wake there", async () => {
+    const sign = recordedSign(1_000);
+    const children = [childAt("p:#a/1")];
+    const { shown, printed } = working(sign.sign, children);
+    sign.refuse();
+    shown.childrenChanged();
+    const asked: number[] = [];
+    for (let second = 0; second < 3_600; second++) {
+      await vi.advanceTimersByTimeAsync(second === 0 ? 0 : 1_000);
+      if (sign.calls.length > asked.length) asked.push(second);
+    }
+    expect(asked).toEqual([0, 1, 3, 7, 15, 31, 63]);
+    shown.childrenChanged();
+    shown.start("p:#a", "p:#a/1");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sign.calls).toHaveLength(8);
+    children.length = 0;
+    await shown.beforeSend("p:#a");
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sign.calls).toHaveLength(8);
+    expect(printed).toEqual([{ message: "could not show that the bot works; stopped there", data: { place: "p:#a", error: "Error: missing permission" } }]);
+  });
+
+  it("does not stop the bot's own sign elsewhere in the place when a request for an ended child fails", async () => {
+    const calls: string[] = [];
+    let fail = (_error: Error) => {};
+    const sign: WorkingSign = {
+      every: 5_000,
+      show: (at) => {
+        calls.push(`show ${at}`);
+        return at === "p:#a/1" ? new Promise((_resolve, reject) => (fail = reject)) : Promise.resolve();
+      },
+    };
+    const children = [childAt("p:#a/1")];
+    const { shown } = working(sign, children);
+    shown.childrenChanged();
+    shown.start("p:#a", "p:#a/2");
+    await vi.advanceTimersByTimeAsync(0);
+    children.length = 0;
+    shown.childrenChanged();
+    fail(new Error("socket hang up"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shown.places).toEqual(["p:#a"]);
+    expect(calls).toEqual(["show p:#a/1", "show p:#a/2", "show p:#a/2"]);
+  });
+
+  it("shows nothing once closed", async () => {
+    const sign = recordedSign(1_000);
+    const { shown } = working(sign.sign, [childAt("p:#a/1")]);
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    shown.close();
+    shown.childrenChanged();
+    shown.afterSend("p:#a");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
   });
 });

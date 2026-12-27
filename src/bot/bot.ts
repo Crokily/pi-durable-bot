@@ -597,6 +597,7 @@ export class Bot implements WakeTarget {
       ...(env.cacheWarming ? { cacheWarming: env.cacheWarming } : {}),
       model: definition.model,
       thinking: definition.thinking,
+      ownModel: () => current().model,
       standIn: (kept) => {
         start.fallback = standInOf(definition, env.models, kept);
         return start.fallback && { model: start.fallback.model, thinking: start.fallback.thinking ?? definition.thinking };
@@ -1225,7 +1226,7 @@ export class Bot implements WakeTarget {
     const available = await lookup;
     if (available.status !== "ok") return available.status === "timeout" ? "availability check timed out" : "availability check failed";
     if (!available.ids.has(modelId)) return "not signed in";
-    return (await this.#agent.contextUsed()) < this.#agent.compactLimits(model).compactAt ? undefined : "context too large";
+    return (await this.#agent.contextUsed()) < this.#agent.compactAt(model) ? undefined : "context too large";
   }
 
   async #switchModel(entry: FallbackModel, why: string): Promise<void> {

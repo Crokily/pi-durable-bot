@@ -1371,6 +1371,37 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
+  it("keeps the conversation at the size of the bot's own model on a larger fallback, so the bot can go back", async () => {
+    let spent = false;
+    let tokens = 0;
+    model = await startFakeModel(
+      (request) => {
+        tokens = Math.round((JSON.stringify(request.messages).length + request.system.length) / 4);
+        if (request.model === "coworker" && spent) return spentReply();
+        return request.tools.length === 0 && !isPing(request) ? { text: "A short summary." } : coworker(request);
+      },
+      { promptTokens: () => tokens },
+    );
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeModels(model.url, [
+      { id: "coworker", contextWindow: 128_000 },
+      { id: "helper", contextWindow: 1_000_000 },
+    ]);
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    const say = async (n: number) => {
+      gateway.say("dm-alice", "alice", `${n} ${"lorem ipsum dolor sit amet ".repeat(2_000)}`);
+      await waitFor(() => gateway.sent().length === n, { what: `answer ${n}` });
+    };
+    await say(1);
+    spent = true;
+    for (let n = 2; n <= 10; n++) await say(n);
+    expect(Math.max(...agentRequests(model).filter((request) => request.model === "helper").map((request) => JSON.stringify(request.messages).length / 4))).toBeLessThan(128_000);
+    spent = false;
+    await waitFor(async () => (await gateway.command("status")).includes("coworker: Coworker, fake/coworker,"), { what: "the return" });
+    forget();
+  });
+
   it("resets the failure count after switching to a fallback model so the first network error does not stop the run", async () => {
     let helperAttempts = 0;
     model = await startFakeModel((request) => {

@@ -222,6 +222,7 @@ export interface AgentOptions {
   cacheWarming?: () => CacheWarmingMode;
   model: string;
   thinking: Thinking;
+  ownModel?: () => string;
   standIn?: (kept: StandIn) => { model: string; thinking: Thinking } | undefined;
   compaction: () => Compaction;
   workspace: string;
@@ -786,7 +787,7 @@ export class Agent {
           get compaction() {
             const main = agent ? agent.#model : modelRef(options.model);
             const set = options.compaction();
-            const policy = compactionFor(models, main, set);
+            const policy = compactionFor(models, main, set, modelRef(options.ownModel?.() ?? options.model));
             const others = new Set(children.flatMap((child) => (child.model !== undefined && child.model !== `${main.provider}/${main.modelId}` ? [child.model] : [])));
             if (others.size === 0) return policy;
             return { ...policy, modelOverrides: Object.fromEntries([...others].map((model) => [model, compactionFor(models, modelRef(model), set)])) };
@@ -1461,26 +1462,17 @@ export class Agent {
     await this.#configureChildren();
   }
 
-  async contextStatus(model?: string): Promise<ContextStatus> {
-    return { used: await this.#contextUsed(), ...this.#compactLimits(model === undefined ? this.#model : modelRef(model)) };
+  async contextStatus(): Promise<ContextStatus> {
+    const own = modelRef(this.#options.ownModel?.() ?? this.#options.model);
+    return { used: await this.contextUsed(), ...limitsOf(this.#models, this.#model, compactionFor(this.#models, this.#model, this.#options.compaction(), own)) };
+  }
+
+  compactAt(model: string): number {
+    const ref = modelRef(model);
+    return limitsOf(this.#models, ref, compactionFor(this.#models, ref, this.#options.compaction())).compactAt;
   }
 
   async contextUsed(): Promise<number> {
-    return this.#contextUsed();
-  }
-
-  compactLimits(model: string): { window: number; compactAt: number } {
-    return this.#compactLimits(modelRef(model));
-  }
-
-  #compactLimits(ref: ModelRef): { window: number; compactAt: number } {
-    const window = this.#models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
-    const policy = compactionFor(this.#models, ref, this.#options.compaction());
-    const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
-    return { window, compactAt };
-  }
-
-  async #contextUsed(): Promise<number> {
     const messages: readonly Message[] = (await this.#root.context(context)).messages;
     let index = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1520,14 +1512,22 @@ function pricedIn(models: Models): (message: AssistantMessage) => boolean {
   return (message) => priced(models.getModel(message.provider, message.model));
 }
 
-function compactionFor(models: Models, ref: ModelRef, set: Compaction): Required<Compaction> {
-  const window = models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+const windowOf = (models: Models, ref: ModelRef) => models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+
+function compactionFor(models: Models, ref: ModelRef, set: Compaction, own = ref): Required<Compaction> {
+  const larger = windowOf(models, ref) - windowOf(models, own);
+  const window = larger > 0 ? windowOf(models, own) : windowOf(models, ref);
   const fit = (tokens: number) => Math.min(tokens, Math.floor(window * MAX_WINDOW_SHARE));
   return {
-    reserveTokens: set.reserveTokens ?? fit(RESERVE_TOKENS),
+    reserveTokens: (set.reserveTokens ?? fit(RESERVE_TOKENS)) + Math.max(0, larger),
     keepRecentTokens: set.keepRecentTokens ?? fit(DEFAULT_COMPACTION_POLICY.keepRecentTokens),
     backgroundTokens: set.backgroundTokens ?? fit(DEFAULT_COMPACTION_POLICY.backgroundTokens),
   };
+}
+
+function limitsOf(models: Models, ref: ModelRef, policy: Required<Compaction>): { window: number; compactAt: number } {
+  const window = windowOf(models, ref);
+  return { window, compactAt: window - policy.reserveTokens - Math.max(0, policy.backgroundTokens) };
 }
 
 async function requireChatModel(models: Models, model: string, signal?: AbortSignal): Promise<void> {

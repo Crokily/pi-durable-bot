@@ -380,7 +380,7 @@ class MeetingChannel implements ChannelAdapter {
     const bot = this.#env.botName;
     const secondEar = this.#transcribe ? ` "Captions" is what Google Meet wrote, "Second ear" what a speech model of ${bot} heard of the same sound.` : "";
     const back = call.stoodBack
-      ? ` ${bot} has stepped back, because the people here talk with each other, or with someone beside them whose words come under the same name. What they say is not for ${bot} until someone calls ${bot} or comes back to ${bot} with a request.`
+      ? ` ${bot} has stepped back, because the people here began to talk with each other, or with someone beside them whose words come under the same name. Such words are not for ${bot}. When somebody calls ${bot}, asks something of ${bot}, or goes on with what they and ${bot} were doing before that, the words are for ${bot} again.`
       : "";
     return {
       address: place,

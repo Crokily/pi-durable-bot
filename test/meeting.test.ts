@@ -736,7 +736,7 @@ process.stdout.write(wav);`,
     expect(await doing(before)).toBe("stands back");
     const { since } = before.live!.stoodBack(place)!;
     await inPage(before, "fake.caption(fake.ids, 2, 'the lamp is broken turn it off'), 1");
-    expect(await until(() => said("turn it off"))).toMatchObject({ kind: "message", place: { description: expect.stringMatching(/Nova has stepped back, because .* with a request\.$/) } });
+    expect(await until(() => said("turn it off"))).toMatchObject({ kind: "message", place: { description: expect.stringMatching(/Nova has stepped back, because .* the words are for Nova again\.$/) } });
     await before.stop();
     channels = [];
     const after = await open();

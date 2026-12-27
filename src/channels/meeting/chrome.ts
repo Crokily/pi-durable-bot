@@ -18,6 +18,8 @@ const RELEASE_MS = 10_000;
 // With a session bus, Chrome moves itself out of the scope it was started in: https://chromium.googlesource.com/chromium/src/+/refs/tags/140.0.7339.1/components/dbus/xdg/systemd.cc
 const NO_SESSION_BUS = "DBUS_SESSION_BUS_ADDRESS=disabled:";
 const ANSWER_MS = 60_000;
+// Started as administrator, Chrome starts itself again without those rights and ends: https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/chrome/app/chrome_main_delegate.cc#298
+const AS_STARTED = "--do-not-de-elevate";
 
 function findChrome(path = process.env.PATH ?? ""): string | undefined {
   const onPath = process.platform === "win32" ? [] : NAMES.flatMap((name) => path.split(delimiter).map((dir) => join(dir, name)));
@@ -180,6 +182,7 @@ export async function startChrome({ profile, env, flags, outliving }: ChromeOpti
     `--auto-select-tab-capture-source-by-title=${SHOWN_MARK}`,
     ...(process.platform === "darwin" ? [] : ["--auto-select-desktop-capture-source=Entire screen"]),
     "--disable-backgrounding-occluded-windows",
+    ...(process.platform === "win32" ? [AS_STARTED] : []),
     ...flags,
     "about:blank",
   ];

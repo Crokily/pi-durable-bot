@@ -11,6 +11,7 @@ Someone sends the bot the link of a Google Meet call in a chat. The bot goes in,
 - `meet-hear` what each person says is a message with their name, soon after their last word, and whole, also a long sentence.
 - `meet-see` it answers a question about what a person's picture or a shared screen shows.
 - `meet-speak`, `meet-type`, `meet-react`, `meet-present` (a page, a file, a video with its sound, the screen).
+- `meet-unheard` its voice makes no sound for a part of what it says, such as the Chinese in an English voice: it is told which words nobody heard.
 - `meet-stop` it stops talking when told by voice, in the call's chat or in a DM.
 - `meet-offer` the first time, the offer; what is then set up works in the same call.
 - `meet-shows-work` its picture starts to move within about a second of the last word when it wakes, and stops when its work ends, a child's too. The bot can show something else there, or draw it.

@@ -91,7 +91,7 @@ export class PageHost {
   #retry: ReturnType<typeof setInterval> | undefined;
   #tunnel: QuickTunnel | undefined;
   #setup: SetupLinks | undefined;
-  #lan: { server: Server; ip: string } | undefined;
+  readonly #lan = new Map<string, Server>();
   #lanOpening: Promise<string> | undefined;
   #lanCheck: ReturnType<typeof setInterval> | undefined;
   #stopped = false;
@@ -288,7 +288,8 @@ export class PageHost {
   }
 
   #openLan(): Promise<string> {
-    if (this.#lan) return Promise.resolve(this.#lan.ip);
+    const ip = this.#lanAddress();
+    if (ip && this.#lan.has(ip)) return Promise.resolve(ip);
     this.#lanOpening ??= this.#listenLan().finally(() => (this.#lanOpening = undefined));
     return this.#lanOpening;
   }
@@ -304,24 +305,24 @@ export class PageHost {
       server.once("error", reject);
       server.listen(this.#port, ip, () => resolve());
     });
-    this.#lan = { server, ip };
+    this.#lan.set(ip, server);
     this.#options.print("page server listens on the local network", { ip, port: this.#port });
     return ip;
   }
 
   async #syncLan(): Promise<void> {
     const live = (await this.#setup?.lanLive().catch(() => true)) || (await Promise.all([...this.#bots.values()].map((bot) => bot.chat.lanLive().catch(() => true)))).some(Boolean);
-    if (live && !this.#lan && this.#server && !this.#stopped) {
+    if (live && !this.#lan.size && this.#server && !this.#stopped) {
       await this.#openLan().catch((error: unknown) => this.#options.print("page server cannot listen on the local network", { error: error instanceof Error ? error.message : String(error) }));
-    } else if (!live && this.#lan) await this.#closeLan();
+    } else if (!live && this.#lan.size) await this.#closeLan();
   }
 
   async #closeLan(): Promise<void> {
-    const lan = this.#lan;
-    if (!lan) return;
-    this.#lan = undefined;
-    lan.server.closeAllConnections();
-    await new Promise<void>((resolve) => lan.server.close(() => resolve()));
+    const servers = [...this.#lan.values()];
+    if (!servers.length) return;
+    this.#lan.clear();
+    for (const server of servers) server.closeAllConnections();
+    await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
     this.#options.print("page server stopped listening on the local network");
   }
 
@@ -480,8 +481,10 @@ export class PageHost {
       problem = error instanceof Error ? error.message : String(error);
     }
     const url = (path: string) => (address.base ? `${address.base}${path}` : null);
+    const lans = [...this.#lan.keys()];
+    const lan = lans.find((ip) => ip === this.#lanAddress()) ?? lans.at(-1);
     const scoped = (scope: Scope, path: string) =>
-      scope === "local" ? (this.#port === undefined ? null : `http://127.0.0.1:${this.#port}${path}`) : scope === "lan" ? (this.#lan ? `http://${urlHost(this.#lan.ip)}:${this.#port}${path}` : null) : url(path);
+      scope === "local" ? (this.#port === undefined ? null : `http://127.0.0.1:${this.#port}${path}`) : scope === "lan" ? (lan ? `http://${urlHost(lan)}:${this.#port}${path}` : null) : url(path);
     return {
       via: address.via,
       address: address.base ?? null,

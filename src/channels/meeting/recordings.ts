@@ -45,8 +45,13 @@ export class Recorder {
   }
 
   async start(): Promise<void> {
-    await mkdir(this.#folder, { recursive: true });
-    await this.#tab.run("potsSeat.record(true)");
+    try {
+      await mkdir(this.#folder, { recursive: true });
+      await this.#tab.run("potsSeat.record(true)");
+    } catch (error) {
+      this.#broken = true;
+      throw error;
+    }
     this.#work = Promise.all([this.#takeSound(), this.#takePicture()]);
   }
 

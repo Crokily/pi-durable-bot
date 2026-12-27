@@ -97,6 +97,13 @@ describe("pots", { timeout: 120_000 }, () => {
     expect(result.stdout.slice(1 << 20)).toBe(`pots v${version}\n`);
   });
 
+  it.runIf(process.platform === "linux")("init --system says that it does nothing where Pots is already set up", async () => {
+    const init = async (home: string) => (await gateway.run(["init", "--system"], { env: { POTS_HOME: home, LC_ALL: "en_US.UTF-8" } })).stdout;
+    const said = "--system does nothing here";
+    expect(await init(gateway.home)).toContain(said);
+    expect(await init(join(gateway.home, "fresh"))).not.toContain(said);
+  });
+
   it("shows the gateway and its bot", async () => {
     const lines = (await pots("status")).trim().split("\n");
     expect(lines[0]).toBe(`home: ${gateway.home}`);

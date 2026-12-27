@@ -24,7 +24,7 @@ import { expandHome } from "../../core/env-file.ts";
 import { Browser, SHOWN_MARK, startChrome, type Tab } from "./chrome.ts";
 import { keepPicture, picturePath, Recorder } from "./recordings.ts";
 import { siteScripts, tileOf } from "./scripts.ts";
-import { sameWords, sentences, transcribed, type Voice, voiceOf } from "./voice.ts";
+import { longEnough, sameWords, sentences, transcribed, type Voice, voiceOf, wordsByScript } from "./voice.ts";
 
 const SAME_CALL_MS = 10 * 60_000;
 const SHOWN_TEXT_CHARS = 4_000;
@@ -141,6 +141,7 @@ interface Room {
   tries: number;
   pageWork: Promise<unknown>;
   voiceWork: Promise<void>;
+  readonly voiceReads: Set<string>;
   readonly stretches: Map<Address, Stretch>;
   readonly listening: Map<Address, Promise<void>>;
   earFails: boolean;
@@ -162,6 +163,8 @@ function earsText({ captions, second, heard }: Ears): string {
     : { works: "(has not finished)", done: "", none: "(heard no words)", failed: "(failed)" }[second];
   return `Captions: ${captions || "(wrote no words)"}\nSecond ear: ${[heard, rest].filter(Boolean).join(" ")}`;
 }
+
+const NOBODY_HEARD = "Nobody heard these words of yours: your voice made no sound for them.";
 
 const NOT_IN_A_CALL = "you are in no call now; join one first";
 
@@ -453,7 +456,7 @@ class MeetingChannel implements ChannelAdapter {
 
   async #enter(call: Call, browser: Browser, tab: Tab, shared: Tab | undefined): Promise<Room> {
     const nothing = Promise.resolve();
-    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, stretches: new Map(), listening: new Map(), earFails: false };
+    const room: Room = { call, browser, tab, shared, recorder: undefined, people: [], leaving: false, picture: undefined, tries: 0, pageWork: nothing, voiceWork: nothing, voiceReads: new Set(), stretches: new Map(), listening: new Map(), earFails: false };
     this.#room = room;
     browser.onEvent = (method, params, sessionId) => {
       if (method === "Runtime.bindingCalled" && params.name === "toPots" && sessionId === tab.session) void this.#read(JSON.parse(String(params.payload)) as PageLine);
@@ -763,11 +766,11 @@ class MeetingChannel implements ChannelAdapter {
     if (!waits()) return;
     const fail = (why: string) => this.#unsaid(call, id, why);
     if (parts.length === 0) return fail("there are no words in it");
-    let made = 0;
+    const sounded: string[] = [];
+    const silent: string[] = [];
     try {
       if (await this.#page<boolean>(room, "muted()")) return await fail("your microphone is off in the call");
       let next = this.#voice!(parts[0]!, message);
-      const silent: string[] = [];
       for (const [index, part] of parts.entries()) {
         const sound = await next;
         const last = index === parts.length - 1;
@@ -775,17 +778,37 @@ class MeetingChannel implements ChannelAdapter {
         if (!waits()) return;
         const taken = await room.tab.run<boolean | "silent">(`potsSeat.say(${JSON.stringify(id)}, ${index}, ${last}, ${JSON.stringify(part)}, "${sound.toString("base64")}")`);
         if (!taken) return;
-        made++;
-        if (taken === "silent") silent.push(part);
+        (taken === "silent" ? silent : sounded).push(part);
       }
-      if (silent.length) await this.#tell(call, `silent:${id}`, `Nobody heard these words of yours: your voice made no sound for them. "${silent.join(" ")}"`);
     } catch (error) {
       if (this.#room !== room) return;
       const why = error instanceof Error ? error.message : String(error);
-      if (made === 0) return fail(why);
+      if (sounded.length + silent.length === 0) return fail(why);
       this.#env.log("the voice made only a part of a message", { error: why });
-      await room.tab.run(`potsSeat.breaks(${JSON.stringify(id)})`).catch(() => {});
+      await room.tab.run(`potsSeat.breaks(${JSON.stringify(id)}, ${JSON.stringify(why)})`).catch(() => {});
     }
+    await this.#tellUnheard(room, id, message, silent, sounded).catch((error: unknown) => this.#env.log("whether the voice left out words is not known", { error: String(error) }));
+  }
+
+  async #tellUnheard(room: Room, id: Address, message: string, silent: readonly string[], sounded: readonly string[]): Promise<void> {
+    if (silent.length) await this.#tell(room.call, `silent:${id}`, `${NOBODY_HEARD} "${silent.join(" ")}"`);
+    for (const [script, words] of wordsByScript(sounded.join(" "))) {
+      if (room.voiceReads.has(script)) continue;
+      const why = await this.#leavesOut(room, longEnough(words), message);
+      if (this.#room !== room) return;
+      if (why) await this.#tell(room.call, `left-out:${id}:${script}`, `${why} "${words}"`);
+      else room.voiceReads.add(script);
+    }
+  }
+
+  async #leavesOut(room: Room, words: string, message: string): Promise<string | undefined> {
+    let sound: Buffer;
+    try {
+      sound = await this.#voice!(words, message);
+    } catch (error) {
+      return `Perhaps nobody heard these words of yours: asked for them alone, your voice failed (${error instanceof Error ? error.message : String(error)}).`;
+    }
+    return (await room.tab.run<boolean>(`potsSeat.says(${JSON.stringify(words)}, "${sound.toString("base64")}")`)) ? undefined : NOBODY_HEARD;
   }
 
   #oneByOne<T>(room: Room, work: () => Promise<T>): Promise<T> {
@@ -1026,7 +1049,7 @@ function happenings(raw: Raw): Happening[] {
     case "own":
       return [{ ...base, ...by, kind: "message", fromMe: true, message: message!, text: raw.text ?? "", ...(raw.sendId ? { sendId: raw.sendId } : {}) }];
     case "cut":
-      return [{ ...base, ...by, kind: "edit", fromMe: true, message: message!, text: `${raw.said} … (stopped here)` }, ...(raw.why === "voice" ? [told(`You were cut short after "${raw.said}": ${WHY_UNSAID.voice}.`)] : [])];
+      return [{ ...base, ...by, kind: "edit", fromMe: true, message: message!, text: `${raw.said} … (stopped here)` }, ...(raw.why === "voice" ? [told(`You were cut short after "${raw.said}": ${raw.text ?? WHY_UNSAID.voice}.`)] : [])];
     case "unsaid":
       return [
         { ...base, ...by, kind: "edit", fromMe: true, message: message!, text: `(not said) ${raw.text}` },

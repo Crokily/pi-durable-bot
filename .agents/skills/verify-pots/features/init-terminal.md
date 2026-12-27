@@ -38,5 +38,5 @@ Preconditions:
 - With `--no-service`, init makes the bot and ends without waiting for it, also when the gateway runs.
 - `verify.ts pots` gives no terminal. Init with a question left fails with `no terminal to ask in`. Pass every answer as a flag, or use tmux.
 - Name the bot `Coworker` (ID `coworker`) for `verify.ts say`, `db` and `wait` to read it. A second bot with the same name gets the ID `coworker-2`.
-- `--system` does nothing here: with the gateway up, init installs no service.
+- `--system` does nothing here, and `pots init` says so: with the gateway up, it installs no service.
 - The fake model answers every try. To check a refused model, start the run with `--script` and a script that fails the try.

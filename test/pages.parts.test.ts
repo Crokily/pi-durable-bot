@@ -402,6 +402,13 @@ describe("page cleanup", () => {
     expect((await f.pages.list()).pages.find((item) => item.page === "gone")!.links.map((link) => link.link)).toEqual([third.id]);
   });
 
+  it("keeps the links of a page whose disk has another number since the last start", async () => {
+    page(f, "report");
+    const made = await f.pages.createLink("report");
+    await f.sql.run("UPDATE bot_page_links SET folder = '999999' || substr(folder, instr(folder, ':'))");
+    expect(await f.pages.openLink(made.token)).toMatchObject({ id: made.id, page: "report" });
+  });
+
   it("counts a change to any file, also one whose time was set back, and deletes nothing a page links to", async () => {
     page(f, "site");
     mkdirSync(join(f.dir, "pages", "site", "img"));

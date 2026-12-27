@@ -184,6 +184,8 @@ describe("a link whose bot, or setup, does not run yet while the gateway starts"
     const expired = await ada.createSecretLink(secretInput);
     const db = new DatabaseSync(join(home, "bots", "ada", "bot.sqlite"));
     db.prepare("UPDATE bot_secret_links SET expires_at = ? WHERE token = ?").run(Date.now() - 1, expired.token);
+    const diskNumberAfterRestart = "999999";
+    db.prepare("UPDATE bot_page_links SET folder = ? || substr(folder, instr(folder, ':'))").run(diskNumberAfterRestart);
     db.close();
     const login = await ada.login.create({ text: "" });
     const settingsFile = join(home, "settings.json");

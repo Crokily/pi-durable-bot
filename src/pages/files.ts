@@ -27,6 +27,12 @@ export async function identity(path: string): Promise<string | undefined> {
   }
 }
 
+/**
+ * A disk can have another device number after a restart: https://wiki.archlinux.org/title/Persistent_block_device_naming
+ * The links still keep it, as Pots up to 0.9.13 compares it: https://github.com/Crokily/pi-durable-bot/blob/v0.9.13/src/pages/store.ts#L249
+ */
+export const withoutDevice = (identity: string) => identity.slice(identity.indexOf(":"));
+
 export async function pageFolder(botDir: string, name: string): Promise<string | undefined> {
   if (pageNameProblem(name)) return undefined;
   try {

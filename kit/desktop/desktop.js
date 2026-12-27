@@ -183,7 +183,6 @@ const fingerIcon = () => icon(["M7 14 6 13c-2-2-4 0-2 2l4 5h9l2-4v-5l-8-2V5a2 2 
 const pointerIcon = () => icon(["M4 3l16 12-8 .4L8 22Z"]);
 
 function buildSession() {
-  const session = h("div", { id: "session", class: touch ? "phone" : "desktop" });
   const chip = h(
     "button",
     { type: "button", class: "chip", id: "chip", "aria-label": W.task, title: W.task, "aria-expanded": "false", "aria-controls": "hint", onclick: toggleHint },
@@ -319,7 +318,9 @@ function buildSession() {
     h("button", { type: "button", class: "li", onclick: () => (reconnect(true), closeMenu()) }, h("span", { text: W.reconnect })),
     h("button", { type: "button", class: "li red", onclick: () => (closeMenu(), openSheet("hand-back")) }, h("span", { text: W.cannotRow })),
   );
-  session.append(
+  const session = h(
+    "div",
+    { id: "session", class: touch ? "phone" : "desktop" },
     h("div", { id: "screen" }),
     touch ? h("div", { id: "hand-cursor", hidden: true }, pointerIcon()) : null,
     touch ? h("div", { id: "ring", hidden: true }) : null,

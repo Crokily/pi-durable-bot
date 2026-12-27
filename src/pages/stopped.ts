@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { botPaths } from "../bot/definition.ts";
-import { identity, pageFolder } from "./files.ts";
+import { identity, pageFolder, withoutDevice } from "./files.ts";
 import type { LinkRow } from "./links.ts";
 import { SETUP_OWNER } from "./setup.ts";
 
@@ -58,7 +58,7 @@ export class StoppedLinks {
     if (!found || found.row.revoked_at !== null) return undefined;
     const folder = await pageFolder(join(this.botsDir, found.bot), found.row.page);
     const current = folder && (await identity(folder));
-    return current && (found.row.folder ?? current) === current ? found : undefined;
+    return current && withoutDevice(found.row.folder ?? current) === withoutDevice(current) ? found : undefined;
   }
 
   #ids(): string[] {

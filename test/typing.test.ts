@@ -241,13 +241,13 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
 
   it("shows a child's wake on the message the child was started for, not on a newer one in the place", async () => {
     await setUp();
+    const at = (message: string) => signs().filter((sign) => sign.to === `test:#general/${message}`).map((sign) => sign.type).filter((type, index, all) => type !== all[index - 1]);
     const first = gateway.say("general", "alice", `@${ME} please research slowly`);
     await waitFor(() => gateway.output.some((line) => line.message === "agent idle"), { what: "the first run's end" });
     const second = gateway.say("general", "bob", `@${ME} please stay quiet`);
     await waitFor(() => steps().includes(`stop test:#general/${second}`), { what: "the second run's end" });
     go();
-    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && stopped(), { what: "the report" });
-    const at = (message: string) => signs().filter((sign) => sign.to === `test:#general/${message}`).map((sign) => sign.type).filter((type, index, all) => type !== all[index - 1]);
+    await waitFor(() => gateway.sent().some((record) => record.text === "report: the answer is 42") && at(first).at(-1) === "stop", { what: "the report" });
     expect(at(first)).toEqual(["show", "stop"]);
     expect(at(second)).toEqual(["show", "stop"]);
   });

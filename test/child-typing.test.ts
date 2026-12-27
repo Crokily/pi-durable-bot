@@ -25,7 +25,7 @@ function script(request: FakeRequest): FakeReply {
   const from = request.messages.findLastIndex((message) => message.role === "user");
   const wake = request.messages[from]!.content;
   const steps = request.messages.slice(from).filter((message) => message.toolCalls).length;
-  const found = /found (\w+) for (\S+)/.exec(wake);
+  const found = /^Note: found (\w+) for (\S+)/m.exec(wake);
   if (found) {
     const report = { call: { name: "send", arguments: { to: found[2]!, text: `report ${found[1]}` } } };
     if (found[1] !== "slowly") return steps === 0 ? report : { text: "told" };
@@ -34,7 +34,7 @@ function script(request: FakeRequest): FakeReply {
   if (wake.includes("be busy")) return steps === 0 ? bash(waitsFor("busy")) : { text: "was busy" };
   const asked = /research (\w+)(?: \((\w+)\))?(?: and (\w+) \((\w+)\))?( by address)?/.exec(wake);
   if (!asked) return { text: "nothing to do" };
-  const thread = wake.match(/test:#general\/[\w-]+/g)!.at(-1)!;
+  const [, message, thread = message!] = /message (test:#general\/[\w-]+)(?:, thread (test:#general\/[\w-]+))?/.exec(wake)!;
   if (steps === 0) return { call: { name: "send", arguments: { to: thread, text: `on ${asked[1]}` } } };
   if (steps > 1) return { text: "a child works on it" };
   const place = asked[5] ? thread : undefined;
@@ -100,6 +100,7 @@ describe("typing while a child works", () => {
   it("is in each thread that has a child, and goes there when that thread's child has ended", async () => {
     const { ask, go, goesOn, isOff, signs, steps } = await setUp();
     const first = await ask("alpha", "alpha");
+    await goesOn(first);
     const second = await ask("beta", "beta");
     await Promise.all([goesOn(first), goesOn(second)]);
     go("alpha");

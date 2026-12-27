@@ -183,6 +183,7 @@ interface Hold {
   error: string;
   until?: number;
   askedAt?: number;
+  pingBy?: number;
   checksEnd: number;
   checked: number;
   pinged: number;
@@ -420,8 +421,8 @@ export class Availability {
 
   ask(provider: string, modelId: string): void {
     const hold = this.#holdOf({ provider, id: modelId });
-    if (!hold || (hold.until === undefined && !hold.unchecked)) return;
-    hold.askedAt ??= this.#now();
+    if (!hold) return;
+    hold.pingBy ??= Math.max(this.#now(), Math.max(hold.checked, hold.pinged) + CHECK_GAP_MS);
     this.#arm();
   }
 
@@ -433,7 +434,7 @@ export class Availability {
     this.#arm();
   }
 
-  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number }): void {
+  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number; checksFrom?: number }): void {
     const model = this.#models?.getModel(provider, modelId) as Model<Api> | undefined;
     if (!model || !this.#models || this.#holdOf(model)) return;
     const now = this.#now();
@@ -445,9 +446,10 @@ export class Availability {
       cause: stop.cause,
       error: stop.error,
       ...(stop.until !== undefined && stop.until > now ? { until: stop.until } : {}),
-      checksEnd: Math.max(stop.until ?? stop.since, now) + CHECKS_MS,
+      checksEnd: (stop.checksFrom ?? Math.max(stop.until ?? stop.since, now)) + CHECKS_MS,
       checked: now,
       pinged: now - PING_MS,
+      ...(stop.checksFrom === undefined || (stop.until !== undefined && stop.until > now) ? {} : { pingBy: now }),
       unchecked: false,
       passive: true,
     });
@@ -670,14 +672,18 @@ export class Availability {
   }
 
   #due(hold: Hold): number | undefined {
+    const due = this.#dueUnasked(hold);
+    return hold.pingBy === undefined ? due : Math.min(due ?? hold.pingBy, hold.pingBy);
+  }
+
+  #dueUnasked(hold: Hold): number | undefined {
     if (hold.until !== undefined) {
       const end = hold.until + SECOND;
       const reset = this.#holds.get(hold.model.provider)?.until;
       const due = reset !== undefined && end < reset ? reset + SECOND : end;
       return hold.askedAt === undefined ? due : Math.min(due, hold.askedAt + CHECK_GAP_MS);
     }
-    if (hold.unchecked) return hold.askedAt === undefined ? undefined : hold.askedAt + CHECK_GAP_MS;
-    return hold.pinged + PING_MS;
+    return hold.unchecked ? undefined : hold.pinged + PING_MS;
   }
 
   #arm(): void {
@@ -702,10 +708,12 @@ export class Availability {
       if (due === undefined || due > now) continue;
       const account = this.#holds.get(hold.model.provider);
       const accountChecks = account !== undefined && account !== hold && !account.unchecked;
-      const checksOver = hold.until === undefined && !hold.unchecked && now >= hold.checksEnd;
+      const asked = hold.pingBy !== undefined && hold.pingBy <= now;
+      const checksOver = hold.until === undefined && !hold.unchecked && !asked && now >= hold.checksEnd;
       if (accountChecks && (checksOver || (account.until !== undefined && account.until > now))) {
         hold.pinged = now;
         delete hold.askedAt;
+        delete hold.pingBy;
         continue;
       }
       if (checksOver) {
@@ -728,6 +736,7 @@ export class Availability {
     const now = this.#now();
     hold.pinged = now;
     delete hold.askedAt;
+    delete hold.pingBy;
     if (hold.until !== undefined && hold.until <= now) {
       hold.checksEnd = hold.until + CHECKS_MS;
       delete hold.until;

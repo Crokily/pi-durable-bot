@@ -102,9 +102,7 @@ const status = Command.make("status", {}, () =>
           ? `until ${time(hold.until)} as its provider said, one check then; a new message or a new child makes a try before it`
           : hold.unchecked
             ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message, a new child or pots login makes a try`
-            : hold.checksEnd === undefined
-              ? `next check ${hold.next === undefined ? "now" : time(hold.next)}`
-              : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd)}`;
+            : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
       const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
       const state = !hold.passive ? "held" : hold.children.length > 0 ? "checked for the children that stopped for it" : "checked for a bot that is on a fallback for it";
       yield* Console.log(`model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: ${state}, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`);

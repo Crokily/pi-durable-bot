@@ -6,6 +6,7 @@ import { type AssistantMessage, type ImageContent, isRetryableAssistantError, ty
 import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+  AgentDoc,
   AssistantEntry,
   configure,
   type Conversation,
@@ -198,8 +199,10 @@ const callPictures = (from: CallPictures) =>
 
 export type StandIn = {
   model: string;
+  own: string;
   why: string;
   since: number;
+  limits: { [model: string]: number | null };
 };
 
 const StandInDoc = defineDoc<{ now?: StandIn }>({
@@ -803,13 +806,12 @@ export class Agent {
       context,
     );
     const root = await harness.root(context, { agent: { model: modelRef(options.model), thinkingLevel: options.thinking } });
+    const before = (await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))?.model;
     const kept = (await harness.snapshot(StandInDoc, ROOT_CONVERSATION_ID, context))?.now;
-    const start = (kept && options.standIn?.(kept)) ?? options;
-    const model = modelRef(start.model);
-    await root.configure({ model, thinkingLevel: start.thinking, cwd: options.workspace }, context);
+    const standIn = kept && options.standIn?.(kept);
+    await root.configure({ cwd: options.workspace }, context);
     agent = new Agent(options, harness, root, outputs);
-    agent.#model = model;
-    agent.#thinking = start.thinking;
+    if (before) agent.#model = before;
     agent.#background = background;
     agent.#warming = warming;
     agent.#retentions = retentions;
@@ -826,7 +828,7 @@ export class Agent {
     await agent.#watchInbox();
     await agent.#watchChildren((list) => (children = list));
     await agent.#holdUnfinishedStops();
-    await agent.#configureChildren();
+    await agent.configure(standIn?.model ?? options.model, standIn?.thinking ?? options.thinking, standIn && kept);
     return agent;
   }
 
@@ -1455,7 +1457,7 @@ export class Agent {
     await this.#root.commit(async (tx) => {
       await configure(tx, ROOT_CONVERSATION_ID, { model: this.#model, thinkingLevel: thinking });
       const kept = await tx.doc(StandInDoc, ROOT_CONVERSATION_ID);
-      if (standIn) kept.now = { ...standIn };
+      if (standIn) kept.now = structuredClone(standIn);
       else delete kept.now;
       if (from !== model) await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from, to: model, ...(standIn ? { why: standIn.why } : {}) } });
     }, context);
@@ -1484,7 +1486,7 @@ export class Agent {
     }
     let used = index >= 0 ? calculateContextTokens((messages[index] as Extract<Message, { role: "assistant" }>).usage) : 0;
     for (const message of messages.slice(index + 1)) used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens(message);
-    if (index < 0) {
+    if (index < 0 && !messages.some((message) => message.role === "system")) {
       const parts = await Promise.all(this.#options.sections.map(async (part) => (await part.render()) ?? ""));
       used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
     }

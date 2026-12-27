@@ -1350,6 +1350,55 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
+  it("says no second line after a restart while every model is at its limit, asks its own model only at its time, and goes on with the first that is back", async () => {
+    const until = { coworker: Date.now() + 25_000, helper: Date.now() + 600_000 };
+    model = await startFakeModel((request) => (Date.now() < until[request.model as keyof typeof until] ? limited(until[request.model as keyof typeof until]) : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    await gateway.stop();
+    await gateway.start();
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
+    expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+    expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+    expect(model.requests.filter((request) => request.model === "coworker" && request.at < until.coworker)).toHaveLength(1);
+    forget();
+  });
+
+  it("only asks its own model again when another login changes, and stays on the fallback until it answers", async () => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => gateway.sent().length === 1, { what: "the first answer" });
+    const pings = () => model.requests.filter((request) => request.model === "coworker" && isPing(request)).length;
+    const before = pings();
+    writeFileSync(join(gateway.home, "pi", "auth.json"), JSON.stringify({ locked: { type: "api_key", key: "new-key" } }));
+    await waitFor(() => pings() > before, { what: "the check" });
+    gateway.say("dm-alice", "alice", "two");
+    await waitFor(() => gateway.sent().length === 2, { what: "the second answer" });
+    expect(agentRequests(model).filter((request) => request.model === "coworker")).toHaveLength(1);
+    forget();
+  });
+
+  it("goes on with a model that someone set while the gateway was down, and does not take the old one's limit for its own", async () => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? { fail: { status: 402, message: "payment required" } } : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    await gateway.stop();
+    writeBotJson({ model: "fake/helper", fallback: ["fake/other"] });
+    await gateway.start();
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
+    expect(agentRequests(model).at(-1)!.model).toBe("helper");
+    expect(gateway.pots("status")).toContain("coworker: Coworker, fake/helper,");
+    forget();
+  });
+
   it("keeps the fallback when only the thinking level changes, and does not take one that the list no longer has", async () => {
     model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
     gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });

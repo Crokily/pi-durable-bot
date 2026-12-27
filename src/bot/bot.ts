@@ -135,7 +135,7 @@ interface Typing {
 
 type HeldModel = HoldInfo & { why: string; children: string[] };
 
-type ActiveFallback = FallbackModel & Pick<StandIn, "why" | "since">;
+type ActiveFallback = FallbackModel & Pick<StandIn, "why" | "since" | "limits">;
 
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
 
@@ -182,7 +182,7 @@ function fallbackWhy(skipped: readonly { model: string; why: string }[], primary
 function standInOf(definition: BotDefinition, models: Models, kept: StandIn): ActiveFallback | undefined {
   const entry = modelChain(definition).slice(1).find((each) => each.model === kept.model);
   const { provider, modelId } = modelRef(kept.model);
-  return entry && models.getModel(provider, modelId) ? { ...entry, why: kept.why, since: kept.since } : undefined;
+  return entry && kept.own === definition.model && models.getModel(provider, modelId) ? { ...entry, why: kept.why, since: kept.since, limits: kept.limits } : undefined;
 }
 
 export interface BotEnvironment {
@@ -722,7 +722,7 @@ export class Bot implements WakeTarget {
       bot.#submissionPlaces.set(row.submission, row.place);
       if (row.where) bot.#submissionAt.set(row.submission, row.where);
     }
-    await bot.#takeOver();
+    await bot.#takeOver(agent.runInputs ?? (await agent.runFailure())?.inputs);
     await bot.#loadTyping();
     let adapters: ChannelAdapter[] = [];
     try {
@@ -732,14 +732,26 @@ export class Bot implements WakeTarget {
         unlinkSync(paths.firstWake);
       }
       await gateway.start(bot, adapters);
-      if (start.fallback) {
-        const { model: active, why, since } = start.fallback;
-        const chain = modelChain(definition).map(({ model }) => model);
-        for (const model of chain.slice(0, chain.indexOf(active))) {
-          const { provider, modelId } = modelRef(model);
-          bot.#unanswered.add(model);
-          env.availability?.watch(provider, modelId, { cause: "limit", error: why, since });
-        }
+      if (env.availability) {
+        bot.#unlisten.push(
+          env.availability.onWorks((provider, model, ended) => {
+            for (const each of bot!.#unanswered) if (answersFor(each, `${provider}/${model}`, ended)) bot!.#unanswered.delete(each);
+            void bot!.#enqueue(async () => {
+              const changed = ended.length > 0 && (await bot!.#chooseModel());
+              await bot!.#carryOn(changed ? undefined : provider, changed);
+            });
+            void bot!.#childrenBack(`${provider}/${model}`, ended);
+          }),
+          env.availability.onLoginsChanged(() => {
+            bot!.#watchAbove(true);
+            void bot!.#enqueue(async () => {
+              await bot!.#carryOn(undefined, await bot!.#chooseModel());
+            });
+            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#activeModel()), bot!.#activeModel());
+          }),
+          env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
+        );
+        bot.#watchAbove();
       }
       await agent.resume();
       bot.#restoreTyping();
@@ -750,24 +762,6 @@ export class Bot implements WakeTarget {
         await bot.#enqueue(() => bot!.#tellEndedNow(failure.inputs, failure.detail ?? "", bot!.#lastError!.at));
       }
       if (env.availability) {
-        bot.#unlisten.push(
-          env.availability.onWorks((provider, model, ended) => {
-            bot!.#unanswered.delete(`${provider}/${model}`);
-            void bot!.#enqueue(async () => {
-              const changed = ended.length > 0 && (await bot!.#chooseModel());
-              await bot!.#carryOn(changed ? undefined : provider, changed);
-            });
-            void bot!.#childrenBack(`${provider}/${model}`, ended);
-          }),
-          env.availability.onLoginsChanged(() => {
-            bot!.#unanswered.clear();
-            void bot!.#enqueue(async () => {
-              await bot!.#carryOn(undefined, await bot!.#chooseModel());
-            });
-            watchChildren(env.availability!, stoppedChildren(bot!.#agent.children, bot!.#activeModel()), bot!.#activeModel());
-          }),
-          env.availability.onUnchecked(() => void bot!.#tellUnchecked()),
-        );
         if (bot.#mayCarryOn) void bot!.#enqueue(() => bot!.#carryOn());
         watchChildren(env.availability, stoppedChildren(agent.children, bot.#activeModel()), bot.#activeModel());
       }
@@ -829,7 +823,7 @@ export class Bot implements WakeTarget {
       if (this.#mustMake(channel, next.name)) await validateChannel(channel);
       else if (!isDeepStrictEqual(old?.wakeFrom, channel.wakeFrom)) await validateWakeFrom(channel);
     }
-    const kept = beforeFallback && before.model === next.model ? standInOf(next, this.#env.models, beforeFallback) : undefined;
+    const kept = beforeFallback && standInOf(next, this.#env.models, { ...beforeFallback, own: before.model });
     this.#activeFallback = kept;
     try {
       await this.#configureModel(kept?.model ?? next.model, kept?.thinking ?? next.thinking);
@@ -969,8 +963,8 @@ export class Bot implements WakeTarget {
     return inputs.length > 0 && inputs[0] === this.#takenOver?.run ? [...new Set([...this.#takenOver.answers, ...inputs])] : inputs;
   }
 
-  async #takeOver(): Promise<void> {
-    const run = this.#agent.runInputs?.[0];
+  async #takeOver(inputs = this.#agent.runInputs): Promise<void> {
+    const run = inputs?.[0];
     if (run === undefined) return;
     const rows = await this.#sql.all<{ submission: string }>(
       "SELECT submission FROM bot_wakes WHERE submission IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
@@ -1017,11 +1011,11 @@ export class Bot implements WakeTarget {
     const wrote = wake.events.some((e) => e.kind === "message" && !e.deleted);
     const dm = wake.place.kind === "dm" && wrote;
     if (wrote && this.#env.availability) {
-      for (const { model } of modelChain(this.#definition)) {
-        const { provider, modelId } = modelRef(model);
-        if (model === this.#activeModel()) this.#env.availability.allowTry(provider, modelId);
-        else this.#env.availability.ask(provider, modelId);
-      }
+      const active = this.#activeModel();
+      const others = heldModel(this.#env.availability, active) ? modelChain(this.#definition).flatMap(({ model }) => (model === active ? [] : [model])) : this.#above();
+      const { provider, modelId } = modelRef(active);
+      this.#env.availability.allowTry(provider, modelId);
+      for (const each of others.map(modelRef)) this.#env.availability.ask(each.provider, each.modelId);
     }
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, true, caller, at, { person: true, dm });
     if (event) {
@@ -1187,7 +1181,32 @@ export class Bot implements WakeTarget {
   }
 
   #standIn(): StandIn | undefined {
-    return this.#activeFallback && { model: this.#activeFallback.model, why: this.#activeFallback.why, since: this.#activeFallback.since };
+    if (!this.#activeFallback) return undefined;
+    const { model, why, since, limits } = this.#activeFallback;
+    return { model, own: this.#definition.model, why, since, limits };
+  }
+
+  #above(): string[] {
+    const models = modelChain(this.#definition).map(({ model }) => model);
+    return models.slice(0, models.indexOf(this.#activeModel()));
+  }
+
+  #watchAbove(newLogin = false): void {
+    this.#unanswered.clear();
+    if (!this.#activeFallback) return;
+    const { why, since, limits } = this.#activeFallback;
+    for (const model of this.#above()) {
+      const named = limits[model];
+      if (named === undefined) continue;
+      const { provider, modelId } = modelRef(model);
+      this.#unanswered.add(model);
+      this.#env.availability?.watch(provider, modelId, { cause: "limit", error: why, since, checksFrom: Math.max(since, named ?? 0), ...(named === null || newLogin ? {} : { until: named }) });
+    }
+  }
+
+  #holdOf(model: string): HoldInfo | undefined {
+    const hold = heldModel(this.#env.availability, model);
+    return hold ?? (this.#unanswered.has(model) ? this.#env.availability?.holds().find((each) => each.model === model) : undefined);
   }
 
   #enqueue(work: () => Promise<void>): Promise<void> {
@@ -1208,7 +1227,7 @@ export class Bot implements WakeTarget {
         skipped.push({ model: entry.model, why });
         continue;
       }
-      if (!limited && this.#agent.runInputs !== undefined) return false;
+      if (!atLimit && this.#agent.runInputs !== undefined) return false;
       await this.#switchModel(entry, fallbackWhy(skipped, this.#definition.model));
       return true;
     }
@@ -1233,7 +1252,12 @@ export class Bot implements WakeTarget {
     const before = this.#activeFallback;
     const from = this.#activeModel();
     const primary = entry.model === this.#definition.model;
-    this.#activeFallback = primary ? undefined : { ...entry, why, since: Date.now() };
+    const limits: StandIn["limits"] = {};
+    this.#activeFallback = primary ? undefined : { ...entry, why, since: Date.now(), limits };
+    for (const model of this.#above()) {
+      const hold = this.#holdOf(model);
+      if (hold) limits[model] = hold.until ?? null;
+    }
     try {
       await this.#configureModel(this.#activeModel(), this.#activeThinking());
     } catch (error) {
@@ -1261,8 +1285,8 @@ export class Bot implements WakeTarget {
 
   async #tellEndedNow(inputs: readonly string[], error: string, endedAt: number): Promise<void> {
     const ended = endedBy(error);
-    const failedModel = stopOf(error)?.model ?? this.#activeModel();
-    const changed = await this.#chooseModel(ended === "noUsage");
+    const failedModel = stopOf(error)?.model ?? ((await this.#agent.failing().catch(() => undefined)) ? this.#activeModel() : undefined);
+    const changed = await this.#chooseModel(ended === "noUsage" && failedModel === this.#activeModel());
     const active = this.#activeModel();
     if (carriesOn(ended) && active !== failedModel && !heldModel(this.#env.availability, active)) {
       if (!changed) {
@@ -1283,11 +1307,14 @@ export class Bot implements WakeTarget {
     let text: string = lines[ended];
     if (ended === "stopped" || ended === "noUsage") {
       const cause = stopOf(error)?.cause ?? (await this.#agent.failing().catch(() => undefined))?.cause ?? "other";
-      const holds = this.#awaited();
-      const checked = holds.filter((each) => !each.unchecked);
-      const soonest = checked.every((each) => each.until !== undefined) ? Math.min(...checked.map((each) => each.until!)) : undefined;
-      const until = checked.length > 1 ? soonest : (namedWait(error) ?? checked[0]?.until);
-      text = holds.length > 0 && checked.length === 0 ? lines.unchecked : endedLine(lines, ended, cause, until);
+      const waits = (ended === "noUsage" ? modelChain(this.#definition).map(({ model }) => model) : [active]).flatMap((model): { until?: number | undefined; unchecked: boolean }[] => {
+        const hold = this.#holdOf(model);
+        if (model === active) return [{ until: namedWait(error) ?? hold?.until, unchecked: hold?.unchecked === true }];
+        return hold ? [hold] : [];
+      });
+      const checked = waits.filter((each) => !each.unchecked);
+      const until = checked.every((each) => each.until !== undefined) ? Math.min(...checked.map((each) => each.until!)) : undefined;
+      text = checked.length === 0 ? lines.unchecked : endedLine(lines, ended, cause, until);
     }
     for (const [place, answering] of await this.#waitedPlaces(inputs)) {
       this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, this.#answers(inputs));
@@ -1297,7 +1324,7 @@ export class Bot implements WakeTarget {
   #awaited(): HoldInfo[] {
     const active = heldModel(this.#env.availability, this.#activeModel());
     if (active?.cause !== "limit") return active ? [active] : [];
-    return modelChain(this.#definition).flatMap(({ model }) => heldModel(this.#env.availability, model) ?? []);
+    return modelChain(this.#definition).flatMap(({ model }) => this.#holdOf(model) ?? []);
   }
 
   async #tellUnchecked(): Promise<void> {
@@ -1360,7 +1387,7 @@ export class Bot implements WakeTarget {
 
   async #childrenBack(answered: string, ended: readonly string[]): Promise<void> {
     const candidates = stoppedChildren(this.#agent.children, this.#activeModel()).filter(
-      ({ model }) => !heldModel(this.#env.availability, model) && (model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`))),
+      ({ model }) => !heldModel(this.#env.availability, model) && answersFor(model, answered, ended),
     );
     if (candidates.length === 0) return;
     try {
@@ -1766,6 +1793,10 @@ async function untold(sql: Database, told: Set<string>, children: readonly Stopp
     left.push(each);
   }
   return left;
+}
+
+function answersFor(model: string, answered: string, ended: readonly string[]): boolean {
+  return model === answered || ended.some((key) => model === key || model.startsWith(`${key}/`));
 }
 
 function heldModel(availability: Availability | undefined, model: string): HoldInfo | undefined {

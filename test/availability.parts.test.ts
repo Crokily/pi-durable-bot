@@ -560,27 +560,65 @@ describe("Pots' watch on model requests", () => {
     expect(availability.refusesChild("anthropic", "opus")).toBeUndefined();
   });
 
-  it("asks a model it no longer checks once more when ask() says so, within a minute, and no more after it", async () => {
+  it("pings a held model within a minute when asked to, at most once a minute, also one it no longer checks, and lets no request out for it", async () => {
     const spent = { status: 429, message: { errorMessage: OLLAMA, timestamp: now } };
     const { models, requests } = provider(...Array.from({ length: 100 }, () => spent));
     const availability = new Availability({ now: clock });
-    await run(availability, availability.wrap(models), model("opus"), failingOf());
+    const watched = availability.wrap(models);
+    await run(availability, watched, model("opus"), failingOf());
+    const pings = () => requests.filter((each) => each.startsWith("ping")).length;
+    const askFor = async (minutes: number) => {
+      const before = pings();
+      for (let each = 0; each < minutes * 3; each++) {
+        availability.ask("anthropic", "opus");
+        now += PING_MS / 15;
+        await availability.checkHolds();
+      }
+      return pings() - before;
+    };
+    expect(await askFor(3)).toBe(3);
+
     now += CHECKS_MS;
     await availability.checkHolds();
     expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
-    const pings = () => requests.filter((each) => each.startsWith("ping")).length;
     const before = pings();
-    availability.allowTry("anthropic", "opus");
     now += PING_MS;
     await availability.checkHolds();
     expect(pings()).toBe(before);
-    for (let each = 0; each < 3; each++) availability.ask("anthropic", "opus");
-    now += PING_MS;
-    await availability.checkHolds();
-    now += PING_MS;
-    await availability.checkHolds();
-    expect(pings()).toBe(before + 1);
+    expect(await askFor(2)).toBe(2);
     expect(availability.held("anthropic", "opus")?.unchecked).toBe(true);
+
+    const named = provider({ status: 429, headers: { "retry-after": "86400" }, message: { errorMessage: RATE_LIMIT, timestamp: now } });
+    const until = now + 86_400_000;
+    const other = new Availability({ now: clock });
+    const guarded = other.wrap(named.models);
+    await run(other, guarded, model("opus"), failingOf());
+    expect(other.held("anthropic", "opus")?.until).toBe(until);
+    const out = named.requests.length;
+    other.ask("anthropic", "opus");
+    now += PING_MS / 5;
+    await run(other, guarded, model("opus"), failingOf());
+    expect(named.requests).toHaveLength(out);
+  });
+
+  it("asks a model watched since long ago once, and no more after the 6 hours that began then", async () => {
+    const spent = { status: 429, message: { errorMessage: OLLAMA, timestamp: now } };
+    const { models, requests } = provider(...Array.from({ length: 100 }, () => spent));
+    const availability = new Availability({ now: clock });
+    availability.wrap(models);
+    const minutes = async (count: number) => {
+      for (let each = 0; each < count; each++) {
+        await availability.checkHolds();
+        now += PING_MS / 5;
+      }
+      return requests.length;
+    };
+    availability.watch("anthropic", "opus", { cause: "limit", error: "limit", since: now - 2 * CHECKS_MS, checksFrom: now - 2 * CHECKS_MS });
+    expect(await minutes(60)).toBe(1);
+    availability.ask("anthropic", "opus");
+    expect(await minutes(60)).toBe(2);
+    availability.watch("anthropic", "sonnet", { cause: "limit", error: "limit", since: now - CHECKS_MS + 2 * PING_MS, checksFrom: now - CHECKS_MS + 2 * PING_MS });
+    expect(await minutes(60)).toBe(4);
   });
 
   it("checks a model again after a time a request names once Pots had stopped checking it", async () => {

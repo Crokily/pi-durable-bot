@@ -1208,13 +1208,14 @@ export class Bot implements WakeTarget {
   #watchAbove(newLogin = false): void {
     this.#unanswered.clear();
     if (!this.#activeFallback) return;
-    const { why, since, limits } = this.#activeFallback;
+    const { why, limits } = this.#activeFallback;
     for (const model of this.#above()) {
-      const named = limits[model];
-      if (named === undefined) continue;
+      const limit = limits[model];
+      if (!limit) continue;
+      const { since, until, checksEnd } = limit;
       const { provider, modelId } = modelRef(model);
       this.#unanswered.add(model);
-      this.#env.availability?.watch(provider, modelId, { cause: "limit", error: why, since, checksFrom: Math.max(since, named ?? 0), ...(named === null || newLogin ? {} : { until: named }) });
+      this.#env.availability?.watch(provider, modelId, { cause: "limit", error: why, since, checksEnd, ...(until === undefined || newLogin ? {} : { until }) });
     }
   }
 
@@ -1270,7 +1271,7 @@ export class Bot implements WakeTarget {
     this.#activeFallback = primary ? undefined : { ...entry, why, since: Date.now(), limits };
     for (const model of this.#above()) {
       const hold = this.#holdOf(model);
-      if (hold) limits[model] = hold.until ?? null;
+      if (hold) limits[model] = { since: hold.since, checksEnd: hold.checksEnd, ...(hold.until === undefined ? {} : { until: hold.until }) };
     }
     try {
       await this.#configureModel(this.#activeModel(), this.#activeThinking());

@@ -78,7 +78,7 @@ import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type Run
 import type { KnownSecrets } from "../core/secrets.ts";
 import { carriesOn, endedBy } from "../core/outage.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, type HoldInfo, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -202,7 +202,7 @@ export type StandIn = {
   own: string;
   why: string;
   since: number;
-  limits: { [model: string]: number | null };
+  limits: { [model: string]: Pick<HoldInfo, "since" | "until" | "checksEnd"> };
 };
 
 const StandInDoc = defineDoc<{ now?: StandIn }>({

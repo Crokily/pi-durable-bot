@@ -613,11 +613,11 @@ describe("Pots' watch on model requests", () => {
       }
       return requests.length;
     };
-    availability.watch("anthropic", "opus", { cause: "limit", error: "limit", since: now - 2 * CHECKS_MS, checksFrom: now - 2 * CHECKS_MS });
+    availability.watch("anthropic", "opus", { cause: "limit", error: "limit", since: now - 2 * CHECKS_MS, checksEnd: now - CHECKS_MS });
     expect(await minutes(60)).toBe(1);
     availability.ask("anthropic", "opus");
     expect(await minutes(60)).toBe(2);
-    availability.watch("anthropic", "sonnet", { cause: "limit", error: "limit", since: now - CHECKS_MS + 2 * PING_MS, checksFrom: now - CHECKS_MS + 2 * PING_MS });
+    availability.watch("anthropic", "sonnet", { cause: "limit", error: "limit", since: now - CHECKS_MS + 2 * PING_MS, checksEnd: now + 2 * PING_MS });
     expect(await minutes(60)).toBe(4);
   });
 

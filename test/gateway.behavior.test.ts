@@ -1531,6 +1531,31 @@ describe("fallback models", { timeout: 90_000 }, () => {
     forget();
   });
 
+  it("ends the checks of its own model no later after it moved on to a third model and restarted", async () => {
+    let helperSpent = false;
+    model = await startFakeModel((request) => {
+      if (request.model === "coworker") return isPing(request) ? spentReply() : limited(Date.now() + 5_000);
+      return request.model === "helper" && helperSpent ? spentReply() : coworker(request);
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper", "fake/other"] });
+    await gateway.start();
+    const shown = async () => /model fake\/coworker: .*(no answer since .+?) \(.*(checks until .+?);/.exec(await gateway.command("status"))?.slice(1);
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => model.requests.filter((request) => request.model === "coworker" && isPing(request)).length === 2, { what: "two checks after the named time" });
+    const before = await shown();
+    expect(before).toHaveLength(2);
+    helperSpent = true;
+    gateway.say("dm-alice", "alice", "two");
+    await waitFor(() => gateway.sent().length === 2, { what: "the answer of the third model" });
+    expect(await shown()).toEqual(before);
+    await gateway.stop();
+    await gateway.start();
+    expect(await gateway.command("status")).toContain("fake/other (fallback for fake/coworker");
+    expect(await shown()).toEqual(before);
+    forget();
+  });
+
   it("asks its own model again before the named time when someone writes, and goes back once it answers", async () => {
     const until = Date.now() + 600_000;
     let spent = true;

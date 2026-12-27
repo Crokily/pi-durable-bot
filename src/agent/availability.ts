@@ -201,7 +201,7 @@ export interface HoldInfo {
   stop: string;
   until?: number;
   next?: number;
-  checksEnd?: number;
+  checksEnd: number;
   unchecked: boolean;
   passive: boolean;
 }
@@ -434,7 +434,7 @@ export class Availability {
     this.#arm();
   }
 
-  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number; checksFrom?: number }): void {
+  watch(provider: string, modelId: string, stop: { cause: Cause; error: string; since: number; until?: number; checksEnd?: number }): void {
     const model = this.#models?.getModel(provider, modelId) as Model<Api> | undefined;
     if (!model || !this.#models || this.#holdOf(model)) return;
     const now = this.#now();
@@ -446,10 +446,10 @@ export class Availability {
       cause: stop.cause,
       error: stop.error,
       ...(stop.until !== undefined && stop.until > now ? { until: stop.until } : {}),
-      checksEnd: (stop.checksFrom ?? Math.max(stop.until ?? stop.since, now)) + CHECKS_MS,
+      checksEnd: stop.checksEnd ?? Math.max(stop.until ?? stop.since, now) + CHECKS_MS,
       checked: now,
       pinged: now - PING_MS,
-      ...(stop.checksFrom === undefined || (stop.until !== undefined && stop.until > now) ? {} : { pingBy: now }),
+      ...(stop.checksEnd === undefined || (stop.until !== undefined && stop.until > now) ? {} : { pingBy: now }),
       unchecked: false,
       passive: true,
     });
@@ -467,7 +467,7 @@ export class Availability {
       stop: stopText(hold.model, hold.cause, hold.until),
       ...(hold.until === undefined ? {} : { until: hold.until }),
       ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
-      ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
+      checksEnd: hold.until === undefined ? hold.checksEnd : hold.until + CHECKS_MS,
       unchecked: hold.unchecked,
       passive: hold.passive,
     };

@@ -22,6 +22,7 @@ import type { PotsVnc } from "./windows/ultravnc.ts";
 
 const SCAN_MS = 5_000;
 const RETRY_MS = 60_000 * TIME_SCALE;
+const MOST_RETRY_MS = 30 * RETRY_MS;
 // pi ends a login refresh after 15 seconds if the provider heeds its signal: https://github.com/earendil-works/pi/blob/v1.11.0/packages/ai/src/auth/resolve.ts#L103
 const CREDENTIAL_WRITES_END_MS = 20_000;
 const potsEntry = fileURLToPath(new URL(`./cli/pots${import.meta.url.slice(import.meta.url.lastIndexOf("."))}`, import.meta.url));
@@ -78,11 +79,11 @@ export async function runGateway(): Promise<void> {
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
-  const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number; told?: true }>();
+  const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number; restarts: number; failedAt?: number }>();
   const ending = new Map<string, Promise<void>>();
   const releases = new ReleaseWatch(log);
   const invalid = new Map<string, string>();
-  const failed = new Map<string, { text: string | undefined; at: number; inUse?: Definition }>();
+  const failed = new Map<string, { text: string | undefined; at: number; inUse?: Definition; restarts?: number }>();
   let scanning: Promise<void> = Promise.resolve();
   let stopping = false;
   let control: ControlServer | undefined;
@@ -115,7 +116,7 @@ export async function runGateway(): Promise<void> {
     }
   }
 
-  async function start(id: string, { definition, text }: Definition): Promise<void> {
+  async function start(id: string, { definition, text }: Definition, restarts = 0): Promise<void> {
     const startedAt = Date.now();
     const bot = await Bot.start(
       id,
@@ -137,7 +138,7 @@ export async function runGateway(): Promise<void> {
       },
       print(id),
     );
-    running.set(id, { bot, text, startedAt });
+    running.set(id, { bot, text, startedAt, restarts });
   }
 
   function end(id: string, bot: Bot): void {
@@ -161,10 +162,12 @@ export async function runGateway(): Promise<void> {
       const { bot, text } = entry;
       if (ids.includes(id)) {
         if (!bot.failure) continue;
-        if (!entry.told) print(id)("the bot cannot go on after a storage error; it starts again once it can write", { error: String(bot.failure) });
-        entry.told = true;
-        if (Date.now() - entry.startedAt < RETRY_MS || !(await bot.canWrite())) continue;
-        failed.set(id, { text, at: 0, inUse: { definition: bot.definition, text } });
+        if (entry.failedAt === undefined) print(id)("the bot cannot go on after a storage error; it starts again once it can write", { error: String(bot.failure) });
+        entry.failedAt ??= Date.now();
+        const wait = Math.min(RETRY_MS * 2 ** entry.restarts, MOST_RETRY_MS);
+        if (Date.now() - entry.startedAt < wait || !(await bot.canWrite())) continue;
+        const again = entry.failedAt - entry.startedAt < 2 * RETRY_MS;
+        failed.set(id, { text, at: 0, inUse: { definition: bot.definition, text }, restarts: again ? entry.restarts + 1 : 0 });
       }
       end(id, bot);
     }
@@ -200,9 +203,9 @@ export async function runGateway(): Promise<void> {
           await current.bot.applyDefinition(next.definition);
           current.text = next.text;
         } else {
-          await start(id, next).catch((error: unknown) => {
+          await start(id, next, failure?.restarts).catch((error: unknown) => {
             if (!read || read.text === next.text) throw error;
-            return start(id, read);
+            return start(id, read, failure?.restarts);
           });
         }
         failed.delete(id);
@@ -211,7 +214,7 @@ export async function runGateway(): Promise<void> {
         if (existsSync(paths.definitionError)) await unlink(paths.definitionError).catch(() => {});
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failed.set(id, { text: next.text, at: Date.now(), ...(inUse ? { inUse } : {}) });
+        failed.set(id, { ...(inUse ? failure : {}), text: next.text, at: Date.now() });
         if (current) current.text = undefined;
         print(id)(current ? "applying bot.json failed" : "bot start failed", { error: message });
         await writeWhole(paths.definitionError, `${message}\n`);

@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromeEnv } from "./chrome.ts";
 import { WAIT_MS } from "./limits.ts";
-import { voice, wav } from "./voice.ts";
+import { PHRASES_MS, voice, wav } from "./voice.ts";
 
 const PAGE = `<!doctype html><html lang="en"><head><title>Meet - Weekly plan</title></head><body>
 <div id="lobby"><button id="go">Join now</button></div>
@@ -84,7 +84,7 @@ export interface FakeMeet {
 }
 
 export async function startFakeMeet(): Promise<FakeMeet> {
-  const recorded = wav(voice(10_000));
+  const recorded = wav(voice(PHRASES_MS));
   const server: Server = createServer(({ url }, response) => {
     if (url === "/voice.wav") return void response.end(recorded);
     response.setHeader("content-type", "text/html; charset=utf-8");

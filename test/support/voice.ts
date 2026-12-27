@@ -1,6 +1,9 @@
 const RATE = 16_000;
 const SYLLABLE = 0.16;
 const PITCH = 150;
+const PHRASE = 3;
+const BREATH = 0.6;
+export const PHRASES_MS = 3 * (PHRASE + BREATH) * 1_000;
 const VOWELS = [
   [730, 1090, 2440],
   [270, 2290, 3010],
@@ -40,7 +43,7 @@ export function voice(ms: number): Float32Array<ArrayBuffer> {
       filter[0] = sample;
       sum += sample;
     }
-    out[n] = sum * (0.35 + 0.65 * Math.sin(Math.PI * Math.min(1, part / 0.95)));
+    out[n] = t % (PHRASE + BREATH) >= PHRASE ? 0 : sum * (0.35 + 0.65 * Math.sin(Math.PI * Math.min(1, part / 0.95)));
     loudest = Math.max(loudest, Math.abs(out[n]!));
   }
   return out.map((sample) => (sample / loudest) * 0.5);

@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
-import type { PromptInput } from "@earendil-works/pi-durable";
+import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
@@ -1425,6 +1425,12 @@ export class Bot implements WakeTarget {
         return { ...status, cache, text: `${renderContext(status)}\n${renderCacheUse(cache)}` };
       },
       "POST /turn-page": async (body: Record<string, unknown>) => this.turnPage(text(body.note, "note")),
+      "GET /tools": async () => ({ tools: await this.#agent.tools() }),
+      "POST /tools/call": async (body: Record<string, unknown>) => {
+        const args = body.arguments ?? {};
+        if (typeof args !== "object" || Array.isArray(args)) throw new Error('"arguments" must be an object');
+        return this.#agent.callTool(randomUUID(), text(body.name, "name"), args as JsonObject);
+      },
       "GET /children": async () => {
         const children = await this.#agent.childrenNow();
         const now = Date.now();

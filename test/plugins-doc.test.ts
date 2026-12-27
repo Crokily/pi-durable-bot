@@ -1,8 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { botPaths } from "../src/bot/definition.ts";
 import { type FakeModel, type FakeRequest, isChild, startFakeModel } from "./support/fake-model.ts";
 import { BOT, ME, TestGateway, waitFor } from "./support/gateway.ts";
 
@@ -31,9 +34,9 @@ const missing = (path: string, answer: Record<string, unknown>) => fieldsOf(path
 
 const go = () => join(gateway.botDir, "workspace", "go");
 
-function script(request: FakeRequest) {
-  const last = request.messages.at(-1);
-  if (isChild(request)) return existsSync(go()) ? { text: "done" } : { call: { name: "bash", arguments: { command: "echo halfway; until [ -e go ]; do sleep 0.2; done" } } };
+function script(asked: FakeRequest) {
+  const last = asked.messages.at(-1);
+  if (isChild(asked)) return existsSync(go()) ? { text: "done" } : { call: { name: "bash", arguments: { command: "echo halfway; until [ -e go ]; do sleep 0.2; done" } } };
   return last?.role === "user" && last.content.includes("start it") ? { call: { name: "task", arguments: { action: "start", title: "Count", brief: "count" } } } : { text: "ok" };
 }
 
@@ -55,5 +58,32 @@ describe("docs/plugins.md", { timeout: 90_000 }, () => {
     writeFileSync(go(), "");
     await waitFor(async () => (await child())?.endedAt !== undefined, { what: "the child's end" });
     expect(missing("/children", (await child())!)).toEqual(["model", "parent", "since", "failed", "stoppedAt", "activity.calls"]);
+  });
+
+  it("has a call that starts a child, and a query that reads its steps", async () => {
+    model = await startFakeModel(script);
+    gateway = new TestGateway({ model });
+    await gateway.start();
+    const body = / -d '(.*)'/.exec(page)![1]!;
+    const answer = await new Promise<string>((resolve, reject) => {
+      const call = request({ socketPath: botPaths(gateway.botDir).socket, method: "POST", path: "/tools/call" }, (response) => {
+        let text = "";
+        response.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+        response.on("end", () => resolve(text));
+      });
+      call.on("error", reject);
+      call.end(body);
+    });
+    expect(JSON.parse(answer)).toEqual({ ok: true, result: expect.stringMatching(/^Started c1 \("Paint the wall"\), /) });
+    writeFileSync(go(), "");
+    const child = async () => ((await ask("/children")) as { children: Record<string, unknown>[] }).children[0];
+    await waitFor(async () => (await child())?.endedAt !== undefined, { what: "the child's end" });
+
+    const db = new DatabaseSync(join(gateway.botDir, "bot.sqlite"), { readOnly: true });
+    const steps = db.prepare(/```sql\n([\s\S]*?)```/.exec(page)![1]!).all(Number((await child())!.conversationId));
+    db.close();
+    const messages = steps.flatMap(({ message }) => (message === null ? [] : [JSON.parse(String(message)) as { role: string; content: unknown; usage?: { input: number; cost: object } }]));
+    expect(messages[0]).toMatchObject({ role: "user", content: expect.stringContaining("Paint it blue.") as string });
+    expect(messages.at(-1)).toMatchObject({ role: "assistant", content: [{ type: "text", text: "done" }], usage: { input: expect.any(Number) as number, cost: expect.any(Object) as object } });
   });
 });

@@ -14,11 +14,13 @@ The bot hands longer work to children with its `task` tool, answers the person f
 - `child-refuse` an unknown model is refused before the child starts.
 - `child-tree` a child starts children of its own and waits for them.
 - `child-fail` a child whose model stops fails, wakes the bot once and frees its place.
+- `child-app` an app starts a child, sends it a message and stops it through the bot's socket, with no turn of the bot, and the bot finds that at its next step (docs/plugins.md).
 
 ## How to get to it (user POV)
 
 - Ask the bot for long work ("research these ten companies"). It answers at once and works in the background.
 - Run `pots children` to see the work, or `pots children --stop <id>` to stop it.
+- Use an app that calls the bot's `task` tool: `POST /tools/call` on `control.sock` in the bot's folder.
 
 ## Driving it with verify-pots
 
@@ -33,6 +35,7 @@ Preconditions:
 - **Through a restart.** While a child sleeps, run `verify.ts gateway <id> kill`, then `verify.ts gateway <id> start`. `pots children` lists it again, and it ends with its wake.
 - **Refused model.** Let the script start a child with `model: "fake/none"`. `pots children` lists no new child, and the next request of the bot has a tool result that names the reason.
 - **Tree.** Let a child's script call `task` `start` and then `task` `wait`. The grandchild's line in `pots children` says `started by` its parent.
+- **From an app.** `curl --unix-socket <run folder>/home/bots/coworker/control.sock http://pots/tools/call -d '{"name": "task", "arguments": {"action": "start", "title": "a", "brief": "work on a"}}'`. `model.jsonl` gets a line of kind `child` and none of kind `agent`; the next `agent` request has a message that starts with `[an app on this computer started your child`.
 - **Proof.** `pots children` output with `> <evidence>/children.txt` at each step, the `child` lines of `model.jsonl`, `verify.ts pots <id> trace` for the wake (it lists the runs of the children it started).
 
 ## Gotchas

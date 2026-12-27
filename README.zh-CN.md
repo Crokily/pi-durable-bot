@@ -432,3 +432,7 @@ MIT。[`docs/media`](docs/media) 里的演示视频、音乐、天空图片和 l
 在 Windows 上，bot 第一次需要时，Pots 会从 uvnc.eu 下载 [UltraVNC](https://uvnc.com) 1.8.3.2（GPL-3.0）；Pots 本身不带它。
 
 远程桌面页打包了 [noVNC](https://github.com/novnc/noVNC) 1.7.0，在 [`kit/desktop/novnc.js`](kit/desktop/novnc.js) 里，用 MPL 2.0 许可证，里面还有 MIT 许可的 pako；它们的许可证全文在 [`kit/desktop/novnc/`](kit/desktop/novnc)。`node scripts/vendor-novnc.ts` 会从 noVNC 的发布版生成这个文件。
+
+---
+
+想把你的 logo 放在这里？发邮件到 <colin@pots.sh>。

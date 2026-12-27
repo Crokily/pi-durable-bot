@@ -131,11 +131,12 @@ install_node() {
 has_pots() { [ -e "$1/lib/node_modules/pi-durable-bot" ] && [ -e "$1/bin/pots" ]; }
 
 # Build $package beside the Pots of the prefix $1, with the node and npm on PATH. It takes the old one's place once it is
-# whole, as with pots update: npm alone takes the old one away first.
+# whole, as with pots update: npm alone takes the old one away first. npm gets a new cache: it reads all packages that
+# its cache has into memory at once, 400 MB more than when it downloads them, and a small server does not have that.
 install_beside() {
   stage=$1/lib/node_modules/.pots-update-$$
   settings=$(npm config get globalconfig --prefix "$1")
-  if npm install --global --prefix "$stage" --globalconfig "$settings" --install-links --no-audit --no-fund --loglevel=error "$package"; then
+  if npm install --global --prefix "$stage" --globalconfig "$settings" --cache "$stage/cache" --install-links --no-audit --no-fund --loglevel=error "$package"; then
     place=$stage/lib/node_modules/pi-durable-bot/dist/cli/place.js
     if [ -f "$place" ]; then
       node "$place" "$stage"

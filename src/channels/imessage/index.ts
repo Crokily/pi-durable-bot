@@ -48,7 +48,7 @@ const LISTED = 200;
 const TAPBACKS: Readonly<Record<string, string>> = { love: "❤️", like: "👍", dislike: "👎", laugh: "😂", emphasize: "‼️", question: "❓" };
 
 /** What Photon also gives as a message's content, but no one said: https://photon.codes/docs/beta/api-reference/messages/list-messages */
-const NOT_SAID = /^(?:message|space)\.|^(?:typing|profile|poll\.vote)$/;
+const NOT_SAID = /^(?:message|space)\.|^(?:profile|poll\.vote)$/;
 
 function settingsOf({ id, photon, secrets }: ChannelConfig): { project: string; secrets: string } {
   const project = (photon as { project?: unknown } | undefined)?.project;
@@ -125,6 +125,7 @@ class IMessageChannel implements ChannelAdapter {
 
   async #take(event: PhotonEvent, sink: ChannelSink): Promise<void> {
     const message = messageOf(event);
+    if (message?.content.type === "typing") return;
     if (message) this.#learn(message);
     const ids = message && event.type === "message.received" ? attachmentsOf(message.content) : [];
     const found = await Promise.all(ids.map((id) => this.#started.get<PhotonAttachment>(`attachments/${id}`).catch(() => undefined)));
@@ -192,16 +193,16 @@ class IMessageChannel implements ChannelAdapter {
     const raw = value as Raw;
     const base = { at: Date.parse(raw.timestamp) || receivedAt, fromMe: false, raw: value };
     const message = messageOf(raw);
-    return [message ? this.#aboutMessage(raw, message, base) : await this.#aboutOther(raw, base)];
+    const happening = message ? this.#aboutMessage(raw, message, base) : await this.#aboutOther(raw, base);
+    return happening ? [happening] : [];
   }
 
-  #aboutMessage(raw: Raw, message: PhotonMessage, { at, raw: value }: { at: number; raw: unknown }): Happening {
+  #aboutMessage(raw: Raw, message: PhotonMessage, { at, raw: value }: { at: number; raw: unknown }): Happening | undefined {
     const { content, sentBy, receivedBy, addressedTo, parentMessageId, space, failure } = message;
     const address = this.message(space.id, message.id);
     const parent = parentMessageId === undefined ? undefined : this.message(space.id, parentMessageId);
     const about = { at, place: this.#placeOf(space), raw: value };
-    // A Tapback exists only in iMessage; an SMS says it in words. Its sender's number can be forged: https://photon.codes/docs/beta/messaging/imessage/rcs-sms-fallback#check-which-service-photon-used
-    const proven = content.type === "reaction" || message.metadata?.transport === "imessage";
+    const proven = message.metadata?.transport === "imessage";
     const by = (user: PhotonUser | undefined, sure = proven) =>
       user?.kind === "agent" ? { person: this.me, fromMe: true } : { ...(user?.handle ? { person: this.#personOf(user.handle, sure) } : {}), fromMe: false };
     const actor = raw.data.actorId === undefined ? sentBy : [sentBy, receivedBy, addressedTo].find((user) => user?.id === raw.data.actorId);
@@ -226,6 +227,7 @@ class IMessageChannel implements ChannelAdapter {
         return { ...about, ...by(actor), kind: "delete", message: address };
       case "message.delivered":
       case "message.accepted":
+        if (content.type === "reaction") return undefined;
         return { ...about, ...by(addressedTo, true), kind: "receipt", message: address, text: raw.type === "message.delivered" ? "delivered" : "sent" };
       case "message.failed":
         return { ...about, ...by(addressedTo, true), kind: "system", message: content.type === "reaction" && parent ? parent : address, text: `iMessage did not deliver this ${content.type === "reaction" ? "reaction of yours" : "message"}: ${problemText(failure)}` };

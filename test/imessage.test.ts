@@ -152,7 +152,7 @@ describe("iMessage channel: receiving", () => {
     await started(received("hi"));
   });
 
-  it("starts from now when the bot moves to another project, and leaves events of the project's other platforms alone", async () => {
+  it("starts from now when the bot moves to another project, and leaves alone a typing sign and events of the project's other platforms", async () => {
     await started(received("hi"));
     await channel.stop();
     writeFileSync(join(dir, "channels", "imessage.json"), JSON.stringify({ ...state(), project: "pho_prj_other" }));
@@ -160,7 +160,7 @@ describe("iMessage channel: receiving", () => {
     const store = sink();
     await channel.start(store);
     expect(photon.subscribed.at(-1)!.startSeq).toBe(0);
-    const last = photon.push(event("message.received", said("an SMS"), {}, "sms.photon"));
+    const last = photon.push(event("message.received", said("an SMS"), {}, "sms.photon"), received({ type: "typing", active: true }));
     await vi.waitFor(() => expect(state().cursor).toBe(last));
     expect(store.stored).toEqual([]);
   });
@@ -218,7 +218,7 @@ describe("iMessage channel: translate", () => {
 
   it("gives a Tapback on the message it is on, added and taken back", async () => {
     const like = { type: "reaction", kind: "native", reaction: "emphasize" };
-    const on = { parentMessageId: "pho_msg_out1", metadata: {} };
+    const on = { parentMessageId: "pho_msg_out1" };
     expect(await says(received(like, on))).toEqual({ kind: "reaction_added", at, place: expect.anything(), message: message("pho_msg_out1"), person: alice, fromMe: false, text: "‼️" });
     expect(await says(received({ type: "reaction", kind: "emoji", reaction: "☕" }, on))).toMatchObject({ kind: "reaction_added", text: "☕" });
     expect(await says(event("message.deleted", said(like, on), { actorId: PERSON.id }))).toMatchObject({ kind: "reaction_removed", message: message("pho_msg_out1"), person: alice, text: "‼️" });
@@ -235,6 +235,7 @@ describe("iMessage channel: translate", () => {
   it("gives what became of the bot's message, and what Photon could not do as a system event of the chat, with the person, so that a wakeFrom list lets it through", async () => {
     await started(received("hi"));
     expect(await says(event("message.delivered", ours("done")))).toMatchObject({ kind: "receipt", message: message("pho_msg_out1"), person: alice, text: "delivered" });
+    expect(await channel.translate(event("message.accepted", ours({ type: "reaction", kind: "native", reaction: "like" }, { parentMessageId: "pho_msg_in1" })))).toEqual([]);
     const read = { spaceId: SPACE, read: { userId: PERSON.id, lastReadMessageId: "pho_msg_out1" } };
     expect(await says(event("space.reads.updated", undefined, read))).toMatchObject({ kind: "receipt", place: dm, message: message("pho_msg_out1"), person: alice, text: "read" });
     const failed = ours("done", { status: "failed", failure: { code: "recipient_unreachable", message: "The recipient can't be reached." } });

@@ -11,7 +11,7 @@ import type { OwnVnc } from "../windows/ultravnc.ts";
 import type { StatusFacts } from "../bot/status-facts.ts";
 import { BotChats } from "./chat.ts";
 import { BotDesktop } from "./desktop.ts";
-import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem } from "./files.ts";
+import { folderVersion, identity, listPageNames, pageFolder, pageNameProblem, withoutDevice } from "./files.ts";
 import { type LinkWakes, Links, newToken } from "./links.ts";
 import { BotLogins, type LoginOptions } from "./login.ts";
 
@@ -246,7 +246,7 @@ export class BotPages {
         return;
       }
       await tx.run("UPDATE bot_page_links SET folder = ? WHERE page = ? AND revoked_at IS NULL AND folder IS NULL", current, page);
-      await tx.run("UPDATE bot_page_links SET revoked_at = ? WHERE page = ? AND revoked_at IS NULL AND folder != ?", now, page, current);
+      await tx.run("UPDATE bot_page_links SET revoked_at = ? WHERE page = ? AND revoked_at IS NULL AND substr(folder, instr(folder, ':')) != ?", now, page, withoutDevice(current));
     });
     return current;
   }

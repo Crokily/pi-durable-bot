@@ -101,7 +101,7 @@ One gateway process runs every bot on the machine. Everything lives in `~/.pots/
 
 | File | What it is |
 |---|---|
-| `bot.json` | Name, model, thinking, judge, channel accounts (each with who may wake it there, `wakeFrom`), its screen and the VNC server that shows it, the lines Pots posts while its model cannot answer (`outage`), settings. Edits apply within seconds. |
+| `bot.json` | Name, model, thinking, the models to go on with at a usage limit (`fallback`), judge, channel accounts (each with who may wake it there, `wakeFrom`), its screen and the VNC server that shows it, the lines Pots posts while its model cannot answer (`outage`), settings. Edits apply within seconds. |
 | `AGENTS.md` | Personality and voice, read the way pi reads AGENTS.md. The bot maintains it. |
 | `responsibilities.md` | What it is responsible for. The judge reads it. The bot maintains it. |
 | `notes.md` | Its handoff to the next page: what it is doing and what it promised. |

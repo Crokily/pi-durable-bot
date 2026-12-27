@@ -78,9 +78,8 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
     expect(await task({ action: "start", title: "Wall", brief: "paint it red" })).toMatch(/^Started c1 \("Wall"\), model /);
     await waitFor(async () => (await task({ action: "list" })).includes(UNTIL_GO), { what: "the child's command" });
     expect(await task({ action: "send", child: "c1", message: "use blue" })).toMatch(/^Sent to c1; it takes the message when its current tool calls end\./);
-    const waited = task({ action: "wait", children: ["c1"] });
-    go();
-    expect(await waited).toContain("All of them ended: c1.");
+    expect(await task({ action: "interrupt", child: "c1" })).toMatch(/^Interrupted c1: ended its bash, /);
+    expect(await task({ action: "wait", children: ["c1"] })).toContain("All of them ended: c1.");
     expect(await task({ action: "result", child: "c1" })).toMatch(/painted|heard: \[message from an app on this computer\]\nuse blue/);
     expect(childTexts()[0]).toBe("[brief from an app on this computer; you are child c1]\npaint it red");
     expect(childTexts()).toContain("[message from an app on this computer]\nuse blue");
@@ -90,12 +89,13 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
     gateway.say("general", "alice", `@${ME} how is the wall?`);
     await waitFor(() => mains().length > 0, { what: "the bot's turn" });
     const told = mains()[0]!.messages.filter((message) => message.role === "user").map((message) => message.content);
-    expect(told.slice(0, 3)).toEqual([
+    expect(told.slice(0, 4)).toEqual([
       '[an app on this computer started your child c1 "Wall" with this brief]\npaint it red',
       '[an app on this computer sent your child c1 "Wall" this message]\nuse blue',
+      expect.stringMatching(/^\[an app on this computer asked for an interrupt of your child c1 "Wall"\]\nInterrupted c1: /),
       '[an app on this computer stopped your child c1 "Wall"]',
     ]);
-    expect(told[3]).toContain("how is the wall?");
+    expect(told[4]).toContain("how is the wall?");
   });
 
   it("stop a child in the middle of its work, also one that the app waits for", async () => {

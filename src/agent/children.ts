@@ -500,7 +500,6 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
   });
 
   const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
-  const refused = (value: string) => ({ ...text(value), isError: true });
   const atCap = (state: Readonly<ChildrenState>) => {
     const working = Object.values(state.children).filter(isWorking);
     return working.length < host.max() ? undefined : working.map(childInfo);
@@ -629,6 +628,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       const caller = Object.values(state.children).find((child) => child.conversationId === api.conversationId);
       const app = caller === undefined && (await calledByApp(api, call));
       const from = caller ? `child ${caller.id}` : app ? AN_APP : "the main agent";
+      const refused = (value: string) => ({ ...text(value), ...(app ? { isError: true } : {}) });
       const root = app ? await api.conversation(ROOT_CONVERSATION_ID, call) : undefined;
       const tellMain = async (tx: Tx, what: string) => {
         await root?.admit(tx, toldOfApp(`app:${api.taskId}`, what, api.now()));
@@ -756,7 +756,9 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       if (child.stoppedAt !== undefined) return refused(`${child.id} was stopped; start a new child.`);
       if (args.action === "interrupt") {
         if (child.since === undefined) return text(`${child.id} is in no tool call: it waits for a message.`);
-        return text(await host.interrupt(childInfo(child)));
+        const interrupted = await host.interrupt(childInfo(child));
+        if (app) await api.commit((tx) => tellMain(tx, `asked for an interrupt of your child ${child.id} "${child.title}"]\n${interrupted}`), call);
+        return text(interrupted);
       }
       if (!args.message?.trim()) return refused("send needs a message.");
       type Sent = { refused: string } | { full: ChildInfo[] } | { busy: boolean; info: ChildInfo };

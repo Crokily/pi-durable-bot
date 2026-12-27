@@ -132,9 +132,6 @@ interface Typing {
   shown?: boolean;
 }
 
-const proveItWrites = (sql: Database) =>
-  sql.run("INSERT INTO bot_state (key, value) VALUES ('started_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(Date.now()));
-
 type HeldModel = HoldInfo & { why: string; children: string[] };
 
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
@@ -362,7 +359,6 @@ export class Bot implements WakeTarget {
   ): Promise<Bot> {
     await sql.exec(WAKES_SCHEMA);
     await addMissingColumns(sql, ADDED_COLUMNS);
-    await proveItWrites(sql);
     const shownVersion = (await sql.all<{ value: string }>("SELECT value FROM bot_state WHERE key = 'prompt_version'"))[0]?.value;
     const versionChange = shownVersion !== undefined && shownVersion !== VERSION ? { from: shownVersion, key: `${shownVersion} ${VERSION} ${Date.now()}` } : undefined;
 
@@ -820,6 +816,18 @@ export class Bot implements WakeTarget {
 
   get failure(): Error | undefined {
     return this.#sql.storageError ?? this.#agent.failure;
+  }
+
+  async canWrite(): Promise<boolean> {
+    try {
+      const sql = await openDatabase(this.paths.db, { busyTimeoutMs: 0 });
+      await sql
+        .run("INSERT INTO bot_state (key, value) VALUES ('storage_back_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(Date.now()))
+        .finally(() => sql.close());
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   isWorkingOn(place: Address): boolean {
@@ -1450,6 +1458,7 @@ export class Bot implements WakeTarget {
         ...holdsNow(this.#env.availability, this.#lines(), stoppedChildren(this.#agent.children, this.#definition.model)),
         children: this.#workingChildren().length,
         ...(this.#lastError ? { lastError: this.#lastError } : {}),
+        ...(this.failure ? { failure: this.failure.message } : {}),
         ...definitionError(this.paths.definitionError),
         channels: channelStates(this.#gateway),
       };

@@ -156,8 +156,8 @@ function storageErrorIn(error: unknown): Error | undefined {
   return error instanceof Error && "errcode" in error && STORAGE_ERRORS.has(Number(error.errcode) & 0xff) ? error : undefined;
 }
 
-export async function openDatabase(path: string): Promise<Database> {
-  const database = await openNodeSqliteDatabase(path);
+export async function openDatabase(path: string, options: { busyTimeoutMs?: number } = {}): Promise<Database> {
+  const database = await openNodeSqliteDatabase(path, options);
   // pi's setting, NORMAL, can lose the newest commits when the power goes: https://www.sqlite.org/pragma.html#pragma_synchronous
   // On macOS, fsync leaves them in the drive's cache: https://www.sqlite.org/pragma.html#pragma_fullfsync
   await database.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON");

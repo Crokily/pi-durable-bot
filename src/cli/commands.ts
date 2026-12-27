@@ -67,6 +67,7 @@ const status = Command.make("status", {}, () =>
             lastError?: { at: number; error: string; over?: number };
             waiting?: { since: number; cause: string; until?: number; next?: number; error: string };
             holds?: Held[];
+            failure?: string;
           };
           for (const hold of bot.holds ?? []) {
             const kept = held.get(hold.model);
@@ -75,6 +76,7 @@ const status = Command.make("status", {}, () =>
           const error = bot.lastError
             ? `; last failed run ${new Date(bot.lastError.at).toLocaleString()}${bot.lastError.over === undefined ? "" : ` (a run ended well since, ${new Date(bot.lastError.over).toLocaleString()})`}: ${bot.lastError.error}`
             : "";
+          const failure = bot.failure === undefined ? "" : `; cannot work until its bot.sqlite can be written again: ${bot.failure}`;
           const wait = bot.waiting;
           const waiting = wait
             ? `; waiting for its model since ${new Date(wait.since).toLocaleString()} (${wait.cause})${wait.until === undefined ? "" : `, until ${new Date(wait.until).toLocaleString()} as its provider asked`}, ${wait.next === undefined ? "trying now" : `next try ${new Date(wait.next).toLocaleString()}`}; last error: ${wait.error}`
@@ -85,7 +87,7 @@ const status = Command.make("status", {}, () =>
             const since = new Date(down.since).toLocaleString();
             return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
           });
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${waiting}${error}`;
+          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );

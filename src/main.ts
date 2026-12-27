@@ -78,7 +78,7 @@ export async function runGateway(): Promise<void> {
   await pages.start();
   const windows = process.platform === "win32" ? await windowsParts(log) : undefined;
   const mac = process.platform === "darwin" ? new (await import("./macos/lock.ts")).MacLock() : undefined;
-  const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number }>();
+  const running = new Map<string, { bot: Bot; text: string | undefined; startedAt: number; told?: true }>();
   const ending = new Map<string, Promise<void>>();
   const releases = new ReleaseWatch(log);
   const invalid = new Map<string, string>();
@@ -158,13 +158,15 @@ export async function runGateway(): Promise<void> {
           .map((entry) => entry.name)
       : [];
     for (const [id, entry] of running) {
-      const { definition, failure } = entry.bot;
-      if (ids.includes(id) && !failure) continue;
-      if (failure) {
-        print(id)("the bot cannot go on after a storage error; starting it again", { error: String(failure) });
-        failed.set(id, { text: entry.text, at: entry.startedAt, inUse: { definition, text: entry.text } });
+      const { bot, text } = entry;
+      if (ids.includes(id)) {
+        if (!bot.failure) continue;
+        if (!entry.told) print(id)("the bot cannot go on after a storage error; it starts again once it can write", { error: String(bot.failure) });
+        entry.told = true;
+        if (Date.now() - entry.startedAt < RETRY_MS || !(await bot.canWrite())) continue;
+        failed.set(id, { text, at: 0, inUse: { definition: bot.definition, text } });
       }
-      end(id, entry.bot);
+      end(id, bot);
     }
     for (const id of ids) {
       if (stopping) return;
@@ -185,7 +187,7 @@ export async function runGateway(): Promise<void> {
       const current = running.get(id);
       const failure = failed.get(id);
       const inUse = current ? undefined : failure?.inUse;
-      const next: Definition | undefined = read ?? inUse;
+      const next: Definition | undefined = inUse ?? read;
       if (!next) continue;
       if (current && current.text === next.text) {
         failed.delete(id);
@@ -198,20 +200,20 @@ export async function runGateway(): Promise<void> {
           await current.bot.applyDefinition(next.definition);
           current.text = next.text;
         } else {
-          await start(id, next).catch(async (error: unknown) => {
-            if (inUse && inUse.text !== next.text) await start(id, inUse);
-            throw error;
+          await start(id, next).catch((error: unknown) => {
+            if (!read || read.text === next.text) throw error;
+            return start(id, read);
           });
         }
         failed.delete(id);
-        if (!read) continue;
+        if (!read || running.get(id)?.text !== read.text) continue;
         if (read.notice) print(id)(read.notice);
         if (existsSync(paths.definitionError)) await unlink(paths.definitionError).catch(() => {});
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failed.set(id, { text: next.text, at: Date.now(), ...(inUse && !running.has(id) ? { inUse } : {}) });
+        failed.set(id, { text: next.text, at: Date.now(), ...(inUse ? { inUse } : {}) });
         if (current) current.text = undefined;
-        print(id)(running.has(id) ? "applying bot.json failed" : "bot start failed", { error: message });
+        print(id)(current ? "applying bot.json failed" : "bot start failed", { error: message });
         await writeWhole(paths.definitionError, `${message}\n`);
       }
     }

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
 import { type FakeModel, type FakeRequest, startFakeModel, wakes } from "./support/fake-model.ts";
 import { FakeFeishu } from "./support/feishu.ts";
-import { BOT, CHANNEL, ME, TestGateway, waitFor } from "./support/gateway.ts";
+import { BOT, CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
 const ENV = { POTS_TEST_TIME_SCALE: "0.05", NODE_OPTIONS: "--import=data:text/javascript,process.on('SIGXFSZ',()=>{})" };
@@ -23,7 +23,7 @@ const answerEachWord = (request: FakeRequest) => {
 const answers = () => gateway.sent().flatMap((message) => message.text!.split(" ")).sort();
 const said = (message: string) => gateway.output.some((line) => line.message === message);
 const botJson = () => join(gateway.botDir, "bot.json");
-const triedToStart = () => said("bot start failed");
+const cannotGoOn = "the bot cannot go on after a storage error; it starts again once it can write";
 
 /** A write past this size fails, as on a full disk: https://man7.org/linux/man-pages/man2/setrlimit.2.html (RLIMIT_FSIZE) */
 const largestFile = (bytes: number | "unlimited") =>
@@ -41,7 +41,7 @@ it("goes on by itself after another program held its database for longer than a 
   model = await startFakeModel(answerEachWord, { delayMs: 1_000 });
   gateway = new TestGateway({ model, env: ENV });
   await gateway.start();
-  writeFileSync(botJson(), readFileSync(botJson(), "utf8").replace("fake/coworker", "fake/nobody"));
+  writeFileSync(botJson(), readFileSync(botJson(), "utf8").replace('"type": "test"', '"type": "tset"'));
   await waitFor(() => said("applying bot.json failed"), { what: "the new bot.json to be refused" });
   gateway.say("dm-alice", "alice", "word-1");
   await waitFor(() => wakes(model).length === 1, { what: "the bot to work" });
@@ -67,7 +67,8 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     fillDisk();
     writeFileSync(botJson(), readFileSync(botJson(), "utf8").slice(0, 100));
     gateway.say("dm-alice", "alice", "word-2");
-    await waitFor(triedToStart, { what: "the bot to try to start on the full disk" });
+    await waitFor(() => said(cannotGoOn), { what: "Pots to see it" });
+    expect(await gateway.command("status")).toMatch(/^coworker: .*; cannot work until its bot\.sqlite can be written again: /m);
     freeDisk();
     gateway.say("dm-alice", "alice", "word-3");
 
@@ -75,7 +76,7 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     expect(answers()).toEqual(["word-1", "word-2", "word-3"]);
   });
 
-  it("costs no message that a chat app could not hand over to a bot at rest: the bot connects again once it can write, and reads it from the history", async () => {
+  it("costs no message that a chat app could not hand over to a bot at rest: the bot stays connected, and once it can write it reads the message from the history", async () => {
     feishu = await FakeFeishu.start();
     const chat = { chat_id: "oc_1", name: "Lab", chat_mode: "group", group_message_type: "chat" };
     const history: Record<string, unknown>[] = [];
@@ -102,7 +103,8 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
       event: { sender: { sender_id: { open_id: "ou_a" }, sender_type: "user" }, message: { message_id: "om_1", create_time: now, chat_id: "oc_1", chat_type: "group", message_type: "text", content: text } },
     });
     expect(code).toBe(500);
-    await waitFor(triedToStart, { what: "the bot to try to start on the full disk" });
+    await waitFor(() => said(cannotGoOn), { what: "Pots to see it" });
+    await pause(12_000);
     expect(feishu.connections).toBe(1);
     freeDisk();
 
@@ -129,7 +131,7 @@ describe.skipIf(process.platform !== "linux")("a disk that is full for a while",
     fillDisk();
     gateway.say("dm-alice", "alice", "more");
     appendRecordSync(platformFile(platform), { id: "m-1", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "word-1" });
-    await waitFor(() => gateway.output.some((line) => line.bot === "second" && line.message === "bot start failed"), { what: "the second bot to try to start on the full disk" });
+    await waitFor(() => gateway.output.filter((line) => line.message === cannotGoOn).length === 2, { what: "Pots to see it" });
     freeDisk();
 
     await waitFor(() => readPlatform(platform).some((record) => record.person === ME), { what: "the second bot's answer" });

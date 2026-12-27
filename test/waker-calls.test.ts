@@ -299,6 +299,15 @@ describe("someone who has not finished", () => {
       }),
     ));
 
+  it.effect("the call hears what was decided on a voice without words, too", () =>
+    talk({ judge: answers(NO) }, (_recorder, _speaking, decided) =>
+      Effect.gen(function* () {
+        const { message: _, ...lost } = message("call-1", "(someone spoke here, and Meet wrote no words for it; the second ear failed)");
+        yield* say({ ...lost, kind: "system", at: 3_000 });
+        assert.deepStrictEqual(decided, [[[{ at: 3_000 }], false]]);
+      }),
+    ));
+
   it.effect("wakes it as soon as they are silent when no more words come, and someone who has finished at once", () =>
     talk({ judge: answers(YES) }, (recorder, speaking) =>
       Effect.gen(function* () {

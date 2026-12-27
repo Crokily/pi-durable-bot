@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withTelemetry } from "@earendil-works/chord/context";
-import type { AssistantMessage, ImageContent, Message, Models, TextContent, Usage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type ImageContent, isRetryableAssistantError, type Message, type Models, type TextContent, type Usage } from "@earendil-works/pi-ai";
 import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
@@ -75,6 +75,7 @@ import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfAp
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
+import { carriesOn, endedBy } from "../core/outage.ts";
 import { TIME_SCALE } from "../core/time.ts";
 import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
@@ -122,6 +123,8 @@ interface AgentActions {
 }
 
 export type Told = { release?: string; ran?: string };
+
+const WAKE_ENTRY = "bot.wake";
 
 const ToldDoc = defineDoc<{ [Fact in keyof Told]?: { value: string; by: string } }>({
   checkpointWhen: () => false,
@@ -1215,7 +1218,7 @@ export class Agent {
     id: string;
     text: string;
     steer: boolean;
-    data?: JsonValue;
+    data?: JsonObject;
     caller?: TelemetrySpan | undefined;
     command?: string;
     tell?: (told: Told) => string | undefined;
@@ -1230,7 +1233,7 @@ export class Agent {
       content: input.text,
       requestId: input.id,
       whenBusy: input.steer ? ("steer" as const) : ("followUp" as const),
-      entry: { kind: "bot.wake", ...(input.data === undefined ? {} : { data: input.data }) },
+      entry: { kind: WAKE_ENTRY, data: { ...input.data, wake: input.id } },
     };
     const caller = input.caller ? withTelemetry(input.caller, context) : context;
     const { command, tell } = input;
@@ -1313,6 +1316,22 @@ export class Agent {
     return last !== undefined && last.role !== "assistant";
   }
 
+  async openWakes(): Promise<string[]> {
+    const wakes: string[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await this.#root.entries({}, 20, cursor, context);
+      for (const entry of page.items) {
+        const wake = entry.kind === WAKE_ENTRY ? (entry.data as { wake?: unknown } | undefined)?.wake : undefined;
+        if (typeof wake === "string") wakes.unshift(wake);
+        const message = AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        if (message?.role === "assistant" && closesWakes(message)) return wakes;
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return wakes;
+  }
+
   async waitingInputs(): Promise<string[]> {
     const inbox = await this.#harness.snapshot(InboxDoc, ROOT_CONVERSATION_ID, context);
     return [...(this.#runInputs ?? []), ...(inbox?.items ?? []).flatMap((item) => (item.mode === "write" ? [] : [String(item.id)]))];
@@ -1352,13 +1371,13 @@ export class Agent {
     };
   }
 
-  async carryOn(requestId: string): Promise<string | undefined> {
+  async carryOn(requestId: string): Promise<boolean> {
     this.#options.mcp?.reload();
     try {
-      const submission = await this.#root.submit({ type: "continue", requestId }, context);
-      return String(submission.id);
+      await this.#root.submit({ type: "continue", requestId }, context);
+      return true;
     } catch (error) {
-      if (error instanceof ConversationBusy) return undefined;
+      if (error instanceof ConversationBusy) return false;
       throw error;
     }
   }
@@ -1489,6 +1508,11 @@ function stopOf(state: Readonly<ChildrenState>, record: Readonly<ChildRecord>): 
 }
 
 const requestSignal = (api: object) => (api as { signal?: AbortSignal }).signal;
+
+function closesWakes(message: AssistantMessage): boolean {
+  if (message.stopReason === "stop" || message.stopReason === "length") return true;
+  return message.stopReason === "error" && !isRetryableAssistantError(message) && !carriesOn(endedBy(message.errorMessage ?? ""));
+}
 
 function pricedIn(models: Models): (message: AssistantMessage) => boolean {
   return (message) => priced(models.getModel(message.provider, message.model));

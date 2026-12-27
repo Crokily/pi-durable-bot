@@ -142,10 +142,6 @@ interface ActiveFallback {
   since: number;
 }
 
-interface CarriedWaits {
-  places: Record<string, { origin: string; answering?: string }>;
-}
-
 const later = (a: Typing, b: Typing) => a.eventAt > b.eventAt || (a.eventAt === b.eventAt && a.wanted >= b.wanted);
 
 const FALLBACK_CHECK_MS = 20_000;
@@ -199,22 +195,6 @@ function parseActiveFallback(raw: string | undefined, definition: BotDefinition)
     return { model: parsed.model, ...(entry.thinking === undefined ? {} : { thinking: entry.thinking }), why: parsed.why, since: parsed.since };
   } catch {
     return undefined;
-  }
-}
-
-function parseCarriedWaits(raw: string | undefined): CarriedWaits {
-  if (!raw) return { places: {} };
-  try {
-    const parsed = JSON.parse(raw) as Partial<CarriedWaits>;
-    if (!parsed.places || typeof parsed.places !== "object" || Array.isArray(parsed.places)) return { places: {} };
-    const places: CarriedWaits["places"] = {};
-    for (const [place, value] of Object.entries(parsed.places)) {
-      if (typeof value?.origin !== "string") continue;
-      places[place] = { origin: value.origin, ...(typeof value.answering === "string" ? { answering: value.answering } : {}) };
-    }
-    return { places };
-  } catch {
-    return { places: {} };
   }
 }
 
@@ -316,7 +296,8 @@ export class Bot implements WakeTarget {
   readonly #submissionAt = new Map<string, Address>();
   #lastError: { at: number; error: string; over?: number } | undefined;
   #activeFallback: ActiveFallback | undefined;
-  #carriedWaits: CarriedWaits = { places: {} };
+  #takenOver: { run: string; answers: readonly string[] } | undefined;
+  readonly #typingAtEnd = new Map<string, Typing>();
   #recheckFallback = false;
   #switchQueue: Promise<void> = Promise.resolve();
   #mayCarryOn = false;
@@ -352,13 +333,11 @@ export class Bot implements WakeTarget {
     versionChange: { from: string; key: string } | undefined;
     stoppedScopes: readonly string[] | undefined;
     activeFallback: ActiveFallback | undefined;
-    carriedWaits: CarriedWaits;
   }) {
     this.id = init.id;
     this.paths = init.paths;
     this.#definition = init.definition;
     this.#activeFallback = init.activeFallback;
-    this.#carriedWaits = init.carriedWaits;
     this.#live = {
       model: liveModel(this.#activeModel(), this.#activeThinking()),
       channels: new Map(init.definition.channels.map((channel) => [channel.id, liveChannel(channel, init.definition.name)])),
@@ -418,17 +397,18 @@ export class Bot implements WakeTarget {
       const endedAt = Date.now();
       void this.#agent.runError(ran).then((error) =>
         this.#enqueue(async () => {
+          if (!error || !carriesOn(endedBy(error))) for (const submission of this.#answers(ran)) this.#typingAtEnd.delete(submission);
           if (!error) {
             if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
             this.#mayCarryOn = false;
             this.#carryOnAfter = false;
-            await this.#clearCarriedWaits();
             if (!this.#agent.runInputs && this.#activeFallback) await this.#recheckHigherPriorityNow();
             return;
           }
           this.#lastError = { at: endedAt, error };
           this.#print("agent run failed", { error });
           await this.#tellEndedNow(ran, error, endedAt);
+          await this.#takeOver();
           if (!this.#agent.runInputs && this.#recheckFallback && this.#activeFallback) await this.#recheckHigherPriorityNow();
         }),
       );
@@ -483,7 +463,6 @@ export class Bot implements WakeTarget {
     if (!activeFallback && (await sql.get("SELECT 1 AS x FROM bot_state WHERE key = 'active_fallback'"))) {
       await sql.run("DELETE FROM bot_state WHERE key = 'active_fallback'");
     }
-    const carriedWaits = parseCarriedWaits((await sql.get<{ value: string }>("SELECT value FROM bot_state WHERE key = 'carried_waits'"))?.value);
     const startModel = activeFallback?.model ?? definition.model;
     const startThinking = activeFallback?.thinking ?? definition.thinking;
 
@@ -722,7 +701,7 @@ export class Bot implements WakeTarget {
     });
     opened(agent);
 
-    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined, activeFallback, carriedWaits });
+    bot = new Bot({ id, paths, definition, env, print, sql, gateway, timers, agent, pages, judge, notes, scopes, left, versionChange, stoppedScopes: recovered?.looked ? recovered.stopped : undefined, activeFallback });
     const crashTest = (file: string, message: string, key: string) => (id: string) => {
       if (!CRASH_TESTS || !existsSync(file)) return;
       unlinkSync(file);
@@ -760,6 +739,7 @@ export class Bot implements WakeTarget {
       bot.#submissionPlaces.set(row.submission, row.place);
       if (row.where) bot.#submissionAt.set(row.submission, row.where);
     }
+    await bot.#takeOver();
     await bot.#loadTyping();
     let adapters: ChannelAdapter[] = [];
     try {
@@ -998,10 +978,31 @@ export class Bot implements WakeTarget {
   isWorkingOn(place: Address, within: readonly Address[] = []): boolean {
     const here = [place, ...within];
     if (this.#workingChildren(here).length > 0) return true;
-    const inputs = this.#agent.runInputs;
-    if (!inputs) return false;
+    if (!this.#agent.runInputs) return false;
     if (this.#touched.has(place)) return true;
-    return inputs.some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
+    return this.#answers().some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
+  }
+
+  #answers(inputs: readonly string[] = this.#agent.runInputs ?? []): readonly string[] {
+    return inputs.length > 0 && inputs[0] === this.#takenOver?.run ? [...new Set([...this.#takenOver.answers, ...inputs])] : inputs;
+  }
+
+  async #takeOver(): Promise<void> {
+    const run = this.#agent.runInputs?.[0];
+    if (run === undefined) return;
+    const rows = await this.#sql.all<{ submission: string }>(
+      "SELECT submission FROM bot_wakes WHERE submission IS NOT NULL AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid",
+      JSON.stringify(await this.#agent.openWakes()),
+    );
+    this.#takenOver = { run, answers: rows.map((row) => row.submission) };
+    for (const submission of this.#answers()) {
+      const typing = this.#typingAtEnd.get(submission);
+      if (!typing) continue;
+      this.#typingAtEnd.delete(submission);
+      this.#ended.delete(submission);
+      await this.#wantTyping(submission, typing.place, typing.at, typing.eventAt, { now: true, ...(typing.child === undefined ? {} : { child: typing.child }) });
+    }
+    this.#followRun(this.#agent.runInputs);
   }
 
   #workingChildren(here?: readonly Address[]) {
@@ -1009,16 +1010,16 @@ export class Bot implements WakeTarget {
   }
 
   #currentAt(place: Address): Address | undefined {
-    const submission = (this.#agent.runInputs ?? []).findLast((each) => this.#submissionPlaces.get(each) === place && this.#submissionAt.has(each));
+    const submission = this.#answers().findLast((each) => this.#submissionPlaces.get(each) === place && this.#submissionAt.has(each));
     return submission === undefined ? undefined : this.#submissionAt.get(submission);
   }
 
   #runPlaces(): Address[] {
-    return [...new Set((this.#agent.runInputs ?? []).flatMap((submission) => this.#submissionPlaces.get(submission) ?? []))];
+    return [...new Set(this.#answers().flatMap((submission) => this.#submissionPlaces.get(submission) ?? []))];
   }
 
   #currentPlace(): Address | undefined {
-    const places = new Set((this.#agent.runInputs ?? []).map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
+    const places = new Set(this.#answers().map((submission) => this.#submissionPlaces.get(submission)).filter((place) => place !== undefined));
     return places.size === 1 ? [...places][0] : undefined;
   }
 
@@ -1190,7 +1191,7 @@ export class Bot implements WakeTarget {
     if (submissions.length === 0) return new Map();
     const rows = await this.#sql.all<{ place: string; answering: string | null }>(
       "SELECT place, at_address AS answering FROM bot_wakes WHERE waited = 1 AND place IS NOT NULL AND submission IN (SELECT value FROM json_each(?)) ORDER BY at",
-      JSON.stringify(submissions),
+      JSON.stringify(this.#answers(submissions)),
     );
     const places = new Map<Address, Address | undefined>();
     for (const row of rows) places.set(row.place, row.answering ?? places.get(row.place));
@@ -1236,61 +1237,6 @@ export class Bot implements WakeTarget {
       "INSERT INTO bot_state (key, value) VALUES ('active_fallback', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       JSON.stringify(fallback),
     );
-  }
-
-  async #saveCarriedWaits(next: CarriedWaits): Promise<void> {
-    this.#carriedWaits = next;
-    if (Object.keys(next.places).length === 0) {
-      await this.#sql.run("DELETE FROM bot_state WHERE key = 'carried_waits'");
-      return;
-    }
-    await this.#sql.run(
-      "INSERT INTO bot_state (key, value) VALUES ('carried_waits', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      JSON.stringify(next),
-    );
-  }
-
-  async #mergeCarriedWaits(inputs: readonly string[]): Promise<void> {
-    const origin = inputs[0];
-    if (!origin) return;
-    const current = await this.#waitedPlaces(inputs);
-    if (current.size === 0) return;
-    const places: CarriedWaits["places"] = { ...this.#carriedWaits.places };
-    for (const [place, answering] of current) {
-      places[place] ??= { origin, ...(answering === undefined ? {} : { answering }) };
-      if (answering !== undefined) places[place] = { ...places[place]!, answering };
-    }
-    await this.#saveCarriedWaits({ places });
-  }
-
-  async #dropCarriedPlaces(places: readonly string[]): Promise<void> {
-    if (places.length === 0 || Object.keys(this.#carriedWaits.places).length === 0) return;
-    const next: CarriedWaits["places"] = { ...this.#carriedWaits.places };
-    let changed = false;
-    for (const place of places) {
-      if (!Object.hasOwn(next, place)) continue;
-      delete next[place];
-      changed = true;
-    }
-    if (changed) await this.#saveCarriedWaits({ places: next });
-  }
-
-  async #clearCarriedWaits(): Promise<void> {
-    if (Object.keys(this.#carriedWaits.places).length === 0) return;
-    await this.#saveCarriedWaits({ places: {} });
-  }
-
-  async #waitedPlacesWithCarried(submissions: readonly string[]): Promise<Map<Address, { origin: string; answering?: Address }>> {
-    const places = new Map<Address, { origin: string; answering?: Address }>();
-    for (const [place, entry] of Object.entries(this.#carriedWaits.places)) places.set(place, entry);
-    const origin = submissions[0];
-    if (origin) {
-      for (const [place, answering] of await this.#waitedPlaces(submissions)) {
-        const earlier = places.get(place);
-        places.set(place, { origin: earlier?.origin ?? origin, ...(answering !== undefined ? { answering } : earlier?.answering !== undefined ? { answering: earlier.answering } : {}) });
-      }
-    }
-    return places;
   }
 
   async #pickModel(options: { excluding?: string } = {}): Promise<{ entry: FallbackModel; why: string } | undefined> {
@@ -1407,10 +1353,10 @@ export class Bot implements WakeTarget {
     const now = Date.now();
     const until = failing.until !== undefined && failing.until - now >= NOTICE_MS ? failing.until : undefined;
     if (now - failing.since < NOTICE_MS && until === undefined) return;
-    const places = await this.#waitedPlacesWithCarried(await this.#agent.waitingInputs());
+    const places = await this.#waitedPlaces(await this.#agent.waitingInputs());
     const text = waitingLine(this.#lines(), failing.cause, until, now);
     if (!this.#agent.retry || (await this.#agent.failing())?.since !== failing.since) return;
-    for (const [place, { answering }] of places) {
+    for (const [place, answering] of places) {
       this.#stopTyping(placeOf(this.#gateway, place));
       this.#postLine({ sendId: `stuck:${failing.since}:${place}`, place, text, answering, since: failing.since });
     }
@@ -1422,7 +1368,6 @@ export class Bot implements WakeTarget {
     if (ended === "noUsage" && this.#definition.fallback?.length) {
       const active = this.#activeModel();
       if (failedModel !== active && !heldModel(this.#env.availability, active)) {
-        await this.#mergeCarriedWaits(inputs);
         this.#mayCarryOn = true;
         this.#carryOnAfter = false;
         await this.#carryOn(undefined, true);
@@ -1430,7 +1375,6 @@ export class Bot implements WakeTarget {
       }
       const picked = await this.#pickModel({ excluding: failedModel });
       if (picked) {
-        await this.#mergeCarriedWaits(inputs);
         await this.#switchModel(picked.entry, picked.why, failedModel);
         this.#mayCarryOn = true;
         this.#carryOnAfter = false;
@@ -1458,12 +1402,9 @@ export class Bot implements WakeTarget {
       }
       text = hold?.unchecked ? lines.unchecked : endedLine(lines, ended, cause, until);
     }
-    const places = await this.#waitedPlacesWithCarried(inputs);
-    for (const [place, { origin, answering }] of places) {
-      this.#postLine({ sendId: `ended:${origin}:${place}`, place, text, answering, since: endedAt }, inputs);
+    for (const [place, answering] of await this.#waitedPlaces(inputs)) {
+      this.#postLine({ sendId: `ended:${inputs[0]}:${place}`, place, text, answering, since: endedAt }, this.#answers(inputs));
     }
-    if (ended === "refused") await this.#clearCarriedWaits();
-    else await this.#dropCarriedPlaces([...places.keys()]);
   }
 
   async #tellUnchecked(): Promise<void> {
@@ -1516,7 +1457,9 @@ export class Bot implements WakeTarget {
         this.#mayCarryOn = false;
         return;
       }
-      if (await this.#agent.carryOn(`carry-on:${failure.task}`)) this.#print("carrying on where the run stopped", { ...(provider ? { provider } : { model: active }) });
+      if (!(await this.#agent.carryOn(`carry-on:${failure.task}`))) return;
+      await this.#takeOver();
+      this.#print("carrying on where the run stopped", { ...(provider ? { provider } : { model: active }) });
     } catch (error) {
       this.#print("could not carry on where the run stopped", { error: String(error) });
     }
@@ -1578,7 +1521,7 @@ export class Bot implements WakeTarget {
   async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan) {
     if (LINE_ID.test(sendId)) throw new Error(`send ID ${JSON.stringify(sendId)}: IDs that start with stuck:, paused:, ended: or unchecked: are Pots' own lines`);
     const started = Date.now();
-    const sent = await this.#gateway.send(sendId, to, text, this.#agent.runInputs ?? [], trace);
+    const sent = await this.#gateway.send(sendId, to, text, this.#answers(), trace);
     this.#touch(sent.place);
     if (sent.place && !showsWork(this.#gateway, sent.place)) this.#answered(sent.place, (typing) => typing.wanted <= started);
     return sent;
@@ -1614,7 +1557,7 @@ export class Bot implements WakeTarget {
     const rows = await this.#sql.all<{ submission: string; place: string; at: string; wanted: number; since: number | null; event_at: number }>(
       "SELECT submission, place, at, wanted, since, event_at FROM bot_working ORDER BY wanted",
     );
-    const pending = await this.#agent.pending(rows.map((row) => row.submission));
+    const pending = new Set([...(await this.#agent.pending(rows.map((row) => row.submission))), ...this.#answers()]);
     for (const row of rows) {
       if (!pending.has(row.submission)) {
         await this.#sql.run("DELETE FROM bot_working WHERE submission = ?", row.submission);
@@ -1631,7 +1574,7 @@ export class Bot implements WakeTarget {
   }
 
   #restoreTyping(): void {
-    const running = new Set(this.#agent.runInputs ?? []);
+    const running = new Set(this.#answers());
     const places = new Set<Address>();
     for (const [submission, typing] of this.#typing) {
       if (!typing.shown && !running.has(submission)) continue;
@@ -1654,7 +1597,7 @@ export class Bot implements WakeTarget {
   }
 
   #showTyping(): void {
-    for (const submission of this.#agent.runInputs ?? []) {
+    for (const submission of this.#answers()) {
       const typing = this.#typing.get(submission);
       if (typing && !typing.shown) this.#startTyping(submission, typing);
     }
@@ -1682,14 +1625,16 @@ export class Bot implements WakeTarget {
   }
 
   #followRun(inputs: readonly string[] | undefined): void {
-    const ended = this.#typingRun.length > 0 && inputs?.[0] !== this.#typingRun[0] ? this.#typingRun : [];
-    this.#typingRun = inputs ?? [];
+    const run = this.#answers(inputs ?? []);
+    const ended = run[0] === this.#typingRun[0] ? [] : this.#typingRun.filter((submission) => !run.includes(submission));
+    this.#typingRun = run;
     const stopped = new Set<Address>();
     for (const submission of ended) {
       this.#ended.add(submission);
       const typing = this.#typing.get(submission);
       if (!typing) continue;
       this.#typing.delete(submission);
+      this.#typingAtEnd.set(submission, { ...typing });
       if (typing.shown) stopped.add(typing.place);
       this.#sql.run("DELETE FROM bot_working WHERE submission = ?", submission).catch(() => {});
     }

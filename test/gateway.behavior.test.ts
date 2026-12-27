@@ -551,6 +551,34 @@ describe("routines", { timeout: 60_000 }, () => {
   });
 });
 
+const limited = (until: number): FakeReply => ({
+  fail: { status: 429, message: "This request would exceed your account's rate limit.", headers: { "retry-after": String(Math.max(1, Math.ceil((until - Date.now()) / 1_000))) } },
+});
+
+const jobInAChannel = (request: FakeRequest): FakeReply => {
+  if (judgeRequests(model).includes(request)) return { text: JSON.stringify({ related: 0.1, respond: 0.1 }) };
+  const last = request.messages.at(-1)!;
+  if (isChild(request)) return last.role === "user" ? { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done" } } } : { text: "child done" };
+  const job = request.messages.some((message) => message.content.includes("big job")) && !request.messages.some((message) => message.toolCalls?.includes("task"));
+  if (last.role === "user" && job) return { call: { name: "task", arguments: { action: "start", title: "part", brief: "do a part" } } };
+  if (last.role === "tool" && last.content.startsWith("Started")) return { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done" } } };
+  return { text: "done" };
+};
+
+async function staysInItsPlace(): Promise<void> {
+  await waitFor(() => model.requests.some((request) => isChild(request)), { what: "the child" });
+  expect(await gateway.command("children")).toContain("for test:#general");
+  const typing = platformFile(gateway.platformDir).replace(/[^/\\]+$/, "working.jsonl");
+  const shown = () => readFileSync(typing, "utf8").trimEnd().split("\n").length;
+  const before = shown();
+  await waitFor(() => shown() > before + 1, { what: "the typing sign" });
+  expect(readFileSync(typing, "utf8").trimEnd().split("\n").at(-1)).toContain('"show"');
+  gateway.say("general", "bob", "wait, leave out the last page");
+  await waitFor(() => gateway.query<{ wake: string | null }>("SELECT wake FROM gw_events WHERE text = 'wait, leave out the last page'")[0]?.wake != null, { what: "the follow-up decided" });
+  expect(gateway.query("SELECT wake FROM gw_events WHERE text = 'wait, leave out the last page'")).toMatchObject([{ wake: "steer" }]);
+  writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+}
+
 describe("when the model cannot be used", { timeout: 60_000 }, () => {
   const LOGIN_LINE = "I cannot work: my model's provider refused my login. Someone must sign in again with pots login on the computer I run on. Then I carry on by myself.";
   const noUsageLine = (when = "when it answers again") =>
@@ -1071,6 +1099,17 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
   });
+
+  it("goes on for the people it stopped for: it shows typing there, hears a follow-up without a mention, and a child it starts works for that place", async () => {
+    const reset = Date.now() + 12_000;
+    model = await startFakeModel((request) => (Date.now() < reset ? limited(reset) : jobInAChannel(request)));
+    gateway = new TestGateway({ model, judge: "main", env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} big job`);
+    await waitFor(() => gateway.sent().some((line) => line.text?.startsWith("I stopped")), { what: "the stopped line" });
+    await staysInItsPlace();
+    gateway.output.splice(0);
+  });
 });
 
 describe("fallback models", { timeout: 90_000 }, () => {
@@ -1217,6 +1256,35 @@ describe("fallback models", { timeout: 90_000 }, () => {
     await pause(500);
     expect(agentRequests(model).map((request) => request.model)).toEqual(["coworker", "helper", "other"]);
     expect(gateway.sent().map((line) => line.text)).toEqual([noUsageLine()]);
+    forget();
+  });
+
+  it("tells each person once when a second message starts its own run just as the first one meets the limit, and every model is at it", async () => {
+    model = await startFakeModel(async (request) => {
+      if (request.model === "coworker" && !isPing(request)) await waitFor(() => gateway.query("SELECT 1 FROM bot_wakes").length === 2, { what: "the second message" });
+      return spentReply();
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("dm-alice", "alice", "one");
+    await waitFor(() => model.requests.length > 0, { what: "the first request" });
+    gateway.say("dm-bob", "bob", "two");
+    await waitFor(() => gateway.sent().length === 2, { what: "both lines" });
+    await pause(1_000);
+    expect(gateway.sent().map((line) => [line.place, line.text])).toEqual(expect.arrayContaining([["dm-alice", noUsageLine()], ["dm-bob", noUsageLine()]]));
+    expect(gateway.sent()).toHaveLength(2);
+    forget();
+  });
+
+  it("stays in its place when it goes on with a fallback: typing, a follow-up without a mention, and a child it starts", async () => {
+    const reset = Date.now() + 600_000;
+    model = await startFakeModel((request) => (request.model === "coworker" ? limited(reset) : jobInAChannel(request)));
+    gateway = new TestGateway({ model, moreModels: true, judge: "main", env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+    gateway.say("general", "alice", `@${ME} big job`);
+    await staysInItsPlace();
     forget();
   });
 

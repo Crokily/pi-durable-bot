@@ -159,7 +159,7 @@ Your bots and their memory stay in the hidden folder `.pots` in your home folder
 - **The link does not open on your phone:** wait a few seconds and try again. A setup link works for an hour. For a new one, type `pots init`.
 - **`pots` is not found:** open a new terminal window.
 - **Pots says that it stops when you log out:** Linux did not let it stay on. Run the one command it shows you, once.
-- **An update stopped halfway:** run `pots update` again.
+- **An update stopped halfway:** run `pots update` again. On a server with 1 GB of memory, paste the install line again instead.
 - **Anything else:** ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
 ## With Claude Code, Codex or Cursor

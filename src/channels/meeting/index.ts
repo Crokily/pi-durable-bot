@@ -218,6 +218,7 @@ class MeetingChannel implements ChannelAdapter {
   readonly working: WorkingSign = {
     every: 60_000,
     whileWorking: true,
+    where: (at) => this.placeOf(at) ?? at,
     show: async (at) => this.#thinks(at, true),
     stop: async (at) => this.#thinks(at, false),
   };

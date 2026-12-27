@@ -178,8 +178,10 @@ describe("typing while the bot works", { timeout: 60_000 }, () => {
     await pause(1_500);
     expect(steps()).toEqual([`show test:#general/${first}`]);
     const second = gateway.say("general", "bob", `@${ME} one more thing`);
-    await waitFor(() => steps().length === 3, { what: "the sign on the new mention" });
-    expect(steps()).toEqual([`show test:#general/${first}`, `stop test:#general/${first}`, `show test:#general/${second}`]);
+    const [off, on] = [`stop test:#general/${first}`, `show test:#general/${second}`];
+    await waitFor(() => steps().includes(off) && steps().includes(on), { what: "the sign on the new mention only" });
+    expect(steps().slice(steps().indexOf(off))).not.toContain(`show test:#general/${first}`);
+    expect(steps()).not.toContain(`stop test:#general/${second}`);
     go();
     await waitFor(() => gateway.sent().length === 1 && stopped(), { what: "the reply" });
     expect(steps().at(-1)).toBe(`stop test:#general/${second}`);

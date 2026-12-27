@@ -46,11 +46,12 @@
 (* code (src/gateway/log.ts) also drops a message it already has and an    *)
 (* edit older than the edit it has (edited_at), marking the inbox row      *)
 (* done without a wake. A past message whose own event comes after all     *)
-(* is the exception: its row in gw_events becomes undecided, and it goes   *)
-(* on as a new one. The model does not check that ordering. Nor the        *)
-(* rows of the kind connection, which src/gateway/connections.ts writes to *)
-(* gw_events itself, decided (wake is log): they never pass the inbox or   *)
-(* the waker. What a channel missed is in Gap.tla.                         *)
+(* is the exception, unless it was deleted meanwhile: its row in gw_events *)
+(* becomes undecided, and it goes on as a new one. The model does not      *)
+(* check that ordering. Nor the rows of the kind connection, which         *)
+(* src/gateway/connections.ts writes to gw_events itself, decided (wake is *)
+(* log): they never pass the inbox or the waker. What a channel missed is  *)
+(* in Gap.tla.                                                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 

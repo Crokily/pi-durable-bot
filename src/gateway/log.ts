@@ -742,7 +742,7 @@ async function applyOne(
   const raw = kept === undefined ? null : JSON.stringify(kept);
 
   if (h.kind === "message" && h.message) {
-    const logged = await tx.get<{ address: string }>("SELECT address FROM gw_messages WHERE address = ?", h.message);
+    const logged = await tx.get<{ deleted_at: number | null }>("SELECT deleted_at FROM gw_messages WHERE address = ?", h.message);
     if (logged) {
       await tx.run(
         `UPDATE gw_messages SET thread = coalesce(thread, ?), send_id = coalesce(send_id, ?), person = coalesce(person, ?), reply_to = coalesce(reply_to, ?),
@@ -759,7 +759,7 @@ async function applyOne(
         h.message,
       );
       await joinThread(tx, h.message, thread, h.threadRoot);
-      const cameEarlier = h.past
+      const cameEarlier = h.past || logged.deleted_at !== null
         ? undefined
         : await tx.get<{ id: number }>(
             "UPDATE gw_events SET wake = NULL, mentions_me = ?, inbox_event = ?, raw = ? WHERE message = ? AND kind = 'message' AND wake = 'log' RETURNING id",

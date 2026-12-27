@@ -105,6 +105,8 @@ export interface Events {
   readonly log: (message: string, data?: Record<string, unknown>) => void;
 }
 
+export class NotThere extends NotSent {}
+
 type Subscribed = { ok: true; startSeq: number } | { ok: false; error: Problem };
 
 export const problemText = ({ code, title, detail, message, issues = [] }: Problem = {}): string =>
@@ -183,6 +185,7 @@ export class Photon {
     const answer = jsonOf(text);
     if (response.ok) return answer as T;
     const why = `Photon answered ${response.status}: ${problemText(answer as Problem | undefined)}`;
+    if (response.status === 404) throw new NotThere(why);
     // Another try with the same key still runs: https://photon.codes/docs/beta/api-client/retries-and-timeouts#replay-header-and-problem-codes
     const mayRun = response.status >= 500 || response.status === 408 || (answer as Problem | undefined)?.code === "IDEMPOTENCY_REQUEST_IN_PROGRESS";
     throw method !== "GET" && mayRun ? new Unclear(why) : new NotSent(why);

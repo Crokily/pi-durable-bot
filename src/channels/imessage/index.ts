@@ -21,7 +21,7 @@ import {
 } from "../../core/channel.ts";
 import { expandHome, readSecrets, writeState } from "../../core/env-file.ts";
 import type { MarkdownNode } from "../markdown.ts";
-import { Photon, PHOTON, type PhotonAttachment, type PhotonContent, type PhotonEvent, type PhotonMessage, type PhotonSpace, type PhotonUser, problemText } from "./photon.ts";
+import { NotThere, Photon, PHOTON, type PhotonAttachment, type PhotonContent, type PhotonEvent, type PhotonMessage, type PhotonSpace, type PhotonUser, problemText } from "./photon.ts";
 
 interface Raw extends PhotonEvent {
   readonly files?: Readonly<Record<string, PhotonAttachment>>;
@@ -128,7 +128,7 @@ class IMessageChannel implements ChannelAdapter {
   async #take(event: PhotonEvent, sink: ChannelSink): Promise<void> {
     const then = messageOf(event);
     const changes = then && then.content.type !== "typing" && (event.type === "message.received" || event.type === "message.updated");
-    const now = changes ? await this.#started.get<PhotonMessage>(`messages/${then.id}`).catch(() => then) : then;
+    const now = changes ? await this.#started.get<PhotonMessage>(`messages/${then.id}`).catch((error: unknown) => (error instanceof NotThere ? then : Promise.reject(error))) : then;
     await this.#store(now ? { ...event, data: { ...event.data, object: now } } : event, sink);
   }
 

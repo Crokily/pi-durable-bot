@@ -277,10 +277,11 @@ describe("bot.json while running", { timeout: 90_000 }, () => {
     expect(send.stdout + send.stderr).toContain("channel broken: ");
 
     const errorFile = join(gateway.botDir, "bot.json.error");
-    writeFileSync(file, JSON.stringify({ ...definition, channels: [...definition.channels, { id: "other", type: "discord" }] }));
+    const portInUse = Number(new URL(model.url).port);
+    writeFileSync(file, JSON.stringify({ ...definition, channels: [{ id: CHANNEL, type: "teams", mode: "http", playground: true, port: portInUse }] }));
     await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
-    expect(readFileSync(errorFile, "utf8")).toMatch(/^channel other: "secrets" must name the env file[^;]*\n$/);
-    expect((await status())[0]).toMatch(/channels test, broken \(disconnected since .*: channel broken: .*\)$/);
+    expect(readFileSync(errorFile, "utf8")).toMatch(/^[^;]*EADDRINUSE[^;]*\n$/);
+    expect((await status())[0]).toMatch(/channels broken \(disconnected since .*: channel broken: .*\), test$/);
 
     writeFileSync(file, JSON.stringify(definition));
     await waitFor(async () => /channels test$/.test((await status())[0]!), { what: "the bot without the channel" });

@@ -568,7 +568,7 @@ const jobInAChannel = (request: FakeRequest): FakeReply => {
 async function staysInItsPlace(): Promise<void> {
   await waitFor(() => model.requests.some((request) => isChild(request)), { what: "the child" });
   expect(await gateway.command("children")).toContain("for test:#general");
-  const typing = platformFile(gateway.platformDir).replace(/[^/\\]+$/, "working.jsonl");
+  const typing = join(gateway.platformDir, "working.jsonl");
   const shown = () => readFileSync(typing, "utf8").trimEnd().split("\n").length;
   const before = shown();
   await waitFor(() => shown() > before + 1, { what: "the typing sign" });
@@ -1283,6 +1283,7 @@ describe("fallback models", { timeout: 90_000 }, () => {
     await gateway.start();
     gateway.say("general", "alice", `@${ME} big job`);
     await staysInItsPlace();
+    expect(readFileSync(join(gateway.platformDir, "working.jsonl"), "utf8")).not.toContain('"stop"');
     forget();
   });
 

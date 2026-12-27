@@ -284,6 +284,7 @@ export class Bot implements WakeTarget {
   #lastError: { at: number; error: string; over?: number } | undefined;
   #activeFallback: ActiveFallback | undefined;
   readonly #unanswered = new Set<string>();
+  #choosingFor: readonly string[] | undefined;
   #takenOver: { run: string; answers: readonly string[] } | undefined;
   readonly #typingAtEnd = new Map<string, Typing>();
   #switchQueue: Promise<void> = Promise.resolve();
@@ -374,16 +375,18 @@ export class Bot implements WakeTarget {
     });
     let working: readonly string[] = this.#agent.runInputs ?? [];
     this.#agent.onRunChange((inputs) => {
-      if (!inputs) this.#touched.clear();
+      const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;
+      if (ran && !inputs && this.#definition.fallback?.length) this.#choosingFor = this.#answers(ran);
+      if (!inputs && !this.#choosingFor) this.#touched.clear();
       if (!inputs) this.#idleCache.look();
       this.#print(inputs ? "agent working" : "agent idle", inputs ? { inputs } : {});
       this.#followRun(inputs);
-      const ran = working.length > 0 && inputs?.[0] !== working[0] ? working : undefined;
       working = inputs ?? [];
       if (!ran) return;
       const endedAt = Date.now();
-      void this.#agent.runError(ran).then((error) =>
-        this.#enqueue(async () => {
+      void this.#agent.runError(ran).then((error) => {
+        if (!error) this.#chosen();
+        return this.#enqueue(async () => {
           if (!error || !carriesOn(endedBy(error))) for (const submission of this.#answers(ran)) this.#typingAtEnd.delete(submission);
           if (!error) {
             if (this.#lastError && this.#lastError.over === undefined) this.#lastError = { ...this.#lastError, over: Date.now() };
@@ -394,10 +397,14 @@ export class Bot implements WakeTarget {
           }
           this.#lastError = { at: endedAt, error };
           this.#print("agent run failed", { error });
-          await this.#tellEndedNow(ran, error, endedAt);
-          await this.#takeOver();
-        }),
-      );
+          try {
+            await this.#tellEndedNow(ran, error, endedAt);
+            await this.#takeOver();
+          } finally {
+            this.#chosen();
+          }
+        });
+      });
     });
     this.#agent.onChildrenChange(() => {
       for (const place of this.#working.places) if (showsWork(this.#gateway, place)) this.#showNewest(place);
@@ -954,13 +961,20 @@ export class Bot implements WakeTarget {
   isWorkingOn(place: Address, within: readonly Address[] = []): boolean {
     const here = [place, ...within];
     if (this.#workingChildren(here).length > 0) return true;
-    if (!this.#agent.runInputs) return false;
+    if (!this.#agent.runInputs && !this.#choosingFor) return false;
     if (this.#touched.has(place)) return true;
     return this.#answers().some((submission) => here.some((address) => address === this.#submissionPlaces.get(submission)));
   }
 
+  #chosen(): void {
+    this.#choosingFor = undefined;
+    if (!this.#agent.runInputs) this.#touched.clear();
+    this.#followRun(this.#agent.runInputs);
+  }
+
   #answers(inputs: readonly string[] = this.#agent.runInputs ?? []): readonly string[] {
-    return inputs.length > 0 && inputs[0] === this.#takenOver?.run ? [...new Set([...this.#takenOver.answers, ...inputs])] : inputs;
+    const takenOver = inputs.length > 0 && inputs[0] === this.#takenOver?.run ? this.#takenOver.answers : [];
+    return [...new Set([...(this.#choosingFor ?? []), ...takenOver, ...inputs])];
   }
 
   async #takeOver(inputs = this.#agent.runInputs): Promise<void> {

@@ -1157,7 +1157,7 @@ export class FeishuChannel implements ChannelAdapter {
       const target = this.#typingTarget(at);
       if (!target || !this.#canShowTyping(target)) return;
       this.#typingOn.add(at);
-      const isOn = this.#state.typing[at] === 0;
+      const isOn = this.#state.typing[at] === 0 && !this.#typingRetry.has(at);
       if (isOn || this.#typingJobs.has(at) || Date.now() < Math.max(this.#state.typing[at] ?? 0, this.#typingAgain.get(at)?.at ?? 0)) return;
       this.#addTyping(at, target);
     },
@@ -1194,6 +1194,7 @@ export class FeishuChannel implements ChannelAdapter {
         await this.#placeTyping(at, false, AbortSignal.timeout(TYPING_REQUEST_MS));
         this.#state.typing[at] = 0;
         this.#typingAgain.delete(at);
+        this.#typingRetry.delete(at);
       } catch (error) {
         if (error instanceof FeishuError && error.code !== REACTION_BUSY && !mayBeThere) delete this.#state.typing[at];
         const last = this.#typingAgain.get(at);

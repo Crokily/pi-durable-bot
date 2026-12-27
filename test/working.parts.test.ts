@@ -372,6 +372,20 @@ describe("typing where a child works", () => {
     expect(sign.calls.at(-1)).toBe("stop p:#a/1");
   });
 
+  it("is not shown again after the bot's message when the child ended just before", async () => {
+    const sign = recordedSign(5_000);
+    const children = [childAt("p:#a/1")];
+    const { shown } = working(sign.sign, children);
+    shown.childrenChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    await shown.beforeSend("p:#a");
+    children.length = 0;
+    shown.childrenChanged();
+    shown.afterSend("p:#a");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sign.calls).toEqual(["show p:#a/1", "stop p:#a/1"]);
+  });
+
   it("does not hold up the bot's message for a show on its way that may come after it", async () => {
     const sign = recordedSign(5_000);
     const { shown } = working(sign.sign, [childAt("p:#a/1")]);

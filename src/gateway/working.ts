@@ -83,7 +83,8 @@ export class Working {
   }
 
   afterSend(place: Address): void {
-    for (const shown of this.#shown.values()) if (shown.place === place && shown.failures === 0) this.#show(shown);
+    const held = this.#held();
+    for (const shown of this.#shown.values()) if (shown.place === place && shown.failures === 0 && held.has(shown.where)) this.#show(shown);
   }
 
   stopAll(): void {

@@ -997,6 +997,21 @@ describe("Feishu channel: chat Typing reactions", () => {
     }
   });
 
+  it("adds the hint again when Feishu took it away but its answer was lost, and work goes on there", async () => {
+    const { fake, channel, dir, envLogs } = await connect();
+    const lost = new Reply(504, { msg: "gateway timeout" });
+    let on = false;
+    fake.route("POST", path, () => ((on = true), { reaction_id: "r_typing" }));
+    fake.route("DELETE", `${path}/r_typing`, () => ((on = false), fake.requested("DELETE", `${path}/r_typing`).length === 1 ? lost : {}));
+    await channel.working!.show(at);
+    await until(() => saved(dir).typing[at] === 0);
+    await channel.working!.stop!(at);
+    await until(() => envLogs.some((line) => line.includes("could not remove Typing reaction")));
+    await channel.working!.show(at);
+    await vi.waitFor(() => expect(on).toBe(true));
+    expect(saved(dir).typing[at]).toBe(0);
+  });
+
   it("asks an app that refuses the hint again after a wait that doubles each time, and says so once", async () => {
     const { fake, channel, dir, envLogs } = await connect();
     fake.route("POST", path, () => new Reply(400, { code: 230002, msg: "The bot can not be outside the group." }));

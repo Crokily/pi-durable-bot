@@ -704,7 +704,7 @@ process.stdout.write(wav);`,
     await inPage(channel, "fake.voice(1_500), fake.speaks(2, 1_500), 1");
     await until(() => isHeld(channel));
     const unheard = await until(() => happened.find((each) => each.text?.endsWith("the second ear failed)")));
-    await sleep(3_000);
+    await sleep(11_000);
     expect(await isHeld(channel)).toBe(true);
     channel.live!.decided([unheard], false);
     await until(async () => !(await isHeld(channel)), 10_000);

@@ -61,6 +61,7 @@ const status = Command.make("status", {}, () =>
           const bot = result as {
             name: string;
             model: string;
+            fallback?: { primary: string; why: string; since: number };
             busy: boolean;
             children?: number;
             channels: { id: string; down?: { since: number; reason?: string } }[];
@@ -87,7 +88,8 @@ const status = Command.make("status", {}, () =>
             const since = new Date(down.since).toLocaleString();
             return `${channel} (${down.reason === undefined ? `connecting since ${since}` : `disconnected since ${since}: ${down.reason}`})`;
           });
-          return `${id}: ${bot.name}, ${bot.model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
+          const model = bot.fallback ? `${bot.model} (fallback for ${bot.fallback.primary}: ${bot.fallback.why})` : bot.model;
+          return `${id}: ${bot.name}, ${model}, ${bot.busy ? "working" : "idle"}${children}, channels ${channels.join(", ") || "none"}${failure}${waiting}${error}`;
         }),
         Effect.orElseSucceed(() => `${id}: not running`),
       );
@@ -100,7 +102,9 @@ const status = Command.make("status", {}, () =>
           ? `until ${time(hold.until)} as its provider said, one check then; a new message or a new child makes a try before it`
           : hold.unchecked
             ? `no checks since ${time(hold.checksEnd ?? hold.since)}: a new message, a new child or pots login makes a try`
-            : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd ?? hold.since)}`;
+            : hold.checksEnd === undefined
+              ? `next check ${hold.next === undefined ? "now" : time(hold.next)}`
+              : `next check ${hold.next === undefined ? "now" : time(hold.next)}, checks until ${time(hold.checksEnd)}`;
       const stopped = hold.children.length > 0 ? `; children stopped for it: ${hold.children.join(", ")}` : "";
       const state = hold.passive ? "checked for the children that stopped for it" : "held";
       yield* Console.log(`model ${hold.model}${hold.all ? " and the other models of its provider" : ""}: ${state}, no answer since ${time(hold.since)} (${hold.why}); ${checks}; last error: ${hold.error}${stopped}`);

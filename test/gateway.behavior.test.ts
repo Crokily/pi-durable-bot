@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, utimesS
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
+import { agentRequests, coworker, type FakeModel, type FakeReply, type FakeRequest, isChild, isPing, judgeRequests, startFakeModel, wakeLine, wakes } from "./support/fake-model.ts";
 import { CHANNEL, ME, pause, TestGateway, waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 import { appendRecordSync, platformFile, readPlatform } from "../src/channels/test/index.ts";
@@ -1070,5 +1070,335 @@ describe("when the model cannot be used", { timeout: 60_000 }, () => {
     down = false;
     await waitFor(() => gateway.sent().length === 2, { what: "the answer" });
     expect(gateway.sent()[1]!.text).toBe("ack: [wake] your model answers again");
+  });
+});
+
+describe("fallback models", { timeout: 90_000 }, () => {
+  const noUsageLine = (when = "when it answers again") =>
+    `I stopped: my model's usage limit is reached. I will carry on by myself ${when}. To go on sooner, someone can add usage and write to me, or, on the computer I run on, sign in to another account with pots login or switch my model.`;
+  const spentReply = (message = "you (alice) have reached your session usage limit, upgrade for higher limits"): FakeReply => ({
+    fail: { status: 429, message },
+  });
+  const forget = () => gateway.output.splice(0, gateway.output.length, ...gateway.output.filter((line) => !/failed/i.test(String(line.message))));
+  const writeBotJson = (patch: Record<string, unknown>): string => {
+    const file = join(gateway.botDir, "bot.json");
+    const next = `${JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...patch }, null, 2)}\n`;
+    writeFileSync(file, next);
+    return next;
+  };
+  const writeModels = (url: string, entries: { id: string; contextWindow: number; reasoning?: boolean }[], extraProviders: Record<string, unknown> = {}) => {
+    const models = {
+      providers: {
+        fake: {
+          baseUrl: url,
+          api: "openai-completions",
+          apiKey: "fake",
+          compat: {
+            supportsDeveloperRole: false,
+            supportsReasoningEffort: false,
+            sendSessionAffinityHeaders: true,
+            sessionAffinityFormat: "openai",
+          },
+          models: entries.map((entry) => ({
+            id: entry.id,
+            contextWindow: entry.contextWindow,
+            input: ["text", "image"],
+            ...(entry.reasoning ? { reasoning: true, compat: { supportsReasoningEffort: true } } : {}),
+          })),
+        },
+        locked: { baseUrl: url, api: "openai-completions", models: [{ id: "model", contextWindow: 128_000 }] },
+        ...extraProviders,
+      },
+    };
+    writeFileSync(join(gateway.home, "pi", "models.json"), JSON.stringify(models, null, 2));
+  };
+
+  it("switches to the first signed-in fallback on usage limit, uses its thinking level, leaves bot.json untouched, persists state, and tells status and the bot", async () => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    const botJson = writeBotJson({ thinking: "low", fallback: ["locked/model", { model: "fake/helper", thinking: "high" }, "fake/other"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the fallback reply" });
+    expect(gateway.sent()[0]!.text).toBe("ack: [wake] DM");
+    const helper = agentRequests(model).find((request) => request.model === "helper")!;
+    expect(helper.thinking).toBe("high");
+    expect(helper.system).toContain("<model>\nYou are powered by the model helper (provider: fake).\nYou are using fallback model fake/helper instead of fake/coworker (usage limit reached; also skipped locked/model (not signed in)).\n</model>");
+    expect(readFileSync(join(gateway.botDir, "bot.json"), "utf8")).toBe(botJson);
+    expect(gateway.pots("status")).toContain("coworker: Coworker, fake/helper (fallback for fake/coworker: usage limit reached; also skipped locked/model (not signed in))");
+    const saved = gateway.query<{ value: string }>("SELECT value FROM bot_state WHERE key = 'active_fallback'");
+    expect(JSON.parse(saved[0]!.value)).toMatchObject({ model: "fake/helper", thinking: "high" });
+    expect(agentRequests(model).some((request) => request.model === "other")).toBe(false);
+    forget();
+  });
+
+  it("inherits the bot's own thinking level when a fallback entry omits thinking", async () => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ thinking: "low", fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "hello");
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    expect(agentRequests(model).find((request) => request.model === "helper")!.thinking).toBe("low");
+    forget();
+  });
+
+  it.each([
+    { name: "overload (503)", reply: { fail: { status: 503, message: "The service is temporarily unavailable" } } },
+    { name: "network error", reply: { fail: { status: 502, message: "Connection error.: read ECONNRESET" } } },
+    { name: "login refused (401)", reply: { fail: { status: 401, message: "the login expired" } } },
+  ])("does not switch to fallback on $name", async ({ reply }) => {
+    model = await startFakeModel((request) => (request.model === "coworker" ? reply : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.001" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.output.some((line) => line.message === "agent run failed"), { what: "the failed run" });
+    await pause(300);
+    expect(model.requests.some((request) => request.model === "helper")).toBe(false);
+    expect(gateway.pots("status")).toContain("coworker: Coworker, fake/coworker,");
+    forget();
+  });
+
+  it("skips a held fallback and a fallback too small for used < compactAt", async () => {
+    let limited = false;
+    let holdHelper = true;
+    model = await startFakeModel(
+      (request) => {
+        if (request.model === "helper" && holdHelper) return spentReply();
+        if (request.model === "coworker" && limited) return spentReply();
+        return coworker(request);
+      },
+      { promptTokens: 40_000 },
+    );
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeModels(model.url, [
+      { id: "coworker", contextWindow: 128_000 },
+      { id: "small", contextWindow: 16_000 },
+      { id: "helper", contextWindow: 128_000 },
+      { id: "other", contextWindow: 128_000 },
+    ]);
+    writeBotJson({ fallback: ["fake/small", "fake/helper", "fake/other"] });
+    const helperPlatform = join(gateway.home, "platform-helper");
+    const helperDir = join(gateway.home, "bots", "holder");
+    mkdirSync(helperDir, { recursive: true });
+    writeFileSync(join(helperDir, "bot.json"), JSON.stringify({ name: "Holder", model: "fake/helper", judge: "off", channels: [{ id: CHANNEL, type: "test", dir: helperPlatform, me: ME }] }));
+    await gateway.start();
+    await waitFor(() => gateway.output.some((line) => line.bot === "holder" && line.message === "bot started"), { what: "holder bot" });
+
+    appendRecordSync(platformFile(helperPlatform), { id: "m-bob", at: Date.now(), type: "message", place: "dm-bob", person: "bob", text: "hold helper" });
+    await waitFor(() => gateway.pots("status").includes("model fake/helper: held"), { what: "fake/helper to be held" });
+
+    gateway.say("dm-alice", "alice", "fill context");
+    await waitFor(() => gateway.sent().length === 1, { what: "initial answer on coworker" });
+
+    limited = true;
+    gateway.say("dm-alice", "alice", "now fallback");
+    await waitFor(() => gateway.sent().length === 2, { what: "fallback reply on other" });
+    expect(agentRequests(model).some((request) => request.model === "small")).toBe(false);
+    expect(agentRequests(model).filter((request) => request.model === "other").length).toBeGreaterThanOrEqual(1);
+    expect(gateway.pots("status")).toContain("fake/other (fallback for fake/coworker: usage limit reached; also skipped fake/small (context too large), fake/helper (usage limit reached))");
+    holdHelper = false;
+    forget();
+  });
+
+  it("posts I stopped once when every model in the list is at its usage limit", async () => {
+    model = await startFakeModel(() => spentReply());
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper", "fake/other"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the stopped line" });
+    await waitFor(() => gateway.output.filter((line) => line.message === "agent run failed").length === 3, { what: "all three models to fail" });
+    await pause(500);
+    expect(agentRequests(model).map((request) => request.model)).toEqual(["coworker", "helper", "other"]);
+    expect(gateway.sent().map((line) => line.text)).toEqual([noUsageLine()]);
+    forget();
+  });
+
+  it("resets the failure count after switching to a fallback model so the first network error does not stop the run", async () => {
+    let helperAttempts = 0;
+    model = await startFakeModel((request) => {
+      if (request.model === "coworker") return spentReply();
+      if (request.model === "helper" && helperAttempts++ === 0) return { fail: { status: 503, message: "The service is temporarily unavailable" } };
+      return coworker(request);
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "are you there?");
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply after retry on fallback" });
+    await waitFor(() => helperAttempts === 3, { what: "the final answer on fallback" });
+    expect(agentRequests(model).filter((request) => request.model === "helper" && request.messages.at(-1)?.role === "user")).toHaveLength(2);
+    expect(gateway.sent()[0]!.text).toBe("ack: [wake] DM");
+    expect(gateway.output.filter((line) => line.message === "agent run failed")).toHaveLength(1);
+    forget();
+  });
+
+  it("returns to a higher-priority model between runs, never mid-run, and with no cooldown", async () => {
+    let coworkerSpent = true;
+    model = await startFakeModel((request) => {
+      if (request.model === "coworker") return coworkerSpent ? spentReply() : coworker(request);
+      const last = request.messages.at(-1);
+      if (last?.role === "user" && last.content.includes("hold here")) {
+        return { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done" } } };
+      }
+      return coworker(request);
+    });
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.002" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "hold here");
+    await waitFor(() => agentRequests(model).some((request) => request.model === "helper"), { what: "helper to take over" });
+    await waitFor(() => gateway.pots("status").includes("fake/helper (fallback for fake/coworker"), { what: "fallback status" });
+
+    coworkerSpent = false;
+    await waitFor(() => model.requests.some((request) => request.model === "coworker" && isPing(request)), { what: "coworker recovery ping mid-run" });
+    await pause(300);
+    expect(gateway.pots("status")).toContain("fake/helper (fallback for fake/coworker");
+
+    writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+    await waitFor(() => gateway.pots("status").includes("coworker: Coworker, fake/coworker,"), { what: "return to coworker between runs" });
+    const helperCallsDuringRun = agentRequests(model).filter((request) => request.model === "helper");
+    expect(helperCallsDuringRun.length).toBeGreaterThanOrEqual(2);
+    expect(agentRequests(model).some((request) => request.model === "coworker" && request.messages.at(-1)?.role === "tool")).toBe(false);
+
+    gateway.say("dm-alice", "alice", "back on primary?");
+    await waitFor(() => gateway.sent().length >= 1 && agentRequests(model).filter((request) => request.model === "coworker").length >= 2, { what: "primary reply" });
+    expect(agentRequests(model).at(-1)!.model).toBe("coworker");
+
+    coworkerSpent = true;
+    gateway.say("dm-alice", "alice", "hit limit again");
+    await waitFor(() => agentRequests(model).filter((request) => request.model === "helper").length > helperCallsDuringRun.length, { what: "immediate fallback again" });
+    coworkerSpent = false;
+    await waitFor(() => gateway.pots("status").includes("coworker: Coworker, fake/coworker,"), { what: "immediate return again with no cooldown" });
+    forget();
+  });
+
+  it("keeps checking a higher-priority model with no reset time past 6 hours and returns to it by itself", async () => {
+    let coworkerSpent = true;
+    model = await startFakeModel((request) => (request.model === "coworker" && coworkerSpent ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, env: { POTS_TEST_TIME_SCALE: "0.0001" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("dm-alice", "alice", "first");
+    await waitFor(() => gateway.sent().length === 1, { what: "reply on fallback" });
+    const firstHoldAt = model.requests.find((request) => request.model === "coworker")!.at;
+    await waitFor(() => model.requests.some((request) => request.model === "coworker" && isPing(request) && request.at - firstHoldAt >= 2_500), {
+      what: "pings past 6 simulated hours",
+      timeout: 30_000,
+    });
+    expect(gateway.pots("status")).not.toContain("no checks since");
+    expect(gateway.pots("status")).toContain("fake/helper (fallback for fake/coworker");
+
+    coworkerSpent = false;
+    await waitFor(() => gateway.pots("status").includes("coworker: Coworker, fake/coworker,"), { what: "automatic return past 6 hours" });
+    const before = agentRequests(model).filter((request) => request.model === "coworker").length;
+    gateway.say("dm-alice", "alice", "second");
+    await waitFor(() => gateway.sent().length === 2, { what: "reply back on primary" });
+    expect(agentRequests(model).filter((request) => request.model === "coworker").length).toBeGreaterThan(before);
+    forget();
+  });
+
+  it("moves unpinned children and judge: main to the active fallback while pinned children stay on their model and fail when held", async () => {
+    let coworkerSpent = false;
+    let otherSpent = false;
+    model = await startFakeModel((request) => {
+      if (request.system.startsWith("You judge events")) {
+        return { text: JSON.stringify({ related: 0.9, respond: 0.9 }) };
+      }
+      if (request.model === "coworker" && coworkerSpent) return spentReply();
+      if (request.model === "other" && otherSpent) return spentReply();
+      if (isChild(request)) {
+        const last = request.messages.at(-1);
+        if (last?.role === "user" && last.content.includes("wait for go")) {
+          return { call: { name: "bash", arguments: { command: "until [ -e go ]; do sleep 0.1; done" } } };
+        }
+        return { text: "child done" };
+      }
+      const last = request.messages.at(-1);
+      if (last?.role === "user" && last.content.includes("start pinned")) {
+        return { call: { name: "task", arguments: { action: "start", title: "pinned", brief: "wait for go", model: "fake/other" } } };
+      }
+      if (last?.role === "user" && last.content.includes("start unpinned")) {
+        return { call: { name: "task", arguments: { action: "start", title: "unpinned", brief: "wait for go" } } };
+      }
+      return coworker(request);
+    });
+    gateway = new TestGateway({ model, moreModels: true, judge: "main", env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    gateway.say("general", "alice", `@${ME} start pinned`);
+    await waitFor(() => model.requests.some((request) => isChild(request) && request.model === "other"), { what: "pinned child" });
+    gateway.say("general", "alice", `@${ME} start unpinned`);
+    await waitFor(() => model.requests.some((request) => isChild(request) && request.model === "coworker"), { what: "unpinned child" });
+
+    coworkerSpent = true;
+    gateway.say("dm-alice", "alice", "switch now");
+    await waitFor(() => gateway.pots("status").includes("fake/helper (fallback for fake/coworker"), { what: "fallback switch" });
+
+    writeFileSync(join(gateway.botDir, "workspace", "go"), "");
+    await waitFor(async () => /c1 "pinned": ended/.test(await gateway.command("children")) && /c2 "unpinned": ended/.test(await gateway.command("children")), { what: "both children to finish" });
+    expect(model.requests.filter((request) => isChild(request) && request.messages.at(-1)?.role === "tool").map((request) => request.model).sort()).toEqual(["helper", "other"]);
+
+    const judgesBefore = judgeRequests(model).length;
+    gateway.say("general", "bob", "does this follow fallback?");
+    await waitFor(() => judgeRequests(model).length > judgesBefore, { what: "judge request on fallback" });
+    expect(judgeRequests(model).at(-1)!.model).toBe("helper");
+
+    otherSpent = true;
+    gateway.say("dm-alice", "alice", "start pinned");
+    await waitFor(() => gateway.query("SELECT id FROM bot_wakes WHERE reason = 'child'").length >= 1, { what: "pinned child failure" });
+    expect(await gateway.command("children")).toMatch(/c3 "pinned": failed \(model_error: Pots stopped asking fake\/other: its usage limit is reached\./);
+    forget();
+  });
+
+  it("leaves classifier judges unaffected when switching to a fallback model", async () => {
+    let coworkerSpent = false;
+    model = await startFakeModel((request) => (request.model === "coworker" && coworkerSpent ? spentReply() : coworker(request)));
+    gateway = new TestGateway({ model, moreModels: true, judge: "typesafe/jev-latest", env: { POTS_TEST_TIME_SCALE: "0.01" } });
+    writeModels(
+      model.url,
+      [
+        { id: "coworker", contextWindow: 128_000 },
+        { id: "helper", contextWindow: 128_000 },
+      ],
+      {
+        typesafe: { baseUrl: model.url },
+      },
+    );
+    writeFileSync(join(gateway.home, "pi", "auth.json"), JSON.stringify({ typesafe: { type: "api_key", key: "good-key" } }));
+    writeBotJson({ fallback: ["fake/helper"] });
+    await gateway.start();
+
+    coworkerSpent = true;
+    gateway.say("dm-alice", "alice", "switch now");
+    await waitFor(() => gateway.pots("status").includes("fake/helper (fallback for fake/coworker"), { what: "fallback switch" });
+
+    const before = agentRequests(model).filter((request) => request.model === "helper").length;
+    gateway.say("general", "bob", "can you check pricing?");
+    await waitFor(() => gateway.sent().some((line) => line.place === "general"), { what: "classifier judge woke bot" });
+    expect(judgeRequests(model)).toHaveLength(0);
+    expect(agentRequests(model).filter((request) => request.model === "helper").length).toBeGreaterThan(before);
+    forget();
+  });
+
+  it("writes invalid fallback errors to bot.json.error", async () => {
+    model = await startFakeModel();
+    gateway = new TestGateway({ model, moreModels: true });
+    await gateway.start();
+    const file = join(gateway.botDir, "bot.json");
+    const errorFile = join(gateway.botDir, "bot.json.error");
+    writeBotJson({ fallback: ["nope"] });
+    await waitFor(() => existsSync(errorFile), { what: "bot.json.error" });
+    expect(readFileSync(errorFile, "utf8")).toBe(`${file}: "fallback" entry 0 must be "provider/modelId" or {"model": "provider/modelId", "thinking": "<level>"}\n`);
   });
 });

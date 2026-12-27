@@ -6,6 +6,7 @@ import type { AssistantMessage, ImageContent, Message, Models, TextContent, Usag
 import { calculateCost } from "@earendil-works/pi-ai/models";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+  AssistantEntry,
   configure,
   type Conversation,
   ConversationBusy,
@@ -75,7 +76,7 @@ import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
 import { TIME_SCALE } from "../core/time.ts";
-import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
+import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, MODEL_SWITCH_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
@@ -1321,6 +1322,23 @@ export class Agent {
     return readFailing((cursor) => this.#root.entries({}, 20, cursor as Cursor | undefined, context), pricedIn(this.#models));
   }
 
+  async lastErrorModel(): Promise<string | undefined> {
+    let cursor: Cursor | undefined;
+    for (let pages = 0; pages < 20; pages++) {
+      const page = await this.#root.entries({}, 20, cursor, context);
+      for (const entry of page.items) {
+        if (entry.kind === MODEL_BACK_ENTRY || entry.kind === MODEL_SWITCH_ENTRY || entry.head !== undefined) return undefined;
+        if (!AssistantEntry.is(entry)) continue;
+        const message = entry.model?.[0];
+        if (message?.role !== "assistant" || message.stopReason === "deferred" || message.stopReason === "aborted") continue;
+        return message.stopReason === "error" ? `${message.provider}/${message.model}` : undefined;
+      }
+      if (page.next === undefined) break;
+      cursor = page.next;
+    }
+    return undefined;
+  }
+
   async runFailure(): Promise<{ task: string; reason: string; detail?: string; inputs: string[]; endedAt?: number } | undefined> {
     const failure = (await this.#harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context))?.runFailure;
     if (!failure) return undefined;
@@ -1334,13 +1352,13 @@ export class Agent {
     };
   }
 
-  async carryOn(requestId: string): Promise<boolean> {
+  async carryOn(requestId: string): Promise<string | undefined> {
     this.#options.mcp?.reload();
     try {
-      await this.#root.submit({ type: "continue", requestId }, context);
-      return true;
+      const submission = await this.#root.submit({ type: "continue", requestId }, context);
+      return String(submission.id);
     } catch (error) {
-      if (error instanceof ConversationBusy) return false;
+      if (error instanceof ConversationBusy) return undefined;
       throw error;
     }
   }
@@ -1410,8 +1428,38 @@ export class Agent {
     await this.#configureChildren();
   }
 
-  async contextStatus(): Promise<ContextStatus> {
-    const window = this.#models.getModel(this.#model.provider, this.#model.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+  async switchModel(model: string, thinking: Thinking, info: { from: string; why: string }): Promise<void> {
+    await requireChatModel(this.#models, model);
+    this.#model = modelRef(model);
+    this.#thinking = thinking;
+    this.#warming?.cancel();
+    await this.#root.commit(async (tx) => {
+      await configure(tx, ROOT_CONVERSATION_ID, { model: this.#model, thinkingLevel: thinking });
+      await tx.appendEntry(ROOT_CONVERSATION_ID, { kind: MODEL_SWITCH_ENTRY, data: { from: info.from, to: model, why: info.why } });
+    }, context);
+    await this.#configureChildren();
+  }
+
+  async contextStatus(model?: string): Promise<ContextStatus> {
+    return { used: await this.#contextUsed(), ...this.#compactLimits(model === undefined ? this.#model : modelRef(model)) };
+  }
+
+  async contextUsed(): Promise<number> {
+    return this.#contextUsed();
+  }
+
+  compactLimits(model: string): { window: number; compactAt: number } {
+    return this.#compactLimits(modelRef(model));
+  }
+
+  #compactLimits(ref: ModelRef): { window: number; compactAt: number } {
+    const window = this.#models.getModel(ref.provider, ref.modelId)?.contextWindow ?? DEFAULT_WINDOW;
+    const policy = compactionFor(this.#models, ref, this.#options.compaction());
+    const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
+    return { window, compactAt };
+  }
+
+  async #contextUsed(): Promise<number> {
     const messages: readonly Message[] = (await this.#root.context(context)).messages;
     let index = -1;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1427,9 +1475,7 @@ export class Agent {
       const parts = await Promise.all(this.#options.sections.map(async (part) => (await part.render()) ?? ""));
       used += PI_ESTIMATE_UNDERCOUNT * estimateMessageTokens({ role: "user", content: parts.join("\n\n"), timestamp: 0 });
     }
-    const policy = compactionFor(this.#models, this.#model, this.#options.compaction());
-    const compactAt = window - policy.reserveTokens - (policy.backgroundTokens > 0 ? policy.backgroundTokens : 0);
-    return { used, window, compactAt };
+    return used;
   }
 }
 

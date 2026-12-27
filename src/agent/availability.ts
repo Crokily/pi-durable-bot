@@ -20,6 +20,7 @@ const PING_TIMEOUT_MS = Math.max(10_000, 2 * MINUTE);
 const LOGINS_MS = 30_000 * TIME_SCALE;
 
 export const MODEL_BACK_ENTRY = "bot.model-back";
+export const MODEL_SWITCH_ENTRY = "bot.model-switch";
 
 const UNGUARDED = Symbol("unguarded");
 
@@ -110,7 +111,7 @@ export async function readTries(
   search: do {
     const page = await pages(cursor);
     for (const entry of page.items) {
-      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || entry.head !== undefined) break search;
+      if (++read > limit || entry.kind === MODEL_BACK_ENTRY || entry.kind === MODEL_SWITCH_ENTRY || entry.head !== undefined) break search;
       if (!AssistantEntry.is(entry)) continue;
       const message = entry.model?.[0];
       if (message?.role !== "assistant" || message.stopReason === "deferred") continue;
@@ -298,6 +299,7 @@ export class Availability {
   readonly #works = new Set<(provider: string, model: string, ended: readonly string[]) => void>();
   readonly #logins = new Set<() => void>();
   readonly #unchecked = new Set<(provider: string, model: string) => void>();
+  readonly #keepChecking = new Set<(provider: string, model: string, all: boolean) => boolean>();
   readonly #files: string[];
   readonly #now: () => number;
   #stamp: string | undefined;
@@ -370,6 +372,34 @@ export class Availability {
   onUnchecked(listener: (provider: string, model: string) => void): () => void {
     this.#unchecked.add(listener);
     return () => this.#unchecked.delete(listener);
+  }
+
+  keepChecking(check: (provider: string, model: string, all: boolean) => boolean): () => void {
+    this.#keepChecking.add(check);
+    return () => this.#keepChecking.delete(check);
+  }
+
+  ensureChecking(): void {
+    const now = this.#now();
+    let changed = false;
+    for (const hold of this.#holds.values()) {
+      if (!hold.unchecked || hold.until !== undefined || !this.#mustCheck(hold)) continue;
+      hold.unchecked = false;
+      hold.pinged = now - PING_MS;
+      changed = true;
+    }
+    if (changed) this.#arm();
+  }
+
+  #mustCheck(hold: Hold): boolean {
+    const all = hold.key === hold.model.provider;
+    for (const check of this.#keepChecking) {
+      try {
+        if (check(hold.model.provider, hold.model.id, all)) return true;
+      } catch {
+      }
+    }
+    return false;
   }
 
   request(signal: AbortSignal | undefined, failing: Failing | undefined, cut?: { since: number; costly: number }): void {
@@ -456,7 +486,7 @@ export class Availability {
       stop: stopText(hold.model, hold.cause, hold.until),
       ...(hold.until === undefined ? {} : { until: hold.until }),
       ...(hold.until === undefined && due !== undefined ? { next: due } : {}),
-      ...(hold.until === undefined ? { checksEnd: hold.checksEnd } : {}),
+      ...(hold.until === undefined && !this.#mustCheck(hold) ? { checksEnd: hold.checksEnd } : {}),
       unchecked: hold.unchecked,
       passive: hold.passive,
     };
@@ -699,6 +729,10 @@ export class Availability {
         continue;
       }
       if (checksOver) {
+        if (this.#mustCheck(hold)) {
+          pings.push(this.#probe(hold));
+          continue;
+        }
         hold.unchecked = true;
         for (const listener of this.#unchecked) {
           try {

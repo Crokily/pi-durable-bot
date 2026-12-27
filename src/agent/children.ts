@@ -25,6 +25,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { arr, bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { calledByApp } from "./app-calls.ts";
 
 export type ChildRecord = {
   id: string;
@@ -267,7 +268,7 @@ export interface ChildrenHost {
   last(conversationId: ConversationId, context: Context): Promise<string | undefined>;
   failed(failure: ChildFailure, context: Context): Promise<string>;
   withdraw(submission: string, conversationId?: ConversationId): Promise<void>;
-  stop(id: string): Promise<string>;
+  stop(id: string, tellMain?: (tx: Tx) => Promise<void>): Promise<string>;
   activity(conversationId: ConversationId): Promise<ChildActivity | undefined>;
   interrupt(child: ChildInfo): Promise<string>;
   settled(conversationId: string): void;
@@ -289,6 +290,7 @@ interface ChildStart {
   chosen?: string;
   model: ModelRef | { refused: string };
   thinking: ModelThinkingLevel;
+  tellMain?(tx: Tx, id: string): Promise<void>;
 }
 
 type ChildStarted = { id: string } | { full: ChildInfo[] } | { working: string } | { stopped: string } | { held: string } | { refused: string };
@@ -497,6 +499,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
   });
 
   const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+  const refused = (value: string) => ({ ...text(value), isError: true });
   const atCap = (state: Readonly<ChildrenState>) => {
     const working = Object.values(state.children).filter(isWorking);
     return working.length < host.max() ? undefined : working.map(childInfo);
@@ -546,6 +549,7 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     const full = atCap(state);
     if (full !== undefined) return { full };
     const id = `c${state.next++}`;
+    await input.tellMain?.(tx, id);
     const anchor = await tx.createTask(Anchor, null, background);
     const conversation = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
     await configure(tx, conversation.id, { extensions: host.extensions(), model, thinkingLevel: input.thinking });
@@ -622,7 +626,12 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
     execute: async (args, api, call) => {
       const state = (await api.snapshot(Children, ROOT_CONVERSATION_ID, call)) ?? { next: 1, children: {}, live: {} };
       const caller = Object.values(state.children).find((child) => child.conversationId === api.conversationId);
-      const from = caller ? `child ${caller.id}` : "the main agent";
+      const app = caller === undefined && (await calledByApp(api, call));
+      const from = caller ? `child ${caller.id}` : app ? "an app on this computer" : "the main agent";
+      const root = app ? await api.conversation(ROOT_CONVERSATION_ID, call) : undefined;
+      const tellMain = async (tx: Tx, what: string) => {
+        await root?.admit(tx, { type: "write", requestId: `app:${api.taskId}`, entry: { kind: "bot.app", model: [{ role: "user", content: `[an app on this computer ${what}`, timestamp: api.now() }] } });
+      };
       const mine = (child: Readonly<ChildRecord> | ChildInfo) => caller === undefined || child.parent === caller.id;
       const all = Object.values(state.children).map(childInfo);
       if (args.action === "list") {
@@ -632,12 +641,12 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         return text(tree(await Promise.all(shownChildren(listed).map(withActivity)), api.now()));
       }
       if (args.action === "start") {
-        if (!args.title?.trim() || !args.brief?.trim()) return text("start needs a title and a brief.");
-        const place = args.place?.trim() || (caller ? caller.place : host.place());
-        const at = !place ? undefined : caller ? (caller.place === place ? caller.at : undefined) : host.at(place);
+        if (!args.title?.trim() || !args.brief?.trim()) return refused("start needs a title and a brief.");
+        const place = args.place?.trim() || (caller ? caller.place : app ? undefined : host.place());
+        const at = !place ? undefined : caller ? (caller.place === place ? caller.at : undefined) : app ? undefined : host.at(place);
         const chosen = args.model?.trim() || caller?.model;
         const found = chosen === undefined ? { model: host.mainModel() } : await host.childModel(chosen);
-        if ("refused" in found) return text(`Not started: ${found.refused}`);
+        if ("refused" in found) return refused(`Not started: ${found.refused}`);
         const { model } = found;
         const thinkingLevel = args.thinking ?? DEFAULT_CHILD_THINKING;
         const title = args.title!.trim();
@@ -657,14 +666,15 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
                 ...(chosen === undefined ? {} : { chosen }),
                 model,
                 thinking: thinkingLevel,
+                tellMain: (tx, id) => tellMain(tx, `started your child ${id} "${title}" with this brief]\n${args.brief}`),
               },
               api.now(),
             ),
           call,
         );
-        if ("stopped" in started) return text("Not started: you were stopped.");
-        if ("held" in started) return text(`Not started: ${started.held}`);
-        if (!("id" in started)) return text("full" in started ? await capText("Not started", started.full, api.now()) : "Not started.");
+        if ("stopped" in started) return refused("Not started: you were stopped.");
+        if ("held" in started) return refused(`Not started: ${started.held}`);
+        if (!("id" in started)) return refused("full" in started ? await capText("Not started", started.full, api.now()) : "Not started.");
         return text(
           `Started ${started.id} ("${title}")${place ? ` for ${place}` : ""}, model ${model.provider}/${model.modelId}${args.model?.trim() ? "" : " (yours)"}, ` +
             `thinking ${thinkingLevel}.`,
@@ -672,9 +682,9 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
       }
       if (args.action === "wait") {
         const ids = [...new Set(args.children ?? [])];
-        if (ids.length === 0) return text("wait needs children: the IDs of the children to wait for.");
+        if (ids.length === 0) return refused("wait needs children: the IDs of the children to wait for.");
         const unknown = ids.filter((id) => !Object.hasOwn(state.children, id) || !mine(state.children[id]!));
-        if (unknown.length > 0) return text(`No child ${unknown.join(", ")} of yours.`);
+        if (unknown.length > 0) return refused(`No child ${unknown.join(", ")} of yours.`);
         const before = api.checkpoint as Waiting | undefined;
         const until = before ? before.until : args.seconds === undefined ? undefined : api.now() + args.seconds * 1_000;
         const ended: Record<string, End> = { ...before?.ended };
@@ -737,17 +747,17 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
         if (done.length === 0) return text(head);
         return text(await fitted(head, `\n${results.join("\n\n")}`, `wait-${api.taskId}`, "Together, their final messages are"));
       }
-      if (!args.child) return text(`${args.action} needs a child ID.`);
+      if (!args.child) return refused(`${args.action} needs a child ID.`);
       const child = Object.hasOwn(state.children, args.child) && mine(state.children[args.child]!) ? state.children[args.child] : undefined;
-      if (!child) return text(`No child ${args.child}${caller ? " of yours" : ""}.`);
-      if (args.action === "stop") return text(await host.stop(child.id));
+      if (!child) return refused(`No child ${args.child}${caller ? " of yours" : ""}.`);
+      if (args.action === "stop") return text(await host.stop(child.id, (tx) => tellMain(tx, `stopped your child ${child.id} "${child.title}"]`)));
       if (args.action === "result") return text(await api.commit((tx) => resultText(tx, child, api.now()), call));
-      if (child.stoppedAt !== undefined) return text(`${child.id} was stopped; start a new child.`);
+      if (child.stoppedAt !== undefined) return refused(`${child.id} was stopped; start a new child.`);
       if (args.action === "interrupt") {
         if (child.since === undefined) return text(`${child.id} is in no tool call: it waits for a message.`);
         return text(await host.interrupt(childInfo(child)));
       }
-      if (!args.message?.trim()) return text("send needs a message.");
+      if (!args.message?.trim()) return refused("send needs a message.");
       type Sent = { refused: string } | { full: ChildInfo[] } | { busy: boolean; info: ChildInfo };
       const sent = await api.commit(async (tx): Promise<Sent> => {
         const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
@@ -758,11 +768,12 @@ export function childrenExtension(host: ChildrenHost): ChildrenTools {
           const full = atCap(state);
           if (full !== undefined) return { full };
         }
+        await tellMain(tx, `sent your child ${record.id} "${record.title}" this message]\n${args.message}`);
         await deliver(tx, state, record, `[message from ${from}]\n${args.message}`, api.now());
         return { busy, info: childInfo(record) };
       }, call);
-      if ("refused" in sent) return text(sent.refused);
-      if ("full" in sent) return text(await capText("Not sent", sent.full, api.now()));
+      if ("refused" in sent) return refused(sent.refused);
+      if ("full" in sent) return refused(await capText("Not sent", sent.full, api.now()));
       if (!sent.busy) return text(`Sent to ${child.id}.`);
       const busy = await withActivity(sent.info);
       const activity = busy.activity && { ...busy.activity, waiting: 0 };

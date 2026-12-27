@@ -36,6 +36,7 @@ import {
   section,
   type ToolRegistration,
   ToolTask,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -70,6 +71,7 @@ import {
   personWaits,
   WaitInterrupted,
 } from "./children.ts";
+import { AppCalls, type AppTool, appTool } from "./app-calls.ts";
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
@@ -295,6 +297,7 @@ export class Agent {
   #retentions!: CacheRetentions;
   #childExtensions: { add: readonly Extension[]; remove: readonly Extension[] } = { add: [], remove: [] };
   #startChild?: ChildrenTools["start"];
+  #appCalls!: AppCalls;
   #childModel?: (model: string) => Promise<{ model: ModelRef } | { refused: string }>;
   #closing = false;
   #failure: Error | undefined;
@@ -699,7 +702,7 @@ export class Agent {
       withdraw: async (submission, conversation = ROOT_CONVERSATION_ID) => {
         await self().#harness.abortSubmission(Number(submission) as SubmissionId, context, conversation);
       },
-      stop: (id) => self().stopChild(id),
+      stop: (id, tellMain) => self().stopChild(id, undefined, tellMain),
       activity: (conversation) => self().#activity(conversation),
       interrupt: (child) => self().interruptChild(child),
       settled: (conversation) => self().#releaseScreen(conversation),
@@ -716,12 +719,14 @@ export class Agent {
       afterFailed: (reporter) => agent?.crashTests.afterChildFailure?.(reporter),
     });
     const tasks = childrenTools.extension;
+    const appCalls = new AppCalls();
     const childExtensions = { add: [child], remove: [bot] };
     const registry = createRegistry();
     registry.install(fitImages);
     registry.install(coding);
     registry.install(bot);
     registry.install(tasks);
+    registry.install(defineExtension({ name: "app-calls", tasks: [appCalls.task] }));
     registry.install(child);
     registry.install(codemode);
     let servers = mcp();
@@ -781,6 +786,7 @@ export class Agent {
     agent.#retentions = retentions;
     agent.#childExtensions = childExtensions;
     agent.#startChild = childrenTools.start;
+    agent.#appCalls = appCalls;
     agent.#childModel = (model) => routineChildModel(models, model);
     if (memory) {
       memory.attach(harness, root);
@@ -1012,6 +1018,28 @@ export class Agent {
     }
   }
 
+  async tools(): Promise<AppTool[]> {
+    this.#options.mcp?.reload();
+    await this.#options.mcp?.ready("api()", undefined);
+    const { callable } = await this.#root.agent(context);
+    return callable.filter((tool) => !this.#insideScripts(tool.name)).map(appTool);
+  }
+
+  #insideScripts(name: string): boolean {
+    return this.#options.codemode.tools.slice(1).some((tool) => tool.name === name);
+  }
+
+  async callTool(request: string, name: string, args: JsonObject): Promise<JsonValue> {
+    this.#options.mcp?.reload();
+    await this.#options.mcp?.ready(name, undefined);
+    if (this.#insideScripts(name)) throw new Error(`Tool ${name} is not available`);
+    try {
+      return await this.#appCalls.call(this.#harness, request, name, args, context);
+    } finally {
+      if (name === "screen" && this.#runInputs === undefined && !this.#background.screenRuns()) this.#releaseScreen(String(ROOT_CONVERSATION_ID));
+    }
+  }
+
   async interruptChild(child: ChildInfo): Promise<string> {
     const before = await this.#activity(Number(child.conversationId) as ConversationId);
     if (before === undefined) return `Could not read what ${child.id} does now, so nothing was interrupted.`;
@@ -1062,11 +1090,12 @@ export class Agent {
     }, context);
   }
 
-  async stopChild(id: string, by?: string): Promise<string> {
+  async stopChild(id: string, by?: string, tellMain?: (tx: Tx) => Promise<void>): Promise<string> {
     const found = await this.#root.commit(async (tx) => {
       const state = await tx.doc(Children, ROOT_CONVERSATION_ID);
       const record = Object.hasOwn(state.children, id) ? state.children[id] : undefined;
       if (!record || (by !== undefined && record.parent !== by)) return undefined;
+      if (record.stoppedAt === undefined) await tellMain?.(tx);
       const records = [record, ...descendants(state, id).map((below) => state.children[below]!)].filter((each) => !each.stopFinished);
       for (const each of records) {
         for (const reporter of stopOf(state, each).live) {

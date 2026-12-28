@@ -45,7 +45,7 @@ export class NoAddress extends Error {
   readonly controlCode = "address";
 }
 
-export const QUICK_TUNNEL_STARTING = "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.";
+export const QUICK_TUNNEL_STARTING = "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute. The first time, Pots also downloads the program for it (20 to 55 MB).";
 
 export const QUICK_TUNNEL_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see the page's content, and Cloudflare says Quick Tunnels are for testing and development.";

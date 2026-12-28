@@ -225,7 +225,7 @@ const en: Words = {
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
-  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.",
+  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute. The first time, Pots also downloads the program for it (20 to 55 MB).",
   tunnelDownloading: (progress) => `Still downloading cloudflared, the program that makes the link (${progress}). A slow connection needs some minutes for it.`,
   tunnelSetupNote:
     "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key, and can technically see it. If that matters to you, press Ctrl+C and set up in this terminal instead: pots init --terminal.",
@@ -353,7 +353,7 @@ const zh: Words = {
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
-  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。",
+  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。第一次还要下载它的程序（20 到 55 MB）。",
   tunnelDownloading: (progress) => `还在下载生成链接用的程序 cloudflared（${progress}）。网慢时要几分钟。`,
   tunnelSetupNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如密钥），技术上能看到。如果你在意，可以按 Ctrl+C，改在这个终端里设置：pots init --terminal。",
   tunnelChatNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如 bot 要的密钥），技术上能看到。如果你在意，可以在这里用 pots chat 填写这类请求。",
@@ -481,7 +481,7 @@ const pt: Words = {
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
-  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto.",
+  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto. Na primeira vez, o Pots também baixa o programa dele (20 a 55 MB).",
   tunnelDownloading: (progress) => `Ainda baixando o cloudflared, o programa que faz o link (${progress}). Em uma conexão lenta, isso leva alguns minutos.`,
   tunnelSetupNote:
     "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave, e, tecnicamente, pode ver. Se isso importa para você, aperte Ctrl+C e configure neste terminal: pots init --terminal.",

@@ -98,9 +98,11 @@ export interface Words {
   noServicePage: string;
   noServiceAfter: (reason: string) => string;
   tunnelStarting: string;
+  tunnelDownloading: (progress: string) => string;
   tunnelSetupNote: string;
   tunnelChatNote: string;
   lanNote: string;
+  unconfirmedNote: string;
   pageLost: (reason: string) => string;
   restartService: string;
   inTerminal: string;
@@ -224,12 +226,14 @@ const en: Words = {
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
   noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
-  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute.",
+  tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute. The first time, Pots also downloads the program for it (20 to 55 MB).",
+  tunnelDownloading: (progress) => `Still downloading cloudflared, the program that makes the link (${progress}). A slow connection needs some minutes for it.`,
   tunnelSetupNote:
     "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key, and can technically see it. If that matters to you, press Ctrl+C and set up in this terminal instead: pots init --terminal.",
   tunnelChatNote:
     "This link goes through Cloudflare's free tunnel, as many websites do: Cloudflare relays what is typed on the page, such as a key the bot asks for, and can technically see it. If that matters to you, answer such requests here with pots chat.",
   lanNote: "This link is plain HTTP on your local network: use it only on a network that you trust, such as your home's. What is typed on the page, such as an API key, is not encrypted.",
+  unconfirmedNote: "This link may take a few minutes to open, so wait and try again if it does not open.",
   pageLost: (reason) => `pots init cannot follow the setup page any more (${reason}). The page itself goes on; pots status shows the bot once it is made.`,
   restartService: "Restart it now (pots service restart), then open the setup page",
   inTerminal: "Set up here in the terminal",
@@ -351,10 +355,12 @@ const zh: Words = {
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
   noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
-  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。",
+  tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。第一次还要下载它的程序（20 到 55 MB）。",
+  tunnelDownloading: (progress) => `还在下载生成链接用的程序 cloudflared（${progress}）。网慢时要几分钟。`,
   tunnelSetupNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如密钥），技术上能看到。如果你在意，可以按 Ctrl+C，改在这个终端里设置：pots init --terminal。",
   tunnelChatNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如 bot 要的密钥），技术上能看到。如果你在意，可以在这里用 pots chat 填写这类请求。",
   lanNote: "这个链接是你局域网里的普通 HTTP：只在你信任的网络里用，比如家里的网络。页面上输入的内容（比如 API key）不加密。",
+  unconfirmedNote: "这个链接可能要等几分钟才能打开，打不开时等一会儿再试。",
   pageLost: (reason) => `pots init 没法再跟进设置页面（${reason}）。页面本身照常；bot 建好后，pots status 会显示它。`,
   restartService: "现在重启它（pots service restart），然后打开设置页面",
   inTerminal: "在这个终端里设置",
@@ -478,12 +484,14 @@ const pt: Words = {
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
   noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
-  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto.",
+  tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto. Na primeira vez, o Pots também baixa o programa dele (20 a 55 MB).",
+  tunnelDownloading: (progress) => `Ainda baixando o cloudflared, o programa que faz o link (${progress}). Em uma conexão lenta, isso leva alguns minutos.`,
   tunnelSetupNote:
     "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave, e, tecnicamente, pode ver. Se isso importa para você, aperte Ctrl+C e configure neste terminal: pots init --terminal.",
   tunnelChatNote:
     "Este link passa pelo túnel gratuito da Cloudflare, como muitos sites: a Cloudflare repassa o que é digitado na página, como uma chave que o bot pede, e, tecnicamente, pode ver. Se isso importa para você, responda a esses pedidos aqui com pots chat.",
   lanNote: "Este link é HTTP simples na sua rede local: use só em uma rede em que você confia, como a de casa. O que é digitado na página, como uma chave de API, não é criptografado.",
+  unconfirmedNote: "Este link pode levar alguns minutos para abrir, então espere um pouco e tente de novo se não abrir.",
   pageLost: (reason) => `O pots init não consegue mais acompanhar a página de configuração (${reason}). A página continua; pots status mostra o bot quando ele for criado.`,
   restartService: "Reiniciar agora (pots service restart) e abrir a página de configuração",
   inTerminal: "Configurar aqui no terminal",

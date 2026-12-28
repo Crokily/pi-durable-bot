@@ -5,11 +5,13 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
+import { Prompt } from "effect/cli";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
-import { pastProxy, proxyOf, usable, withoutLogin } from "../core/proxy.ts";
+import { pastProxy, proxyOf, setProxyCommand, usable, withoutLogin } from "../core/proxy.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
+import { systemProxy } from "./system-proxy.ts";
 import { words } from "./words.ts";
 
 export interface ServiceManager {
@@ -614,26 +616,41 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     return lines.join("\n");
   });
 
-export const takeProxy = Effect.gen(function* () {
-  const proxy = process.env.POTS_BOT === undefined ? proxyOf(process.env) : undefined;
-  const past = pastProxy(process.env);
-  if (!proxy || past.includes("*")) return;
-  if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(withoutLogin(proxy)));
-  const file = yield* Effect.tryPromise({
-    try: async () => (await import("../agent/models.ts")).keepPiProxy(proxy),
-    catch: (error) => userError(error instanceof Error ? error.message : String(error)),
+const askForSystemProxy = (asks: boolean) =>
+  Effect.gen(function* () {
+    const found = systemProxy();
+    if (found === undefined) return undefined;
+    const settings = yield* Effect.promise(async () => (await import("../agent/models.ts")).piSettings());
+    if (proxyOf({ https_proxy: settings().getGlobalSettings().httpProxy }) === found) return undefined;
+    const w = words();
+    if (asks) return (yield* Prompt.run(Prompt.Confirm({ message: w.useSystemProxy(found), initial: true, label: { confirm: w.yes, deny: w.no } }))) ? found : undefined;
+    yield* Console.log(w.systemProxyNotUsed(found, setProxyCommand(found)));
+    return undefined;
   });
-  if (file === undefined) return;
-  yield* Console.log(words().proxyKept(withoutLogin(proxy), file));
-  if (past.length > 0) yield* Console.log(words().noProxyNotKept(past.join(", ")));
-  if (runningGateway() === undefined) return;
-  const service = yield* Service;
-  if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);
-  const before = beforeRestart();
-  yield* service.restart();
-  yield* Console.log(words().serviceStarting);
-  yield* restarted(before);
-});
+
+export const takeProxy = (asks: boolean) =>
+  Effect.gen(function* () {
+    if (process.env.POTS_BOT !== undefined) return;
+    const past = pastProxy(process.env);
+    if (past.includes("*")) return;
+    const proxy = proxyOf(process.env) ?? (yield* askForSystemProxy(asks));
+    if (!proxy) return;
+    if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(withoutLogin(proxy)));
+    const file = yield* Effect.tryPromise({
+      try: async () => (await import("../agent/models.ts")).keepPiProxy(proxy),
+      catch: (error) => userError(error instanceof Error ? error.message : String(error)),
+    });
+    if (file === undefined) return;
+    yield* Console.log(words().proxyKept(withoutLogin(proxy), file));
+    if (past.length > 0) yield* Console.log(words().noProxyNotKept(past.join(", ")));
+    if (runningGateway() === undefined) return;
+    const service = yield* Service;
+    if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);
+    const before = beforeRestart();
+    yield* service.restart();
+    yield* Console.log(words().serviceStarting);
+    yield* restarted(before);
+  });
 
 export const sayIfItStopsAtLogout = Effect.suspend(() => {
   const command = lingerCommand();

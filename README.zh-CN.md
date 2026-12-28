@@ -227,6 +227,8 @@ irm https://pots.sh/install.ps1 | iex
 
 没有 Node.js 24 或更新版本时，脚本会装一个 Node.js 24，只给 Pots 用，你自己的 Node.js 不受影响；在 Windows 上，它还会装 Git for Windows。然后它启动 `pots init`，在浏览器里打开设置页；在服务器上，它给出一个带二维码的链接，用手机打开。想先看看脚本：[install.sh](scripts/install.sh)、[install.ps1](scripts/install.ps1)。以后要更新 Pots，运行 `pots update`。
 
+要开代理才能用 AI？先把它打开：`pots init` 会用终端里设好的代理；macOS 或 Windows 系统设置里开着的代理，它会问你要不要用（[详细说明](docs/models.md)）。
+
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
 已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。

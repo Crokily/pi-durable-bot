@@ -57,7 +57,7 @@ export const initCommand = Command.make(
 
       yield* Console.log(w.intro);
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
-      yield* takeProxy;
+      yield* takeProxy(interactive && !input.yes);
       const service = yield* Service;
       if (input.system && !input.noService && service.kind === "systemd --user" && (service.installed() || runningGateway() !== undefined)) yield* Console.log(w.systemIgnored);
       const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || Option.isSome(input.judge) || Option.isSome(input.about) || input.noChat;

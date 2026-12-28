@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ChannelHttp, ChannelRequest, ChannelResponse } from "../core/channel.ts";
+import { privateAddress } from "../core/proxy.ts";
 import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
 import { StoppedLinks } from "./stopped.ts";
@@ -24,11 +25,6 @@ export type Via = "public-url" | "quick-tunnel" | "local" | "lan";
 
 
 export const lanTimes = { checkMs: 60_000 };
-
-/** https://www.rfc-editor.org/rfc/rfc1918 https://www.rfc-editor.org/rfc/rfc3927 https://www.rfc-editor.org/rfc/rfc4193 */
-export function privateAddress(ip: string): boolean {
-  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip) || /^f[cd][0-9a-f]{2}:/i.test(ip);
-}
 
 export function lanAddress(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | undefined {
   const addresses = Object.values(interfaces)

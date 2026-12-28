@@ -11,6 +11,7 @@ import { ControlServer } from "./bot/control.ts";
 import { BOT_ID, type BotDefinition, botPaths, readDefinition } from "./bot/definition.ts";
 import { renderReleaseNotice } from "./bot/prompt.ts";
 import { BIN_DIR, BOTS_DIR, gatewayControl, PID_FILE, POTS_HOME, runningGateway, SECRETS_DIR } from "./core/home.ts";
+import { shownProxy } from "./core/proxy.ts";
 import { ReleaseWatch } from "./core/release.ts";
 import { TIME_SCALE } from "./core/time.ts";
 import { VERSION } from "./core/version.ts";
@@ -308,7 +309,8 @@ export async function runGateway(): Promise<void> {
     control = undefined;
   });
   if (stopping) return;
-  log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()] });
+  const proxy = shownProxy();
+  log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()], ...(proxy ? { proxy } : {}) });
 }
 
 async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {

@@ -94,6 +94,7 @@ export function reason(result, fallback) {
     origin: W.origin,
     "not-running": facts.name ? fill(W.notSent, facts) : fill(W.notRunningTitle, { name: facts.bot || "Pots" }),
     "no-terminal": W.failed,
+    "no-connection": facts.noConnection,
   };
   if (Object.hasOwn(words, result.code)) return words[result.code];
   // What Pots says of an input is in English; a provider's or a server's error is in its own words.

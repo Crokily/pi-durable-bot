@@ -12,7 +12,13 @@ The bot's children, which do its longer work, have the bot's model unless it cho
 
 With `off`, each group of messages is a wake of the main model, which then decides. A fast classifier keeps the messages that are not for the bot away from it, and is cheaper and quicker than the main model: Jev answers in about 0.3 seconds. With `main`, each group of messages costs one short request to the main model before the bot hears of it.
 
-**A network that needs a proxy.** The gateway sets up its network as the pi command line does: a proxy from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, or from `httpProxy` in pi's `~/.pi/agent/settings.json`, and pi's `httpIdleTimeoutMs`. Model requests, MCP servers over HTTP and the chat apps that use fetch go through it; Slack's Socket Mode and Discord's gateway connection do not.
+**A network that needs a proxy.** Set it in the terminal before the install line or `pots init`, with your proxy's address: `export https_proxy=http://127.0.0.1:7890`, or in PowerShell `$env:https_proxy="http://127.0.0.1:7890"`. A background service does not get the variables of a terminal, so `pots init` and `pots login` write the proxy of theirs as `httpProxy` into pi's `~/.pi/agent/settings.json`. The gateway, for itself and the bots' commands, and the pi command line read it there. The address starts with `http://` or `https://`; SOCKS does not work.
+
+- To change the proxy, run `pots login` in a terminal that has the new one. To stop using it, take `httpProxy` out of that file and run `pots service restart`.
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's own environment come before `httpProxy`, as in pi. On Windows the service also gets the environment variables of your account: a proxy that is there is changed there (look for "environment variables" in the Start menu). pi has no setting for `NO_PROXY`: hosts that must not go through the proxy, other than this computer itself, need `NO_PROXY` in the environment of the service. The pi command line sends `localhost` through `httpProxy` too: for a local model there, set `NO_PROXY=localhost,127.0.0.1` in the shell you start it from.
+- Model requests, MCP servers over HTTP and the chat apps that use fetch go through the proxy. Slack, Discord's gateway connection, Quick Tunnel links and what runs on this computer itself (`localhost`) do not.
+
+The gateway also takes pi's `httpIdleTimeoutMs`.
 
 Requests through OpenRouter, NVIDIA NIM and OpenCode name Pots (https://pots.sh) as the app, where pi would name itself; subscription logins send no such name.
 

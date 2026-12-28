@@ -66,7 +66,7 @@ Not sure? Take the Mac or the PC. A Linux computer with a desktop works too, wit
    irm https://pots.sh/install.ps1 | iex
    ```
 
-   If you use `https_proxy` to get online, use the commands below instead. They work in Windows PowerShell, which does not read `https_proxy` when it downloads a file. If the variable is not set yet, set it in this window with your proxy's address. For example: `$env:https_proxy = 'http://127.0.0.1:7890'`.
+   If you use `https_proxy` to get online, Windows PowerShell 5.1 needs the commands below instead. If the variable is not set yet, set it in this window with your proxy's address. For example: `$env:https_proxy = 'http://127.0.0.1:7890'`. Use an up-to-date Windows `curl.exe`, or use the usual line in PowerShell 7.
 
    ```powershell
    $installer = curl.exe -fsSL --ssl-revoke-best-effort https://pots.sh/install.ps1

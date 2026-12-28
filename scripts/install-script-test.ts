@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request, type RequestListener } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,11 +109,12 @@ const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
 if (!tarball) fail(`npm pack wrote no tarball to ${work}`);
 const pkg = join(work, tarball);
 
-const server = createServer((request, response) => {
-  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[request.url ?? ""];
+const serveScripts: RequestListener = (request, response) => {
+  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[new URL(request.url ?? "", "http://pots.test").pathname];
   if (!file) return void response.writeHead(404).end();
   response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(readFileSync(join(repo, "scripts", file)));
-});
+};
+const server = createServer(serveScripts);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -175,6 +176,40 @@ function page(url: URL, method: string, path: string, body?: unknown, cookie?: s
     req.on("error", reject);
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
+}
+
+async function startProxy(user: string, password: string): Promise<{ address: string; tunnels: Set<string>; close: () => void }> {
+  const login = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+  const tunnels = new Set<string>();
+  const proxy = createServer((request, response) => {
+    if (request.headers["proxy-authorization"] === login) serveScripts(request, response);
+    else response.writeHead(407, { "proxy-authenticate": 'Basic realm="test"' }).end();
+  });
+  proxy.on("connect", (request, socket, head) => {
+    socket.on("error", () => {});
+    if (request.headers["proxy-authorization"] !== login) return void socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="test"\r\nContent-Length: 0\r\n\r\n');
+    const target = request.url ?? "";
+    if (target !== "nodejs.org:443" && target !== "registry.npmjs.org:443") {
+      return void socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    }
+    tunnels.add(target);
+    const out = connect(443, target.slice(0, -4), () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      out.write(head);
+      out.pipe(socket).pipe(out);
+    });
+    out.on("error", () => socket.destroy());
+    socket.on("close", () => out.destroy());
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  return {
+    address: `http://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    tunnels,
+    close: () => {
+      proxy.close();
+      proxy.closeAllConnections();
+    },
+  };
 }
 
 async function onThePage(opened: string): Promise<void> {
@@ -283,6 +318,13 @@ if (!windows) {
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
+
+  const proxy = await startProxy("user", "p%w:@");
+  const behindProxy = { ...clean, http_proxy: proxy.address, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
+  const throughProxy = await powershell(`$installer = curl.exe -fsSL --ssl-revoke-best-effort http://pots.test/install.ps1; if ($LASTEXITCODE -eq 0) { iex ($installer -join "\`n") }`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
+  check(throughProxy.includes("There is no terminal here, so pots init did not run."), "with a proxy in https_proxy, the script did not get to pots init");
+  for (const host of ["nodejs.org:443", "registry.npmjs.org:443"]) check(proxy.tunnels.has(host), `the script did not reach ${host} through the proxy in https_proxy`);
+  proxy.close();
 }
 
 await model.close();

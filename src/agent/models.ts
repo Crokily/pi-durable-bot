@@ -263,28 +263,41 @@ interface PiStorage {
   withLock(scope: "global", change: (current: string | undefined) => string | undefined): void;
 }
 
-export async function keepPiProxy(httpProxy: string): Promise<string | undefined> {
+type PiProxySave =
+  | { file: string; outcome: "kept" | "invalid-json" | "access-denied" }
+  | { file: string; outcome: "unavailable"; code?: string };
+
+export async function keepPiProxy(httpProxy: string): Promise<PiProxySave | undefined> {
   const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
   const { FileSettingsStorage } = (await import(piModule("./core/settings-manager.js"))) as { FileSettingsStorage: new (cwd: string, agentDir: string) => PiStorage };
-  const file = join(getAgentDir(), "settings.json");
-  let changed = false;
-  new FileSettingsStorage(process.cwd(), getAgentDir()).withLock("global", (current) => {
-    let settings: { httpProxy?: unknown };
-    try {
-      settings = current?.trim() ? JSON.parse(current.replace(/^\uFEFF/, "")) : {};
-    } catch (error) {
-      throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (settings.httpProxy === httpProxy) return undefined;
-    changed = true;
-    if (hasLogin(httpProxy)) {
-      mkdirSync(getAgentDir(), { recursive: true });
-      writeFileSync(file, current ?? "", { mode: 0o600 });
-      chmodSync(file, 0o600);
-    }
-    return `${JSON.stringify({ ...settings, httpProxy }, null, 2)}\n`;
-  });
-  return changed ? file : undefined;
+  const agentDir = getAgentDir();
+  const file = join(agentDir, "settings.json");
+  let result: PiProxySave | undefined;
+  try {
+    new FileSettingsStorage(process.cwd(), agentDir).withLock("global", (current) => {
+      let settings: { httpProxy?: unknown } | undefined;
+      try {
+        settings = current?.trim() ? JSON.parse(current.replace(/^\uFEFF/, "")) : {};
+      } catch {}
+      if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+        result = { file, outcome: "invalid-json" };
+        return undefined;
+      }
+      if (settings.httpProxy === httpProxy) return undefined;
+      if (hasLogin(httpProxy)) {
+        mkdirSync(agentDir, { recursive: true });
+        writeFileSync(file, current ?? "", { mode: 0o600 });
+        chmodSync(file, 0o600);
+      }
+      result = { file, outcome: "kept" };
+      return `${JSON.stringify({ ...settings, httpProxy }, null, 2)}\n`;
+    });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") return { file, outcome: "access-denied" };
+    return { file, outcome: "unavailable", code };
+  }
+  return result;
 }
 
 const SETTINGS_MS = 5_000;

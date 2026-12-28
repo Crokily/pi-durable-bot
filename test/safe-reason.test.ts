@@ -9,6 +9,12 @@ describe("safeReason", () => {
     expect(reason).toBe("401 Incorrect API key provided: …");
   });
 
+  it("removes a part of a pasted code or address that the provider echoes", () => {
+    const typed = ["authcode-77#state-1234567", "http://localhost:53692/callback?code=authcode-88&state=state-7654321"];
+    expect(safeReason('400 {"error":{"message":"Invalid code: authcode-77"}}', typed)).toBe("400 Invalid code: …");
+    expect(safeReason('400 {"error":{"message":"authcode-88 and state-7654321 do not match"}}', typed)).toBe("400 … and … do not match");
+  });
+
   it("removes strings that look like keys", () => {
     expect(safeReason("401 bad key sk-proj-abcdefghijklmnop")).toBe("401 bad key …");
     expect(safeReason(`token ${"a".repeat(40)} refused`)).toBe("token … refused");

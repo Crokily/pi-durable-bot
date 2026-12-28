@@ -40,6 +40,10 @@ export interface Words {
   providerRefusedKey: string;
   noConnection: (proxy: string | undefined, set: string) => string;
   proxyKept: (proxy: string, file: string) => string;
+  proxyNotKept: (file: string, reason: string) => string;
+  proxySettingsInvalid: string;
+  proxySettingsDenied: string;
+  proxySettingsUnavailable: (code: string | undefined) => string;
   noProxyNotKept: (hosts: string) => string;
   proxyNeedsRestart: string;
   proxyNotUsable: (proxy: string) => string;
@@ -174,6 +178,10 @@ const en: Words = {
       ? `this computer cannot connect to the provider through the proxy ${proxy}. Check that the proxy is on. To use another one, run ${set} here, with its address, and then this pots command again.`
       : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
   proxyKept: (proxy, file) => `The address of the proxy, ${proxy}, is now kept for Pots in ${file}, which the pi command line reads too.`,
+  proxyNotKept: (file, reason) => `Pots could not save the proxy in ${file}. ${reason} Set httpProxy where you manage pi's settings, or set https_proxy for the Pots background service.`,
+  proxySettingsInvalid: "The file is not a valid JSON object. Fix the file and run this command again.",
+  proxySettingsDenied: "Pots does not have permission to change the file.",
+  proxySettingsUnavailable: (code) => `Pots could not read or write the file${code ? ` (${code})` : ""}.`,
   noProxyNotKept: (hosts) => `NO_PROXY of this terminal also names ${hosts}. Pots does not keep that, so in the background it can go through the proxy to those too.`,
   proxyNeedsRestart: "Restart the gateway that runs: it reads the address when it starts.",
   proxyNotUsable: (proxy) => `This terminal uses the proxy ${proxy}. In the background, Pots can use an http:// or https:// proxy, but not this one. If it needs the proxy, set https_proxy and http_proxy to such an address of it and run this command again. In a password, write % as %25 and @ as %40.`,
@@ -310,6 +318,10 @@ const zh: Words = {
       ? `这台电脑通过代理 ${proxy} 连不上服务商。请确认代理已打开。要换代理，请先在这里运行 ${set}（换成新的代理地址），再运行一次这个 pots 命令。`
       : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
   proxyKept: (proxy, file) => `已经替 Pots 把代理地址 ${proxy} 记在 ${file} 里，pi 命令行也会读这个文件。`,
+  proxyNotKept: (file, reason) => `Pots 没有把代理地址存到 ${file}。${reason}请在你管理 pi 设置的地方设定 httpProxy，或为 Pots 后台服务设定 https_proxy。`,
+  proxySettingsInvalid: "文件内容不是有效的 JSON 对象。请修好文件，再运行一次这个命令。",
+  proxySettingsDenied: "Pots 没有权限修改这个文件。",
+  proxySettingsUnavailable: (code) => `Pots 无法读取或写入这个文件${code ? `（${code}）` : ""}。`,
   noProxyNotKept: (hosts) => `这个终端的 NO_PROXY 里还有 ${hosts}。Pots 不保存这一项，所以在后台运行时，访问它们也可能走代理。`,
   proxyNeedsRestart: "请重启正在运行的网关：它启动时才读这个地址。",
   proxyNotUsable: (proxy) => `这个终端用的是代理 ${proxy}。Pots 在后台运行时能用 http:// 或 https:// 地址的代理，用不了这一个。如果它需要代理，请把 https_proxy 和 http_proxy 都设成代理的这种地址，再运行一次这个命令。密码里的 % 要写成 %25，@ 要写成 %40。`,
@@ -444,6 +456,10 @@ const pt: Words = {
       ? `este computador não consegue se conectar ao provedor pelo proxy ${proxy}. Confira se o proxy está ligado. Para usar outro, execute ${set} aqui, com o endereço dele, e depois este comando do pots de novo.`
       : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
   proxyKept: (proxy, file) => `O endereço do proxy, ${proxy}, agora fica guardado para o Pots em ${file}, que o pi na linha de comando também lê.`,
+  proxyNotKept: (file, reason) => `O Pots não conseguiu salvar o proxy em ${file}. ${reason} Defina httpProxy onde você gerencia as configurações do pi ou defina https_proxy para o serviço do Pots em segundo plano.`,
+  proxySettingsInvalid: "O arquivo não contém um objeto JSON válido. Corrija o arquivo e execute este comando de novo.",
+  proxySettingsDenied: "O Pots não tem permissão para alterar o arquivo.",
+  proxySettingsUnavailable: (code) => `O Pots não conseguiu ler ou gravar o arquivo${code ? ` (${code})` : ""}.`,
   noProxyNotKept: (hosts) => `O NO_PROXY deste terminal também tem ${hosts}. O Pots não guarda isso, então em segundo plano ele pode passar pelo proxy para esses também.`,
   proxyNeedsRestart: "Reinicie o gateway que está rodando: ele lê o endereço quando inicia.",
   proxyNotUsable: (proxy) => `Este terminal usa o proxy ${proxy}. Em segundo plano, o Pots pode usar um proxy http:// ou https://, mas não este. Se ele precisa do proxy, defina https_proxy e http_proxy com um endereço assim e execute este comando de novo. Na senha, escreva % como %25 e @ como %40.`,

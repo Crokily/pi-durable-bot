@@ -619,12 +619,16 @@ export const takeProxy = Effect.gen(function* () {
   const past = pastProxy(process.env);
   if (!proxy || past.includes("*")) return;
   if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(withoutLogin(proxy)));
-  const file = yield* Effect.tryPromise({
+  const saved = yield* Effect.tryPromise({
     try: async () => (await import("../agent/models.ts")).keepPiProxy(proxy),
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
-  if (file === undefined) return;
-  yield* Console.log(words().proxyKept(withoutLogin(proxy), file));
+  if (saved === undefined) return;
+  const w = words();
+  if (saved.outcome === "invalid-json") return yield* Console.error(w.proxyNotKept(saved.file, w.proxySettingsInvalid));
+  if (saved.outcome === "access-denied") return yield* Console.error(w.proxyNotKept(saved.file, w.proxySettingsDenied));
+  if (saved.outcome === "unavailable") return yield* Console.error(w.proxyNotKept(saved.file, w.proxySettingsUnavailable(saved.code)));
+  yield* Console.log(w.proxyKept(withoutLogin(proxy), saved.file));
   if (past.length > 0) yield* Console.log(words().noProxyNotKept(past.join(", ")));
   if (runningGateway() === undefined) return;
   const service = yield* Service;

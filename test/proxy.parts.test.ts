@@ -77,7 +77,7 @@ describe("pi's setting httpProxy", () => {
   const mode = () => statSync(file()).mode & 0o777;
 
   it("is written where there was no file, and once", async () => {
-    expect(await keepPiProxy("http://127.0.0.1:7890")).toBe(file());
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toEqual({ file: file(), outcome: "kept" });
     expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({ httpProxy: "http://127.0.0.1:7890" });
     expect(await keepPiProxy("http://127.0.0.1:7890")).toBeUndefined();
     expect(SettingsManager.create(agent).getGlobalSettings().httpProxy).toBe("http://127.0.0.1:7890");
@@ -87,7 +87,7 @@ describe("pi's setting httpProxy", () => {
     mkdirSync(agent);
     writeFileSync(file(), `\uFEFF${JSON.stringify({ theme: "light", httpProxy: "http://127.0.0.1:1080" })}`);
     const pi = SettingsManager.create(agent);
-    expect(await keepPiProxy("http://127.0.0.1:7890")).toBe(file());
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toEqual({ file: file(), outcome: "kept" });
     pi.setTheme("dark");
     await pi.flush();
     expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({ theme: "dark", httpProxy: "http://127.0.0.1:7890" });
@@ -109,11 +109,11 @@ describe("pi's setting httpProxy", () => {
     expect(mode()).toBe(0o600);
   });
 
-  it("leaves a file that is not JSON as it is, and names it", async () => {
+  it.each(["{ theme: dark }", "null", "[]"])("leaves pi settings that are not a JSON object as they are: %s", async (settings) => {
     mkdirSync(agent);
-    writeFileSync(file(), "{ theme: dark }");
-    await expect(keepPiProxy("http://127.0.0.1:7890")).rejects.toThrow(`${file()} is not valid JSON`);
-    expect(readFileSync(file(), "utf8")).toBe("{ theme: dark }");
+    writeFileSync(file(), settings);
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toEqual({ file: file(), outcome: "invalid-json" });
+    expect(readFileSync(file(), "utf8")).toBe(settings);
   });
 });
 

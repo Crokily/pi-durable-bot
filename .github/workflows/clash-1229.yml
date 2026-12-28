@@ -1,0 +1,41 @@
+name: Isolated Clash candidate test
+
+on:
+  push:
+    branches: [lab/clash-1229-standard]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clash-1229-standard
+  cancel-in-progress: false
+
+jobs:
+  clash:
+    if: github.repository == 'Crokily/pi-durable-bot' && github.event.created && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install runner tools and prepare the TUN device
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tmux ripgrep jq dnsutils iproute2 iptables
+          if ! test -c /dev/net/tun; then
+            sudo modprobe tun || true
+            sudo install -d -m 0755 /dev/net
+            test -c /dev/net/tun || sudo mknod -m 0600 /dev/net/tun c 10 200
+          fi
+          test -x /usr/bin/google-chrome
+          sudo docker pull node:24-bookworm
+          sudo docker build -t pots-clash-1229-systemd:local .clash-lab
+      - name: Pack the exact parent tree and test both modes
+        run: bash .clash-lab/ci.sh

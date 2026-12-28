@@ -178,8 +178,9 @@ function page(url: URL, method: string, path: string, body?: unknown, cookie?: s
   });
 }
 
-async function startProxy(user: string, password: string): Promise<{ address: string; close: () => void }> {
+async function startProxy(user: string, password: string): Promise<{ address: string; tunnels: Set<string>; close: () => void }> {
   const login = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+  const tunnels = new Set<string>();
   const proxy = createServer((request, response) => {
     if (request.headers["proxy-authorization"] === login) serveScripts(request, response);
     else response.writeHead(407, { "proxy-authenticate": 'Basic realm="test"' }).end();
@@ -187,6 +188,7 @@ async function startProxy(user: string, password: string): Promise<{ address: st
   proxy.on("connect", (request, socket, head) => {
     socket.on("error", () => {});
     if (request.headers["proxy-authorization"] !== login) return void socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="test"\r\nContent-Length: 0\r\n\r\n');
+    tunnels.add(request.url!);
     const [host, port] = request.url!.split(":");
     const out = connect(Number(port), host, () => {
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
@@ -199,6 +201,7 @@ async function startProxy(user: string, password: string): Promise<{ address: st
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
   return {
     address: `http://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    tunnels,
     close: () => {
       proxy.close();
       proxy.closeAllConnections();
@@ -287,19 +290,6 @@ if (!windows) {
     return must("powershell.exe", ["-NoProfile", ...options, "-Command", command], own);
   };
   await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
-
-  const proxy = await startProxy("user", "p%w:@");
-  const behindProxy = { ...clean, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
-  const blocked = [join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), join(behindProxy.POTS_HOME, "node", "node.exe")];
-  await powershell(blocked.map((program) => `New-NetFirewallRule -DisplayName 'Pots test' -Direction Outbound -Action Block -Program '${program}'`).join("; "), process.env);
-  await powershell("try { irm https://nodejs.org/dist/index.json | Out-Null; exit 1 } catch { exit 0 }", clean);
-  const credential = "(New-Object PSCredential user, (ConvertTo-SecureString 'p%w:@' -AsPlainText -Force))";
-  const throughProxy = await powershell(`irm -Proxy $env:https_proxy -ProxyCredential ${credential} http://pots.test/install.ps1 | iex`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
-  check(/Node\.js v24\.\d+\.\d+ \(installed in .*behind-proxy\\node\)/.test(throughProxy), "with only the proxy in https_proxy, the script did not install Node.js");
-  check(throughProxy.includes("There is no terminal here, so pots init did not run."), "with only the proxy in https_proxy, the script did not get to pots init");
-  await powershell("Remove-NetFirewallRule -DisplayName 'Pots test'", process.env);
-  proxy.close();
-
   const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean, ["-ExecutionPolicy", "Bypass"]);
   check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");
   check(installed.includes("There is no terminal here, so pots init did not run."), "the script did not say that pots init did not run");
@@ -325,6 +315,14 @@ if (!windows) {
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
+
+  const proxy = await startProxy("user", "p%w:@");
+  const behindProxy = { ...clean, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
+  const credential = "(New-Object PSCredential user, (ConvertTo-SecureString 'p%w:@' -AsPlainText -Force))";
+  const throughProxy = await powershell(`irm -Proxy $env:https_proxy -ProxyCredential ${credential} http://pots.test/install.ps1 | iex`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
+  check(throughProxy.includes("There is no terminal here, so pots init did not run."), "with a proxy in https_proxy, the script did not get to pots init");
+  for (const host of ["nodejs.org:443", "registry.npmjs.org:443"]) check(proxy.tunnels.has(host), `the script did not reach ${host} through the proxy in https_proxy`);
+  proxy.close();
 }
 
 await model.close();

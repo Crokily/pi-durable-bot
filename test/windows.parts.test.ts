@@ -10,7 +10,7 @@ import { deflateRawSync } from "node:zlib";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScreenLeases } from "../src/agent/screen.ts";
 import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from "../src/pages/rfb.ts";
-import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests, writeAdminLauncher } from "../src/windows/admin.ts";
+import { adminDir, adminTaskProblem, isElevated, registrationScript, runAsAdmin, runThroughTask, serveRequests, setupAdmin, writeAdminLauncher } from "../src/windows/admin.ts";
 import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
 import { wscriptArguments } from "../src/windows/launcher.ts";
 import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
@@ -204,6 +204,43 @@ describe("pots admin's requests", () => {
     expect(text).toContain(`shell.Run(${JSON.stringify(`"${process.execPath}" "${entry}" admin --serve`)}, 0, true)`);
     expect(text).toContain(`.Item("POTS_HOME") = ${JSON.stringify(home)};`);
     expect(registrationScript(launcher, [])).toContain(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '//Nologo //E:JScript "${launcher}"'`);
+  });
+
+  describe.skipIf(process.platform === "win32")("on a Windows without VBScript", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    let calls: string;
+    const taskShows = (xml: string | Buffer | undefined) => {
+      const tools = temp();
+      calls = join(tools, "calls");
+      if (xml !== undefined) writeFileSync(join(tools, "xml"), xml);
+      writeFileSync(join(tools, "schtasks"), `#!/bin/sh\necho "$*" >> '${calls}'\ncase "$*" in *xml) exec /bin/cat '${join(tools, "xml")}';; esac\n`, { mode: 0o755 });
+      vi.stubEnv("PATH", tools);
+      windowsFolder(false);
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    };
+    afterEach(() => void Object.defineProperty(process, "platform", platform));
+    const xml = (args: string) => `<?xml version="1.0" encoding="UTF-16"?>\r\n<Exec><Command>wscript.exe</Command><Arguments>${args}</Arguments></Exec>`;
+    const vbs = xml('"C:\\Users\\me\\.pots\\bin\\admin.vbs"');
+    const js = xml(wscriptArguments("C:\\Users\\me\\.pots\\bin\\admin.js"));
+
+    it.each([
+      ["runs a .vbs file", vbs],
+      ["runs a .vbs file, in UTF-16", Buffer.from(`\ufeff${vbs}`, "utf16le")],
+      ["cannot be read", undefined],
+    ])("does not start a task that %s, and says how to make it again", async (_, shown) => {
+      taskShows(shown);
+      await expect(runAsAdmin(["whoami"], { home })).rejects.toThrow("pots admin --setup makes the task again, without VBScript");
+      await setupAdmin(() => {}, home);
+      expect(readFileSync(calls, "utf8")).not.toContain("/run");
+    });
+
+    it.each([
+      ["one byte a character", js],
+      ["UTF-16", Buffer.from(`\ufeff${js}`, "utf16le")],
+    ])("uses a task that names the JScript engine, shown in %s", (_, shown) => {
+      taskShows(shown);
+      expect(adminTaskProblem()).toBeUndefined();
+    });
   });
 
   it.runIf(process.platform === "win32" && isElevated())("serves a request through the JScript launcher, with a home whose name is not ASCII", async () => {

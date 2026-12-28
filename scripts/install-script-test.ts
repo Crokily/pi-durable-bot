@@ -305,6 +305,11 @@ if (!windows) {
   check((await powershell("(Get-Command pots).Source", newProgramEnv)).trim().toLowerCase() === join(potsDir, "bin", "pots.ps1").toLowerCase(), "a new PowerShell does not run pots.ps1");
   check((await must("cmd.exe", ["/d", "/c", "pots --version"], newProgramEnv)).includes("pots v"), "a new cmd does not find pots");
 
+  const named = { ...newProgramEnv, POTS_HOME: join(work, "张三", ".pots"), POTS_NO_INIT: "1" };
+  check(!(await powershell(`irm ${site}/install.ps1 | iex`, named, ["-ExecutionPolicy", "Bypass"])).includes("Pots install:"), "the script failed in a home whose path is not ASCII");
+  const chinese = spawnSync("cmd.exe", ["/d", "/s", "/c", `"chcp 936 >nul && cmd /d /s /c ""${join(named.POTS_HOME, "bin", "pots.cmd")}" --version""`], { env: named, encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true });
+  check(chinese.status === 0 && chinese.stdout.includes("pots v"), `pots does not run in a Chinese cmd and a home whose path is not ASCII: ${chinese.stdout}${chinese.stderr}`);
+
   const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
   await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], newProgramEnv);
   await waitForBot(pots, newProgramEnv, "ci");

@@ -1,0 +1,23 @@
+import { rmSync, symlinkSync } from "node:fs";
+import { win32 } from "node:path";
+
+const ascii = (text: string) => /^[\x00-\x7f]*$/.test(text);
+
+function nameInAscii(file: string, bin: string, junction: string): string {
+  if (ascii(file)) return file;
+  const fromBin = win32.relative(bin, file);
+  if (ascii(fromBin)) return `%~dp0${fromBin}`;
+  const link = win32.join(bin, junction);
+  try {
+    rmSync(link, { force: true });
+    symlinkSync(win32.dirname(file), link, "junction");
+  } catch {
+    return file;
+  }
+  return `%~dp0${junction}\\${win32.basename(file)}`;
+}
+
+/** cmd reads a batch file in the code page of its console, and code pages agree only on ASCII: https://learn.microsoft.com/en-us/windows/win32/intl/code-pages */
+export function potsCmd(bin: string, node: string, entry: string): string {
+  return `@"${nameInAscii(node, bin, "pots-node")}" "${nameInAscii(entry, bin, "pots-cli")}" %*\r\n`;
+}

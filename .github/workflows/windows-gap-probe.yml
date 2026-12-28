@@ -1,0 +1,39 @@
+name: Windows VBScript feature probe
+on:
+  push:
+    branches: [evidence/windows-gaps-fod]
+permissions:
+  contents: read
+jobs:
+  feature:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture
+          $dll = Join-Path $env:SystemRoot 'System32\vbscript.dll'
+          Write-Host "Before: Test-Path $dll = $(Test-Path $dll)"
+          $features = @(Get-WindowsCapability -Online | Where-Object { $_.Name -match 'VBScript' })
+          $features | Format-List Name, State
+          if (-not $features -and (Test-Path $dll)) { throw 'The DLL is present, but DISM lists no VBScript Feature on Demand' }
+          foreach ($f in ($features | Where-Object State -eq Installed)) {
+            $result = Remove-WindowsCapability -Online -Name $f.Name -ErrorAction Stop
+            $result | Format-List
+          }
+          Get-WindowsCapability -Online | Where-Object { $_.Name -match 'VBScript' } | Format-List Name, State
+          Write-Host "After: Test-Path $dll = $(Test-Path $dll)"
+          if (Test-Path $dll) { throw 'Windows did not remove System32\vbscript.dll' }
+          $vbs = Join-Path $env:RUNNER_TEMP 'test.vbs'
+          Set-Content -Encoding Unicode $vbs 'WScript.Quit 0'
+          & cscript.exe //Nologo //E:VBScript $vbs
+          if ($LASTEXITCODE -eq 0) { throw 'VBScript still runs' }
+          $js = Join-Path $env:RUNNER_TEMP 'test.js'
+          Set-Content -Encoding Unicode $js 'WScript.Quit(0);'
+          & cscript.exe //Nologo //E:JScript $js
+          if ($LASTEXITCODE -ne 0) { throw 'JScript does not run' }

@@ -40,6 +40,8 @@ export interface Words {
   providerRefusedKey: string;
   noConnection: (proxy: string | undefined, set: string) => string;
   proxyKept: (proxy: string, file: string) => string;
+  useSystemProxy: (proxy: string) => string;
+  systemProxyNotUsed: (proxy: string, set: string) => string;
   proxyNotKept: (file: string, reason: string) => string;
   proxySettingsInvalid: string;
   proxySettingsDenied: string;
@@ -180,6 +182,8 @@ const en: Words = {
       ? `this computer cannot connect to the provider through the proxy ${proxy}. Check that the proxy is on. To use another one, run ${set} here, with its address, and then this pots command again.`
       : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
   proxyKept: (proxy, file) => `The address of the proxy, ${proxy}, is now kept for Pots in ${file}, which the pi command line reads too.`,
+  useSystemProxy: (proxy) => `This computer's settings have a proxy, ${proxy}. Should Pots use it too?`,
+  systemProxyNotUsed: (proxy, set) => `This computer's settings have a proxy, ${proxy}. Pots has not kept it. If Pots should use it, run ${set} and then this command again.`,
   proxyNotKept: (file, reason) => `Pots could not save the proxy in ${file}. ${reason} Set httpProxy where you manage pi's settings, or set https_proxy for the Pots background service.`,
   proxySettingsInvalid: "The file is not a valid JSON object. Fix the file and run this command again.",
   proxySettingsDenied: "Pots does not have permission to change the file.",
@@ -322,6 +326,8 @@ const zh: Words = {
       ? `这台电脑通过代理 ${proxy} 连不上服务商。请确认代理已打开。要换代理，请先在这里运行 ${set}（换成新的代理地址），再运行一次这个 pots 命令。`
       : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
   proxyKept: (proxy, file) => `已经替 Pots 把代理地址 ${proxy} 记在 ${file} 里，pi 命令行也会读这个文件。`,
+  useSystemProxy: (proxy) => `这台电脑的系统设置里开着代理 ${proxy}。要让 Pots 也用它吗？`,
+  systemProxyNotUsed: (proxy, set) => `这台电脑的系统设置里开着代理 ${proxy}，没有替 Pots 记下它。要让 Pots 也用它，请运行 ${set}，再运行一次这个命令。`,
   proxyNotKept: (file, reason) => `Pots 没有把代理地址存到 ${file}。${reason}请在你管理 pi 设置的地方设定 httpProxy，或为 Pots 后台服务设定 https_proxy。`,
   proxySettingsInvalid: "文件内容不是有效的 JSON 对象。请修好文件，再运行一次这个命令。",
   proxySettingsDenied: "Pots 没有权限修改这个文件。",
@@ -462,6 +468,8 @@ const pt: Words = {
       ? `este computador não consegue se conectar ao provedor pelo proxy ${proxy}. Confira se o proxy está ligado. Para usar outro, execute ${set} aqui, com o endereço dele, e depois este comando do pots de novo.`
       : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
   proxyKept: (proxy, file) => `O endereço do proxy, ${proxy}, agora fica guardado para o Pots em ${file}, que o pi na linha de comando também lê.`,
+  useSystemProxy: (proxy) => `As configurações deste computador têm um proxy, ${proxy}. O Pots deve usá-lo também?`,
+  systemProxyNotUsed: (proxy, set) => `As configurações deste computador têm um proxy, ${proxy}. O Pots não o guardou. Para o Pots usá-lo também, execute ${set} e depois este comando de novo.`,
   proxyNotKept: (file, reason) => `O Pots não conseguiu salvar o proxy em ${file}. ${reason} Defina httpProxy onde você gerencia as configurações do pi ou defina https_proxy para o serviço do Pots em segundo plano.`,
   proxySettingsInvalid: "O arquivo não contém um objeto JSON válido. Corrija o arquivo e execute este comando de novo.",
   proxySettingsDenied: "O Pots não tem permissão para alterar o arquivo.",

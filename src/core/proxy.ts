@@ -51,7 +51,7 @@ export function tidyProxy(env: NodeJS.ProcessEnv): void {
   }
 }
 
-export const setProxyCommand = process.platform === "win32" ? `$env:https_proxy="${EXAMPLE}"` : `export https_proxy=${EXAMPLE}`;
+export const setProxyCommand = (proxy = EXAMPLE): string => (process.platform === "win32" ? `$env:https_proxy="${proxy}"` : `export https_proxy=${proxy}`);
 
 /** https://www.rfc-editor.org/rfc/rfc1918 https://www.rfc-editor.org/rfc/rfc3927 https://www.rfc-editor.org/rfc/rfc4193 */
 export function privateAddress(ip: string): boolean {

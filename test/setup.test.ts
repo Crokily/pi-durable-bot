@@ -359,7 +359,7 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
       expect(await run(["init", "--link"], {}, "/i/")).not.toContain("proxy");
       expect(await used()).toBeUndefined();
       const screen = await run(["init", "--link"], { https_proxy: "mia:secret@proxy.test:8080", no_proxy: ".test" }, "/i/");
-      expect(screen).toContain(`This terminal uses the proxy http://proxy.test:8080. Pots now uses it too, also in the background. It is kept in ${settings}, which Pots shares with the pi command line.\nNO_PROXY of this terminal also names .test. Pots does not keep that: in the background it goes through the proxy to those too.\n`);
+      expect(screen).toContain(`The address of the proxy, http://proxy.test:8080, is now kept for Pots in ${settings}, which the pi command line reads too.\nNO_PROXY of this terminal also names .test. Pots does not keep that, so in the background it can go through the proxy to those too.\n`);
       expect(await used()).toBe("http://proxy.test:8080");
       expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({ httpProxy: "http://mia:secret@proxy.test:8080" });
       expect(await run(["init", "--link"], { https_proxy: "socks5h://127.0.0.1:1080" }, "/i/")).toContain("This terminal uses the proxy socks5h://127.0.0.1:1080. In the background, Pots can use an http:// or https:// proxy, but not this one.");

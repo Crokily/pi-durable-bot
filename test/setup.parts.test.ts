@@ -644,9 +644,9 @@ describe("a provider that the computer Pots runs on cannot connect to", () => {
     const setup = (lang: "en" | "zh") => said(renderSetupPage({ person: "mia", local: false }, { lang, others: [] }));
     expect(setup("en")).toBe(`The computer Pots runs on can’t connect to this provider. If that computer needs a proxy, run ${setProxy} in its terminal, with your proxy’s address, and then run pots init there.`);
     vi.stubEnv("https_proxy", "http://mia:secret@127.0.0.1:7897");
-    expect(setup("zh")).toBe(`Pots 所在的电脑通过代理 http://127.0.0.1:7897 连不上这家服务商。请确认代理已打开。要换代理，请在那台电脑的终端里运行 ${setProxy}（换成新的代理地址），再在那里运行 pots init。`);
+    expect(setup("zh")).toBe(`Pots 所在的电脑通过代理 http://127.0.0.1:7897 连不上这家服务商。请确认代理已打开。如果代理地址变了，请在那台电脑的终端里运行 ${setProxy}（换成新的地址），再在那里运行 pots init，它会替 Pots 记下新地址。`);
     const login = renderLoginPage({ state: "open", text: "", provider: null } as unknown as Parameters<typeof renderLoginPage>[0], "Ada", { lang: "en", minutes: 15 });
-    expect(said(login)).toMatch(/ and then run pots login there\.$/);
+    expect(said(login)).toMatch(/ and then run pots login there: it keeps the new address for Pots\.$/);
   });
 });
 

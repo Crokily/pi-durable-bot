@@ -317,9 +317,8 @@ if (!windows) {
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
 
   const proxy = await startProxy("user", "p%w:@");
-  const behindProxy = { ...clean, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
-  const credential = "(New-Object PSCredential user, (ConvertTo-SecureString 'p%w:@' -AsPlainText -Force))";
-  const throughProxy = await powershell(`irm -Proxy $env:https_proxy -ProxyCredential ${credential} http://pots.test/install.ps1 | iex`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
+  const behindProxy = { ...clean, http_proxy: proxy.address, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
+  const throughProxy = await powershell(`$installer = curl.exe -fsSL --ssl-revoke-best-effort http://pots.test/install.ps1; if ($LASTEXITCODE -eq 0) { iex ($installer -join "\`n") }`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
   check(throughProxy.includes("There is no terminal here, so pots init did not run."), "with a proxy in https_proxy, the script did not get to pots init");
   for (const host of ["nodejs.org:443", "registry.npmjs.org:443"]) check(proxy.tunnels.has(host), `the script did not reach ${host} through the proxy in https_proxy`);
   proxy.close();

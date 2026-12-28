@@ -192,7 +192,14 @@
   # The pots command for this Node.js, first on PATH: pots.cmd as the gateway writes it at each start, and pots.ps1 for
   # PowerShell, where a .cmd asks "Terminate batch job?" after Ctrl+C.
   New-Item -ItemType Directory -Force $binDir | Out-Null
-  [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
+  $writer = Join-Path (Split-Path $entry) 'pots-cmd.js'
+  if (Test-Path $writer) {
+    & $node $writer $binDir $node $entry
+    if ($LASTEXITCODE -ne 0) { Fail "could not write $(Join-Path $binDir 'pots.cmd')" }
+  } else {
+    # A version from before pots-cmd.js.
+    [IO.File]::WriteAllText((Join-Path $binDir 'pots.cmd'), "@`"$node`" `"$entry`" %*`r`n")
+  }
   # With a byte order mark: Windows PowerShell reads a script without one in the old code page, and the paths may have
   # letters outside ASCII, such as a user's name.
   [IO.File]::WriteAllText((Join-Path $binDir 'pots.ps1'), "& `"$node`" `"$entry`" @args`r`nexit `$LASTEXITCODE`r`n", (New-Object Text.UTF8Encoding $true))

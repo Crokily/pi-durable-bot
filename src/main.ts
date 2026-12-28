@@ -18,6 +18,7 @@ import { PageHost } from "./pages/host.ts";
 import { openSetupStore } from "./pages/setup-store.ts";
 import { SETTINGS_FILE } from "./pages/settings.ts";
 import type { WindowsLock } from "./windows/lock.ts";
+import { potsCmd } from "./windows/pots-cmd.ts";
 import type { PotsVnc } from "./windows/ultravnc.ts";
 
 const SCAN_MS = 5_000;
@@ -48,7 +49,7 @@ function writePotsCommand(): string {
    */
   const admin = process.platform === "win32" ? `[ "$1" = admin ] && export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'\n` : "";
   writeFileSync(command, `#!/bin/sh\n${admin}exec "${path(process.execPath)}" "${path(potsEntry)}" "$@"\n`, { mode: 0o755 });
-  if (process.platform === "win32") writeFileSync(`${command}.cmd`, `@"${process.execPath}" "${potsEntry}" %*\r\n`);
+  if (process.platform === "win32") writeFileSync(`${command}.cmd`, potsCmd(BIN_DIR, process.execPath, potsEntry));
   return command;
 }
 

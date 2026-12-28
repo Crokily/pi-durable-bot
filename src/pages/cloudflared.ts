@@ -37,7 +37,7 @@ const ASSETS: Record<string, Asset> = {
 };
 
 const RELEASES = "https://github.com/cloudflare/cloudflared/releases/download";
-const DOWNLOAD_MS = 5 * 60_000;
+const STALL_MS = 60_000;
 
 const programName = (platform: NodeJS.Platform) => (platform === "win32" ? "cloudflared.exe" : "cloudflared");
 
@@ -60,7 +60,19 @@ export interface DownloadOptions {
   readonly assets?: Record<string, Asset>;
   readonly print?: (message: string, data?: Record<string, unknown>) => void;
   readonly path?: string;
+  readonly signal?: AbortSignal;
+  readonly progress?: (download: Download) => void;
+  readonly stallMs?: number;
 }
+
+export interface Download {
+  readonly received: number;
+  readonly total?: number;
+}
+
+const megabytes = (bytes: number) => Math.round(bytes / 1_000_000);
+
+export const downloaded = ({ received, total }: Download) => (total === undefined ? `${megabytes(received)} MB` : `${megabytes(received)} of ${megabytes(total)} MB`);
 
 const downloading = new Map<string, Promise<string>>();
 
@@ -88,13 +100,21 @@ export async function downloadCloudflared(binDir: string, options: DownloadOptio
   const part = join(binDir, `cloudflared.${id}.part`);
   const target = join(binDir, programName(platform));
   options.print?.("downloading cloudflared", { version: CLOUDFLARED_VERSION, asset: asset.name });
+  const stallMs = options.stallMs ?? STALL_MS;
+  const stalled = new AbortController();
+  const stall = setTimeout(() => stalled.abort(new Error(`nothing came for ${Math.round(stallMs / 1000)} seconds`)), stallMs);
   try {
-    const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_MS) });
+    const response = await fetch(url, { redirect: "follow", signal: options.signal ? AbortSignal.any([stalled.signal, options.signal]) : stalled.signal });
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    const total = Number(response.headers.get("content-length")) || undefined;
+    let received = 0;
     const hash = createHash("sha256");
     const hashing = new Transform({
       transform(chunk: Buffer, _encoding, done) {
+        stall.refresh();
         hash.update(chunk);
+        received += chunk.length;
+        options.progress?.({ received, ...(total ? { total } : {}) });
         done(null, chunk);
       },
     });
@@ -118,6 +138,8 @@ export async function downloadCloudflared(binDir: string, options: DownloadOptio
     await rm(download, { force: true });
     await rm(part, { force: true });
     throw new Error(`could not download cloudflared ${CLOUDFLARED_VERSION} from ${url}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    clearTimeout(stall);
   }
   options.print?.("cloudflared downloaded", { path: target });
   return target;

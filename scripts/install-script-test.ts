@@ -270,10 +270,22 @@ if (!windows) {
   check((await powershell("(Get-Command pots).Source", newProgramEnv)).trim().toLowerCase() === join(potsDir, "bin", "pots.ps1").toLowerCase(), "a new PowerShell does not run pots.ps1");
   check((await must("cmd.exe", ["/d", "/c", "pots --version"], newProgramEnv)).includes("pots v"), "a new cmd does not find pots");
 
-  const named = { ...newProgramEnv, POTS_HOME: join(work, "张三", ".pots"), POTS_NO_INIT: "1" };
-  check(!(await powershell(`irm ${site}/install.ps1 | iex`, named, ["-ExecutionPolicy", "Bypass"])).includes("Pots install:"), "the script failed in a home whose path is not ASCII");
-  const chinese = spawnSync("cmd.exe", ["/d", "/s", "/c", `"chcp 936 >nul && cmd /d /s /c ""${join(named.POTS_HOME, "bin", "pots.cmd")}" --version""`], { env: named, encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true });
-  check(chinese.status === 0 && chinese.stdout.includes("pots v"), `pots does not run in a Chinese cmd and a home whose path is not ASCII: ${chinese.stdout}${chinese.stderr}`);
+  const home = join(work, "张三");
+  const temp = join(home, "Temp");
+  mkdirSync(temp, { recursive: true });
+  const installsIn = async (env: NodeJS.ProcessEnv, node: string) => {
+    const said = await powershell(`irm ${site}/install.ps1 | iex`, env, ["-ExecutionPolicy", "Bypass"]);
+    check(!said.includes("Pots install:") && said.includes(node), `the script failed, or did not use a Node.js "${node}", with paths that are not ASCII`);
+    const chinese = spawnSync("cmd.exe", ["/d", "/s", "/c", `"chcp 936 >nul && cmd /d /s /c ""${join(env.POTS_HOME!, "bin", "pots.cmd")}" --version""`], { env, encoding: "utf8", windowsHide: true, windowsVerbatimArguments: true });
+    check(chinese.status === 0 && chinese.stdout.includes("pots v"), `pots does not run in a Chinese cmd and a home whose path is not ASCII: ${chinese.stdout}${chinese.stderr}`);
+  };
+  const named = { POTS_NO_INIT: "1", TEMP: temp, TMP: temp };
+  await installsIn({ ...newProgramEnv, ...named, POTS_HOME: join(home, ".pots") }, "(installed in ");
+  const prefix = join(homedir(), "软件", "npm");
+  const nodeOnPath = { ...process.env, ...named, POTS_PACKAGE: pkg, NO_COLOR: "1", POTS_HOME: join(home, "path", ".pots"), NPM_CONFIG_PREFIX: prefix };
+  await installsIn(nodeOnPath, "(already installed)");
+  check(existsSync(join(prefix, "node_modules", "pi-durable-bot")), "the script did not install Pots into npm's global folder whose path is not ASCII");
+  await installsIn(nodeOnPath, "(already installed)");
 
   const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
   await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], newProgramEnv);

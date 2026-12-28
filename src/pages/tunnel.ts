@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { Resolver } from "node:dns/promises";
+import { NOTFOUND, Resolver } from "node:dns/promises";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -33,19 +33,21 @@ export interface TunnelOptions {
 export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
-const DNS_WAIT_MS = 20_000;
+const PUBLIC_DNS = { servers: ["1.1.1.1", "8.8.8.8"], silentMs: 20_000, notFoundMs: 40_000 };
 
 /** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
-async function inPublicDns(address: string): Promise<void> {
+export async function inPublicDns(address: string, { servers, silentMs, notFoundMs } = PUBLIC_DNS): Promise<void> {
   const host = new URL(address).hostname;
   const resolver = new Resolver({ timeout: 2_000, tries: 1 });
-  resolver.setServers(["1.1.1.1", "8.8.8.8"]);
-  const deadline = Date.now() + DNS_WAIT_MS;
-  while (Date.now() < deadline) {
+  resolver.setServers(servers);
+  const asked = Date.now();
+  let wait = silentMs;
+  while (Date.now() - asked < wait) {
     try {
       await resolver.resolve4(host);
       return;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === NOTFOUND) wait = notFoundMs;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }

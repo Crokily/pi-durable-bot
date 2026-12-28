@@ -24,14 +24,14 @@ export function proxyOf(variables: Variables): Proxy | undefined {
 
 export const usable = ({ https_proxy, http_proxy }: Proxy): boolean => [https_proxy, http_proxy].every((each) => each === undefined || (/^https?:/i.test(each) && URL.canParse(each)));
 
+/** Windows keeps the spelling a variable got first, and curl in Git Bash reads http_proxy only in small letters: https://curl.se/libcurl/c/libcurl-env.html */
 export function useProxy(env: NodeJS.ProcessEnv, proxy: Proxy): void {
   const direct = (proxy.no_proxy ?? "").split(/[,\s]+/).filter(Boolean);
   const all: Proxy = { ...proxy, no_proxy: direct.includes("*") ? "*" : [...new Set([...direct, ...LOOPBACK])].join(",") };
   for (const name of NAMES) {
-    for (const key of [name, name.toUpperCase()]) {
-      if (all[name] === undefined) delete env[key];
-      else env[key] = all[name];
-    }
+    const both = [name, name.toUpperCase()];
+    for (const key of both) delete env[key];
+    if (all[name] !== undefined) for (const key of both) env[key] = all[name];
   }
 }
 

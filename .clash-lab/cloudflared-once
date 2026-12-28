@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+if ! mkdir /tmp/real-quick-tunnel-started 2>/dev/null; then
+  echo 'Test runner allows only one real cloudflared launch.' >&2
+  exit 1
+fi
+exec /opt/cloudflared-real "$@" 2> >(tee /tmp/first-cloudflared.log >&2)

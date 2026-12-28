@@ -449,6 +449,13 @@ const missedBeforeACard: Step[] = [
   { event: { kind: "comes back", replays: false }, wait: 1 },
 ];
 
+const comesBackAsItIsStartedAgain: Step[] = [
+  { event: { kind: "starts from now", how: { opensAfter: 50, readyAfter: 0 } }, wait: 200 },
+  { event: { kind: "drops" }, wait: 1 },
+  { event: { kind: "a message", place: "a new place", travels: 0 }, wait: 298 },
+  { event: { kind: "comes back", replays: true }, wait: 10 },
+];
+
 describe("a channel's connection, whatever happens to it", () => {
   it("brings every message to the log once, and tells the bot of each long loss and of its end once", { timeout: 120_000 }, async () => {
     let last = Promise.resolve();
@@ -462,6 +469,7 @@ describe("a channel's connection, whatever happens to it", () => {
             [diesUnnoticedWhileItReads, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }],
             [dropsAgainWhileItReads, { newestFirst: true, talksEvery: 15, newPlaceEvery: 2 }],
             [missedBeforeACard, { newestFirst: false, talksEvery: 600, newPlaceEvery: 2 }],
+            [comesBackAsItIsStartedAgain, { newestFirst: false, talksEvery: 600, newPlaceEvery: 2 }],
           ],
         },
       );

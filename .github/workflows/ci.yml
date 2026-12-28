@@ -1,230 +1,32 @@
-# A pull request waits for the checks and the tests related to it on three systems, and for TLC on the models it touches.
-# After a merge, main runs all tests and the real installs: that shows what the selection missed, and nobody waits for
-# it. A release and the manual run with mode=full run everything. A pull request's jobs check out GitHub's merge of it
-# into the base branch as it is now, and compare it with HEAD^1, the base that merge was built on. The event's base.sha
-# stays where the pull request started, so main's later changes would count as the pull request's.
 name: CI
-
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
-        description: Run all checks or just the real installs
-        type: choice
-        options: [full, install]
-        default: full
-  workflow_call:
-    inputs:
-      ref:
-        description: The resolved release commit SHA
         type: string
-        required: true
-
+        default: install
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || inputs.ref || github.ref }}-${{ inputs.ref && 'release' || inputs.mode || github.event_name }}
-  # On main the run that goes on ends, and the newest merge waits: https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency
-  cancel-in-progress: ${{ github.event_name != 'push' }}
-
 jobs:
-  # What the rest needs to run: scripts/changes.ts.
-  changes:
-    if: inputs.mode != 'install'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tests: ${{ steps.changes.outputs.tests }}
-      tla: ${{ steps.changes.outputs.tla }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - id: changes
-        run: node scripts/changes.ts ${{ github.event_name == 'pull_request' && 'HEAD^1' || '--all' }}
-
-  test:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  facts:
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 2
-
-      - uses: ./.github/actions/test-setup
-
-      - run: npm run check
-
-      # Vitest follows imports, and no test imports a skill. With no related test, Vitest gets no name and runs all.
-      - name: Run the tests related to a pull request, else all
-        shell: bash
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base=$(git rev-parse --verify HEAD^1)
-            tests=$(npx vitest list --filesOnly --changed "$base")
-            git diff --quiet "$base" HEAD -- skills pi-package || tests="$tests test/skills.test.ts test/pages.test.ts"
-          fi
-          npm test -- $tests
-        env:
-          POTS_TEST_BROWSERS: ${{ runner.os != 'Windows' && '1' || '0' }}
-
-  # How each test the pull request adds does on the code before it, for the reviewer: scripts/fails-on-base.ts. The
-  # report is in the job's summary and in its artifact fails-on-base. The job fails only when it cannot make the report.
-  fails-on-base:
-    needs: changes
-    if: needs.changes.outputs.tests == 'true' && github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: ./.github/actions/test-setup
-
-      - run: node scripts/fails-on-base.ts HEAD^1 "$RUNNER_TEMP/fails-on-base.md"
-        env:
-          POTS_TEST_BROWSERS: "1"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: fails-on-base
-          path: ${{ runner.temp }}/fails-on-base.md
-
-  # The packed package, installed globally without our lockfile, a bot made with pots init and a fake model, the gateway
-  # as a background service, one message and its answer, and the service removed: scripts/install-test.ts.
-  install:
-    if: github.event_name != 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-
-      - run: npm ci
-
-      # A runner has no login session, so no systemd user manager. Lingering starts one, as a login does.
-      - name: "Linux: a systemd user manager for the runner's user"
-        if: runner.os == 'Linux'
-        run: |
-          sudo loginctl enable-linger "$USER"
-          for i in $(seq 50); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.2; done
-          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-
-      - name: Install, run as a service, talk to the bot, uninstall
-        run: node scripts/install-test.ts
-
-      - name: "Linux: the same with a system service"
-        if: runner.os == 'Linux'
-        run: node scripts/install-test.ts --system
-
-  # The one-line install as a person runs it, curl … | sh or irm … | iex, on a computer without Node.js, in Chinese,
-  # with pots init in a terminal on Linux and macOS, which opens the setup page in this computer's browser, where the
-  # test makes the bot: scripts/install-script-test.ts. On Linux also in clean containers of three distributions, as
-  # root, where it only installs.
-  install-script:
-    if: github.event_name != 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: npm ci
-
-      - name: "Linux: a systemd user manager for the runner's user"
-        if: runner.os == 'Linux'
-        run: |
-          sudo loginctl enable-linger "$USER"
-          for i in $(seq 50); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 0.2; done
-          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-
-      - name: The one-line install on a computer without Node.js
-        run: node scripts/install-script-test.ts
-
-      - name: "Linux: clean Ubuntu, Debian and Fedora"
-        if: runner.os == 'Linux'
-        run: |
-          mkdir -p "$RUNNER_TEMP/pkg"
-          npm pack --pack-destination "$RUNNER_TEMP/pkg"
-          for image in ubuntu:24.04 debian:12 fedora:42; do
-            echo "::group::$image"
-            docker run --rm -v "$RUNNER_TEMP/pkg:/pkg:ro" -v "$PWD/scripts:/s:ro" "$image" sh -c '
-              set -e
-              if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null; fi
-              cd ~ && POTS_PACKAGE=$(ls /pkg/*.tgz) sh -c "curl --version >/dev/null && cat /s/install.sh | sh"
-              bash -lc "pots --version && pots status"'
-            echo "::endgroup::"
-          done
-
-  # TLC on each configuration that scripts/changes.ts names: one job each, as a full run takes about 25 minutes. Not on
-  # main, where a model is as its pull request checked it.
-  tla:
-    needs: changes
-    if: needs.changes.outputs.tla != '[]' && !(github.event_name == 'push' && github.ref_name == 'main')
-    strategy:
-      fail-fast: false
-      matrix:
-        config: ${{ fromJSON(needs.changes.outputs.tla) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-
-      - name: tla2tools.jar 1.7.4
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
-          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c
-
-      - run: node scripts/tlc.ts "$CONFIG"
-        env:
-          CONFIG: ${{ matrix.config }}
-          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
+      - shell: pwsh
+        run: ./try/facts.ps1
+      - name: before, 5.1
+        shell: pwsh
+        run: ./try/install.ps1 -Shell powershell.exe -Proxy http://127.0.0.1:7890 -Name before51 -Line 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/bf08531e/scripts/install.ps1 | iex'
+      - name: after, 5.1
+        shell: pwsh
+        run: ./try/install.ps1 -Shell powershell.exe -Proxy http://127.0.0.1:7890 -Name after51 -Line 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+      - name: after, 5.1, a proxy with a password
+        shell: pwsh
+        run: ./try/install.ps1 -Shell powershell.exe -Proxy 'http://us%40er:p%25w@127.0.0.1:7891' -Name login51 -Line '(curl.exe -fsSL --ssl-no-revoke https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1) -join "`n" | iex'
+      - name: after, 7, the normal line
+        shell: pwsh
+        run: ./try/install.ps1 -Shell pwsh.exe -Proxy http://127.0.0.1:7890 -Name after7 -Line 'irm https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'

@@ -65,10 +65,18 @@ Not sure? Take the Mac or the PC. A Linux computer with a desktop works too, wit
    ```powershell
    irm https://pots.sh/install.ps1 | iex
    ```
+
+   If you use `https_proxy` to get online, Windows PowerShell 5.1 needs the commands below instead. If the variable is not set yet, set it in this window with your proxy's address. For example: `$env:https_proxy = 'http://127.0.0.1:7890'`. Use an up-to-date Windows `curl.exe`, or use the usual line in PowerShell 7.
+
+   ```powershell
+   $installer = curl.exe -fsSL --ssl-revoke-best-effort https://pots.sh/install.ps1
+   if ($LASTEXITCODE -eq 0) { iex ($installer -join "`n") }
+   ```
 3. Wait while it installs. Then the setup page opens in your browser. If it does not, copy the address from the window into your browser. Go on with [the setup page](#the-setup-page).
 
 **Good to know**
 
+- If Git for Windows is missing, `winget` downloads it from GitHub. `winget` does not use `https_proxy`. If it cannot download Git, get the [Git for Windows installer](https://git-scm.com/download/win) on a computer that can reach GitHub. Install it on this PC, then run the Pots install line again.
 - To install programs by itself, your bot needs your **Yes** once, in a Windows prompt on the PC's screen. Do it while you sit at the PC: ask your bot, "Set up pots admin."
 - With that Yes and your Windows PIN, your bot can also work while the PC is locked: it unlocks it, does the job and locks it again. You type the PIN on a one-time page, so it stays out of the chat.
 - After a restart, such as after a Windows update, sign in to the same Windows account. Then Pots starts by itself.

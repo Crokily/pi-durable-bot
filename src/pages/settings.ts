@@ -48,7 +48,7 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
 function proxy(value: unknown, file: string): Proxy | undefined {
   const strings = typeof value === "object" && value !== null && Object.values(value).every((each) => typeof each === "string");
   const found = strings ? proxyOf(value as Record<string, string>) : undefined;
-  if (!strings || (found && !usable(found))) throw new Error(`${file}: "proxy" must hold the http:// address of a proxy as a shell has it, such as { "https_proxy": "http://127.0.0.1:7890" }`);
+  if (!strings || (found && !usable(found))) throw new Error(`${file}: "proxy" must hold the http:// or https:// address of a proxy as a shell has it, such as { "https_proxy": "http://127.0.0.1:7890" }`);
   return found;
 }
 

@@ -5,6 +5,7 @@ import { openDatabase } from "../agent/agent.ts";
 import type { Models } from "@earendil-works/pi-ai";
 import { piLoginHelpers } from "../agent/models.ts";
 import { BIN_DIR, SECRETS_DIR } from "../core/home.ts";
+import { type Download, downloaded, ensureCloudflared } from "../pages/cloudflared.ts";
 import { PageHost, QUICK_TUNNEL_STARTING } from "../pages/host.ts";
 import { sayWakes } from "../pages/links.ts";
 import { LOGIN_MINUTES } from "../pages/login.ts";
@@ -19,6 +20,14 @@ export interface LinkInput {
 }
 
 class Ended extends Error {}
+
+const TELL_MS = 45_000;
+
+async function getCloudflared({ say, signal }: LinkInput): Promise<void> {
+  let download: Download | undefined;
+  const telling = setInterval(() => download && say(`Still downloading cloudflared, the program that makes the link (${downloaded(download)}).`), TELL_MS);
+  await ensureCloudflared(BIN_DIR, { progress: (now) => (download = now), ...(signal ? { signal } : {}) }).finally(() => clearInterval(telling));
+}
 
 export async function loginLink(models: Models, input: LinkInput): Promise<void> {
   const settings = readSettings(SETTINGS_FILE);
@@ -62,7 +71,10 @@ export async function loginLink(models: Models, input: LinkInput): Promise<void>
     host.register(pages);
     const linkEnded = new Promise<void>((resolve) => (pages!.login.onEnd = () => resolve()));
     const addresses = host.addresses();
-    if (addresses.via === "quick-tunnel" && !addresses.address) input.say(QUICK_TUNNEL_STARTING);
+    if (addresses.via === "quick-tunnel" && !addresses.address) {
+      input.say(QUICK_TUNNEL_STARTING);
+      await until(getCloudflared(input));
+    }
     const login = host.login(pages, { ...(input.provider ? { provider: input.provider } : {}), ...(input.text ? { text: input.text } : {}) });
     making = login;
     const made = await until(login);

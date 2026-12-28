@@ -29,7 +29,7 @@ jobs:
             if ($case -eq 'winget exits nonzero') {
               Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $bin 'winget.exe')
             }
-            $out = (& { iex $script } *>&1 | Out-String)
+            $out = (& { iex $script } *>&1 | Out-String -Width 4096)
             Write-Host "${case}: $out"
             if ($out -notmatch 'Pots needs Git for Windows with Git Bash.*then run the Pots install line again') { throw 'Missing retry instructions' }
             if (Test-Path $env:POTS_HOME) { throw 'The installer proceeded without Git Bash' }

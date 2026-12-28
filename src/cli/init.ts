@@ -14,7 +14,7 @@ import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
-import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service } from "./service.ts";
+import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service, takeProxy } from "./service.ts";
 import { words } from "./words.ts";
 
 const step = (n: number, title: string) => Console.log(`\n${n}  ${title}`);
@@ -57,6 +57,7 @@ export const initCommand = Command.make(
 
       yield* Console.log(w.intro);
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
+      yield* takeProxy;
       const service = yield* Service;
       if (input.system && !input.noService && service.kind === "systemd --user" && (service.installed() || runningGateway() !== undefined)) yield* Console.log(w.systemIgnored);
       const scripted = input.yes || Option.isSome(input.name) || Option.isSome(input.model) || Option.isSome(input.judge) || Option.isSome(input.about) || input.noChat;

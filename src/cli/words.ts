@@ -38,6 +38,9 @@ export interface Words {
   signInDone: string;
   signInFailed: (error: string) => string;
   providerRefusedKey: string;
+  noConnection: (proxy: string | undefined, set: string) => string;
+  proxyKept: (proxy: string, file: string) => string;
+  proxyNeedsRestart: string;
   signInAgain: string;
   cancelled: string;
   addingAgy: (source: string) => string;
@@ -164,6 +167,12 @@ const en: Words = {
   signInDone: "Signed in.",
   signInFailed: (error) => `The sign-in did not work: ${error}`,
   providerRefusedKey: "The provider refused this key. Pots did not save it.",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `this computer cannot connect to the provider through the proxy ${proxy}. Check that the proxy is on. To use another one, run ${set} here, with its address, and then this pots command again.`
+      : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
+  proxyKept: (proxy, file) => `This terminal uses the proxy ${proxy}. Pots now uses it too, also in the background. It is kept in ${file}.`,
+  proxyNeedsRestart: "Restart the gateway that runs, so it uses the proxy.",
   signInAgain: "Sign in again.",
   cancelled: "Cancelled.",
   addingAgy: (source) => `Adding pi-agy (${source}) to the extensions of Pots…`,
@@ -292,6 +301,12 @@ const zh: Words = {
   signInDone: "已登录。",
   signInFailed: (error) => `登录没成功：${error}`,
   providerRefusedKey: "服务商拒绝了这个密钥。Pots 没有保存它。",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `这台电脑通过代理 ${proxy} 连不上服务商。请确认代理已打开。要换代理，请先在这里运行 ${set}（换成新的代理地址），再运行一次这个 pots 命令。`
+      : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
+  proxyKept: (proxy, file) => `这个终端用的是代理 ${proxy}。Pots 从现在起也用它，在后台运行时也一样。它记在 ${file} 里。`,
+  proxyNeedsRestart: "请重启正在运行的网关，它才会用上这个代理。",
   signInAgain: "重新登录。",
   cancelled: "已取消。",
   addingAgy: (source) => `正在把 pi-agy（${source}）加进 Pots 的扩展…`,
@@ -418,6 +433,12 @@ const pt: Words = {
   signInDone: "Conectado.",
   signInFailed: (error) => `Não foi possível entrar: ${error}`,
   providerRefusedKey: "O provedor recusou esta chave. O Pots não a salvou.",
+  noConnection: (proxy, set) =>
+    proxy
+      ? `este computador não consegue se conectar ao provedor pelo proxy ${proxy}. Confira se o proxy está ligado. Para usar outro, execute ${set} aqui, com o endereço dele, e depois este comando do pots de novo.`
+      : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
+  proxyKept: (proxy, file) => `Este terminal usa o proxy ${proxy}. A partir de agora o Pots também o usa, inclusive em segundo plano. Ele fica em ${file}.`,
+  proxyNeedsRestart: "Reinicie o gateway que está rodando para ele usar o proxy.",
   signInAgain: "Entre de novo.",
   cancelled: "Cancelado.",
   addingAgy: (source) => `Adicionando o pi-agy (${source}) às extensões do Pots…`,

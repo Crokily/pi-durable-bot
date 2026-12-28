@@ -330,6 +330,47 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
     }
   });
 
+  it("gives its service the proxy of the terminal, which systemd does not pass on, also when the service runs already and after a restart from a terminal without it", async () => {
+    const { home, pots, env, stop } = setUp((home) => {
+      const launched = join(home, "launched");
+      const old = `[ -e "${launched}" ] && kill $(cat "${launched}") && while kill -0 $(cat "${launched}"); do sleep 0.2; done`;
+      const start = `env -u https_proxy -u no_proxy "${process.execPath}" "${POTS}" start > "${join(home, "gateway.log")}" 2>&1 &`;
+      return `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n${old} 2> /dev/null\n${start}\necho $! > "${launched}"\n`;
+    });
+    const settings = join(pots, "settings.json");
+    const proxies = { https_proxy: undefined, HTTPS_PROXY: undefined, http_proxy: undefined, HTTP_PROXY: undefined, no_proxy: undefined, NO_PROXY: undefined };
+    const run = async (args: string[], shell: Record<string, string>, until: string) => {
+      const child = spawn(process.execPath, [POTS, ...args], { env: { ...env, ...proxies, ...shell }, stdio: ["ignore", "pipe", "pipe"] });
+      let screen = "";
+      for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk: Buffer) => (screen += chunk.toString("utf8")));
+      try {
+        await waitFor(() => screen.includes(until), { timeout: 60_000, what: `"${until}" of pots ${args.join(" ")}` });
+      } finally {
+        child.kill();
+      }
+      return screen;
+    };
+    const used = async () => {
+      let line: string | undefined;
+      await waitFor(() => (line = readFileSync(join(home, "gateway.log"), "utf8").split("\n").find((each) => each.includes('"message":"started"'))) !== undefined, { timeout: 30_000, what: "the gateway to start" });
+      return (JSON.parse(line!) as { proxy?: string }).proxy;
+    };
+    try {
+      expect(await run(["init", "--link"], {}, "/i/")).not.toContain("proxy");
+      expect(await used()).toBeUndefined();
+      const screen = await run(["init", "--link"], { https_proxy: "mia:secret@proxy.test:8080", no_proxy: ".test" }, "/i/");
+      expect(screen).toContain(`This terminal uses the proxy http://proxy.test:8080. Pots now uses it too, also in the background. It is kept in ${settings}.`);
+      expect(await used()).toBe("http://proxy.test:8080");
+      expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({ publicUrl: "https://pages.example.test/", proxy: { https_proxy: "http://mia:secret@proxy.test:8080", no_proxy: ".test" } });
+      expect(statSync(settings).mode & 0o777).toBe(0o600);
+      await run(["service", "restart"], {}, "Restarted: ");
+      expect(await used()).toBe("http://proxy.test:8080");
+    } finally {
+      if (existsSync(join(home, "launched"))) await stop(Number(readFileSync(join(home, "launched"), "utf8").trim()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("does not wait long for a gateway that ran and is gone, when it did not start the service", async () => {
     const { home, pots, init, stop } = setUp(() => "#!/bin/sh\nexit 1\n");
     const gateway = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "pots.js", "start"], { stdio: "ignore" });

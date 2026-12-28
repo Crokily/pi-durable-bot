@@ -4,9 +4,12 @@ import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
+import { proxyVariables, shownProxy } from "../core/proxy.ts";
+import { readSettings, SETTINGS_FILE, writeSetting } from "../pages/settings.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 import { words } from "./words.ts";
@@ -612,6 +615,26 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     if (named.length < bots.length) lines.push(`See ${logs}.`);
     return lines.join("\n");
   });
+
+const keepProxy = async (): Promise<string | undefined> => {
+  const shell = process.env.POTS_BOT === undefined ? proxyVariables(process.env) : undefined;
+  if (!shell || isDeepStrictEqual(shell, readSettings().proxy)) return undefined;
+  await writeSetting("proxy", shell);
+  return shownProxy(shell);
+};
+
+export const takeProxy = Effect.gen(function* () {
+  const proxy = yield* Effect.tryPromise({ try: keepProxy, catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
+  if (proxy === undefined) return;
+  yield* Console.log(words().proxyKept(proxy, SETTINGS_FILE));
+  if (runningGateway() === undefined) return;
+  const service = yield* Service;
+  if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);
+  const before = beforeRestart();
+  yield* service.restart();
+  yield* Console.log(words().serviceStarting);
+  yield* restarted(before);
+});
 
 export const sayIfItStopsAtLogout = Effect.suspend(() => {
   const command = lingerCommand();

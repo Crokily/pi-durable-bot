@@ -1,8 +1,8 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { NOTFOUND, Resolver } from "node:dns/promises";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import { request, within } from "../core/request.ts";
 import type { Print } from "../gateway/config.ts";
 
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
@@ -35,22 +35,44 @@ export type TunnelState = "off" | "starting" | "ready" | "waiting";
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
 const DNS_WAIT_MS = 20_000;
 
-/** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
-export async function inPublicDns(address: string, { servers = ["1.1.1.1", "8.8.8.8"], silentMs = DNS_WAIT_MS, notFoundMs = 2 * DNS_WAIT_MS } = {}): Promise<void> {
-  const host = new URL(address).hostname;
-  const resolver = new Resolver({ timeout: 2_000, tries: 1 });
-  resolver.setServers(servers);
-  const asked = Date.now();
-  let wait = silentMs;
-  while (Date.now() - asked < wait) {
+/** Both give JSON: https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/ and https://developers.google.com/speed/public-dns/docs/doh/json */
+const DNS_OVER_HTTPS = ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"];
+const DNS_REQUEST_MS = 5_000;
+/** https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml */
+const NO_ERROR = 0;
+const NO_SUCH_NAME = 3;
+const A_RECORD = 1;
+
+async function publicDnsHas(host: string, leftMs: number): Promise<boolean | undefined> {
+  const end = Date.now() + leftMs;
+  for (const server of DNS_OVER_HTTPS) {
     try {
-      await resolver.resolve4(host);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === NOTFOUND) wait = notFoundMs;
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      const signal = within(Math.max(0, Math.min(DNS_REQUEST_MS, end - Date.now())));
+      const response = await request(`${server}?name=${host}&type=A`, { headers: { accept: "application/dns-json" }, signal });
+      const { Status, Answer = [] } = (await response.json()) as { Status: number; Answer?: { type: number }[] };
+      if (Status === NO_ERROR || Status === NO_SUCH_NAME) return Answer.some(({ type }) => type === A_RECORD);
+    } catch {
     }
   }
+  return undefined;
+}
+
+/**
+ * Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308
+ * Clash answers plain DNS itself, with a made-up address for each name: https://wiki.metacubex.one/en/config/dns/#enhanced-mode
+ */
+export async function inPublicDns(address: string, { silentMs = DNS_WAIT_MS, notFoundMs = 2 * DNS_WAIT_MS } = {}): Promise<void> {
+  const host = new URL(address).hostname;
+  const asked = Date.now();
+  let notFound = false;
+  const left = () => asked + (notFound ? notFoundMs : silentMs) - Date.now();
+  while (left() > 0) {
+    const there = await publicDnsHas(host, left());
+    if (there) return;
+    if (there === false) notFound = true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(notFound ? `public DNS does not have ${host} yet` : "no public DNS server answered over HTTPS");
 }
 
 /** With no config file given, cloudflared looks for one in ~/.cloudflared, /etc/cloudflared and more: https://github.com/cloudflare/cloudflared/blob/2026.10.7/config/configuration.go#L24-L36 */
@@ -65,6 +87,7 @@ export class QuickTunnel {
   #address: string | undefined;
   #pending: string | undefined;
   #confirming: string | undefined;
+  #unconfirmed = false;
   #child: ChildProcess | undefined;
   #exited: Promise<void> = Promise.resolve();
   #supervising: Promise<void> | undefined;
@@ -84,6 +107,10 @@ export class QuickTunnel {
 
   get address(): string | undefined {
     return this.#address;
+  }
+
+  get unconfirmed(): boolean {
+    return this.#unconfirmed;
   }
 
   status(): { state: TunnelState; address?: string; error?: string } {
@@ -218,15 +245,17 @@ export class QuickTunnel {
       const pending = this.#pending;
       this.#confirming = pending;
       void (this.#options.ready ?? inPublicDns)(pending)
-        .catch(() => {})
-        .then(() => {
+        .then(() => undefined, String)
+        .then((problem) => {
           if (this.#confirming === pending) this.#confirming = undefined;
           if (this.#stopped || this.#pending !== pending || this.#address) return;
           this.#address = pending;
+          this.#unconfirmed = problem !== undefined;
           this.#pending = undefined;
           this.#state = "ready";
           this.#error = undefined;
-          this.#options.print("quick tunnel ready", { address: pending });
+          if (problem) this.#options.print("quick tunnel connected; its address may not open yet", { address: pending, problem });
+          else this.#options.print("quick tunnel ready", { address: pending });
           this.#connected?.();
           for (const waiter of this.#waiters) waiter.resolve(pending);
           this.#waiters.clear();

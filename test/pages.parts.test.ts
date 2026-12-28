@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createSocket, type Socket } from "node:dgram";
+import { Resolver } from "node:dns/promises";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { type Database, openDatabase } from "../src/agent/agent.ts";
 import { CLOUDFLARED_VERSION, downloadCloudflared, ensureCloudflared, untar } from "../src/pages/cloudflared.ts";
 import { fileTestHooks, inside, openFile, pageFolder, pathSegments } from "../src/pages/files.ts";
-import { PageHost, QUICK_TUNNEL_NOTE } from "../src/pages/host.ts";
+import { PageHost, QUICK_TUNNEL_NOTE, UNCONFIRMED_NOTE } from "../src/pages/host.ts";
 import { readSettings } from "../src/pages/settings.ts";
 import { BotPages, PAGE_DAYS, SECRET_LINK_MS } from "../src/pages/store.ts";
 import { retryTimes } from "../src/pages/links.ts";
@@ -549,6 +549,19 @@ describe("the Quick Tunnel", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
+  it("does not take the made-up address that Clash's DNS gives every name for a name that others can open", async () => {
+    vi.spyOn(Resolver.prototype, "resolve4").mockResolvedValue(["198.18.0.11"]);
+    let asked = 0;
+    vi.stubGlobal("fetch", async () => Response.json(++asked < 3 ? { Status: 3 } : { Status: 0, Answer: [{ type: 1, data: "104.16.230.132" }] }));
+    try {
+      expect(await make({ ready: undefined, startTimeoutMs: WAIT_MS }).ensure()).toBe("https://run-1-fake.trycloudflare.com");
+      expect(asked).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("stops a cloudflared that a crashed gateway left running", async () => {
     const left = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "cloudflared", "--config", join(dir, "cloudflared.yml")], { stdio: "ignore" });
     writeFileSync(join(dir, "cloudflared.pid"), `${left.pid}\n${join(dir, "cloudflared.yml")}\n`);
@@ -569,35 +582,44 @@ describe("the Quick Tunnel", () => {
 
 describe("the wait until a new address is in public DNS", () => {
   const NAME = "https://made-just-now.trycloudflare.com";
-  let dns: Socket;
-  let asked = 0;
-  const serve = async (answer: (n: number) => "not found" | "found" | undefined) => {
-    asked = 0;
-    dns = createSocket("udp4");
-    dns.on("message", (query, from) => {
-      const what = answer(++asked);
-      if (!what) return;
-      // https://www.rfc-editor.org/rfc/rfc1035#section-4.1
-      const reply = Buffer.concat([query, ...(what === "found" ? [Buffer.from("c00c000100010000003c00047f000001", "hex")] : [])]);
-      reply.writeUInt16BE(what === "found" ? 0x8180 : 0x8183, 2);
-      reply.writeUInt16BE(what === "found" ? 1 : 0, 6);
-      dns.send(reply, from.port, from.address);
+  const NOT_FOUND = { Status: 3 };
+  const FOUND = { Status: 0, Answer: [{ type: 1, data: "104.16.230.132" }] };
+  let asked: string[] = [];
+  const publicDns = (answer: (server: string, n: number) => object | undefined) => {
+    asked = [];
+    vi.stubGlobal("fetch", async (input: string) => {
+      asked.push(input);
+      const what = answer(new URL(input).hostname, asked.length);
+      if (!what) throw new TypeError("fetch failed");
+      return Response.json(what);
     });
-    await new Promise<void>((resolve) => dns.bind(0, "127.0.0.1", resolve));
-    return [`127.0.0.1:${dns.address().port}`];
   };
-  afterEach(() => new Promise<void>((resolve) => dns.close(() => resolve())));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it("goes on while DNS says that the name is not there yet", async () => {
-    const servers = await serve((n) => (n < 4 ? "not found" : "found"));
-    await inPublicDns(NAME, { servers, silentMs: 100, notFoundMs: WAIT_MS });
-    expect(asked).toBe(4);
+    publicDns((_, n) => (n < 4 ? NOT_FOUND : FOUND));
+    await inPublicDns(NAME, { silentMs: 100, notFoundMs: WAIT_MS });
+    expect(asked).toEqual(Array(4).fill("https://1.1.1.1/dns-query?name=made-just-now.trycloudflare.com&type=A"));
+  });
+
+  it("asks the second server when the first gives no answer", async () => {
+    publicDns((server, n) => (server === "1.1.1.1" ? undefined : n < 4 ? NOT_FOUND : FOUND));
+    await inPublicDns(NAME, { silentMs: 100, notFoundMs: WAIT_MS });
+    expect(asked.map((url) => new URL(url).hostname)).toEqual(["1.1.1.1", "8.8.8.8", "1.1.1.1", "8.8.8.8"]);
   });
 
   it("ends sooner when no DNS server answers", async () => {
-    const servers = await serve(() => undefined);
-    await inPublicDns(NAME, { servers, silentMs: 100, notFoundMs: WAIT_MS });
-    expect(asked).toBe(1);
+    publicDns(() => undefined);
+    await expect(inPublicDns(NAME, { silentMs: 100, notFoundMs: WAIT_MS })).rejects.toThrow("no public DNS server answered over HTTPS");
+    expect(asked).toHaveLength(2);
+  });
+
+  it("ends, and says so, when DNS never gets the name", async () => {
+    publicDns(() => NOT_FOUND);
+    await expect(inPublicDns(NAME, { silentMs: 100, notFoundMs: 200 })).rejects.toThrow("public DNS does not have made-just-now.trycloudflare.com yet");
   });
 });
 
@@ -618,14 +640,14 @@ describe("the page host", () => {
     await f.sql.close();
   });
 
-  const host = () => {
+  const host = (ready = async () => {}) => {
     const made = new PageHost({
       home: dir,
       settingsFile: join(dir, "settings.json"),
       binDir: join(dir, "bin"),
       print: () => {},
       cloudflared: async () => [process.execPath, script, dir],
-      tunnel: { backoff: { firstMs: 20, maxMs: 100, resetAfterMs: 60_000 }, startTimeoutMs: 5_000, ready: async () => {} },
+      tunnel: { backoff: { firstMs: 20, maxMs: 100, resetAfterMs: 60_000 }, startTimeoutMs: 5_000, ready },
     });
     hosts.push(made);
     return made;
@@ -693,6 +715,17 @@ describe("the page host", () => {
     const old = await at("");
     expect([old.status, await old.text()]).toEqual([404, "Not found."]);
     expect((await submit()).status).toBe(404);
+  });
+
+  it("says with a link that it may open later when public DNS did not have its address", async () => {
+    page(f, "demo");
+    const pages = host(() => Promise.reject(new Error("public DNS does not have it yet")));
+    await pages.start();
+    pages.register(f.pages);
+    expect((await pages.link(f.pages, "demo")).note).toBe(`${UNCONFIRMED_NOTE} ${QUICK_TUNNEL_NOTE}`);
+    expect((await pages.secret(f.pages, { file: "a.env", keys: ["A"] })).note).toContain(UNCONFIRMED_NOTE);
+    expect(await pages.chat(f.pages, { local: false })).toMatchObject({ via: "quick-tunnel", unconfirmed: true });
+    expect(await pages.chat(f.pages, { local: true })).not.toHaveProperty("unconfirmed");
   });
 
   it("starts the Quick Tunnel at the first link, and none while settings.json has a publicUrl", async () => {

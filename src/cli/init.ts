@@ -187,6 +187,7 @@ interface MadeLink {
   link: string;
   url: string;
   via: string;
+  unconfirmed?: true;
 }
 
 const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
@@ -227,6 +228,7 @@ const showLink = (made: MadeLink, local: boolean) =>
     yield* Console.log(`\n${w.openOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
     if (made.via === "lan") yield* Console.log(w.lanNote);
+    if (made.unconfirmed) yield* Console.log(w.unconfirmedNote);
   });
 
 const waitForPage = (link: string, stopsAtLogout: boolean) =>

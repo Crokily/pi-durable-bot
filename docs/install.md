@@ -10,7 +10,7 @@ You paste one line, sign in to your AI and give your bot a name. Your bot then s
 
 - **A computer that stays on.** Your bot lives and works there. When the computer sleeps, your bot sleeps too.
 - **An AI you already pay for:** ChatGPT, Claude, Google AI Pro, GitHub Copilot, Grok, Kimi and more. An API key or a model on your own computer works too.
-- **A chat app:** Slack, Discord, Telegram, Feishu/Lark or WeChat. For a team, take Slack, Discord or Feishu/Lark; WeChat is for a private chat only. Microsoft Teams is a preview and needs a work or school account.
+- **A chat app:** Slack, Discord, Telegram, Feishu/Lark or WeChat. For a team, take Slack, Discord or Feishu/Lark; WeChat is for a private chat only. Microsoft Teams and iMessage are previews: Teams needs a work or school account, and iMessage is for private chats.
 
 Pots itself is free and open source.
 
@@ -135,7 +135,7 @@ Your bot speaks first. This is from a real setup on a Mac, shortened and transla
 >
 > **Bob:** Slack is connected. I just sent you a DM there.
 
-- On **Telegram**, you make the bot with @BotFather and give your bot the token on the page. On **WeChat**, you scan a QR code.
+- On **Telegram**, you make the bot with @BotFather and give your bot the token on the page. On **WeChat**, you scan a QR code. On **iMessage**, your bot asks which way you want: through a company called Photon, or through Messages on a Mac that it runs on.
 - In a group chat, your bot listens, and speaks up only when it should. For that, it offers to set up a small decision model that reads each message first.
 
 Then it asks what you want it to do. Take one of the [four workflows](handbook/README.md), or tell it about your day.
@@ -159,7 +159,7 @@ Your bots and their memory stay in the hidden folder `.pots` in your home folder
 - **The link does not open on your phone:** wait a few seconds and try again. A setup link works for an hour. For a new one, type `pots init`.
 - **`pots` is not found:** open a new terminal window.
 - **Pots says that it stops when you log out:** Linux did not let it stay on. Run the one command it shows you, once.
-- **An update stopped halfway:** run `pots update` again. On a server with 1 GB of memory, paste the install line again instead.
+- **An update stopped halfway:** run `pots update` again. On a server with 1 GB of memory, Pots 0.9.13 or older cannot update that way: paste the install line again instead.
 - **Anything else:** ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
 ## With Claude Code, Codex or Cursor

@@ -15,7 +15,7 @@ With `off`, each group of messages is a wake of the main model, which then decid
 **A network that needs a proxy.** Set it in the terminal before the install line or `pots init`, with your proxy's address: `export https_proxy=http://127.0.0.1:7890`, or in PowerShell `$env:https_proxy="http://127.0.0.1:7890"`. A background service does not get the variables of a terminal, so `pots init` and `pots login` write the proxy of theirs as `httpProxy` into pi's `~/.pi/agent/settings.json`. The gateway, the bots' commands and the pi command line use it from then on. The address starts with `http://` or `https://`; SOCKS does not work.
 
 - To change the proxy, run `pots login` in a terminal that has the new one. To stop using it, take `httpProxy` out of that file and run `pots service restart`.
-- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's own environment come before `httpProxy`, as in pi. pi has no setting for `NO_PROXY`: hosts that must not go through the proxy, other than this computer itself, need `NO_PROXY` in the environment of the service.
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's own environment come before `httpProxy`, as in pi. pi has no setting for `NO_PROXY`: hosts that must not go through the proxy, other than this computer itself, need `NO_PROXY` in the environment of the service. The pi command line sends `localhost` through `httpProxy` too: for a local model there, set `NO_PROXY=localhost,127.0.0.1` in the shell you start it from.
 - Model requests, MCP servers over HTTP and the chat apps that use fetch go through the proxy. Slack, Discord's gateway connection, Quick Tunnel links and what runs on this computer itself (`localhost`) do not.
 
 The gateway also takes pi's `httpIdleTimeoutMs`.

@@ -29,10 +29,12 @@ describe("the proxy of a shell", () => {
     ["socks5://127.0.0.1:1080", false],
     ["socks5h://127.0.0.1:1080", false],
     ["http://127.0.0.1:port", false],
+    ["http://mia:70%off@proxy.corp:8080", false],
   ])("is kept only as an address that pi's HTTP client starts with: %s", (https_proxy, expected) => {
     const proxy = proxyOf({ https_proxy })!;
     expect(usable(proxy)).toBe(expected);
-    if (expected) expect(() => new EnvHttpProxyAgent({ httpsProxy: proxy })).not.toThrow();
+    const start = () => new EnvHttpProxyAgent({ httpsProxy: proxy });
+    if (expected) expect(start).not.toThrow();
   });
 
   it("is shown without its password", () => {

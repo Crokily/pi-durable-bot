@@ -17,7 +17,16 @@ const noProxy = (env: Variables) => (valueOf(env, "no_proxy") ?? "").split(/[,\s
 
 export const pastProxy = (env: Variables): string[] => noProxy(env).filter((host) => !/^(?:localhost|127\.[\d.]+|\[?::1\]?)(?:[/:]\d+)?$/i.test(host));
 
-export const usable = (proxy: string): boolean => /^https?:/i.test(proxy) && URL.canParse(proxy);
+/** undici decodes the user name and the password: https://github.com/nodejs/undici/blob/v8.12.4/lib/dispatcher/proxy-agent.js#L142 */
+export function usable(proxy: string): boolean {
+  try {
+    const { protocol, username, password } = new URL(proxy);
+    decodeURIComponent(username + password);
+    return /^https?:$/.test(protocol);
+  } catch {
+    return false;
+  }
+}
 
 const LOGIN = /^([a-z][\w+.-]*:\/\/)[^/]*@/i;
 export const hasLogin = (proxy: string): boolean => LOGIN.test(proxy);

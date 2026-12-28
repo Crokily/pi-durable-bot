@@ -41,6 +41,7 @@ export interface Words {
   noConnection: (proxy: string | undefined, set: string) => string;
   proxyKept: (proxy: string, file: string) => string;
   proxyNeedsRestart: string;
+  proxyNotUsable: (proxy: string) => string;
   signInAgain: string;
   cancelled: string;
   addingAgy: (source: string) => string;
@@ -173,6 +174,7 @@ const en: Words = {
       : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
   proxyKept: (proxy, file) => `This terminal uses the proxy ${proxy}. Pots now uses it too, also in the background. It is kept in ${file}.`,
   proxyNeedsRestart: "Restart the gateway that runs, so it uses the proxy.",
+  proxyNotUsable: (proxy) => `This terminal uses the proxy ${proxy}. In the background, Pots can only use a proxy with an http:// address, so it does not use this one. If it needs the proxy, set https_proxy to the proxy's http:// address and run this command again.`,
   signInAgain: "Sign in again.",
   cancelled: "Cancelled.",
   addingAgy: (source) => `Adding pi-agy (${source}) to the extensions of Pots…`,
@@ -307,6 +309,7 @@ const zh: Words = {
       : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
   proxyKept: (proxy, file) => `这个终端用的是代理 ${proxy}。Pots 从现在起也用它，在后台运行时也一样。它记在 ${file} 里。`,
   proxyNeedsRestart: "请重启正在运行的网关，它才会用上这个代理。",
+  proxyNotUsable: (proxy) => `这个终端用的是代理 ${proxy}。Pots 在后台运行时只能用 http:// 地址的代理，所以它不会用这一个。如果它需要代理，请把 https_proxy 设成代理的 http:// 地址，再运行一次这个命令。`,
   signInAgain: "重新登录。",
   cancelled: "已取消。",
   addingAgy: (source) => `正在把 pi-agy（${source}）加进 Pots 的扩展…`,
@@ -439,6 +442,7 @@ const pt: Words = {
       : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
   proxyKept: (proxy, file) => `Este terminal usa o proxy ${proxy}. A partir de agora o Pots também o usa, inclusive em segundo plano. Ele fica em ${file}.`,
   proxyNeedsRestart: "Reinicie o gateway que está rodando para ele usar o proxy.",
+  proxyNotUsable: (proxy) => `Este terminal usa o proxy ${proxy}. Em segundo plano, o Pots só pode usar um proxy com endereço http://, então não usa este. Se ele precisa do proxy, defina https_proxy com o endereço http:// do proxy e execute este comando de novo.`,
   signInAgain: "Entre de novo.",
   cancelled: "Cancelado.",
   addingAgy: (source) => `Adicionando o pi-agy (${source}) às extensões do Pots…`,

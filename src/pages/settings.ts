@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { POTS_HOME } from "../core/home.ts";
-import { type ProxyVariables, proxyVariables } from "../core/proxy.ts";
+import { type Proxy, proxyOf, usable } from "../core/proxy.ts";
 
 export const SETTINGS_FILE = join(POTS_HOME, "settings.json");
 
@@ -11,7 +11,7 @@ export interface HostSettings {
   publicUrl?: string;
   pagePort?: number;
   extensions?: string[];
-  proxy?: ProxyVariables;
+  proxy?: Proxy;
 }
 
 export function readSettings(file = SETTINGS_FILE): HostSettings {
@@ -45,15 +45,11 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
   return result;
 }
 
-function proxy(value: unknown, file: string): ProxyVariables | undefined {
-  if (typeof value !== "object" || value === null || !Object.values(value).every((each) => typeof each === "string")) {
-    throw new Error(`${file}: "proxy" must hold the variables of a shell, such as { "https_proxy": "http://127.0.0.1:7890" }`);
-  }
-  try {
-    return proxyVariables(value as Record<string, string>);
-  } catch (error) {
-    throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
-  }
+function proxy(value: unknown, file: string): Proxy | undefined {
+  const strings = typeof value === "object" && value !== null && Object.values(value).every((each) => typeof each === "string");
+  const found = strings ? proxyOf(value as Record<string, string>) : undefined;
+  if (!strings || (found && !usable(found))) throw new Error(`${file}: "proxy" must hold the http:// address of a proxy as a shell has it, such as { "https_proxy": "http://127.0.0.1:7890" }`);
+  return found;
 }
 
 function publicUrl(value: unknown, file: string): string {

@@ -1,43 +1,44 @@
-const ADDRESS = /^https?_proxy$/i;
-const VARIABLE = /^(?:https?|no)_proxy$/i;
 const LOOPBACK = ["localhost", "127.0.0.1", "::1"];
 const EXAMPLE = "http://127.0.0.1:7890";
 
-export type ProxyVariables = Readonly<Record<string, string>>;
+type Variables = Readonly<Record<string, string | undefined>>;
 
-const setIn = (env: Readonly<Record<string, string | undefined>>, name: RegExp) =>
-  Object.entries(env).flatMap(([key, value]) => (name.test(key) && value?.trim() ? [[key, value.trim()] as const] : []));
-
-const withoutLogin = (address: string) => address.replace(/^([a-z][\w+.-]*:\/\/)?[^/]*@/i, "$1");
-
-/**
- * curl reads an address with no scheme as http://, and lets the proxy of socks5h:// resolve names, as undici does for socks5://:
- * https://curl.se/docs/manpage.html#-x
- * https://github.com/nodejs/undici/blob/v8.12.4/lib/dispatcher/socks5-proxy-agent.js#L183
- */
-function address(name: string, value: string): string {
-  const url = (/^[a-z][\w+.-]*:\/\//i.test(value) ? value : `http://${value}`).replace(/^socks5h:/i, "socks5:");
-  if (URL.canParse(url) && /^(?:https?|socks5):$/.test(new URL(url).protocol)) return url;
-  throw new Error(`${name} is ${JSON.stringify(withoutLogin(value))}, which is not the address of a proxy that Pots can use, such as ${EXAMPLE}`);
+export interface Proxy {
+  readonly https_proxy?: string;
+  readonly http_proxy?: string;
+  readonly no_proxy?: string;
 }
 
-export function proxyVariables(env: Readonly<Record<string, string | undefined>>): ProxyVariables | undefined {
-  if (setIn(env, ADDRESS).length === 0) return undefined;
-  return Object.fromEntries(setIn(env, VARIABLE).map(([name, value]) => [name, ADDRESS.test(name) ? address(name, value) : value]));
+const NAMES = ["https_proxy", "http_proxy", "no_proxy"] as const;
+
+const valueOf = (variables: Variables, name: string) => variables[name]?.trim() || variables[name.toUpperCase()]?.trim() || undefined;
+
+/** curl reads an address with no scheme as http:// and ignores a path after it, which undici refuses: https://curl.se/docs/manpage.html#-x */
+const address = (text: string) => (/^[a-z][\w+.-]*:\/\//i.test(text) ? text : `http://${text}`).replace(/^(https?:\/\/[^/?#]+).*$/i, "$1");
+
+export function proxyOf(variables: Variables): Proxy | undefined {
+  const [https, http, no_proxy] = NAMES.map((name) => valueOf(variables, name));
+  if (!https && !http) return undefined;
+  return { ...(https ? { https_proxy: address(https) } : {}), ...(http ? { http_proxy: address(http) } : {}), ...(no_proxy ? { no_proxy } : {}) };
 }
 
-export function applyProxy(env: NodeJS.ProcessEnv): void {
-  const variables = proxyVariables(env);
-  if (!variables) return;
-  const direct = (env.no_proxy ?? env.NO_PROXY ?? "").split(/[,\s]+/).filter(Boolean);
-  Object.assign(env, variables, { no_proxy: direct.includes("*") ? "*" : [...new Set([...direct, ...LOOPBACK])].join(",") });
+export const usable = ({ https_proxy, http_proxy }: Proxy): boolean => [https_proxy, http_proxy].every((each) => each === undefined || (/^https?:/i.test(each) && URL.canParse(each)));
+
+export function useProxy(env: NodeJS.ProcessEnv, proxy: Proxy): void {
+  const direct = (proxy.no_proxy ?? "").split(/[,\s]+/).filter(Boolean);
+  const all: Proxy = { ...proxy, no_proxy: direct.includes("*") ? "*" : [...new Set([...direct, ...LOOPBACK])].join(",") };
+  for (const name of NAMES) {
+    for (const key of [name, name.toUpperCase()]) {
+      if (all[name] === undefined) delete env[key];
+      else env[key] = all[name];
+    }
+  }
 }
 
-export const shownProxy = (variables: Readonly<Record<string, string | undefined>>): string | undefined => {
-  const addresses = setIn(variables, ADDRESS);
-  const [, value] = addresses.find(([name]) => /^https/i.test(name)) ?? addresses[0] ?? [];
-  return value && withoutLogin(value);
-};
+export function shownProxy(variables: Variables): string | undefined {
+  const proxy = proxyOf(variables);
+  return (proxy?.https_proxy ?? proxy?.http_proxy)?.replace(/^([a-z][\w+.-]*:\/\/)[^/]*@/i, "$1");
+}
 
 export const setProxyCommand = process.platform === "win32" ? `$env:https_proxy="${EXAMPLE}"` : `export https_proxy=${EXAMPLE}`;
 

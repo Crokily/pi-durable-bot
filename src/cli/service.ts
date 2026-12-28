@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
-import { proxyVariables, shownProxy } from "../core/proxy.ts";
+import { proxyOf, shownProxy, usable } from "../core/proxy.ts";
 import { readSettings, SETTINGS_FILE, writeSetting } from "../pages/settings.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
@@ -616,17 +616,21 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
     return lines.join("\n");
   });
 
-const keepProxy = async (): Promise<string | undefined> => {
-  const shell = process.env.POTS_BOT === undefined ? proxyVariables(process.env) : undefined;
-  if (!shell || isDeepStrictEqual(shell, readSettings().proxy)) return undefined;
-  await writeSetting("proxy", shell);
-  return shownProxy(shell);
-};
-
 export const takeProxy = Effect.gen(function* () {
-  const proxy = yield* Effect.tryPromise({ try: keepProxy, catch: (error) => userError(error instanceof Error ? error.message : String(error)) });
-  if (proxy === undefined) return;
-  yield* Console.log(words().proxyKept(proxy, SETTINGS_FILE));
+  const proxy = process.env.POTS_BOT === undefined ? proxyOf(process.env) : undefined;
+  if (!proxy) return;
+  const shown = shownProxy(process.env)!;
+  if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(shown));
+  const isNew = yield* Effect.tryPromise({
+    try: async () => {
+      if (isDeepStrictEqual(proxy, readSettings().proxy)) return false;
+      await writeSetting("proxy", proxy);
+      return true;
+    },
+    catch: (error) => userError(error instanceof Error ? error.message : String(error)),
+  });
+  if (!isNew) return;
+  yield* Console.log(words().proxyKept(shown, SETTINGS_FILE));
   if (runningGateway() === undefined) return;
   const service = yield* Service;
   if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);

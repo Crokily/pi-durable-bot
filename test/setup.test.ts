@@ -362,6 +362,7 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
       expect(screen).toContain(`This terminal uses the proxy http://proxy.test:8080. Pots now uses it too, also in the background. It is kept in ${settings}.`);
       expect(await used()).toBe("http://proxy.test:8080");
       expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({ publicUrl: "https://pages.example.test/", proxy: { https_proxy: "http://mia:secret@proxy.test:8080", no_proxy: ".test" } });
+      expect(await run(["init", "--link"], { https_proxy: "socks5h://127.0.0.1:1080" }, "/i/")).toContain("This terminal uses the proxy socks5h://127.0.0.1:1080. In the background, Pots can only use a proxy with an http:// address");
       expect(statSync(settings).mode & 0o777).toBe(0o600);
       await run(["service", "restart"], {}, "Restarted: ");
       expect(await used()).toBe("http://proxy.test:8080");

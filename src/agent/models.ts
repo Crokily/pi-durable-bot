@@ -7,7 +7,7 @@ import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-ag
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { lock } from "proper-lockfile";
 import { POTS_HOME } from "../core/home.ts";
-import { applyProxy, type ProxyVariables, proxyVariables } from "../core/proxy.ts";
+import { type Proxy as NetworkProxy, proxyOf, useProxy } from "../core/proxy.ts";
 import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { unguarded } from "./availability.ts";
@@ -151,15 +151,17 @@ export function usePiNetwork(): Promise<void> {
   network ??= (async () => {
     const [settings, http] = await Promise.all([piSettings(), import(piModule("./core/http-dispatcher.js"))]);
     const { applyHttpProxySettings, configureHttpDispatcher } = http as { applyHttpProxySettings(proxy: string | undefined): void; configureHttpDispatcher(timeoutMs?: number): void };
-    if (!proxyVariables(process.env)) Object.assign(process.env, keptProxy());
+    const kept = keptProxy();
+    if (kept) useProxy(process.env, kept);
     applyHttpProxySettings(settings().getGlobalSettings().httpProxy);
-    applyProxy(process.env);
+    const proxy = proxyOf(process.env);
+    if (proxy) useProxy(process.env, proxy);
     configureHttpDispatcher(settings().getHttpIdleTimeoutMs());
   })();
   return network;
 }
 
-function keptProxy(): ProxyVariables | undefined {
+function keptProxy(): NetworkProxy | undefined {
   try {
     return readSettings().proxy;
   } catch {

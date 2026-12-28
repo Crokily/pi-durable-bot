@@ -221,8 +221,6 @@ irm https://pots.sh/install.ps1 | iex
 
 The script installs Node.js 24 when you do not have it, only for Pots (your own Node.js stays as it is), and on Windows also Git for Windows. Then it starts `pots init`, which opens the setup page in your browser; on a server, it gives a link with a QR code for your phone. Read the scripts first if you like: [install.sh](scripts/install.sh), [install.ps1](scripts/install.ps1). To update Pots later, run `pots update`.
 
-Do you need a proxy to reach your AI? Turn it on first: `pots init` takes the one of your terminal, and asks about the one in the settings of macOS or Windows ([more](docs/models.md)).
-
 Questions or stuck? Ask in [our Discord](https://discord.gg/xuEDHaRts3). A Pots bot answers there too.
 
 You have Node.js 24 or newer already? Then `npm install -g pi-durable-bot` and `pots init` do the same (on Windows, with [Git for Windows](https://git-scm.com/download/win)).

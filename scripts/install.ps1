@@ -73,35 +73,41 @@
     try { [IO.File]::WriteAllText($probe, ''); Remove-Item $probe -Force; return $true } catch { return $false }
   }
 
-  # Windows PowerShell does not know https_proxy. The curl of Windows does, as npm does, with a password in the address
-  # and NO_PROXY. It would ask past the proxy whether a certificate was revoked, which PowerShell does not ask.
-  function Get-Download([string] $Url, [string] $File) {
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if ($env:https_proxy -and (Test-Path $curl)) {
-      & $curl -fsSL --ssl-no-revoke -o $File $Url
-      if ($LASTEXITCODE -ne 0) { Fail "could not download $Url" }
-    } else {
-      Invoke-WebRequest $Url -OutFile $File -UseBasicParsing
+  # The proxy for this script's own downloads. PowerShell 7 and npm read https_proxy and NO_PROXY; Windows PowerShell
+  # knows only the proxy in Windows' settings, and leaves out the user name and password of an address.
+  function New-WebSession {
+    $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+    if ($env:https_proxy -and $env:no_proxy -ne '*' -and $PSVersionTable.PSEdition -ne 'Core') {
+      $address = [Uri]$env:https_proxy
+      $proxy = New-Object Net.WebProxy $address
+      if ($address.UserInfo) {
+        $user, $password = $address.UserInfo -split ':', 2 | ForEach-Object { [Uri]::UnescapeDataString($_) }
+        $proxy.Credentials = New-Object Net.NetworkCredential $user, $password
+      }
+      # Each of NO_PROXY is a host, with the hosts under it: nexus.example, .example or *.example.
+      $proxy.BypassList = @("$env:no_proxy" -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { '^https?://([^/]+\.)?' + [regex]::Escape(($_ -replace '^\*?\.', '')) + '(:\d+)?$' })
+      $session.Proxy = $proxy
     }
+    return $session
   }
 
   # Put Node.js 24 into $nodeDir, from nodejs.org's latest 24 release, checked against its SHA-256.
   function Install-Node([string] $NodeDir) {
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = switch ($arch) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($arch). Install Node.js 24 or newer, then run this again." } }
+    $web = New-WebSession
     $mirror = if ($env:POTS_NODE_MIRROR) { $env:POTS_NODE_MIRROR } else { 'https://nodejs.org/dist' }
+    $sums = [Text.Encoding]::UTF8.GetString((Invoke-WebRequest "$mirror/latest-v24.x/SHASUMS256.txt" -UseBasicParsing -WebSession $web).RawContentStream.ToArray())
+    $line = $sums -split "`n" | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
+    if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
+    $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
+    $sum = $Matches[1]
+    $file = $Matches[2]
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-node-$([guid]::NewGuid())"
     New-Item -ItemType Directory $tmp | Out-Null
     try {
-      $sums = Join-Path $tmp 'SHASUMS256.txt'
-      Get-Download "$mirror/latest-v24.x/SHASUMS256.txt" $sums
-      $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
-      if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
-      $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
-      $sum = $Matches[1]
-      $file = $Matches[2]
       Say "Downloading $($file -replace '\.zip$', '')..."
-      Get-Download "$mirror/latest-v24.x/$file" (Join-Path $tmp $file)
+      Invoke-WebRequest "$mirror/latest-v24.x/$file" -OutFile (Join-Path $tmp $file) -UseBasicParsing -WebSession $web
       if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
       $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
       if (Test-Path $tar) { & $tar -xf (Join-Path $tmp $file) -C $tmp; if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" } }

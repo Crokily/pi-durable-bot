@@ -85,7 +85,7 @@ for (const socket of ${JSON.stringify([join(home, "gateway.sock"), botPaths(pal)
         const { stdout, stderr } = await gateway.run(args, { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
         expect(stderr).toBe("");
         expect(stdout).toContain("  https://made.trycloudflare.com/x/token/\n");
-        return stdout.includes("This link may need a minute or two before it opens: if it does not open, wait a little and open it again.");
+        return stdout.includes("This link may take a few minutes to open, so wait and try again if it does not open.");
       };
       expect(await said("init", "--link")).toBe(true);
       expect(await said("chat", "--link", "--bot", "pal")).toBe(true);

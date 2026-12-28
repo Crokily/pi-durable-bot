@@ -525,6 +525,28 @@ describe("the Quick Tunnel", () => {
     expect(await quick.ensure()).toBe("https://changed-2-fake.trycloudflare.com");
   });
 
+  it("gives a registered tunnel's link when the caller's limit ends before DNS has answered", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const registered = Promise.withResolvers<void>();
+      const dns = vi.fn(() => {
+        registered.resolve();
+        return new Promise<void>(() => {});
+      });
+      const quick = make({ ready: dns, startTimeoutMs: 60_000 });
+      const link = quick.ensure();
+      await registered.promise;
+      vi.advanceTimersByTime(60_000);
+      await expect(link).resolves.toBe("https://run-1-fake.trycloudflare.com");
+      expect(dns).toHaveBeenCalledOnce();
+      expect(quick.showRetryNote).toBe(true);
+      expect(messages).toContain("quick tunnel connected; its address may not open yet");
+      expect(messages).not.toContain("quick tunnel had no address in time");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says why in a person's words when it gets no connection, cloudflared's own output only in the log, and when there is no cloudflared", async () => {
     writeFileSync(join(dir, "silent-1"), "");
     const error = await make({ startTimeoutMs: 400 })
@@ -722,10 +744,49 @@ describe("the page host", () => {
     const pages = host(() => Promise.reject(new Error("public DNS does not have it yet")));
     await pages.start();
     pages.register(f.pages);
-    expect((await pages.link(f.pages, "demo")).note).toBe(`${UNCONFIRMED_NOTE} ${QUICK_TUNNEL_NOTE}`);
-    expect((await pages.secret(f.pages, { file: "a.env", keys: ["A"] })).note).toContain(UNCONFIRMED_NOTE);
-    expect(await pages.chat(f.pages, { local: false })).toMatchObject({ via: "quick-tunnel", unconfirmed: true });
-    expect(await pages.chat(f.pages, { local: true })).not.toHaveProperty("unconfirmed");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.stubGlobal("fetch", async () => { throw new TypeError("fetch failed"); });
+    try {
+      expect((await pages.link(f.pages, "demo")).note).toBe(`${UNCONFIRMED_NOTE} ${QUICK_TUNNEL_NOTE}`);
+      expect((await pages.secret(f.pages, { file: "a.env", keys: ["A"] })).note).toContain(UNCONFIRMED_NOTE);
+      expect(await pages.chat(f.pages, { local: false })).toMatchObject({ via: "quick-tunnel", unconfirmed: true });
+      expect(await pages.chat(f.pages, { local: true })).not.toHaveProperty("unconfirmed");
+
+      clock.mockReturnValue(now + 9 * 60_000);
+      expect((await pages.link(f.pages, "demo")).note).toContain(UNCONFIRMED_NOTE);
+      clock.mockReturnValue(now + 10 * 60_000);
+      expect((await pages.link(f.pages, "demo")).note).toBe(QUICK_TUNNEL_NOTE);
+      expect(await pages.chat(f.pages, { local: false })).not.toHaveProperty("unconfirmed");
+    } finally {
+      vi.unstubAllGlobals();
+      clock.mockRestore();
+    }
+  });
+
+  it("stops repeating the retry note when a later lookup confirms the same address", async () => {
+    page(f, "demo");
+    const pages = host(() => Promise.reject(new Error("public DNS does not have it yet")));
+    await pages.start();
+    pages.register(f.pages);
+    const realNow = Date.now.bind(Date);
+    let elapsed = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed);
+    const publicDns = vi.fn(async () => Response.json({ Status: 0, Answer: [{ type: 1, data: "104.16.230.132" }] }));
+    vi.stubGlobal("fetch", publicDns);
+    try {
+      const first = await pages.link(f.pages, "demo");
+      expect(first.note).toContain(UNCONFIRMED_NOTE);
+      expect(publicDns).not.toHaveBeenCalled();
+      elapsed = 60_000;
+      await Promise.all([pages.link(f.pages, "demo"), pages.link(f.pages, "demo")]);
+      await waitFor(async () => (await pages.link(f.pages, "demo")).note === QUICK_TUNNEL_NOTE, { what: "the warning to end after public DNS confirms the name" });
+      expect(new URL((await pages.link(f.pages, "demo")).url).hostname).toBe(new URL(first.url).hostname);
+      expect(publicDns).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      clock.mockRestore();
+    }
   });
 
   it("starts the Quick Tunnel at the first link, and none while settings.json has a publicUrl", async () => {

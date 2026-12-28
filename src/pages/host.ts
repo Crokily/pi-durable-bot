@@ -61,7 +61,7 @@ export const QUICK_TUNNEL_LOGIN_NOTE =
 export const QUICK_TUNNEL_DESKTOP_NOTE =
   "This link goes through a Cloudflare Quick Tunnel: its address changes when Pots restarts, Cloudflare can see your screen and every key typed on the page, and Cloudflare says Quick Tunnels are for testing and development.";
 
-export const UNCONFIRMED_NOTE = "This link may need a minute or two before it opens: if it does not open, wait a little and open it again.";
+export const UNCONFIRMED_NOTE = "This link may take a few minutes to open, so wait and try again if it does not open.";
 
 const tunnelNote = ({ via, unconfirmed }: Address, note: string) => (via === "quick-tunnel" ? { note: unconfirmed ? `${UNCONFIRMED_NOTE} ${note}` : note } : {});
 
@@ -284,7 +284,7 @@ export class PageHost {
       ...this.#options.tunnel,
     });
     const tunnel = this.#tunnel;
-    return { base: await tunnel.ensure(), via: "quick-tunnel", ...(tunnel.unconfirmed ? { unconfirmed: true } : {}) };
+    return { base: await tunnel.ensure(), via: "quick-tunnel", ...(tunnel.showRetryNote ? { unconfirmed: true } : {}) };
   }
 
   async #base(input: { local: boolean; lan?: boolean }): Promise<Address> {

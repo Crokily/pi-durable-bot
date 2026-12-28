@@ -34,6 +34,10 @@ export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
 const DNS_WAIT_MS = 20_000;
+const RETRY_NOTE_MS = 10 * 60_000;
+const DNS_RECHECK_MS = 30_000;
+
+const retryNote = (now = Date.now()) => ({ until: now + RETRY_NOTE_MS, checkAfter: now + DNS_RECHECK_MS });
 
 /** Both give JSON: https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/make-api-requests/dns-json/ and https://developers.google.com/speed/public-dns/docs/doh/json */
 const DNS_OVER_HTTPS = ["https://1.1.1.1/dns-query", "https://8.8.8.8/resolve"];
@@ -86,8 +90,8 @@ export class QuickTunnel {
   #state: TunnelState = "off";
   #address: string | undefined;
   #pending: string | undefined;
-  #confirming: string | undefined;
-  #unconfirmed = false;
+  #confirming: { address: string } | undefined;
+  #retryNote: ReturnType<typeof retryNote> | undefined;
   #child: ChildProcess | undefined;
   #exited: Promise<void> = Promise.resolve();
   #supervising: Promise<void> | undefined;
@@ -109,8 +113,8 @@ export class QuickTunnel {
     return this.#address;
   }
 
-  get unconfirmed(): boolean {
-    return this.#unconfirmed;
+  get showRetryNote(): boolean {
+    return Date.now() < (this.#retryNote?.until ?? 0);
   }
 
   status(): { state: TunnelState; address?: string; error?: string } {
@@ -119,7 +123,10 @@ export class QuickTunnel {
 
   ensure(): Promise<string> {
     if (this.#stopped) return Promise.reject(new Error("the gateway is stopping"));
-    if (this.#address) return Promise.resolve(this.#address);
+    if (this.#address) {
+      this.#recheckDns(this.#address);
+      return Promise.resolve(this.#address);
+    }
     const waiting = new Promise<string>((resolve, reject) => {
       const waiter = {
         resolve: (address: string) => {
@@ -133,6 +140,11 @@ export class QuickTunnel {
       };
       const timeout = this.#options.startTimeoutMs ?? 60_000;
       const timer = setTimeout(() => {
+        const connected = this.#confirming?.address;
+        if (connected && connected === this.#pending) {
+          this.#giveAddress(connected, "the time to confirm public DNS ran out");
+          return;
+        }
         this.#waiters.delete(waiter);
         this.#options.print("quick tunnel had no address in time", { seconds: Math.round(timeout / 1000), cloudflared: this.#tail.join("\n") });
         reject(new Error(`the Cloudflare Quick Tunnel had no address after ${Math.round(timeout / 1000)} seconds: ${tunnelProblem(this.#tail)}`));
@@ -177,6 +189,8 @@ export class QuickTunnel {
       const code = await this.#run(command, () => (hadAddress = true));
       this.#address = undefined;
       this.#pending = undefined;
+      this.#confirming = undefined;
+      this.#retryNote = undefined;
       if (this.#stopped) return;
       if (Date.now() - started >= this.#backoff.resetAfterMs) pause = this.#backoff.firstMs;
       quickExits = !hadAddress && Date.now() - started < QUICK_EXIT_MS ? quickExits + 1 : 0;
@@ -238,29 +252,54 @@ export class QuickTunnel {
     if (address) {
       if (this.#address && address !== this.#address) {
         this.#address = address;
+        this.#retryNote = retryNote();
         this.#options.print("quick tunnel address changed", { address });
       } else if (!this.#address) this.#pending = address;
     }
-    if (CONNECTED.test(line) && this.#pending && !this.#address && this.#confirming !== this.#pending) {
-      const pending = this.#pending;
-      this.#confirming = pending;
-      void (this.#options.ready ?? inPublicDns)(pending)
+    if (CONNECTED.test(line) && this.#pending && !this.#address && this.#confirming?.address !== this.#pending) {
+      const address = this.#pending;
+      const check = { address };
+      this.#confirming = check;
+      void (this.#options.ready ?? inPublicDns)(address)
         .then(() => undefined, String)
         .then((problem) => {
-          if (this.#confirming === pending) this.#confirming = undefined;
-          if (this.#stopped || this.#pending !== pending || this.#address) return;
-          this.#address = pending;
-          this.#unconfirmed = problem !== undefined;
-          this.#pending = undefined;
-          this.#state = "ready";
-          this.#error = undefined;
-          if (problem) this.#options.print("quick tunnel connected; its address may not open yet", { address: pending, problem });
-          else this.#options.print("quick tunnel ready", { address: pending });
-          this.#connected?.();
-          for (const waiter of this.#waiters) waiter.resolve(pending);
-          this.#waiters.clear();
+          if (this.#confirming !== check) return;
+          this.#confirming = undefined;
+          if (this.#stopped) return;
+          if (this.#address === address && problem === undefined) this.#retryNote = undefined;
+          else if (this.#pending === address && !this.#address) this.#giveAddress(address, problem);
         });
     }
+  }
+
+  #giveAddress(address: string, problem?: string): void {
+    this.#address = address;
+    this.#retryNote = problem === undefined ? undefined : retryNote();
+    this.#pending = undefined;
+    this.#state = "ready";
+    this.#error = undefined;
+    if (problem !== undefined) this.#options.print("quick tunnel connected; its address may not open yet", { address, problem });
+    else this.#options.print("quick tunnel ready", { address });
+    this.#connected?.();
+    for (const waiter of this.#waiters) waiter.resolve(address);
+    this.#waiters.clear();
+  }
+
+  #recheckDns(address: string): void {
+    const note = this.#retryNote;
+    if (!note || this.#confirming) return;
+    const now = Date.now();
+    if (now >= note.until) {
+      this.#retryNote = undefined;
+      return;
+    }
+    if (now < note.checkAfter) return;
+    note.checkAfter = now + DNS_RECHECK_MS;
+    void publicDnsHas(new URL(address).hostname, 2 * DNS_REQUEST_MS).then((answer) => {
+      if (this.#address !== address || this.#retryNote !== note) return;
+      if (answer === true) this.#retryNote = undefined;
+      else if (answer === false) note.until = Date.now() + RETRY_NOTE_MS;
+    });
   }
 
   #fail(error: string): void {

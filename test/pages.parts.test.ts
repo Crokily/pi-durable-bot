@@ -552,12 +552,51 @@ describe("the Quick Tunnel", () => {
     const error = await make({ startTimeoutMs: 400 })
       .ensure()
       .then(() => undefined, (error: Error) => error.message);
-    expect(error).toBe("the Cloudflare Quick Tunnel had no address after 0 seconds: cloudflared gave no address");
+    expect(error).toBe("the Cloudflare Quick Tunnel had no address after 0 seconds: cloudflared gave no address; try again in a minute");
     expect(messages).toContain("quick tunnel had no address in time");
     await tunnel!.stop();
     const missing = make({ program: async () => Promise.reject(new Error("could not download cloudflared")) });
     await expect(missing.ensure()).rejects.toThrow("could not download cloudflared");
     expect(missing.status()).toEqual({ state: "off", error: "could not download cloudflared" });
+  });
+
+  it("starts cloudflared's time for an address when it runs, not when its download begins", async () => {
+    writeFileSync(join(dir, "silent-1"), "");
+    let downloaded = false;
+    const program = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      downloaded = true;
+      return [process.execPath, script, dir];
+    };
+    await expect(make({ program, startTimeoutMs: 300 }).ensure()).rejects.toThrow("the Cloudflare Quick Tunnel had no address after 0 seconds");
+    expect(downloaded).toBe(true);
+  });
+
+  it("says how far a long download is, goes on with it, and has the link for who asks again", async () => {
+    const download = Promise.withResolvers<void>();
+    const quick = make({
+      downloadWaitMs: 100,
+      program: async ({ progress }) => {
+        progress({ received: 12_100_000, total: 37_667_293 });
+        await download.promise;
+        return [process.execPath, script, dir];
+      },
+    });
+    const asked = await quick.ensure().catch((error: unknown) => error);
+    expect(asked).toMatchObject({ controlCode: "downloading", message: "cloudflared, the program that makes the link, is still downloading (12 of 38 MB); try again in a minute" });
+    expect(quick.download).toEqual({ received: 12_100_000, total: 37_667_293 });
+    download.resolve();
+    expect(await quick.ensure()).toBe("https://run-1-fake.trycloudflare.com");
+    expect(quick.download).toBeUndefined();
+    expect(readFileSync(join(dir, "runs"), "utf8")).toBe("1");
+  });
+
+  it("ends the download when it stops", async () => {
+    const quick = make({ program: ({ signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))) });
+    const asked = quick.ensure().catch((error: Error) => error.message);
+    await quick.stop();
+    expect(await asked).toBe("the gateway is stopping");
+    expect(messages).toEqual([]);
   });
 
   it("gives up on a link's wait soon when cloudflared ends at once each time, and says why", async () => {
@@ -844,10 +883,12 @@ describe("the cloudflared download", () => {
   const served = new Map<string, Buffer>();
   let requests: string[] = [];
   let cut = false;
+  let piece: { bytes: number; everyMs: number } | undefined;
 
   beforeEach(async () => {
     requests = [];
     cut = false;
+    piece = undefined;
     server = createServer((req, res) => {
       requests.push(req.url!);
       const body = served.get(req.url!.split("/").pop()!);
@@ -857,6 +898,11 @@ describe("the cloudflared download", () => {
         res.write(body.subarray(0, 10));
         setTimeout(() => res.destroy(), 20);
         return;
+      }
+      if (piece) {
+        const { bytes, everyMs } = piece;
+        const send = (at: number) => (at >= body.length ? res.end() : res.write(body.subarray(at, at + bytes), () => setTimeout(send, everyMs, at + bytes)));
+        return void send(0);
       }
       setTimeout(() => res.end(body), 50);
     });
@@ -915,6 +961,21 @@ describe("the cloudflared download", () => {
     expect(windows).toBe(join(bin, "cloudflared.exe"));
     expect(readdirSync(bin)).toEqual(["cloudflared.exe"]);
     await expect(downloadCloudflared(bin, { platform: "aix" as NodeJS.Platform, arch: "ppc64" })).rejects.toThrow("there is no cloudflared release for aix-ppc64");
+  });
+
+  it("takes a slow download, says how far it is, and gives up on one that stands still", async () => {
+    const bin = temp();
+    const options = { releases: base, platform: "linux" as const, arch: "x64", assets: { "linux-x64": { name: "cf-raw", sha256: sha(program) } } };
+    piece = { bytes: 5, everyMs: 300 };
+    const told: number[] = [];
+    await downloadCloudflared(bin, { ...options, stallMs: 2_000, progress: ({ received, total }) => told.push(received / total!) });
+    expect(told.length).toBeGreaterThan(5);
+    expect(told.at(-1)).toBe(1);
+    piece = { bytes: 5, everyMs: 5_000 };
+    await expect(downloadCloudflared(bin, { ...options, stallMs: 1_000 })).rejects.toThrow("cf-raw: nothing came for 1 seconds");
+    const stop = new AbortController();
+    await expect(downloadCloudflared(bin, { ...options, signal: stop.signal, progress: () => stop.abort(new Error("stopped by the person")) })).rejects.toThrow("cf-raw: stopped by the person");
+    expect(readdirSync(bin)).toEqual(["cloudflared"]);
   });
 
   it("downloads once when asked twice at the same time, and not at all when there is one", async () => {

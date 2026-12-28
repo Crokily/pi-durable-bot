@@ -10,7 +10,7 @@ import { firstWake, idFor, makerOf } from "../bot/new-bot.ts";
 import { createBot, waitForBot } from "./bots.ts";
 import { chatInteractive } from "./chat.ts";
 import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.ts";
-import { hasDesktop, openLink, qrCode } from "./page-link.ts";
+import { hasDesktop, onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
@@ -198,7 +198,7 @@ const setupLink = (where: Exclude<Where, "terminal">, interactive: boolean) =>
       const facts = addresses.ok ? (addresses.result as { via?: string; address?: string; lan?: string }) : {};
       if (facts.via === "quick-tunnel") yield* Console.log(w.tunnelSetupNote);
       if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
-      const answer = yield* gatewayCall("POST", "/setup/link", { local: false, language: language() });
+      const answer = yield* onceDownloaded(gatewayCall("POST", "/setup/link", { local: false, language: language() }));
       if (answer.ok) return answer.result as MadeLink;
       const error = answer.why === "refused" ? answer.error : answer.why;
       if (!facts.lan || answer.why !== "refused" || answer.code !== "address" || !interactive) return error;

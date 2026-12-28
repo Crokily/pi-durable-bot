@@ -119,6 +119,40 @@ for (const socket of ${JSON.stringify([join(home, "gateway.sock"), botPaths(pal)
     }
   });
 
+  it.skipIf(process.platform === "win32")("pots init waits for the link while cloudflared downloads, and says how far it is", async () => {
+    const home = join(gateway.home, "slow-home");
+    mkdirSync(home, { recursive: true });
+    const slow = join(home, "pots.mjs");
+    writeFileSync(
+      slow,
+      `import { createServer } from "node:http";
+let asked = 0;
+const answers = {
+  "GET /setup/address": () => ({ ok: true, result: { via: "quick-tunnel", ...(asked ? { download: { received: asked * 12_000_000, total: 38_000_000 } } : {}) } }),
+  "POST /setup/link": () => (++asked < 3 ? { ok: false, error: "still downloading", code: "downloading" } : { ok: true, result: { link: "I3", url: "https://made.trycloudflare.com/i/token/", via: "quick-tunnel" } }),
+  "POST /setup/state": () => ({ ok: true, result: { state: "expired" } }),
+};
+createServer((req, res) => {
+  const answer = answers[req.method + " " + req.url]();
+  res.writeHead(answer.ok ? 200 : 400).end(JSON.stringify(answer));
+}).listen(${JSON.stringify(join(home, "gateway.sock"))});
+`,
+    );
+    const process_ = spawn(process.execPath, [slow, "start"], { stdio: "ignore" });
+    try {
+      writeFileSync(join(home, "gateway.pid"), `${process_.pid}\n`);
+      const result = await gateway.run(["init", "--link"], { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
+      expect(result.stderr).toBe("");
+      expect(result.stdout.match(/Still downloading .*/g)).toEqual([
+        "Still downloading cloudflared, the program that makes the link (12 of 38 MB). A slow connection needs some minutes for it.",
+        "Still downloading cloudflared, the program that makes the link (24 of 38 MB). A slow connection needs some minutes for it.",
+      ]);
+      expect(result.stdout).toContain("  https://made.trycloudflare.com/i/token/\n");
+    } finally {
+      process_.kill();
+    }
+  });
+
   it("ends when a command is done, after all its output, also when something left a connection open", async () => {
     const held = join(gateway.home, "held.mjs");
     writeFileSync(

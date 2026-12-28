@@ -28,7 +28,7 @@ You do not have to write any of this yourself. The bot sets up the workflow and 
 
 ## What waits for your OK
 
-Before anything that costs money, your bot always stops and asks you, with the amount. What else waits is up to you. Send this once, before your first workflow:
+Before anything that costs money, your bot stops and asks you, with the amount. What else waits is up to you. Send this once, before your first workflow:
 
 ```
 Save this as a rule for yourself: ask me before you send anything outside

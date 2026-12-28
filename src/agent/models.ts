@@ -243,9 +243,13 @@ export async function requireModel<T extends AnyModel>(
   return refreshed;
 }
 
+/** pi has both, at one price, and its default is still the older one: https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/core/model-resolver.ts#L22 */
+const NEWER: Readonly<Record<string, string>> = { "claude-opus-5-5": "claude-opus-5-6" };
+
 export async function piDefaultModel(providerId: string): Promise<string | undefined> {
   const { defaultModelPerProvider } = (await import(piModule("./core/model-resolver.js"))) as { defaultModelPerProvider: Record<string, string> };
-  return defaultModelPerProvider[providerId];
+  const id = defaultModelPerProvider[providerId];
+  return id && (NEWER[id] ?? id);
 }
 
 export async function piDeviceId(): Promise<string> {

@@ -7,6 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { addLocalModel, aiChoices, literalKey, localProblem, serverModels } from "../src/agent/ai-choices.ts";
+import { piDefaultModel } from "../src/agent/models.ts";
 import { usable } from "../src/cli/ai.ts";
 import { SETUP_WORDS } from "../src/pages/setup-words.ts";
 
@@ -62,6 +63,14 @@ describe("the AIs pi can use", () => {
     for (const listed of await Promise.all([Effect.runPromise(usable(models)), Effect.runPromise(usable(models))])) {
       expect(listed.models.filter((ref) => ref.startsWith("fake-key/"))).toEqual(["fake-key/fake-key-large", "fake-key/fake-key-small"]);
     }
+  });
+});
+
+describe("the model Pots recommends", () => {
+  it("is Opus 5.6 for a Claude login", async () => {
+    const dir = temp();
+    const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+    expect(models.getModel("anthropic", (await piDefaultModel("anthropic"))!)?.name).toBe("Claude Opus 5.6");
   });
 });
 

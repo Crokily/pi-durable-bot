@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request, type RequestListener } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,11 +109,12 @@ const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
 if (!tarball) fail(`npm pack wrote no tarball to ${work}`);
 const pkg = join(work, tarball);
 
-const server = createServer((request, response) => {
-  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[request.url ?? ""];
+const serveScripts: RequestListener = (request, response) => {
+  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[new URL(request.url ?? "", "http://pots.test").pathname];
   if (!file) return void response.writeHead(404).end();
   response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(readFileSync(join(repo, "scripts", file)));
-});
+};
+const server = createServer(serveScripts);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const site = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -175,6 +176,34 @@ function page(url: URL, method: string, path: string, body?: unknown, cookie?: s
     req.on("error", reject);
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
+}
+
+async function startProxy(user: string, password: string): Promise<{ address: string; close: () => void }> {
+  const login = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+  const proxy = createServer((request, response) => {
+    if (request.headers["proxy-authorization"] === login) serveScripts(request, response);
+    else response.writeHead(407, { "proxy-authenticate": 'Basic realm="test"' }).end();
+  });
+  proxy.on("connect", (request, socket, head) => {
+    socket.on("error", () => {});
+    if (request.headers["proxy-authorization"] !== login) return void socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="test"\r\nContent-Length: 0\r\n\r\n');
+    const [host, port] = request.url!.split(":");
+    const out = connect(Number(port), host, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      out.write(head);
+      out.pipe(socket).pipe(out);
+    });
+    out.on("error", () => socket.destroy());
+    socket.on("close", () => out.destroy());
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  return {
+    address: `http://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    close: () => {
+      proxy.close();
+      proxy.closeAllConnections();
+    },
+  };
 }
 
 async function onThePage(opened: string): Promise<void> {
@@ -258,6 +287,19 @@ if (!windows) {
     return must("powershell.exe", ["-NoProfile", ...options, "-Command", command], own);
   };
   await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
+
+  const proxy = await startProxy("user", "p%w:@");
+  const behindProxy = { ...clean, https_proxy: proxy.address, POTS_HOME: join(work, "behind-proxy") };
+  const blocked = [join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), join(behindProxy.POTS_HOME, "node", "node.exe")];
+  await powershell(blocked.map((program) => `New-NetFirewallRule -DisplayName 'Pots test' -Direction Outbound -Action Block -Program '${program}'`).join("; "), process.env);
+  await powershell("try { irm https://nodejs.org/dist/index.json | Out-Null; exit 1 } catch { exit 0 }", clean);
+  const credential = "(New-Object PSCredential user, (ConvertTo-SecureString 'p%w:@' -AsPlainText -Force))";
+  const throughProxy = await powershell(`irm -Proxy $env:https_proxy -ProxyCredential ${credential} http://pots.test/install.ps1 | iex`, behindProxy, ["-ExecutionPolicy", "Bypass"]);
+  check(/Node\.js v24\.\d+\.\d+ \(installed in .*behind-proxy\\node\)/.test(throughProxy), "with only the proxy in https_proxy, the script did not install Node.js");
+  check(throughProxy.includes("There is no terminal here, so pots init did not run."), "with only the proxy in https_proxy, the script did not get to pots init");
+  await powershell("Remove-NetFirewallRule -DisplayName 'Pots test'", process.env);
+  proxy.close();
+
   const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean, ["-ExecutionPolicy", "Bypass"]);
   check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");
   check(installed.includes("There is no terminal here, so pots init did not run."), "the script did not say that pots init did not run");

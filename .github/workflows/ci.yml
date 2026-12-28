@@ -40,3 +40,4 @@ jobs:
             if ($out -notmatch 'Pots needs Git for Windows with Git Bash.*then run the Pots install line again') { throw 'Missing retry instructions' }
             if (Test-Path $env:POTS_HOME) { throw 'The installer proceeded without Git Bash' }
           }
+          exit 0

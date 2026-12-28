@@ -25,6 +25,12 @@ jobs:
           $env:Path = "$bin;$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           if (Get-Command git.exe -ErrorAction SilentlyContinue) { throw 'The test still sees git.exe' }
           $script = Get-Content -Raw scripts/install.ps1
+          function Get-Command {
+            [CmdletBinding()]
+            param([string]$Name)
+            if ($Name -ne 'git.exe') { Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction SilentlyContinue }
+          }
+          function winget { $global:LASTEXITCODE = 42 }
           foreach ($case in @('no winget', 'winget exits nonzero')) {
             if ($case -eq 'winget exits nonzero') {
               Copy-Item "$env:SystemRoot\System32\where.exe" (Join-Path $bin 'winget.exe')

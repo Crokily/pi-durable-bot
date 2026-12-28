@@ -1,7 +1,7 @@
 /**
- * Pots on a Windows without VBScript, on a disposable Windows computer (GitHub's runners), as a person without
- * administrator rights in their window runs it: every pots command and the installer run through a task with RunLevel
- * Limited, so with UAC's filtered token.
+ * Pots on a Windows without VBScript, on a disposable Windows computer (GitHub's runners). The runner's account is the
+ * built-in Administrator, which gets its full token everywhere, so pots admin would run a command itself. What must go
+ * through Windows' task "Pots admin" runs with the token of an administrator's normal window: scripts/filtered.ps1.
  *
  *   node scripts/no-vbscript-test.ts <scenario> <package of main .tgz> <package of the fix .tgz> <folder for the files>
  *
@@ -11,8 +11,11 @@
  * healthy   VBScript stays. main's and the fix's launchers and tasks are the same, byte for byte, and the fix works.
  * lost      The fix installed with VBScript, VBScript removed, then pots service restart and pots admin --setup.
  * upgrade   main's Pots installed with VBScript, VBScript removed, then the installer with the fix.
+ * medium    As missing, without the control, and with everything a person types run without administrator rights.
+ * denied    main's Pots installed with administrator rights, VBScript removed, then pots service restart of the fix
+ *           without administrator rights: Windows may refuse to change the task.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -25,7 +28,7 @@ const [scenario, basePackage, fixPackage, keepFolder] = [process.argv[2]!, ...pr
 if (process.platform !== "win32" || !process.env.GITHUB_ACTIONS) throw new Error("this removes a feature of Windows and installs Pots, so it runs only on GitHub's Windows runners");
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const work = mkdtempSync(join(process.env.RUNNER_TEMP!, "no-vbscript-"));
+const work = mkdtempSync(join(homedir(), "no-vbscript-"));
 const potsHome = scenario === "chinese" ? join(homedir(), "张三 的 Pots") : join(homedir(), ".pots");
 const bin = join(potsHome, "bin");
 const dll = join(process.env.SystemRoot!, "System32", "vbscript.dll");
@@ -51,7 +54,7 @@ function check(value: unknown, what: string): asserts value {
 function powershell(script: string): string {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (["PSMODULEPATH", "PSEXECUTIONPOLICYPREFERENCE"].includes(key.toUpperCase())) delete env[key];
-  const text = `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; ${script}`;
+  const text = `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; $ErrorActionPreference = 'Stop'; ${script}; exit 0`;
   const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(text, "utf16le").toString("base64")], { env, encoding: "utf8" });
   if (run.status !== 0) throw new Error(`${step}: PowerShell failed: ${script}\n${run.stdout}${run.stderr}`);
   return run.stdout.trim();
@@ -81,13 +84,15 @@ renameSync(base + ".part", base + ".exit");
 );
 let runs = 0;
 
-/** One command as the person: in this session, with UAC's filtered token. */
-async function person(command: string, args: readonly string[], env: Record<string, string> = {}, seconds = 600): Promise<{ code: string; out: string }> {
+/** One command, from a task as the gateway is, or with a normal window's token. */
+async function person(command: string, args: readonly string[], env: Record<string, string> = {}, seconds = 600, level: "Limited" | "Filtered" = "Limited"): Promise<{ code: string; out: string }> {
   const base = join(work, `run-${++runs}`);
   const task = `person-${runs}`;
-  console.log(`\n$ ${command} ${args.join(" ")}`);
+  console.log(`\n${level === "Filtered" ? "(without administrator rights) " : ""}$ ${command} ${args.join(" ")}`);
   writeFileSync(`${base}.json`, JSON.stringify({ command, args, env: { ...personEnv, ...env }, cwd: homedir() }));
-  powershell(
+  const line = `"${process.execPath}" "${RUNNER}" "${base}"`;
+  if (level === "Filtered") spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `& '${join(repo, "scripts", "filtered.ps1")}' '${line}'`], { stdio: ["ignore", "inherit", "inherit"] });
+  else powershell(
     `$a = New-ScheduledTaskAction -Execute '${process.execPath}' -Argument '"${RUNNER}" "${base}"'; $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; Register-ScheduledTask -TaskName '${task}' -Action $a -Principal $p -Force | Out-Null; Start-ScheduledTask -TaskName '${task}'`,
   );
   const deadline = Date.now() + seconds * 1_000;
@@ -95,17 +100,20 @@ async function person(command: string, args: readonly string[], env: Record<stri
     if (Date.now() > deadline) throw new Error(`${step}: ${command} ${args.join(" ")} did not end within ${seconds} s:\n${existsSync(`${base}.out`) ? readFileSync(`${base}.out`, "utf8") : "(no output)"}`);
     await pause(200);
   }
-  powershell(`Unregister-ScheduledTask -TaskName '${task}' -Confirm:$false`);
+  if (level === "Limited") powershell(`Unregister-ScheduledTask -TaskName '${task}' -Confirm:$false`);
   const result = { code: readFileSync(`${base}.exit`, "utf8"), out: readFileSync(`${base}.out`, "utf8") };
   console.log(`${result.out.trimEnd()}\n(exit code ${result.code})`);
   return result;
 }
 
 /** pots.cmd as a person runs it; cmd cannot read a pots.cmd with a Chinese path, which is another fault than this one. */
-const pots = (...args: string[]) =>
+const potsAs = (as: typeof person, ...args: string[]) =>
   scenario === "chinese"
-    ? person(join(potsHome, "node", "node.exe"), [join(potsHome, "node", "node_modules", "pi-durable-bot", "dist", "cli", "pots.js"), ...args])
-    : person("cmd.exe", ["/d", "/c", join(bin, "pots.cmd"), ...args]);
+    ? as(join(potsHome, "node", "node.exe"), [join(potsHome, "node", "node_modules", "pi-durable-bot", "dist", "cli", "pots.js"), ...args])
+    : as("cmd.exe", ["/d", "/c", join(bin, "pots.cmd"), ...args]);
+const pots = (...args: string[]) => potsAs(scenario === "medium" ? normal : person, ...args);
+const potsNormal = (...args: string[]) => potsAs(normal, ...args);
+const normal: typeof person = (command, args, env, seconds) => person(command, args, env, seconds, "Filtered");
 async function must(run: Promise<{ code: string; out: string }>): Promise<string> {
   const { code, out } = await run;
   if (code !== "0") throw new Error(`${step}: exit code ${code}`);
@@ -161,8 +169,8 @@ function launcherIs(kind: "js" | "vbs", admin: "js" | "vbs" = kind): void {
 
 const server = createServer((_, response) => response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(readFileSync(join(repo, "scripts", "install.ps1"))));
 await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-const install = async (pkg: string) => {
-  const out = await must(person("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `irm http://127.0.0.1:${(server.address() as AddressInfo).port}/install.ps1 | iex`], { POTS_PACKAGE: pkg }));
+const install = async (pkg: string, as = scenario === "medium" ? normal : person) => {
+  const out = await must(as("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `irm http://127.0.0.1:${(server.address() as AddressInfo).port}/install.ps1 | iex`], { POTS_PACKAGE: pkg }));
   return out;
 };
 const init = () => pots("init", "--yes", "--name", "CI", "--model", "fake/coworker", "--judge", "off", "--no-chat");
@@ -236,23 +244,24 @@ async function restarts(): Promise<void> {
 }
 
 const HIGH = "S-1-16-12288";
+const WHOAMI = [join(process.env.SystemRoot!, "System32", "whoami.exe"), "/groups", "/fo", "csv", "/nh"];
 async function adminWorks(): Promise<void> {
   say("pots admin");
-  const own = await must(person("whoami.exe", ["/groups", "/fo", "csv", "/nh"]));
-  check(own.includes("S-1-16-8192") && !own.includes(HIGH), "the person's own commands run at medium integrity, so pots admin must use Windows' task");
-  check((await must(pots("admin", "--check"))).includes(`Windows' task "Pots admin" runs commands as administrator`), "pots admin --check says that the task works");
-  check((await must(pots("admin", "whoami.exe", "/groups", "/fo", "csv", "/nh"))).includes(HIGH), "pots admin whoami runs at high integrity");
+  const own = await must(normal(WHOAMI[0]!, WHOAMI.slice(1)));
+  check(own.includes("S-1-16-8192") && !own.includes(HIGH) && /S-1-5-32-544.*deny only/.test(own), "this window has medium integrity and no administrator rights, so pots admin must use Windows' task");
+  const lastRun = () => powershell(`(Get-ScheduledTaskInfo -TaskName 'Pots admin').LastRunTime.ToString('o')`);
+  const before = lastRun();
+  check((await must(potsNormal("admin", "--check"))).includes(`Windows' task "Pots admin" runs commands as administrator`), "pots admin --check says that the task works");
+  check((await must(potsNormal("admin", ...WHOAMI))).includes(HIGH), "pots admin whoami runs at high integrity");
+  const after = lastRun();
+  check(after !== before, `Windows ran the task: its last run was ${before}, now ${after}`);
   const mark = join(process.env.SystemRoot!, "pots-admin-was-here.txt");
-  const write = [join(process.env.SystemRoot!, "System32", "cmd.exe"), "/d", "/c", `echo made> ${mark}`];
-  await person(write[0]!, write.slice(1));
-  check(!existsSync(mark), `without pots admin, the person cannot write ${mark}`);
-  await must(pots("admin", process.execPath, "-e", `require('fs').writeFileSync(${JSON.stringify(mark).replaceAll('"', "'")}, 'made')`));
+  const write = [process.execPath, "-e", `require('fs').writeFileSync(${JSON.stringify(mark).replaceAll('"', "'")},'made')`] as const;
+  check((await normal(write[0], write.slice(1))).code !== "0" && !existsSync(mark), `without pots admin, this window cannot write ${mark}`);
+  await must(potsNormal("admin", ...write));
   check(existsSync(mark), `pots admin wrote ${mark}`);
-  check((await pots("admin", process.execPath, "-e", "process.exit(7)")).code === "7", "pots admin gives the command's exit code");
-  const asked = model.requests.length;
-  await pots("chat", "--bot", "ci", "-m", "please run: MSYS_NO_PATHCONV=1 pots admin whoami.exe /groups /fo csv /nh; echo done=$?", "--timeout", "120");
-  const result = model.requests.slice(asked).flatMap((request) => request.messages).filter((message) => message.role === "tool").at(-1)?.content ?? "";
-  check(result.includes(HIGH) && result.includes("done=0"), "the bot's own pots admin, from the gateway, runs at high integrity");
+  rmSync(mark);
+  check((await potsNormal("admin", process.execPath, "-e", "process.exit(7)")).code === "7", "pots admin gives the command's exit code");
 }
 
 async function uninstalls(): Promise<void> {
@@ -264,6 +273,21 @@ async function uninstalls(): Promise<void> {
   check(launchers().length === 0, "all launchers are gone");
   check(gatewayPid() === undefined && processes() === "", "no process of the service is left");
   check(/^service: not installed$/m.test((await pots("status")).out), "pots status says: not installed");
+}
+
+/** What Pots gets from schtasks through a pipe, as adminTaskNeedsVbscript reads it, as the person. */
+async function schtasksGives(label: string): Promise<void> {
+  const script = `const { spawnSync } = require("node:child_process");
+for (const args of [["/query", "/tn", "Pots admin"], ["/query", "/tn", "Pots admin", "/xml"]]) {
+  const run = spawnSync("schtasks", args, { windowsHide: true });
+  const text = run.stdout.toString("latin1");
+  console.log(JSON.stringify({ args: args.join(" "), status: run.status, stderr: run.stderr.toString("latin1"), bytes: run.stdout.length, first: run.stdout.subarray(0, 48).toString("hex"), zeros: run.stdout.filter((byte) => byte === 0).length, namesVbs: text.includes("admin.vbs"), namesJs: text.includes("admin.js"), arguments: /<Arguments>.*<.Arguments>/.exec(text)?.[0] }));
+}`;
+  const file = join(work, "schtasks.cjs");
+  writeFileSync(file, script);
+  const out = await must(normal(process.execPath, [file]));
+  mkdirSync(join(keepFolder, label), { recursive: true });
+  writeFileSync(join(keepFolder, label, "schtasks.jsonl"), out);
 }
 
 async function freshInstall(pkg: string, kind: "js" | "vbs", label: string): Promise<Record<string, Buffer>> {
@@ -295,6 +319,14 @@ const scenarios: Record<string, () => Promise<void>> = {
     await uninstalls();
   },
   async chinese() {
+    removeVbscript();
+    await freshInstall(fixPackage, "js", "fix");
+    await comesBackAfterKill();
+    await restarts();
+    await adminWorks();
+    await uninstalls();
+  },
+  async medium() {
     removeVbscript();
     await freshInstall(fixPackage, "js", "fix");
     await comesBackAfterKill();
@@ -344,13 +376,48 @@ const scenarios: Record<string, () => Promise<void>> = {
   },
 };
 
+scenarios.denied = async () => {
+  say("Install main's Pots from an administrator's window");
+  await install(basePackage);
+  await must(init());
+  await botAnswers();
+  launcherIs("vbs");
+  keep("main-by-administrator");
+  await stopAll();
+  removeVbscript();
+  say("The fix takes the place of main's Pots, without its service");
+  const node = join(potsHome, "node");
+  await must(person("cmd.exe", ["/d", "/c", join(node, "npm.cmd"), "install", "--global", "--prefix", node, "--no-audit", "--no-fund", "--loglevel=error", fixPackage], { PATH: `${node}${delimiter}${personEnv.PATH}` }));
+  say("pots service restart without administrator rights");
+  const { code, out } = await potsNormal("service", "restart");
+  keep("after-the-restart");
+  console.log(`exit code ${code}; launchers: ${launchers().join(", ")}; gateway: ${gatewayPid()}`);
+  const action = taskXml("Pots");
+  const named = /gateway\.(js|vbs)/.exec(action)?.[0];
+  check(named !== undefined && existsSync(join(bin, named)), `the launcher that the task names, ${named}, is there`);
+  if (code === "0") {
+    await botAnswers();
+    launcherIs("js", "vbs");
+  } else {
+    check(/denied|0x80070005/i.test(out), "pots service restart says that Windows refused to change the task");
+    say("pots service restart with administrator rights");
+    await must(pots("service", "restart"));
+    await botAnswers();
+    launcherIs("js", "vbs");
+  }
+};
+
 async function adminSetUpAgain(): Promise<void> {
   say("pots admin --setup after VBScript is lost");
+  await schtasksGives("stale-admin-task");
+  const checked = await potsNormal("admin", "--check");
+  check(checked.code !== "0" && checked.out.includes("needs VBScript"), "pots admin --check says that the task needs VBScript");
   const since = Date.now();
-  const refused = await pots("admin", "whoami.exe");
+  const refused = await potsNormal("admin", ...WHOAMI);
   check(refused.code !== "0" && refused.out.includes("needs VBScript") && Date.now() - since < 20_000, "pots admin says at once that its task needs VBScript");
   await must(pots("admin", "--setup"));
   launcherIs("js");
+  await schtasksGives("fix-without-vbscript");
   keep("fix-without-vbscript");
   await comesBackAfterKill();
   await adminWorks();

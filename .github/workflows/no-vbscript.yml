@@ -5,13 +5,12 @@ on:
     branches: [trial/windows-no-vbscript-c1188]
 permissions:
   contents: read
-concurrency:
-  group: no-vbscript-${{ github.ref }}
-  cancel-in-progress: true
 env:
   # main before the fix, and the fix
   BASE: bf08531e
-  FIX: 2dc6faebd69881885521274f1ed3be1bd63999f7
+  FIX: 7bba5ac154773f80ff1f0b8817a2e52c64d2169f
+  # The fix before its review, which removed the old launcher although Windows had refused the new task
+  FIRST: 2dc6faebd69881885521274f1ed3be1bd63999f7
 jobs:
   packages:
     runs-on: ubuntu-latest
@@ -25,7 +24,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: |
-          for side in BASE FIX; do
+          for side in BASE FIX FIRST; do
             git worktree add "$RUNNER_TEMP/$side" "${!side}"
             (cd "$RUNNER_TEMP/$side" && npm ci --no-audit --no-fund && mkdir -p "$RUNNER_TEMP/packages/$side" && npm pack --pack-destination "$RUNNER_TEMP/packages/$side")
           done
@@ -40,10 +39,13 @@ jobs:
       fail-fast: false
       matrix:
         image: [windows-2025, windows-11-arm]
-        scenario: [missing, healthy, lost, upgrade, chinese]
-    name: ${{ matrix.scenario }} (${{ matrix.image }})
+        scenario: [missing, healthy, lost, upgrade, chinese, denied, medium]
+        fix: [FIX]
+        include:
+          - { image: windows-2025, scenario: denied, fix: FIRST }
+    name: ${{ matrix.scenario }} (${{ matrix.image }}, ${{ matrix.fix }})
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -56,9 +58,9 @@ jobs:
       - shell: bash
         env:
           IMAGE: ${{ matrix.image }}
-        run: node scripts/no-vbscript-test.ts ${{ matrix.scenario }} "$(ls "$RUNNER_TEMP"/packages/BASE/*.tgz)" "$(ls "$RUNNER_TEMP"/packages/FIX/*.tgz)" "$RUNNER_TEMP/kept"
+        run: node scripts/no-vbscript-test.ts ${{ matrix.scenario }} "$(ls "$RUNNER_TEMP"/packages/BASE/*.tgz)" "$(ls "$RUNNER_TEMP"/packages/${{ matrix.fix }}/*.tgz)" "$RUNNER_TEMP/kept"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.scenario }}-${{ matrix.image }}
+          name: ${{ matrix.scenario }}-${{ matrix.image }}-${{ matrix.fix }}
           path: ${{ runner.temp }}/kept

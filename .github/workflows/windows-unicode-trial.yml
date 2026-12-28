@@ -1,0 +1,93 @@
+# Trial only, on its own branch: pots.cmd of a user whose name or folders are not ASCII, with the packed package, the
+# real install.ps1 and a real gateway, in a cmd of code page 936. Not for main.
+name: Windows Unicode trial
+
+on:
+  push:
+    branches: [trial/windows-unicode-c1188]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-unicode-trial
+  cancel-in-progress: true
+
+env:
+  BASE: 992428b533a34a9173d1346284eddeb3ed88e176
+  FIX: 6c3ed5d8255f627b343da7eafa6a13e77aa1855e
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Pack the base and the fix, each from its own commit
+        run: |
+          for which in base fix; do
+            commit=$([ $which = base ] && echo "$BASE" || echo "$FIX")
+            git worktree add --detach "$RUNNER_TEMP/$which" "$commit"
+            mkdir -p "packs/$which"
+            (cd "$RUNNER_TEMP/$which" && npm ci && npm pack --pack-destination "$GITHUB_WORKSPACE/packs/$which")
+            cp "$RUNNER_TEMP/$which/scripts/install.ps1" "packs/$which/"
+          done
+          sha256sum packs/*/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packs
+          path: packs
+
+  case:
+    needs: pack
+    name: ${{ matrix.mode }} ${{ matrix.layout }} ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: ascii, layout: own, version: fix }
+          - { mode: ascii, layout: path, version: fix }
+          - { mode: user, layout: own, version: base }
+          - { mode: user, layout: own, version: fix }
+          - { mode: user, layout: path, version: fix }
+          - { mode: user, layout: drive, version: base }
+          - { mode: user, layout: drive, version: fix }
+          - { mode: user, layout: node, version: fix }
+          - { mode: service, layout: own, version: fix }
+          - { mode: service, layout: path, version: fix }
+          - { mode: service, layout: drive, version: fix }
+          - { mode: service, layout: node, version: fix }
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v7
+        with:
+          name: packs
+          path: packs
+      - name: The case
+        shell: pwsh
+        run: ./trial/windows-unicode/run.ps1 ${{ matrix.mode }} ${{ matrix.layout }} "$env:GITHUB_WORKSPACE\packs" ${{ matrix.version }} "$env:GITHUB_WORKSPACE\results"
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem results\*.json -ErrorAction SilentlyContinue) {
+            $r = Get-Content -Raw -Encoding utf8 $file | ConvertFrom-Json
+            "### $($r.mode) $($r.layout) $($r.version)", '', '| | step | detail |', '|---|---|---|' >> $env:GITHUB_STEP_SUMMARY
+            foreach ($row in $r.rows) { "| $(if ($row.ok -eq 'info') { 'info' } elseif ($row.ok) { 'PASS' } else { '**FAIL**' }) | $($row.step) | $($row.detail -replace '\|', '\|' -replace '\r?\n', ' ') |" >> $env:GITHUB_STEP_SUMMARY }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ matrix.mode }}-${{ matrix.layout }}-${{ matrix.version }}
+          path: results

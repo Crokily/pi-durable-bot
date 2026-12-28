@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { Resolver } from "node:dns/promises";
+import { NOTFOUND, Resolver } from "node:dns/promises";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -46,16 +46,18 @@ const DNS_WAIT_MS = 20_000;
 const DOWNLOAD_WAIT_MS = 45_000;
 
 /** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
-async function inPublicDns(address: string): Promise<void> {
+export async function inPublicDns(address: string, { servers = ["1.1.1.1", "8.8.8.8"], silentMs = DNS_WAIT_MS, notFoundMs = 2 * DNS_WAIT_MS } = {}): Promise<void> {
   const host = new URL(address).hostname;
   const resolver = new Resolver({ timeout: 2_000, tries: 1 });
-  resolver.setServers(["1.1.1.1", "8.8.8.8"]);
-  const deadline = Date.now() + DNS_WAIT_MS;
-  while (Date.now() < deadline) {
+  resolver.setServers(servers);
+  const asked = Date.now();
+  let wait = silentMs;
+  while (Date.now() - asked < wait) {
     try {
       await resolver.resolve4(host);
       return;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === NOTFOUND) wait = notFoundMs;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }

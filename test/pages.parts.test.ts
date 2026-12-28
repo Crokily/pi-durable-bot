@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createSocket, type Socket } from "node:dgram";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { readSettings } from "../src/pages/settings.ts";
 import { BotPages, PAGE_DAYS, SECRET_LINK_MS } from "../src/pages/store.ts";
 import { retryTimes } from "../src/pages/links.ts";
 import { recordWakes } from "./support/wakes.ts";
-import { QuickTunnel } from "../src/pages/tunnel.ts";
+import { inPublicDns, QuickTunnel } from "../src/pages/tunnel.ts";
 import { waitFor } from "./support/gateway.ts";
 import { WAIT_MS } from "./support/limits.ts";
 
@@ -602,6 +603,40 @@ describe("the Quick Tunnel", () => {
       left.kill("SIGKILL");
       unrelated.kill("SIGKILL");
     }
+  });
+});
+
+describe("the wait until a new address is in public DNS", () => {
+  const NAME = "https://made-just-now.trycloudflare.com";
+  let dns: Socket;
+  let asked = 0;
+  const serve = async (answer: (n: number) => "not found" | "found" | undefined) => {
+    asked = 0;
+    dns = createSocket("udp4");
+    dns.on("message", (query, from) => {
+      const what = answer(++asked);
+      if (!what) return;
+      // https://www.rfc-editor.org/rfc/rfc1035#section-4.1
+      const reply = Buffer.concat([query, ...(what === "found" ? [Buffer.from("c00c000100010000003c00047f000001", "hex")] : [])]);
+      reply.writeUInt16BE(what === "found" ? 0x8180 : 0x8183, 2);
+      reply.writeUInt16BE(what === "found" ? 1 : 0, 6);
+      dns.send(reply, from.port, from.address);
+    });
+    await new Promise<void>((resolve) => dns.bind(0, "127.0.0.1", resolve));
+    return [`127.0.0.1:${dns.address().port}`];
+  };
+  afterEach(() => new Promise<void>((resolve) => dns.close(() => resolve())));
+
+  it("goes on while DNS says that the name is not there yet", async () => {
+    const servers = await serve((n) => (n < 4 ? "not found" : "found"));
+    await inPublicDns(NAME, { servers, silentMs: 100, notFoundMs: WAIT_MS });
+    expect(asked).toBe(4);
+  });
+
+  it("ends sooner when no DNS server answers", async () => {
+    const servers = await serve(() => undefined);
+    await inPublicDns(NAME, { servers, silentMs: 100, notFoundMs: WAIT_MS });
+    expect(asked).toBe(1);
   });
 });
 

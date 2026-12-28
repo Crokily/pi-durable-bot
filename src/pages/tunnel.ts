@@ -33,10 +33,10 @@ export interface TunnelOptions {
 export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
-const PUBLIC_DNS = { servers: ["1.1.1.1", "8.8.8.8"], silentMs: 20_000, notFoundMs: 40_000 };
+const DNS_WAIT_MS = 20_000;
 
 /** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
-export async function inPublicDns(address: string, { servers, silentMs, notFoundMs } = PUBLIC_DNS): Promise<void> {
+export async function inPublicDns(address: string, { servers = ["1.1.1.1", "8.8.8.8"], silentMs = DNS_WAIT_MS, notFoundMs = 2 * DNS_WAIT_MS } = {}): Promise<void> {
   const host = new URL(address).hostname;
   const resolver = new Resolver({ timeout: 2_000, tries: 1 });
   resolver.setServers(servers);

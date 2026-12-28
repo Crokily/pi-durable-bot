@@ -62,6 +62,40 @@ describe("pots", { timeout: 120_000 }, () => {
     expect((await ask("POST", "/no-such-route")).status).toBe(404);
   });
 
+  it.skipIf(process.platform === "win32")("pots init --link and pots chat --link say to wait and open a link again when public DNS did not have its address, and only then", async () => {
+    const home = join(gateway.home, "new-link");
+    const pal = join(home, "bots", "pal");
+    mkdirSync(pal, { recursive: true });
+    writeFileSync(join(pal, "bot.json"), "{}");
+    const fake = join(home, "pots.mjs");
+    writeFileSync(
+      fake,
+      `import { createServer } from "node:http";
+let links = 0;
+const link = () => ({ link: "L1", url: "https://made.trycloudflare.com/x/token/", via: "quick-tunnel", ...(++links < 3 ? { unconfirmed: true } : {}) });
+const answers = { "/setup/address": () => ({ via: "quick-tunnel" }), "/setup/link": link, "/page/chat": link, "/setup/state": () => ({ state: "expired" }) };
+for (const socket of ${JSON.stringify([join(home, "gateway.sock"), botPaths(pal).socket])})
+  createServer((req, res) => res.end(JSON.stringify({ ok: true, result: answers[req.url]() }))).listen(socket);
+`,
+    );
+    const process_ = spawn(process.execPath, [fake, "start"], { stdio: "ignore" });
+    try {
+      writeFileSync(join(home, "gateway.pid"), `${process_.pid}\n`);
+      const said = async (...args: string[]) => {
+        const { stdout, stderr } = await gateway.run(args, { env: { POTS_HOME: home, HOME: join(home, "user"), PI_CODING_AGENT_DIR: join(home, "pi"), LC_ALL: "en_US.UTF-8" } });
+        expect(stderr).toBe("");
+        expect(stdout).toContain("  https://made.trycloudflare.com/x/token/\n");
+        return stdout.includes("This link may take a few minutes to open, so wait and try again if it does not open.");
+      };
+      expect(await said("init", "--link")).toBe(true);
+      expect(await said("chat", "--link", "--bot", "pal")).toBe(true);
+      expect(await said("init", "--link")).toBe(false);
+      expect(await said("chat", "--link", "--bot", "pal")).toBe(false);
+    } finally {
+      process_.kill();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("says to restart a gateway from before the setup page, which has no control socket, and pots init --link asks for no terminal", async () => {
     const home = join(gateway.home, "older-home");
     mkdirSync(home, { recursive: true });

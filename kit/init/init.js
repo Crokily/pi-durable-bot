@@ -280,7 +280,7 @@ async function connect(item, way, fresh = false, resume) {
       step(
         fill(W.loginFailed, { provider: item.name }),
         grid,
-        h("div", { role: "alert" }, outcome.refused ? W.keyRefused : outcome.superseded ? W.superseded : plain(outcome.error)),
+        h("div", { role: "alert" }, outcome.refused ? W.keyRefused : outcome.superseded ? W.superseded : outcome.noConnection ? facts.noConnection : plain(outcome.error)),
         button(W.retry, retry),
       );
     },
@@ -318,7 +318,7 @@ async function models(item, way, outcome) {
       others = true;
     }
     box.append(h("div.list", {}, pick, error));
-    if (outcome?.modelProblem && outcome.model === model.ref) error.replaceChildren(plain(outcome.modelProblem, W.noAnswer), again());
+    if (outcome?.modelProblem && outcome.model === model.ref) error.replaceChildren(outcome.noConnection ? facts.noConnection : plain(outcome.modelProblem, W.noAnswer), again());
     async function test() {
       error.replaceChildren();
       pet.flag("thinking", true);

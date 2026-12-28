@@ -20,27 +20,28 @@ jobs:
       - shell: pwsh
         run: ./try/facts.ps1
   line:
+    name: ${{ matrix.name }}
     if: inputs.mode == 'lines'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: before51
-            shell: powershell.exe
-            proxy: http://127.0.0.1:7890
-            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/bf08531e/scripts/install.ps1 | iex'
           - name: after51
             shell: powershell.exe
             proxy: http://127.0.0.1:7890
-            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
           - name: login51
             shell: powershell.exe
-            proxy: http://us%40er:p%25w@127.0.0.1:7891
-            line: '(curl.exe -fsSL --ssl-no-revoke https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1) -join "`n" | iex'
+            proxy: http://user:p%25w@127.0.0.1:7891
+            line: 'irm -Proxy $env:https_proxy -ProxyCredential (New-Object PSCredential user, (ConvertTo-SecureString "p%w" -AsPlainText -Force)) https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
           - name: after7
             shell: pwsh.exe
             proxy: http://127.0.0.1:7890
-            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
+          - name: login7
+            shell: pwsh.exe
+            proxy: http://user:p%25w@127.0.0.1:7891
+            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

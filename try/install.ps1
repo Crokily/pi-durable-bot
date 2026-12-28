@@ -17,7 +17,7 @@ $m = $env:PSModulePath; $env:PSModulePath = $null; $ci = $env:CI;
 $p = Start-Process $Shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script -PassThru
 $env:PSModulePath = $m
 $end = (Get-Date).AddMinutes(9)
-while ((Get-Date) -lt $end -and -not $p.HasExited -and -not (Test-Path "$home2\setup")) { Start-Sleep 5; if (((Get-Date).Second) -lt 5) { Write-Host "$(Get-Date -Format T) $(Get-Content $said -Tail 1 -ErrorAction SilentlyContinue)" } }
+while ((Get-Date) -lt $end -and -not $p.HasExited -and -not (Test-Path "$home2\setup")) { Start-Sleep 5; if (((Get-Date).Second % 30) -lt 5) { Write-Host "$(Get-Date -Format T) $(Get-Content $said -Tail 1 -ErrorAction SilentlyContinue)" } }
 Start-Sleep 8
 Write-Host "exited: $($p.HasExited)"
 Get-Content $said | Write-Host

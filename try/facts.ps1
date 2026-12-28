@@ -18,10 +18,10 @@ Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultOutboundAction | Ou
 netsh winhttp show proxy | Write-Host
 
 Start-Process node -ArgumentList 'try/proxy.mjs', '7890', "$log\open.log" -WindowStyle Hidden
-Start-Process node -ArgumentList 'try/proxy.mjs', '7891', "$log\login.log", 'us@er:p%w' -WindowStyle Hidden
+Start-Process node -ArgumentList 'try/proxy.mjs', '7891', "$log\login.log", 'user:p%w' -WindowStyle Hidden
 Start-Sleep 3
 $open = 'http://127.0.0.1:7890'
-$login = 'http://us%40er:p%25w@127.0.0.1:7891'
+$login = 'http://user:p%25w@127.0.0.1:7891'
 $url = 'https://pots.sh/install.ps1'
 
 Step 'no block, no env: irm -Proxy $env:https_proxy goes direct'
@@ -44,7 +44,7 @@ foreach ($p in $ps5, $ps7) {
     Step "$p, https_proxy=$proxy"
     Write-Host '-- irm URL'; Run $p "(irm -TimeoutSec 20 $url).Length"
     Write-Host '-- irm -Proxy $env:https_proxy URL'; Run $p "(irm -TimeoutSec 20 -Proxy `$env:https_proxy $url).Length"
-    Write-Host '-- irm -Proxy -ProxyCredential'; Run $p "`$c = New-Object PSCredential 'us@er', (ConvertTo-SecureString 'p%w' -AsPlainText -Force); (irm -TimeoutSec 20 -Proxy `$env:https_proxy -ProxyCredential `$c $url).Length"
+    Write-Host '-- irm -Proxy -ProxyCredential'; Run $p "`$c = New-Object PSCredential 'user', (ConvertTo-SecureString 'p%w' -AsPlainText -Force); (irm -TimeoutSec 20 -Proxy `$env:https_proxy -ProxyCredential `$c $url).Length"
     Write-Host '-- curl.exe, revocation as it is'; Run $p "((curl.exe -fsSL $url) -join ""``n"").Length"
     Write-Host '-- curl.exe --ssl-revoke-best-effort'; Run $p "((curl.exe -fsSL --ssl-revoke-best-effort $url) -join ""``n"").Length"
     Write-Host '-- Invoke-WebRequest with a session that has the proxy and its login'; Run $p "`$ProgressPreference='SilentlyContinue'; `$u=[Uri]`$env:https_proxy; `$w=New-Object Net.WebProxy `$u; if (`$u.UserInfo) { `$n,`$k=`$u.UserInfo -split ':',2 | %{[Uri]::UnescapeDataString(`$_)}; `$w.Credentials=New-Object Net.NetworkCredential `$n,`$k }; `$s=New-Object Microsoft.PowerShell.Commands.WebRequestSession; `$s.Proxy=`$w; (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -WebSession `$s https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt).RawContentLength"

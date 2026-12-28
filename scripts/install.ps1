@@ -65,6 +65,14 @@
     return 0
   }
 
+  # Run npm for a path: npm writes UTF-8, and PowerShell reads what a program writes in the console's code page.
+  function Read-Utf8([scriptblock] $Run) {
+    $before = [Console]::OutputEncoding
+    # A PowerShell without a console, such as a remote one, cannot change it.
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+    try { & $Run } finally { try { [Console]::OutputEncoding = $before } catch { } }
+  }
+
   # Whether this user can make and write a folder: it, or the first folder above it that exists.
   function Test-Writable([string] $Dir) {
     while ($Dir -and -not (Test-Path $Dir)) { $Dir = Split-Path $Dir }
@@ -105,8 +113,12 @@
       Get-Download "$mirror/latest-v24.x/$file" (Join-Path $tmp $file)
       if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
       $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-      if (Test-Path $tar) { & $tar -xf (Join-Path $tmp $file) -C $tmp; if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" } }
-      else { Expand-Archive (Join-Path $tmp $file) -DestinationPath $tmp }
+      if (Test-Path $tar) {
+        # In $tmp, without its path: tar.exe takes its arguments in the ANSI code page, which may lack letters of a path.
+        Push-Location -LiteralPath $tmp
+        try { & $tar -xf $file } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" }
+      } else { Expand-Archive (Join-Path $tmp $file) -DestinationPath $tmp }
       New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
       if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
       Move-Item (Join-Path $tmp ($file -replace '\.zip$', '')) $NodeDir
@@ -153,7 +165,7 @@
   if ((Test-Path (Join-Path $nodeDir 'node.exe')) -and (Node-Major (Join-Path $nodeDir 'node.exe')) -ge 24) {
     $own = $true
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (in $nodeDir)"
-  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable (& npm.cmd prefix -g))) {
+  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable (Read-Utf8 { & npm.cmd prefix -g }))) {
     Ok "Node.js $(& $onPath.Source --version) (already installed)"
   } else {
     if ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
@@ -169,7 +181,7 @@
   # alone takes the old one away first.
   function Install-Beside([string] $Npm, [string] $Node, [string] $Prefix) {
     $stage = Join-Path $Prefix "node_modules\.pots-update-$PID"
-    $settings = & $Npm config get globalconfig --prefix $Prefix
+    $settings = Read-Utf8 { & $Npm config get globalconfig --prefix $Prefix }
     & $Npm install --global --prefix $stage --globalconfig $settings --install-links --no-audit --no-fund --loglevel=error $package
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $place = Join-Path $stage 'node_modules\pi-durable-bot\dist\cli\place.js'
@@ -199,10 +211,10 @@
     $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
   } else {
     $node = $onPath.Source
-    $prefix = & npm.cmd prefix -g
+    $prefix = Read-Utf8 { & npm.cmd prefix -g }
     if (Test-Pots $prefix) { Install-Beside 'npm.cmd' $node $prefix } else { & npm.cmd install --global --no-audit --no-fund --loglevel=error $package }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
-    $entry = Join-Path (& npm.cmd root -g) 'pi-durable-bot\dist\cli\pots.js'
+    $entry = Join-Path (Read-Utf8 { & npm.cmd root -g }) 'pi-durable-bot\dist\cli\pots.js'
   }
   if (-not (Test-Path $entry)) { Fail "npm installed $package, but not in $entry" }
   # The pots command for this Node.js, first on PATH: pots.cmd as the gateway writes it at each start, and pots.ps1 for

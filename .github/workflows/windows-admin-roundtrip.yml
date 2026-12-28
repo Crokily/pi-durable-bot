@@ -5,7 +5,32 @@ on:
 permissions:
   contents: read
 jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - run: npm ci
+      - name: Match both candidate hashes before using them on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p fixture
+          npm pack --pack-destination fixture --loglevel=error
+          cp scripts/install.ps1 fixture/
+          cd fixture
+          echo '466adea79fdfb9c86b7b15d316840e1415d31a3c6afc7f534c5f4d9a085e20ac  install.ps1' | sha256sum -c
+          echo 'f5d740b47034a49117244c7e63cc69479061dfd7da8bd90b9c051a196c6e3e5b  pi-durable-bot-0.9.15.tgz' | sha256sum -c
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-candidate-51922ce1
+          path: fixture
   windows:
+    needs: pack
     runs-on: windows-2025
     timeout-minutes: 22
     steps:
@@ -13,8 +38,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-candidate-51922ce1
+          path: fixture
       - name: Real installer, service lifecycle and admin task
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\trial\windows-admin-roundtrip\test.ps1

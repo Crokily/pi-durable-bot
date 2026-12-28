@@ -10,9 +10,10 @@ $env:NPM_CONFIG_PREFER_OFFLINE = 'true'
 $env:POTS_NO_INIT = '1'
 $env:NO_COLOR = '1'
 $root = (Get-Location).Path
-& npm.cmd pack --pack-destination $work --loglevel=error
-if ($LASTEXITCODE -ne 0) { throw 'npm pack failed' }
-$env:POTS_PACKAGE = (Get-ChildItem $work -Filter '*.tgz' | Select-Object -First 1).FullName
+$fixture = Join-Path $root 'fixture'
+$env:POTS_PACKAGE = Join-Path $fixture 'pi-durable-bot-0.9.15.tgz'
+$install = Join-Path $fixture 'install.ps1'
+if (-not (Test-Path $env:POTS_PACKAGE) -or -not (Test-Path $install)) { throw 'Missing candidate artifacts' }
 Get-FileHash $env:POTS_PACKAGE -Algorithm SHA256
 $vb = Join-Path $env:SystemRoot 'System32\vbscript.dll'
 foreach ($cap in (Get-WindowsCapability -Online | Where-Object { $_.Name -match 'VBScript' -and $_.State -eq 'Installed' })) {
@@ -21,7 +22,7 @@ foreach ($cap in (Get-WindowsCapability -Online | Where-Object { $_.Name -match 
 if (Test-Path $vb) { throw 'System32 still has VBScript' }
 Get-WindowsCapability -Online | Where-Object Name -match 'VBScript' | Format-Table Name, State
 Write-Host 'PASS: no System32 vbscript.dll'
-& (Join-Path $root 'scripts\install.ps1')
+& $install
 $package = Join-Path $env:NPM_CONFIG_PREFIX 'node_modules\pi-durable-bot'
 $entry = Join-Path $package 'dist\cli\pots.js'
 if (-not (Test-Path $entry)) { throw 'The package was not installed by install.ps1' }

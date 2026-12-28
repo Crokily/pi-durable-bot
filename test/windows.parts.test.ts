@@ -741,11 +741,11 @@ describe("Windows' lock screen", () => {
       const taken = leases.take("windows", holder);
       const lock = new WindowsLock({ vnc: () => vnc, leases: () => leases, screen: "windows", secretsDir: secrets, stateDir: lockState, system, relockCheckMs: 60_000, now });
       expect(await lock.beforeScreen(held)).toMatchObject({ unlocked: true });
-      const before = statSync(owedFile()).ino;
+      const before = statSync(owedFile(), { bigint: true }).ino;
       clock += 70_000;
       await lock.checkRelock();
       expect(owed().at).toBe(clock);
-      expect(statSync(owedFile()).ino).not.toBe(before);
+      expect(statSync(owedFile(), { bigint: true }).ino).not.toBe(before);
       expect(readdirSync(lockState).filter((name) => name.endsWith(".part"))).toEqual([]);
       await lock.stop();
       if (taken.ok) taken.done();

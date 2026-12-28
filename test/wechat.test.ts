@@ -587,7 +587,7 @@ describe("the wechat-channel skill's login.mjs", () => {
     expect(qrOnPage()).toContain("<path");
     expect(shown()).toContain('data-pots-refresh="2"');
     expect(shown()).toContain("用微信扫码");
-    const folder = statSync(dirname(page)).ino;
+    const folder = statSync(dirname(page), { bigint: true }).ino;
     const again = await login();
     expect(again.code).toBe(0);
     expect(again.out).toContain("A binding for this env file goes on already.");
@@ -611,7 +611,7 @@ describe("the wechat-channel skill's login.mjs", () => {
     const next = await login();
     expect(next.out).toContain("https://pages.example/p/token-2/");
     expect(links).toEqual(["wechat-login", "wechat-login"]);
-    expect(statSync(dirname(page)).ino).not.toBe(folder);
+    expect(statSync(dirname(page), { bigint: true }).ino).not.toBe(folder);
     await waitFor(() => wakes.length > 1, { what: "the second binding's end" });
     expect(wakes[1]!.note).toContain("This WeChat is bound to the bot whose login is in");
     expect(wechat.calls("get_bot_qrcode")[1]!.body).toEqual({ local_token_list: ["tok-new"] });
@@ -653,11 +653,11 @@ describe("the wechat-channel skill's login.mjs", () => {
   it("shows the code that is valid now: a new page when the code changes", async () => {
     await login();
     const first = qrOnPage();
-    const folder = statSync(dirname(page)).ino;
+    const folder = statSync(dirname(page), { bigint: true }).ino;
     wechat.script("get_qrcode_status", { status: "expired" });
     await waitFor(() => shown().includes("第 2 个"), { what: "the second QR code on the page" });
     expect(qrOnPage()).not.toBe(first);
-    expect(statSync(dirname(page)).ino).toBe(folder);
+    expect(statSync(dirname(page), { bigint: true }).ino).toBe(folder);
     expect((await login("--status")).out).toContain("QR code 2 of 3");
   });
 

@@ -114,18 +114,24 @@ describe("the bot's tools for an app", { timeout: 90_000 }, () => {
   });
 
   it("tell the bot that an app stopped its child also when the gateway dies in the middle of the stop", async () => {
-    await setUp();
-    await gateway.start();
-    await task({ action: "start", title: "Wall", brief: "paint it red" });
-    await waitFor(async () => (await task({ action: "list" })).includes(UNTIL_GO), { what: "the child's command" });
-    gateway.crashAfterNextChildStop();
-    void task({ action: "stop", child: "c1" }).catch(() => {});
-    await gateway.exited();
-    await gateway.start();
-    await waitFor(async () => (await task({ action: "stop", child: "c1" })).includes("was stopped before"), { what: "the end of the stop" });
-    gateway.say("general", "alice", `@${ME} how is the wall?`);
-    await waitFor(() => mains().length > 0, { what: "the bot's turn" });
-    expect(mains()[0]!.messages.filter((message) => message.content.startsWith("[an app on this computer stopped"))).toHaveLength(1);
+    const childReply = Promise.withResolvers<FakeReply>();
+    model = await startFakeModel((request) => (isChild(request) ? childReply.promise : script(request)));
+    gateway = new TestGateway({ model });
+    try {
+      await gateway.start();
+      await task({ action: "start", title: "Wall", brief: "paint it red" });
+      await waitFor(() => agentRequests(model).some(isChild), { what: "the child's unanswered model request" });
+      gateway.crashAfterNextChildStop();
+      await expect(task({ action: "stop", child: "c1" })).rejects.toThrow();
+      await gateway.exited();
+      await gateway.start();
+      await waitFor(async () => (await task({ action: "stop", child: "c1" })).includes("was stopped before"), { what: "the end of the stop" });
+      gateway.say("general", "alice", `@${ME} how is the wall?`);
+      await waitFor(() => mains().length > 0, { what: "the bot's turn" });
+      expect(mains()[0]!.messages.filter((message) => message.content.startsWith("[an app on this computer stopped"))).toHaveLength(1);
+    } finally {
+      childReply.resolve({ text: "painted" });
+    }
   });
 
   it("say when a call was not made, and give an answer a tool made, also for a command that failed", async () => {

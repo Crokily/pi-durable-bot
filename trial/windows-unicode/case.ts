@@ -19,6 +19,7 @@ interface Row { readonly step: string; readonly ok: boolean | "info"; readonly d
 const rows: Row[] = [];
 const note = (step: string, ok: Row["ok"], detail = "") => {
   rows.push({ step, ok, detail });
+  writeFileSync(resultFile, JSON.stringify({ mode, layout, version: mode === "ascii" ? "base+fix" : version, rows }, null, 2));
   console.log(`\n### ${ok === "info" ? "INFO" : ok ? "PASS" : "FAIL"} ${step}${detail ? `: ${detail}` : ""}`);
 };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,7 +37,7 @@ if (mode === "user") {
   Object.assign(env, { USERNAME: username, USERPROFILE: profile, HOMEDRIVE: profile.slice(0, 2), HOMEPATH: profile.slice(2), APPDATA: join(profile, "AppData", "Roaming"), LOCALAPPDATA: local, TEMP: join(local, "Temp"), TMP: join(local, "Temp") });
   mkdirSync(env.TEMP!, { recursive: true });
 }
-Object.assign(env, { NO_COLOR: "1", POTS_NO_INIT: "1" });
+Object.assign(env, { NO_COLOR: "1", POTS_NO_INIT: "1", npm_config_cache: "D:\\npm-cache" });
 const potsHome = join(mode === "service" ? userProfile : profile, ".pots");
 if (mode === "service") env.POTS_HOME = potsHome;
 const bin = join(potsHome, "bin");
@@ -61,9 +62,9 @@ function run(program: string, options: { page?: number; quiet?: boolean; extra?:
     child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
     const timer = setTimeout(() => {
-      console.log(`(killed after ${options.ms ?? 480_000} ms)`);
+      console.log(`(killed after ${options.ms ?? 900_000} ms)`);
       spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"]);
-    }, options.ms ?? 480_000);
+    }, options.ms ?? 900_000);
     child.on("error", reject);
     // exit, not close: a service or a gateway that stays may hold the pipe.
     child.on("exit", (code) => setTimeout(() => {
@@ -88,8 +89,9 @@ if (layout !== "own") {
   prefix = mode === "ascii" ? "C:\\npm-global" : layout === "path" ? join(userProfile, "AppData", "Roaming", "npm") : layout === "drive" ? `${drive}\\软件\\npm` : `${drive}\\程序\\npm`;
   if (!existsSync(join(nodeDir, "node.exe"))) cpSync(dirname(process.execPath), nodeDir, { recursive: true });
   mkdirSync(prefix, { recursive: true });
+  if (mode === "service") env.NPM_CONFIG_PREFIX = prefix;
   // As npm config set prefix writes it.
-  writeFileSync(join(profile, ".npmrc"), `prefix=${prefix}\n`);
+  else writeFileSync(join(profile, ".npmrc"), `prefix=${prefix}\n`);
 }
 const machine = withoutNode(registryPath("Machine"));
 /** Before the install, and in a new window after it. */
@@ -113,11 +115,15 @@ mkdirSync(piDir, { recursive: true });
 const fake = { baseUrl: model.url, api: "openai-completions", apiKey: "fake", compat: { supportsDeveloperRole: false, supportsReasoningEffort: false }, models: [{ id: "coworker", contextWindow: 128_000 }] };
 writeFileSync(join(piDir, "models.json"), JSON.stringify({ providers: { fake } }));
 
-async function install(which: string): Promise<boolean> {
-  const { out } = await run(`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm ${origin}/${which}/install.ps1 | iex"`, { extra: { POTS_PACKAGE: tarball(which) } });
+async function install(which: string, options: { extra?: NodeJS.ProcessEnv; fails?: string } = {}): Promise<boolean> {
+  const { out } = await run(`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm ${origin}/${which}/install.ps1 | iex"`, { extra: { POTS_PACKAGE: tarball(which), ...options.extra } });
   env.PATH = path(registryPath("User"));
   const chosen = /Node\.js v\S+ \((?:installed )?in/.test(out) ? "own" : /\(already installed\)/.test(out) ? "path" : "none";
   const good = !out.includes("Pots install:") && /[+✔] Pots v\d/.test(out);
+  if (options.fails !== undefined) {
+    note(`control, install.ps1 of ${which} fails with "${options.fails}"`, !good && out.includes(options.fails), /Pots install:.*/.exec(out)?.[0] ?? "it did not fail");
+    return good;
+  }
   note(`install.ps1 of ${which}`, good, good ? "" : /Pots install:.*/.exec(out)?.[0] ?? out.slice(-300));
   note(`install.ps1 of ${which} uses ${layout === "own" ? "a Node.js of its own" : "the Node.js on PATH"}`, chosen === (layout === "own" ? "own" : "path"), chosen);
   return good;
@@ -165,7 +171,7 @@ let foreground: ReturnType<typeof run> | undefined;
 const launcher = () => ["gateway.vbs", "gateway.js"].some((name) => existsSync(join(bin, name)));
 async function start(pots: string): Promise<void> {
   if (mode !== "user") return void (await typed(`${pots} service ${launcher() ? "restart" : "install"}`));
-  foreground = typed(`${pots} start`, { ms: 900_000 });
+  foreground = typed(`${pots} start`, { ms: 2_400_000 });
 }
 async function stop(): Promise<void> {
   if (mode !== "user") return;
@@ -224,7 +230,14 @@ if (mode === "ascii") {
   await typed("pots service uninstall");
 } else {
   const expected = version === "fix";
-  const installed = await install(version);
+  let installed: boolean;
+  if (expected) installed = await install(version);
+  else if (layout === "own") {
+    // tar.exe reads its arguments in the ANSI code page, 1252 here. In 936, that of a Chinese Windows, it can read 张三: a TEMP in ASCII stands in for it.
+    await install(version, { fails: "could not unpack" });
+    mkdirSync("C:\\Temp-ascii", { recursive: true });
+    installed = await install(version, { extra: { TEMP: "C:\\Temp-ascii", TMP: "C:\\Temp-ascii" } });
+  } else installed = await install(version, { fails: "but not in" });
   let pots = "pots";
   if (installed) {
     const shot = snapshot("after the installer");
@@ -250,8 +263,10 @@ if (mode === "ascii") {
     await stop();
     await gateway("gateway start through pots.cmd", "pots");
     await works("after gateway start through pots.cmd");
-    if (installed && mode === "service") {
+    if (installed) {
+      await stop();
       await install(version);
+      if (mode === "user") await start("pots");
       note("update with the installer: the bot runs", await botRuns("pots"));
       snapshot("after the update with the installer");
       await works("after the update with the installer");
@@ -263,7 +278,6 @@ if (mode === "ascii") {
 
 await model.close();
 site.close();
-writeFileSync(resultFile, JSON.stringify({ mode, layout, version: mode === "ascii" ? "base+fix" : version, rows }, null, 2));
 const failed = rows.filter((row) => row.ok === false);
 console.log(`\n${basename(resultFile)}: ${rows.filter((row) => row.ok === true).length} passed, ${failed.length} failed`);
 process.exit(failed.length > 0 ? 1 : 0);

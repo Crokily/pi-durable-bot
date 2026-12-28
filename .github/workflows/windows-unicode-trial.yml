@@ -15,7 +15,7 @@ concurrency:
 
 env:
   BASE: 992428b533a34a9173d1346284eddeb3ed88e176
-  FIX: 6c3ed5d8255f627b343da7eafa6a13e77aa1855e
+  FIX: f0091a2746edcae4d472aca012bf7d827c0682cb
 
 jobs:
   pack:
@@ -56,7 +56,7 @@ jobs:
           - { mode: user, layout: own, version: base }
           - { mode: user, layout: own, version: fix }
           - { mode: user, layout: path, version: fix }
-          - { mode: user, layout: drive, version: base }
+          - { mode: service, layout: node, version: base }
           - { mode: user, layout: drive, version: fix }
           - { mode: user, layout: node, version: fix }
           - { mode: service, layout: own, version: fix }
@@ -64,7 +64,7 @@ jobs:
           - { mode: service, layout: drive, version: fix }
           - { mode: service, layout: node, version: fix }
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

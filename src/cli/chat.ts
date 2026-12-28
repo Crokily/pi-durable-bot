@@ -288,4 +288,5 @@ const chatPage = (id: string, here: boolean) =>
     yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
     if (made.via === "lan") yield* Console.log(w.lanNote);
+    if ("unconfirmed" in made) yield* Console.log(w.unconfirmedNote);
   });

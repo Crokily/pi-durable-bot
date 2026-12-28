@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { misreadBy } from "../src/cli/misread-folder.ts";
 
 const WRITER = fileURLToPath(new URL("../src/cli/pots-cmd.ts", import.meta.url));
 const windows = process.platform === "win32";
@@ -24,6 +25,15 @@ it("pots.cmd names Node.js and Pots by their full paths when these are ASCII", (
   const node = "C:\\Program Files\\nodejs\\node.exe";
   const entry = "C:\\Users\\ada\\AppData\\Roaming\\npm\\node_modules\\pi-durable-bot\\dist\\cli\\pots.js";
   expect(readFileSync(write(join(root, "ascii"), node, entry), "utf8")).toBe(`@"${node}" "${entry}" %*\r\n`);
+});
+
+it("only a Node.js with the fault misreads a folder, and only one that is not ASCII", () => {
+  const folders = ["C:\\Users\\ada", "C:\\Users\\张三\\.pots", "D:\\软件"];
+  for (const version of ["v24.0.0", "v24.9.0", "v24.13.1", "v24.14.1", "v25.0.0", "v25.8.2"]) {
+    expect([version, misreadBy(version, folders)]).toEqual([version, folders[1]]);
+    expect([version, misreadBy(version, folders.slice(0, 1))]).toEqual([version, undefined]);
+  }
+  for (const version of ["v24.15.0", "v24.24.0", "v25.9.0", "v25.10.0", "v26.0.0"]) expect([version, misreadBy(version, folders)]).toEqual([version, undefined]);
 });
 
 describe.skipIf(!windows)("pots.cmd runs in cmd, whatever the code page of its console", () => {

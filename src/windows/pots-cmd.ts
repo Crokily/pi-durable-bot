@@ -1,7 +1,7 @@
-import { rmSync, symlinkSync } from "node:fs";
+import { lstatSync, symlinkSync, unlinkSync } from "node:fs";
 import { win32 } from "node:path";
 
-const ascii = (text: string) => /^[\x00-\x7f]*$/.test(text);
+export const ascii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 
 function nameInAscii(file: string, bin: string, junction: string): string {
   if (ascii(file)) return file;
@@ -9,7 +9,7 @@ function nameInAscii(file: string, bin: string, junction: string): string {
   if (ascii(fromBin)) return `%~dp0${fromBin}`;
   const link = win32.join(bin, junction);
   try {
-    rmSync(link, { force: true });
+    if (lstatSync(link, { throwIfNoEntry: false })) unlinkSync(link);
     symlinkSync(win32.dirname(file), link, "junction");
   } catch {
     return file;

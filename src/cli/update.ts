@@ -7,12 +7,12 @@ import { Argument, Command } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
 import { isNewer, SEMVER } from "../core/release.ts";
 import { removeDeadStages, stageIn } from "../core/stage.ts";
-import { PACKAGE_NAME, VERSION } from "../core/version.ts";
+import { PACKAGE_NAME, VERSION, WINDOWS_INSTALL_LINE } from "../core/version.ts";
 import { gatewayCall, userError } from "./control.ts";
 import * as ServiceLayer from "./service.ts";
 
 const windows = process.platform === "win32";
-const INSTALL_LINE = windows ? "irm https://pots.sh/install.ps1 | iex" : "curl -fsSL https://pots.sh/install.sh | sh";
+const INSTALL_LINE = windows ? WINDOWS_INSTALL_LINE : "curl -fsSL https://pots.sh/install.sh | sh";
 
 type Run = (args: readonly string[], show?: boolean) => { ok: boolean; out: string };
 

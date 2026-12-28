@@ -4,9 +4,10 @@
 #
 # Pots needs Git for Windows, for its bash, and Node.js 24 or newer. Git comes from winget when it is missing; Windows
 # may ask you to allow it. This uses the node on PATH when it is new enough and npm can install into its global folder.
-# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. The pots command goes
-# into ~\.pots\bin, first on your PATH. When this computer has bots already, it updates Pots and restarts its service
-# instead of making another bot, so run it again to update.
+# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. So it does when that one
+# misreads the names of your folders (Find-Misread). The pots command goes into ~\.pots\bin, first on your PATH. When this
+# computer has bots already, it updates Pots and restarts its service instead of making another bot, so run it again to
+# update.
 #
 # Environment: POTS_NO_INIT=1, install only; POTS_HOME, Pots' folder (~\.pots); POTS_PACKAGE, what npm installs
 # (pi-durable-bot), such as a packed .tgz to test; POTS_NODE_MIRROR, where Node.js comes from (https://nodejs.org/dist).
@@ -63,6 +64,14 @@
     try { $version = & $Node --version } catch { return 0 }
     if ($LASTEXITCODE -eq 0 -and "$version" -match '^v(\d+)\.') { return [int]$Matches[1] }
     return 0
+  }
+
+  # The first of Pots' folders whose name a Node.js misreads: before 24.15, and before 25.9 of Node.js 25, rmSync and cpSync
+  # take a name that is not ASCII, such as that of a Chinese user, in the wrong code page. A file stays that Pots deletes,
+  # or Node.js ends without a word. https://github.com/nodejs/node/issues/58768
+  function Find-Misread([string] $Node, [string] $Prefix) {
+    if ("$(& $Node --version)" -notmatch '^v(24\.(\d|1[0-4])|25\.[0-8])\.') { return }
+    $env:USERPROFILE, $potsDir, $Prefix | Where-Object { $_ -match '[^\x00-\x7f]' } | Select-Object -First 1
   }
 
   # Run npm for a path: npm writes UTF-8, and PowerShell reads what a program writes in the console's code page.
@@ -145,14 +154,16 @@
 
   # Which Node.js: the one Pots put here before, the one on PATH, or a new one for Pots only.
   $own = $false
+  $misread = $null
   $onPath = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
   if ((Test-Path (Join-Path $nodeDir 'node.exe')) -and (Node-Major (Join-Path $nodeDir 'node.exe')) -ge 24) {
     $own = $true
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (in $nodeDir)"
-  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable (Read-Utf8 { & npm.cmd prefix -g }))) {
+  } elseif ($onPath -and (Node-Major $onPath.Source) -ge 24 -and (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and (Test-Writable ($prefix = Read-Utf8 { & npm.cmd prefix -g })) -and -not ($misread = Find-Misread $onPath.Source $prefix)) {
     Ok "Node.js $(& $onPath.Source --version) (already installed)"
   } else {
-    if ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
+    if ($misread) { Say "The Node.js on PATH ($(& $onPath.Source --version)) has a fault with folders such as $misread. Pots gets a newer Node.js of its own, in $nodeDir; yours stays as it is." }
+    elseif ($onPath) { Say "The Node.js on PATH ($(& $onPath.Source --version)) is older than 24, or its npm cannot install here. Pots gets a Node.js of its own, in $nodeDir; yours stays as it is." }
     Install-Node $nodeDir
     $own = $true
     Ok "Node.js $(& (Join-Path $nodeDir 'node.exe') --version) (installed in $nodeDir)"

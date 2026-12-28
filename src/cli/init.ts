@@ -13,6 +13,7 @@ import { gatewayCall, listBots, userError, type GatewayAnswer } from "./control.
 import { hasDesktop, openLink, qrCode } from "./page-link.ts";
 import { VERSION } from "../core/version.ts";
 import { language } from "../core/language.ts";
+import { failIfNodeMisreads } from "./misread-folder.ts";
 import { lingerCommand, lingers } from "../core/linger.ts";
 import { GATEWAY_START_WAIT_MS, sayIfItStopsAtLogout, Service } from "./service.ts";
 import { words } from "./words.ts";
@@ -56,6 +57,7 @@ export const initCommand = Command.make(
       const user = userInfo().username;
 
       yield* Console.log(w.intro);
+      yield* failIfNodeMisreads;
       if (gitBashMissing()) return yield* Effect.fail(userError(w.gitBashMissing));
       const service = yield* Service;
       if (input.system && !input.noService && service.kind === "systemd --user" && (service.installed() || runningGateway() !== undefined)) yield* Console.log(w.systemIgnored);

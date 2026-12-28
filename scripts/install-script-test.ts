@@ -287,6 +287,15 @@ if (!windows) {
   check(existsSync(join(prefix, "node_modules", "pi-durable-bot")), "the script did not install Pots into npm's global folder whose path is not ASCII");
   await installsIn(nodeOnPath, "(already installed)");
 
+  const oldNode = `node-v24.13.0-win-${process.arch}`;
+  const oldNodeDir = join(work, "软件");
+  mkdirSync(oldNodeDir);
+  await must("curl.exe", ["-fsSL", "-o", join(work, "old.zip"), `https://nodejs.org/dist/v24.13.0/${oldNode}.zip`], process.env);
+  await must(join(process.env.SystemRoot!, "System32", "tar.exe"), ["-xf", join(work, "old.zip")], process.env, { cwd: oldNodeDir });
+  const oldOnPath = withPath({ ...nodeOnPath, NPM_CONFIG_PREFIX: join(work, "old-npm") }, `${join(oldNodeDir, oldNode)}${delimiter}${process.env.PATH}`);
+  for (const _ of ["new", "again"]) await installsIn({ ...oldOnPath, POTS_HOME: join(work, "old-home") }, "Node.js v24.13.0 (already installed)");
+  await installsIn({ ...oldOnPath, POTS_HOME: join(home, "old", ".pots") }, "(installed in ");
+
   const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
   await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], newProgramEnv);
   await waitForBot(pots, newProgramEnv, "ci");

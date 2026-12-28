@@ -1,10 +1,12 @@
 import { type Language, language } from "../core/language.ts";
+import { WINDOWS_INSTALL_LINE } from "../core/version.ts";
 
 const ended = (reason: string, mark: string): string => (/[.?!。？！]$/.test(reason.trim()) ? reason.trim() : reason.trim() + mark);
 
 export interface Words {
   intro: string;
   gitBashMissing: string;
+  misreadFolder: (version: string, folder: string) => string;
   permission: (user: string) => string;
   yes: string;
   no: string;
@@ -130,6 +132,7 @@ export interface Words {
 const en: Words = {
   intro: "Pots: an AI coworker that lives on your computer.",
   gitBashMissing: "On Windows, Pots runs commands with Git Bash. Install Git for Windows (https://git-scm.com/download/win). Then run pots init again.",
+  misreadFolder: (version, folder) => `Node.js ${version} has a fault with folders such as ${folder}: files stay that Pots deletes, or Node.js stops without a word. Run the line below in PowerShell. It gives Pots a newer Node.js of its own. Your Node.js and your bots stay as they are.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>
     `Pots uses the account that you are logged in with (${user}). It gets full control of this computer. It runs commands, installs software and uses the screen, mouse and keyboard. It does not ask you first. A computer or VM of its own is best. Continue?`,
   yes: "yes",
@@ -259,6 +262,7 @@ const en: Words = {
 const zh: Words = {
   intro: "Pots：一个住在你电脑上的 AI 同事。",
   gitBashMissing: "在 Windows 上，Pots 用 Git Bash 跑命令。请先装 Git for Windows（https://git-scm.com/download/win），再运行 pots init。",
+  misreadFolder: (version, folder) => `Node.js ${version} 有个毛病：在 ${folder} 这样的文件夹里，Pots 要删的文件会删不掉，Node.js 也可能自己退出。请在 PowerShell 里运行下面这行。它给 Pots 单独装一份新的 Node.js，你的 Node.js 和 bot 都不变。\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) => `Pots 会用你现在登录的电脑账户（${user}），完全接管这台电脑。它会跑命令、装软件、用屏幕、鼠标和键盘，事先不问你。最好给它一台单独的电脑或虚拟机。继续吗？`,
   yes: "是",
   no: "否",
@@ -384,6 +388,7 @@ const zh: Words = {
 const pt: Words = {
   intro: "Pots: um colega de trabalho com IA que vive no seu computador.",
   gitBashMissing: "No Windows, o Pots usa o Git Bash para executar comandos. Instale o Git for Windows (https://git-scm.com/download/win). Depois, execute pots init de novo.",
+  misreadFolder: (version, folder) => `O Node.js ${version} tem uma falha com pastas como ${folder}: ficam arquivos que o Pots apaga, ou o Node.js para sem aviso. Execute a linha abaixo no PowerShell. Ela dá ao Pots um Node.js próprio e mais novo. O seu Node.js e os seus bots ficam como estão.\n${WINDOWS_INSTALL_LINE}`,
   permission: (user) =>
     `O Pots usa a conta com que você entrou neste computador (${user}). Ele recebe controle total deste computador. Ele executa comandos, instala programas e usa a tela, o mouse e o teclado. Ele não pergunta antes. O melhor é um computador ou uma VM só para ele. Continuar?`,
   yes: "sim",

@@ -8,7 +8,7 @@ import type { Sql } from "../src/core/sql.ts";
 import type { WakeTarget } from "../src/core/wake.ts";
 import { Gateway } from "../src/gateway/gateway.ts";
 import { FILES_DIR, SETTINGS } from "./support/core.ts";
-import { type StartAnswer, UnsteadyChannel, UnsteadyPlatform } from "./support/unsteady-platform.ts";
+import { type ChannelChange, type StartAnswer, UnsteadyChannel, UnsteadyPlatform } from "./support/unsteady-platform.ts";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -102,7 +102,7 @@ class World {
   }
 
   #begins(home: string): Life {
-    const channel = new UnsteadyChannel(this.#platform, (connected) => life === this.#life && this.#sees(connected));
+    const channel = new UnsteadyChannel(this.#platform, (change) => life === this.#life && this.#sees(change));
     const life: Life = { home, channel, writesLeft: Infinity, stopping: false, over: false, end: async () => {} };
     this.#outages.push({ from: Date.now() });
     this.#runs(life).catch((error: unknown) => {
@@ -179,10 +179,12 @@ class World {
     if (!life.over) this.#isOver(life, life.home);
   }
 
-  #sees(connected: boolean): void {
+  #sees(change: ChannelChange): void {
     const latest = this.#outages.at(-1)!;
-    if (connected) latest.to ??= Date.now();
-    else if (latest.to !== undefined) this.#outages.push({ from: Date.now() });
+    const backJustNow = latest.to === Date.now();
+    if (change === "connected") latest.to ??= Date.now();
+    else if (change === "disconnected" && latest.to !== undefined) this.#outages.push({ from: Date.now() });
+    else if (change === "starts" && backJustNow) delete latest.to;
   }
 
   happens(event: Event): void {

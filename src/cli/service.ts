@@ -357,6 +357,7 @@ export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, 
 const TASK = "Pots";
 const launcher = launcherFiles(join(POTS_HOME, "bin"), "gateway");
 const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
+const STOP_AT_FIRST_ERROR = "$ErrorActionPreference = 'Stop'";
 const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
 const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
 /**
@@ -467,6 +468,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
           Effect.andThen(
             powershell(
               [
+                ...(existsSync(replaced) ? [STOP_AT_FIRST_ERROR] : []),
                 `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(wscriptArguments(file))}`,
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
                 "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",

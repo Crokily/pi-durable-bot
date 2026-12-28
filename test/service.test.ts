@@ -588,6 +588,36 @@ describe("the Windows service's launcher", () => {
     expect(existsSync(JS)).toBe(false);
   });
 
+  it.runIf(hasPowerShell)("keeps the old launcher, and tries again at the next restart, when Windows refuses the change but still starts the old task", { timeout: 60_000 }, async () => {
+    await install();
+    vbscript = false;
+    let refuses = true;
+    const through = windowsManager({
+      exec: (_, args, options) => {
+        const standIns = [
+          "$ProgressPreference = 'SilentlyContinue'",
+          "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ RunLevel = 'Highest' } } }",
+          "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+          ...["Action", "Trigger", "SettingsSet", "Principal"].map((part) => `function New-ScheduledTask${part} { 'made' }`),
+          `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message 'Access is denied.'" : ""} }`,
+          "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+        ].join("; ");
+        return run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options);
+      },
+      ask: async () => false,
+      hasVbscript: () => vbscript,
+      removeVncService: async () => true,
+      removeAdmin: async () => true,
+    });
+    expect((await Effect.runPromise(Effect.flip(through.restart()))).message).toMatch(/failed: .*Access is denied\./s);
+    expect(existsSync(VBS)).toBe(true);
+
+    refuses = false;
+    await Effect.runPromise(through.restart());
+    expect(existsSync(VBS)).toBe(false);
+    expect(existsSync(JS)).toBe(true);
+  });
+
   it("takes back a new launcher whose task Windows did not make", async () => {
     vbscript = false;
     failing = "Register-ScheduledTask : Access is denied.";

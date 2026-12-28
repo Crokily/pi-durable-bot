@@ -9,8 +9,9 @@ permissions:
   contents: read
 jobs:
   facts:
+    if: inputs.mode != 'lines'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -18,15 +19,41 @@ jobs:
           node-version: 24
       - shell: pwsh
         run: ./try/facts.ps1
-      - name: before, 5.1
-        shell: pwsh
-        run: ./try/install.ps1 -Shell powershell.exe -Proxy http://127.0.0.1:7890 -Name before51 -Line 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/bf08531e/scripts/install.ps1 | iex'
-      - name: after, 5.1
-        shell: pwsh
-        run: ./try/install.ps1 -Shell powershell.exe -Proxy http://127.0.0.1:7890 -Name after51 -Line 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
-      - name: after, 5.1, a proxy with a password
-        shell: pwsh
-        run: ./try/install.ps1 -Shell powershell.exe -Proxy 'http://us%40er:p%25w@127.0.0.1:7891' -Name login51 -Line '(curl.exe -fsSL --ssl-no-revoke https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1) -join "`n" | iex'
-      - name: after, 7, the normal line
-        shell: pwsh
-        run: ./try/install.ps1 -Shell pwsh.exe -Proxy http://127.0.0.1:7890 -Name after7 -Line 'irm https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+  line:
+    if: inputs.mode == 'lines'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before51
+            shell: powershell.exe
+            proxy: http://127.0.0.1:7890
+            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/bf08531e/scripts/install.ps1 | iex'
+          - name: after51
+            shell: powershell.exe
+            proxy: http://127.0.0.1:7890
+            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+          - name: login51
+            shell: powershell.exe
+            proxy: http://us%40er:p%25w@127.0.0.1:7891
+            line: '(curl.exe -fsSL --ssl-no-revoke https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1) -join "`n" | iex'
+          - name: after7
+            shell: pwsh.exe
+            proxy: http://127.0.0.1:7890
+            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/3e2ecd86/scripts/install.ps1 | iex'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - shell: pwsh
+        run: ./try/block.ps1
+      - shell: pwsh
+        run: ./try/install.ps1 -Shell $env:SH -Proxy $env:PX -Name $env:NAME -Line $env:LINE
+        env:
+          SH: ${{ matrix.shell }}
+          PX: ${{ matrix.proxy }}
+          NAME: ${{ matrix.name }}
+          LINE: ${{ matrix.line }}

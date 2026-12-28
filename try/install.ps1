@@ -1,6 +1,7 @@
 # The whole line in its own console (a person's window), with every program of the install kept from the network but the proxy.
 param([string] $Shell, [string] $Line, [string] $Proxy, [string] $Name)
 $ErrorActionPreference = 'Continue'
+$env:POTS_NO_FACTS = '1'
 $log = $env:RUNNER_TEMP
 Write-Host "`n===== $Name`: $Line" -ForegroundColor Cyan
 $home2 = "$env:USERPROFILE\.pots"
@@ -16,7 +17,7 @@ $m = $env:PSModulePath; $env:PSModulePath = $null; $ci = $env:CI;
 $p = Start-Process $Shell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script -PassThru
 $env:PSModulePath = $m
 $end = (Get-Date).AddMinutes(9)
-while ((Get-Date) -lt $end -and -not $p.HasExited -and -not (Test-Path "$home2\setup")) { Start-Sleep 2 }
+while ((Get-Date) -lt $end -and -not $p.HasExited -and -not (Test-Path "$home2\setup")) { Start-Sleep 5; if (((Get-Date).Second) -lt 5) { Write-Host "$(Get-Date -Format T) $(Get-Content $said -Tail 1 -ErrorAction SilentlyContinue)" } }
 Start-Sleep 8
 Write-Host "exited: $($p.HasExited)"
 Get-Content $said | Write-Host

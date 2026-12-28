@@ -10,6 +10,7 @@ function Run($exe, $cmd) {
   try { & $exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | ForEach-Object { "$_" } | Write-Host } finally { $env:PSModulePath = $m }
 }
 Step 'versions'
+Write-Host "CheckCertificateRevocationList in 5.1:"; Run $ps5 '[Net.ServicePointManager]::CheckCertificateRevocationList'
 & $curl --version | Write-Host
 Run $ps5 '$PSVersionTable.PSVersion.ToString(); [Text.Encoding]::Default.WebName'
 Run $ps7 '$PSVersionTable.PSVersion.ToString()'
@@ -45,6 +46,8 @@ foreach ($p in $ps5, $ps7) {
     Write-Host '-- irm -Proxy $env:https_proxy URL'; Run $p "(irm -TimeoutSec 20 -Proxy `$env:https_proxy $url).Length"
     Write-Host '-- irm -Proxy -ProxyCredential'; Run $p "`$c = New-Object PSCredential 'us@er', (ConvertTo-SecureString 'p%w' -AsPlainText -Force); (irm -TimeoutSec 20 -Proxy `$env:https_proxy -ProxyCredential `$c $url).Length"
     Write-Host '-- curl.exe, revocation as it is'; Run $p "((curl.exe -fsSL $url) -join ""``n"").Length"
+    Write-Host '-- curl.exe --ssl-revoke-best-effort'; Run $p "((curl.exe -fsSL --ssl-revoke-best-effort $url) -join ""``n"").Length"
+    Write-Host '-- Invoke-WebRequest with a session that has the proxy and its login'; Run $p "`$ProgressPreference='SilentlyContinue'; `$u=[Uri]`$env:https_proxy; `$w=New-Object Net.WebProxy `$u; if (`$u.UserInfo) { `$n,`$k=`$u.UserInfo -split ':',2 | %{[Uri]::UnescapeDataString(`$_)}; `$w.Credentials=New-Object Net.NetworkCredential `$n,`$k }; `$s=New-Object Microsoft.PowerShell.Commands.WebRequestSession; `$s.Proxy=`$w; (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -WebSession `$s https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt).RawContentLength"
     Write-Host '-- curl.exe --ssl-no-revoke'; Run $p "((curl.exe -fsSL --ssl-no-revoke $url) -join ""``n"").Length; (curl.exe -fsSL --ssl-no-revoke $url | Out-String).Length"
     $env:https_proxy = $null
   }

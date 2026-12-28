@@ -26,22 +26,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: after51
+          - name: irm51
             shell: powershell.exe
             proxy: http://127.0.0.1:7890
-            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
-          - name: login51
-            shell: powershell.exe
-            proxy: http://user:p%25w@127.0.0.1:7891
-            line: 'irm -Proxy $env:https_proxy -ProxyCredential (New-Object PSCredential user, (ConvertTo-SecureString "p%w" -AsPlainText -Force)) https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
-          - name: after7
+            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/b88b6325/scripts/install.ps1 | iex'
+          - name: irm7
             shell: pwsh.exe
             proxy: http://127.0.0.1:7890
-            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
-          - name: login7
+            line: 'irm -Proxy $env:https_proxy https://raw.githubusercontent.com/${{ github.repository }}/b88b6325/scripts/install.ps1 | iex'
+          - name: curl51
+            shell: powershell.exe
+            proxy: http://user:p%25w@127.0.0.1:7891
+            line: '$installer = curl.exe -fsSL --ssl-revoke-best-effort https://raw.githubusercontent.com/${{ github.repository }}/b88b6325/scripts/install.ps1; if ($LASTEXITCODE -eq 0) { iex ($installer -join "`n") }'
+          - name: curl7
             shell: pwsh.exe
             proxy: http://user:p%25w@127.0.0.1:7891
-            line: 'irm https://raw.githubusercontent.com/${{ github.repository }}/6a8ba51c/scripts/install.ps1 | iex'
+            line: '$installer = curl.exe -fsSL --ssl-revoke-best-effort https://raw.githubusercontent.com/${{ github.repository }}/b88b6325/scripts/install.ps1; if ($LASTEXITCODE -eq 0) { iex ($installer -join "`n") }'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

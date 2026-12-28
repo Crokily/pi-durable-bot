@@ -123,11 +123,13 @@
 
   # Git for Windows.
   if (-not (Find-GitBash)) {
-    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Fail 'Pots needs Git for Windows. Install it from https://git-scm.com/download/win, then run this again.' }
-    Say 'Installing Git for Windows with winget. Windows may ask you to allow it.'
-    winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
-    Add-NewPath
-    if (-not (Find-GitBash)) { Fail 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      Say 'Downloading Git for Windows from GitHub with winget. Windows may ask you to allow it.'
+      try { winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements }
+      catch { Say $_.Exception.Message }
+      Add-NewPath
+    }
+    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, download the installer on another computer. Install Git for Windows on this PC, then run the Pots install line again.' }
   }
   Ok 'Git for Windows'
 

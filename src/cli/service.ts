@@ -4,12 +4,10 @@ import { request } from "node:http";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDeepStrictEqual } from "node:util";
 import { Console, Context, Effect, Layer, Option, Result, Schedule } from "effect";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
-import { proxyOf, shownProxy, usable } from "../core/proxy.ts";
-import { readSettings, SETTINGS_FILE, writeSetting } from "../pages/settings.ts";
+import { pastProxy, proxyOf, usable, withoutLogin } from "../core/proxy.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 import { words } from "./words.ts";
@@ -618,19 +616,16 @@ export const restarted = (before: BeforeRestart, done = "Restarted", wait = GATE
 
 export const takeProxy = Effect.gen(function* () {
   const proxy = process.env.POTS_BOT === undefined ? proxyOf(process.env) : undefined;
-  if (!proxy) return;
-  const shown = shownProxy(process.env)!;
-  if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(shown));
-  const isNew = yield* Effect.tryPromise({
-    try: async () => {
-      if (isDeepStrictEqual(proxy, readSettings().proxy)) return false;
-      await writeSetting("proxy", proxy);
-      return true;
-    },
+  const past = pastProxy(process.env);
+  if (!proxy || past.includes("*")) return;
+  if (!usable(proxy)) return yield* Console.log(words().proxyNotUsable(withoutLogin(proxy)));
+  const file = yield* Effect.tryPromise({
+    try: async () => (await import("../agent/models.ts")).keepPiProxy(proxy),
     catch: (error) => userError(error instanceof Error ? error.message : String(error)),
   });
-  if (!isNew) return;
-  yield* Console.log(words().proxyKept(shown, SETTINGS_FILE));
+  if (file === undefined) return;
+  yield* Console.log(words().proxyKept(withoutLogin(proxy), file));
+  if (past.length > 0) yield* Console.log(words().noProxyNotKept(past.join(", ")));
   if (runningGateway() === undefined) return;
   const service = yield* Service;
   if (!service.installed()) return yield* Console.log(words().proxyNeedsRestart);

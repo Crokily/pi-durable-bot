@@ -1,19 +1,25 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { noConnection, proxyOf, shownProxy, usable, useProxy } from "../src/core/proxy.ts";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keepPiProxy } from "../src/agent/models.ts";
+import { noConnection, pastProxy, proxyOf, shownProxy, tidyProxy, usable } from "../src/core/proxy.ts";
 
 const { EnvHttpProxyAgent } = createRequire(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")))("undici") as { EnvHttpProxyAgent: new (options: { httpsProxy?: string | undefined }) => unknown };
 
 describe("the proxy of a shell", () => {
   it.each([
     ["none", { PATH: "/bin", https_proxy: " ", no_proxy: "localhost" }, undefined],
-    ["as Clash gives it", { https_proxy: "http://127.0.0.1:7890", http_proxy: "http://127.0.0.1:7890", all_proxy: "socks5://127.0.0.1:7890" }, { https_proxy: "http://127.0.0.1:7890", http_proxy: "http://127.0.0.1:7890" }],
-    ["in capitals, with what goes past it", { HTTPS_PROXY: "http://proxy.corp:8080", NO_PROXY: ".corp" }, { https_proxy: "http://proxy.corp:8080", no_proxy: ".corp" }],
-    ["in both, as curl and undici choose", { HTTPS_PROXY: "http://127.0.0.1:1080", https_proxy: "http://127.0.0.1:7890" }, { https_proxy: "http://127.0.0.1:7890" }],
-    ["without a scheme, as curl takes it", { https_proxy: "127.0.0.1:7890" }, { https_proxy: "http://127.0.0.1:7890" }],
+    ["as Clash gives it", { https_proxy: "http://127.0.0.1:7890", http_proxy: "http://127.0.0.1:7891", all_proxy: "socks5://127.0.0.1:7890" }, "http://127.0.0.1:7890"],
+    ["in capitals", { HTTPS_PROXY: "http://proxy.corp:8080" }, "http://proxy.corp:8080"],
+    ["in both, as curl and undici choose", { HTTPS_PROXY: "http://127.0.0.1:1080", https_proxy: "http://127.0.0.1:7890" }, "http://127.0.0.1:7890"],
+    ["for http only, which undici takes for https too", { http_proxy: "http://127.0.0.1:7890" }, "http://127.0.0.1:7890"],
+    ["without a scheme, as curl takes it", { https_proxy: "127.0.0.1:7890" }, "http://127.0.0.1:7890"],
   ])("is read: %s", (_, shell, proxy) => {
-    expect(proxyOf(shell)).toEqual(proxy);
+    expect(proxyOf(shell)).toBe(proxy);
   });
 
   it.each([
@@ -23,32 +29,89 @@ describe("the proxy of a shell", () => {
     ["socks5://127.0.0.1:1080", false],
     ["socks5h://127.0.0.1:1080", false],
     ["http://127.0.0.1:port", false],
-    ["none", true],
   ])("is kept only as an address that pi's HTTP client starts with: %s", (https_proxy, expected) => {
     const proxy = proxyOf({ https_proxy })!;
     expect(usable(proxy)).toBe(expected);
-    if (expected) expect(() => new EnvHttpProxyAgent({ httpsProxy: proxy.https_proxy })).not.toThrow();
+    if (expected) expect(() => new EnvHttpProxyAgent({ httpsProxy: proxy })).not.toThrow();
   });
 
-  it("is shown as the one in use, without its password", () => {
-    expect(shownProxy({ http_proxy: "http://10.0.0.1:1", HTTPS_PROXY: "http://10.0.0.1:2", https_proxy: "mia:p%40ss@proxy.corp:8080" })).toBe("http://proxy.corp:8080");
+  it("is shown without its password", () => {
+    expect(shownProxy({ https_proxy: "mia:p%40ss@proxy.corp:8080" })).toBe("http://proxy.corp:8080");
+  });
+
+  it("goes with the hosts that NO_PROXY keeps from it, other than this computer", () => {
+    expect(pastProxy({ no_proxy: "localhost, 127.0.0.1,127.0.0.0/8 ::1,[::1]:80" })).toEqual([]);
+    expect(pastProxy({ NO_PROXY: "localhost,.corp,192.168.0.0/16" })).toEqual([".corp", "192.168.0.0/16"]);
   });
 
   it.each([
     [undefined, "localhost,127.0.0.1,::1"],
     [".corp, localhost", ".corp,localhost,127.0.0.1,::1"],
     ["*", "*"],
-  ])("does not get what goes to this computer itself, with no_proxy %s", (no_proxy, direct) => {
-    const env = {};
-    useProxy(env, { https_proxy: "http://proxy.corp:8080", ...(no_proxy ? { no_proxy } : {}) });
-    expect(env).toMatchObject({ https_proxy: "http://proxy.corp:8080", HTTPS_PROXY: "http://proxy.corp:8080", no_proxy: direct, NO_PROXY: direct });
+  ])("does not get what goes to this computer itself, with NO_PROXY %s", (NO_PROXY, direct) => {
+    const env = { HTTPS_PROXY: "proxy.corp:8080", ...(NO_PROXY ? { NO_PROXY } : {}) };
+    tidyProxy(env);
+    expect(env).toEqual({ https_proxy: "http://proxy.corp:8080", HTTPS_PROXY: "http://proxy.corp:8080", no_proxy: direct, NO_PROXY: direct });
   });
 
-  it("takes the place of the one that was there", () => {
-    const env = { HTTPS_PROXY: "http://127.0.0.1:1080", http_proxy: "http://127.0.0.1:1080" };
-    useProxy(env, { https_proxy: "http://127.0.0.1:7890" });
-    expect(proxyOf(env)).toMatchObject({ https_proxy: "http://127.0.0.1:7890" });
-    expect(JSON.stringify(env)).not.toContain("1080");
+  it("leaves an environment without one as it is", () => {
+    const env = { PATH: "/bin", NO_PROXY: ".corp" };
+    tidyProxy(env);
+    expect(env).toEqual({ PATH: "/bin", NO_PROXY: ".corp" });
+  });
+});
+
+describe("pi's setting httpProxy", () => {
+  let agent: string;
+  beforeEach(() => {
+    agent = join(mkdtempSync(join(tmpdir(), "pots-proxy-")), "agent");
+    vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(join(agent, ".."), { recursive: true, force: true });
+  });
+  const file = () => join(agent, "settings.json");
+  const mode = () => statSync(file()).mode & 0o777;
+
+  it("is written where there was no file, and once", async () => {
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toBe(file());
+    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({ httpProxy: "http://127.0.0.1:7890" });
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toBeUndefined();
+    expect(SettingsManager.create(agent).getGlobalSettings().httpProxy).toBe("http://127.0.0.1:7890");
+  });
+
+  it("takes the place of the one before, and leaves the person's other settings and what pi saves meanwhile", async () => {
+    mkdirSync(agent);
+    writeFileSync(file(), `\uFEFF${JSON.stringify({ theme: "light", httpProxy: "http://127.0.0.1:1080" })}`);
+    const pi = SettingsManager.create(agent);
+    expect(await keepPiProxy("http://127.0.0.1:7890")).toBe(file());
+    pi.setTheme("dark");
+    await pi.flush();
+    expect(JSON.parse(readFileSync(file(), "utf8"))).toEqual({ theme: "dark", httpProxy: "http://127.0.0.1:7890" });
+  });
+
+  it.skipIf(process.platform === "win32")("makes the file its owner's alone when the address has a password, also after pi writes it", async () => {
+    mkdirSync(agent);
+    writeFileSync(file(), "{}", { mode: 0o644 });
+    await keepPiProxy("http://127.0.0.1:7890");
+    expect(mode()).toBe(0o644);
+    await keepPiProxy("http://mia:secret@proxy.corp:8080");
+    expect(mode()).toBe(0o600);
+    const pi = SettingsManager.create(agent);
+    pi.setTheme("dark");
+    await pi.flush();
+    expect(mode()).toBe(0o600);
+    rmSync(file());
+    await keepPiProxy("http://mia:secret@proxy.corp:8080");
+    expect(mode()).toBe(0o600);
+  });
+
+  it("leaves a file that is not JSON as it is, and names it", async () => {
+    mkdirSync(agent);
+    writeFileSync(file(), "{ theme: dark }");
+    await expect(keepPiProxy("http://127.0.0.1:7890")).rejects.toThrow(`${file()} is not valid JSON`);
+    expect(readFileSync(file(), "utf8")).toBe("{ theme: dark }");
   });
 });
 

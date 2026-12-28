@@ -191,7 +191,7 @@ const chooseModel = (models: Models, available: readonly Model<Api>[], piDefault
 
 const piModels = () => import("../agent/models.ts");
 
-const shownProblem = (error: string, url?: string) => (noConnection(error, url) ? words().noConnection(shownProxy(process.env), setProxyCommand) : error);
+const shownProblem = (error: string, url?: string) => (noConnection(error, url) ? words().noConnection(shownProxy(), setProxyCommand) : error);
 
 const tryModel = (models: Models, model: Model<Api>) =>
   Effect.promise(async () => {

@@ -331,13 +331,13 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
   });
 
   it("gives its service the proxy of the terminal, which systemd does not pass on, also when the service runs already and after a restart from a terminal without it", async () => {
-    const { home, pots, env, stop } = setUp((home) => {
+    const { home, env, stop } = setUp((home) => {
       const launched = join(home, "launched");
       const old = `[ -e "${launched}" ] && kill $(cat "${launched}") && while kill -0 $(cat "${launched}"); do sleep 0.2; done`;
       const start = `env -u https_proxy -u no_proxy "${process.execPath}" "${POTS}" start > "${join(home, "gateway.log")}" 2>&1 &`;
       return `#!/bin/sh\n[ "$*" = "--user restart pots.service" ] || exit 0\n${old} 2> /dev/null\n${start}\necho $! > "${launched}"\n`;
     });
-    const settings = join(pots, "settings.json");
+    const settings = join(env.PI_CODING_AGENT_DIR, "settings.json");
     const proxies = { https_proxy: undefined, HTTPS_PROXY: undefined, http_proxy: undefined, HTTP_PROXY: undefined, no_proxy: undefined, NO_PROXY: undefined };
     const run = async (args: string[], shell: Record<string, string>, until: string) => {
       const child = spawn(process.execPath, [POTS, ...args], { env: { ...env, ...proxies, ...shell }, stdio: ["ignore", "pipe", "pipe"] });
@@ -359,11 +359,11 @@ describe.runIf(process.platform === "linux" && !existsSync("/etc/systemd/system/
       expect(await run(["init", "--link"], {}, "/i/")).not.toContain("proxy");
       expect(await used()).toBeUndefined();
       const screen = await run(["init", "--link"], { https_proxy: "mia:secret@proxy.test:8080", no_proxy: ".test" }, "/i/");
-      expect(screen).toContain(`This terminal uses the proxy http://proxy.test:8080. Pots now uses it too, also in the background. It is kept in ${settings}.`);
+      expect(screen).toContain(`This terminal uses the proxy http://proxy.test:8080. Pots now uses it too, also in the background. It is kept in ${settings}, which Pots shares with the pi command line.\nNO_PROXY of this terminal also names .test. Pots does not keep that: in the background it goes through the proxy to those too.\n`);
       expect(await used()).toBe("http://proxy.test:8080");
-      expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({ publicUrl: "https://pages.example.test/", proxy: { https_proxy: "http://mia:secret@proxy.test:8080", no_proxy: ".test" } });
+      expect(JSON.parse(readFileSync(settings, "utf8"))).toMatchObject({ httpProxy: "http://mia:secret@proxy.test:8080" });
       expect(await run(["init", "--link"], { https_proxy: "socks5h://127.0.0.1:1080" }, "/i/")).toContain("This terminal uses the proxy socks5h://127.0.0.1:1080. In the background, Pots can use an http:// or https:// proxy, but not this one.");
-      expect(statSync(settings).mode & 0o777).toBe(0o600);
+      expect(await run(["init", "--link"], { https_proxy: "http://127.0.0.1:9", no_proxy: "*" }, "/i/")).not.toContain("proxy");
       await run(["service", "restart"], {}, "Restarted: ");
       expect(await used()).toBe("http://proxy.test:8080");
     } finally {

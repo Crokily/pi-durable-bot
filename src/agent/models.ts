@@ -1,3 +1,4 @@
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { AnyModel, Api, AuthInteraction, Model, Models, Provider } from "@earendil-works/pi-ai";
@@ -7,7 +8,7 @@ import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-ag
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { lock } from "proper-lockfile";
 import { POTS_HOME } from "../core/home.ts";
-import { type Proxy as NetworkProxy, proxyOf, useProxy } from "../core/proxy.ts";
+import { hasLogin, tidyProxy } from "../core/proxy.ts";
 import { localMinute } from "../core/time.ts";
 import { readSettings, writeSetting } from "../pages/settings.ts";
 import { unguarded } from "./availability.ts";
@@ -151,22 +152,11 @@ export function usePiNetwork(): Promise<void> {
   network ??= (async () => {
     const [settings, http] = await Promise.all([piSettings(), import(piModule("./core/http-dispatcher.js"))]);
     const { applyHttpProxySettings, configureHttpDispatcher } = http as { applyHttpProxySettings(proxy: string | undefined): void; configureHttpDispatcher(timeoutMs?: number): void };
-    const kept = keptProxy();
-    if (kept) useProxy(process.env, kept);
     applyHttpProxySettings(settings().getGlobalSettings().httpProxy);
-    const proxy = proxyOf(process.env);
-    if (proxy) useProxy(process.env, proxy);
+    tidyProxy(process.env);
     configureHttpDispatcher(settings().getHttpIdleTimeoutMs());
   })();
   return network;
-}
-
-function keptProxy(): NetworkProxy | undefined {
-  try {
-    return readSettings().proxy;
-  } catch {
-    return undefined;
-  }
 }
 
 export const POTS_IDENTITY: ClientIdentity = { attribution: { name: "Pots", url: "https://pots.sh" } };
@@ -267,6 +257,34 @@ export async function piDeviceId(): Promise<string> {
   const id = settings.getOrCreateDeviceId();
   await settings.flush();
   return id;
+}
+
+interface PiStorage {
+  withLock(scope: "global", change: (current: string | undefined) => string | undefined): void;
+}
+
+export async function keepPiProxy(httpProxy: string): Promise<string | undefined> {
+  const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+  const { FileSettingsStorage } = (await import(piModule("./core/settings-manager.js"))) as { FileSettingsStorage: new (cwd: string, agentDir: string) => PiStorage };
+  const file = join(getAgentDir(), "settings.json");
+  let changed = false;
+  new FileSettingsStorage(process.cwd(), getAgentDir()).withLock("global", (current) => {
+    let settings: { httpProxy?: unknown };
+    try {
+      settings = current?.trim() ? JSON.parse(current.replace(/^\uFEFF/, "")) : {};
+    } catch (error) {
+      throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (settings.httpProxy === httpProxy) return undefined;
+    changed = true;
+    if (hasLogin(httpProxy)) {
+      mkdirSync(getAgentDir(), { recursive: true });
+      writeFileSync(file, current ?? "", { mode: 0o600 });
+      chmodSync(file, 0o600);
+    }
+    return `${JSON.stringify({ ...settings, httpProxy }, null, 2)}\n`;
+  });
+  return changed ? file : undefined;
 }
 
 const SETTINGS_MS = 5_000;

@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { POTS_HOME } from "../core/home.ts";
-import { type Proxy, proxyOf, usable } from "../core/proxy.ts";
 
 export const SETTINGS_FILE = join(POTS_HOME, "settings.json");
 
@@ -11,7 +10,6 @@ export interface HostSettings {
   publicUrl?: string;
   pagePort?: number;
   extensions?: string[];
-  proxy?: Proxy;
 }
 
 export function readSettings(file = SETTINGS_FILE): HostSettings {
@@ -40,16 +38,7 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
     }
     result.extensions = extensions;
   }
-  const kept = settings.proxy === undefined || settings.proxy === null ? undefined : proxy(settings.proxy, file);
-  if (kept) result.proxy = kept;
   return result;
-}
-
-function proxy(value: unknown, file: string): Proxy | undefined {
-  const strings = typeof value === "object" && value !== null && Object.values(value).every((each) => typeof each === "string");
-  const found = strings ? proxyOf(value as Record<string, string>) : undefined;
-  if (!strings || (found && !usable(found))) throw new Error(`${file}: "proxy" must hold the http:// or https:// address of a proxy as a shell has it, such as { "https_proxy": "http://127.0.0.1:7890" }`);
-  return found;
 }
 
 function publicUrl(value: unknown, file: string): string {
@@ -72,7 +61,7 @@ export async function writeSetting(key: keyof HostSettings, value: HostSettings[
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const part = `${file}.${randomBytes(6).toString("hex")}.part`;
   try {
-    await writeFile(part, `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
+    await writeFile(part, `${JSON.stringify(current, null, 2)}\n`);
     await rename(part, file);
   } catch (error) {
     await unlink(part).catch(() => {});

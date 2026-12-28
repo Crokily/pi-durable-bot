@@ -290,14 +290,8 @@ describe("pi's request identity", { timeout: 90_000 }, () => {
   });
 });
 
-describe("a proxy", { timeout: 90_000 }, () => {
-  const HOST = "model.test";
-  const none = Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"].map((key) => [key, undefined]));
-
-  it.each([
-    ["of pi's setting httpProxy", "pi", (address: string) => ({ httpProxy: address })],
-    ["that Pots keeps from the person's shell, also when the service has an older one of its own", ".", (address: string) => ({ proxy: { http_proxy: address, https_proxy: address } }), { HTTP_PROXY: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9" }],
-  ])("%s takes the gateway to a model that only it can reach, and the bot's commands have it too", async (_, folder, settings, own: Record<string, string> = {}) => {
+describe("pi's network settings", { timeout: 90_000 }, () => {
+  it("reach a model that only the proxy of httpProxy can reach, and the bot's commands have that proxy too", async () => {
     const tunnels: string[] = [];
     const proxy = createServer((_req, res) => res.writeHead(405).end());
     proxy.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
@@ -315,16 +309,17 @@ describe("a proxy", { timeout: 90_000 }, () => {
     await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
     try {
       model = await startFakeModel((request) => (request.messages.at(-1)?.role === "user" ? { call: { name: "bash", arguments: { command: 'echo "proxy=$http_proxy direct=$no_proxy"' } } } : { text: "done" }));
-      gateway = new TestGateway({ model, env: { ...none, ...own } });
+      const none = Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"].map((key) => [key, undefined]));
+      gateway = new TestGateway({ model, env: none });
       const { port } = new URL(model.url);
       const modelsFile = join(gateway.home, "pi", "models.json");
-      writeFileSync(modelsFile, readFileSync(modelsFile, "utf8").replace(model.url, `http://${HOST}:${port}/v1`));
+      writeFileSync(modelsFile, readFileSync(modelsFile, "utf8").replace(model.url, `http://model.test:${port}/v1`));
       const address = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
-      writeFileSync(join(gateway.home, folder, "settings.json"), JSON.stringify(settings(address)));
+      writeFileSync(join(gateway.home, "pi", "settings.json"), JSON.stringify({ httpProxy: address }));
       await gateway.start();
       gateway.say("general", "alice", `@${ME} which proxy do your commands use?`);
       await waitFor(() => model.requests.some((request) => request.messages.at(-1)?.content.includes(`proxy=${address} direct=localhost,127.0.0.1,::1`)), { what: "the command's output" });
-      expect(new Set(tunnels)).toEqual(new Set([`${HOST}:${port}`]));
+      expect(new Set(tunnels)).toEqual(new Set([`model.test:${port}`]));
     } finally {
       proxy.closeAllConnections();
       await new Promise((resolve) => proxy.close(resolve));

@@ -309,7 +309,7 @@ export async function runGateway(): Promise<void> {
     control = undefined;
   });
   if (stopping) return;
-  const proxy = shownProxy(process.env);
+  const proxy = shownProxy();
   log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()], ...(proxy ? { proxy } : {}) });
 }
 

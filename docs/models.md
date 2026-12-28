@@ -12,9 +12,13 @@ The bot's children, which do its longer work, have the bot's model unless it cho
 
 With `off`, each group of messages is a wake of the main model, which then decides. A fast classifier keeps the messages that are not for the bot away from it, and is cheaper and quicker than the main model: Jev answers in about 0.3 seconds. With `main`, each group of messages costs one short request to the main model before the bot hears of it.
 
-**A network that needs a proxy.** Set it in the terminal before the install line or `pots init`, with your proxy's address: `export https_proxy=http://127.0.0.1:7890`, or in PowerShell `$env:https_proxy="http://127.0.0.1:7890"`. A background service does not get the variables of a terminal, so `pots init` and `pots login` keep the `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` of theirs as `proxy` in `~/.pots/settings.json`. The gateway and the bots' commands use them from then on. To change the proxy, run `pots login` in a terminal that has the new one. To stop using it, take `proxy` out of that file and run `pots service restart`. The address starts with `http://` or `https://`; SOCKS does not work. With no `proxy` in that file, the gateway takes what the pi command line does: the variables of its own environment, then `httpProxy` from pi's `~/.pi/agent/settings.json`.
+**A network that needs a proxy.** Set it in the terminal before the install line or `pots init`, with your proxy's address: `export https_proxy=http://127.0.0.1:7890`, or in PowerShell `$env:https_proxy="http://127.0.0.1:7890"`. A background service does not get the variables of a terminal, so `pots init` and `pots login` write the proxy of theirs as `httpProxy` into pi's `~/.pi/agent/settings.json`. The gateway, the bots' commands and the pi command line use it from then on. The address starts with `http://` or `https://`; SOCKS does not work.
 
-Model requests, MCP servers over HTTP and the chat apps that use fetch go through the proxy. Slack, Discord's gateway connection, Quick Tunnel links and what runs on this computer itself (`localhost`) do not. The gateway also takes pi's `httpIdleTimeoutMs`.
+- To change the proxy, run `pots login` in a terminal that has the new one. To stop using it, take `httpProxy` out of that file and run `pots service restart`.
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the gateway's own environment come before `httpProxy`, as in pi. pi has no setting for `NO_PROXY`: hosts that must not go through the proxy, other than this computer itself, need `NO_PROXY` in the environment of the service.
+- Model requests, MCP servers over HTTP and the chat apps that use fetch go through the proxy. Slack, Discord's gateway connection, Quick Tunnel links and what runs on this computer itself (`localhost`) do not.
+
+The gateway also takes pi's `httpIdleTimeoutMs`.
 
 Requests through OpenRouter, NVIDIA NIM and OpenCode name Pots (https://pots.sh) as the app, where pi would name itself; subscription logins send no such name.
 

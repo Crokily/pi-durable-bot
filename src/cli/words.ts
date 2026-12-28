@@ -40,6 +40,7 @@ export interface Words {
   providerRefusedKey: string;
   noConnection: (proxy: string | undefined, set: string) => string;
   proxyKept: (proxy: string, file: string) => string;
+  noProxyNotKept: (hosts: string) => string;
   proxyNeedsRestart: string;
   proxyNotUsable: (proxy: string) => string;
   signInAgain: string;
@@ -172,7 +173,8 @@ const en: Words = {
     proxy
       ? `this computer cannot connect to the provider through the proxy ${proxy}. Check that the proxy is on. To use another one, run ${set} here, with its address, and then this pots command again.`
       : `this computer cannot connect to the provider. If it needs a proxy, run ${set} here, with your proxy's address, and then this pots command again.`,
-  proxyKept: (proxy, file) => `This terminal uses the proxy ${proxy}. Pots now uses it too, also in the background. It is kept in ${file}.`,
+  proxyKept: (proxy, file) => `This terminal uses the proxy ${proxy}. Pots now uses it too, also in the background. It is kept in ${file}, which Pots shares with the pi command line.`,
+  noProxyNotKept: (hosts) => `NO_PROXY of this terminal also names ${hosts}. Pots does not keep that: in the background it goes through the proxy to those too.`,
   proxyNeedsRestart: "Restart the gateway that runs, so it uses the proxy.",
   proxyNotUsable: (proxy) => `This terminal uses the proxy ${proxy}. In the background, Pots can use an http:// or https:// proxy, but not this one. If it needs the proxy, set https_proxy to such an address of it and run this command again.`,
   signInAgain: "Sign in again.",
@@ -307,7 +309,8 @@ const zh: Words = {
     proxy
       ? `这台电脑通过代理 ${proxy} 连不上服务商。请确认代理已打开。要换代理，请先在这里运行 ${set}（换成新的代理地址），再运行一次这个 pots 命令。`
       : `这台电脑连不上服务商。如果它要用代理，请先在这里运行 ${set}（换成你的代理地址），再运行一次这个 pots 命令。`,
-  proxyKept: (proxy, file) => `这个终端用的是代理 ${proxy}。Pots 从现在起也用它，在后台运行时也一样。它记在 ${file} 里。`,
+  proxyKept: (proxy, file) => `这个终端用的是代理 ${proxy}。Pots 从现在起也用它，在后台运行时也一样。它记在 ${file} 里，Pots 和 pi 命令行共用这个文件。`,
+  noProxyNotKept: (hosts) => `这个终端的 NO_PROXY 里还有 ${hosts}。Pots 不保存这一项：在后台运行时，访问它们也走代理。`,
   proxyNeedsRestart: "请重启正在运行的网关，它才会用上这个代理。",
   proxyNotUsable: (proxy) => `这个终端用的是代理 ${proxy}。Pots 在后台运行时能用 http:// 或 https:// 地址的代理，用不了这一个。如果它需要代理，请把 https_proxy 设成代理的这种地址，再运行一次这个命令。`,
   signInAgain: "重新登录。",
@@ -440,7 +443,8 @@ const pt: Words = {
     proxy
       ? `este computador não consegue se conectar ao provedor pelo proxy ${proxy}. Confira se o proxy está ligado. Para usar outro, execute ${set} aqui, com o endereço dele, e depois este comando do pots de novo.`
       : `este computador não consegue se conectar ao provedor. Se ele precisa de um proxy, execute ${set} aqui, com o endereço do seu proxy, e depois este comando do pots de novo.`,
-  proxyKept: (proxy, file) => `Este terminal usa o proxy ${proxy}. A partir de agora o Pots também o usa, inclusive em segundo plano. Ele fica em ${file}.`,
+  proxyKept: (proxy, file) => `Este terminal usa o proxy ${proxy}. A partir de agora o Pots também o usa, inclusive em segundo plano. Ele fica em ${file}, que o Pots compartilha com o pi na linha de comando.`,
+  noProxyNotKept: (hosts) => `O NO_PROXY deste terminal também tem ${hosts}. O Pots não guarda isso: em segundo plano, ele passa pelo proxy para esses também.`,
   proxyNeedsRestart: "Reinicie o gateway que está rodando para ele usar o proxy.",
   proxyNotUsable: (proxy) => `Este terminal usa o proxy ${proxy}. Em segundo plano, o Pots pode usar um proxy http:// ou https://, mas não este. Se ele precisa do proxy, defina https_proxy com um endereço assim e execute este comando de novo.`,
   signInAgain: "Entre de novo.",

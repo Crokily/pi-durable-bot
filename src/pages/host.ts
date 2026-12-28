@@ -6,7 +6,7 @@ import type { Print } from "../gateway/config.ts";
 import { StoppedChats } from "./chat.ts";
 import { StoppedLinks } from "./stopped.ts";
 import type { DesktopGeometry } from "./displays.ts";
-import { ensureCloudflared } from "./cloudflared.ts";
+import { type Download, ensureCloudflared } from "./cloudflared.ts";
 import { readSettings, writeSetting } from "./settings.ts";
 import { PageRequests } from "./server.ts";
 import { listBots, nameOf } from "../bot/new-bot.ts";
@@ -14,7 +14,7 @@ import type { Language } from "../core/language.ts";
 import { SETUP_OWNER, type SetupLinks, setupPaths } from "./setup.ts";
 import { type BotPages, PAGE_DAYS } from "./store.ts";
 import type { Scope } from "./links.ts";
-import { QuickTunnel, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
+import { QuickTunnel, StillDownloading, stopLeftoverTunnel, type TunnelOptions } from "./tunnel.ts";
 
 const KIT_DIR = fileURLToPath(new URL("../../kit/", import.meta.url));
 const RETRY_MS = 30_000;
@@ -62,8 +62,8 @@ export interface PageHostOptions {
   readonly binDir: string;
   readonly print: Print;
   readonly kitDir?: string;
-  readonly cloudflared?: () => Promise<readonly string[]>;
-  readonly tunnel?: Pick<TunnelOptions, "backoff" | "startTimeoutMs" | "ready">;
+  readonly cloudflared?: TunnelOptions["program"];
+  readonly tunnel?: Pick<TunnelOptions, "backoff" | "downloadWaitMs" | "startTimeoutMs" | "ready">;
   readonly botsDir?: string;
   readonly secretsDir?: string;
   readonly lanAddress?: () => string | undefined;
@@ -270,7 +270,7 @@ export class PageHost {
     this.#tunnel ??= new QuickTunnel({
       target: `http://127.0.0.1:${this.#port}`,
       home: this.#options.home,
-      program: this.#options.cloudflared ?? (async () => [await ensureCloudflared(this.#options.binDir, { print: this.#options.print })]),
+      program: this.#options.cloudflared ?? (async (get) => [await ensureCloudflared(this.#options.binDir, { print: this.#options.print, ...get })]),
       print: this.#options.print,
       ...this.#options.tunnel,
     });
@@ -283,6 +283,7 @@ export class PageHost {
     try {
       return await this.#address(true);
     } catch (error) {
+      if (error instanceof StillDownloading) throw error;
       throw new NoAddress(error instanceof Error ? error.message : String(error));
     }
   }
@@ -326,12 +327,12 @@ export class PageHost {
     this.#options.print("page server stopped listening on the local network");
   }
 
-  addresses(): { via: "public-url" | "quick-tunnel"; address?: string; lan?: string } {
+  addresses(): { via: "public-url" | "quick-tunnel"; address?: string; lan?: string; download?: Download } {
     const settings = readSettings(this.#options.settingsFile);
     const lan = this.#lanAddress();
     const tail = lan ? { lan } : {};
     if (settings.publicUrl) return { via: "public-url", address: settings.publicUrl, ...tail };
-    return { via: "quick-tunnel", ...(this.#tunnel?.address ? { address: this.#tunnel.address } : {}), ...tail };
+    return { via: "quick-tunnel", ...(this.#tunnel?.address ? { address: this.#tunnel.address } : {}), ...(this.#tunnel?.download ? { download: this.#tunnel.download } : {}), ...tail };
   }
 
   #lanAddress(): string | undefined {

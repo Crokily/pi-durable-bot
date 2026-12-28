@@ -4,6 +4,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import type { Print } from "../gateway/config.ts";
+import { type Download, downloaded } from "./cloudflared.ts";
 
 const ADDRESS = /https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.trycloudflare\.com/;
 /** cloudflared logs this once a connection is registered: https://github.com/cloudflare/cloudflared/blob/2026.10.7/connection/observer.go#L64 */
@@ -16,15 +17,23 @@ function tunnelProblem(tail: readonly string[], ended?: string): string {
   const text = tail.join("\n");
   if (/\b429\b|Too Many Requests/i.test(text)) return "Cloudflare refused a new Quick Tunnel for now (too many requests); try again in a few minutes";
   if (/no such host|dial tcp|i\/o timeout|network is unreachable|connection refused/i.test(text)) return "cloudflared could not reach Cloudflare: is this computer online?";
-  return ended ? `cloudflared ended at once (${ended})` : "cloudflared gave no address";
+  return ended ? `cloudflared ended at once (${ended})` : "cloudflared gave no address; try again in a minute";
+}
+
+export class StillDownloading extends Error {
+  readonly controlCode = "downloading";
+  constructor(download: Download) {
+    super(`cloudflared, the program that makes the link, is still downloading (${downloaded(download)}); try again in a minute`);
+  }
 }
 
 export interface TunnelOptions {
   readonly target: string;
   readonly home: string;
-  readonly program: () => Promise<readonly string[]>;
+  readonly program: (get: { readonly signal: AbortSignal; readonly progress: (download: Download) => void }) => Promise<readonly string[]>;
   readonly print: Print;
   readonly backoff?: { readonly firstMs: number; readonly maxMs: number; readonly resetAfterMs: number };
+  readonly downloadWaitMs?: number;
   readonly startTimeoutMs?: number;
   readonly ready?: (address: string) => Promise<void>;
   readonly platform?: NodeJS.Platform;
@@ -34,6 +43,7 @@ export type TunnelState = "off" | "starting" | "ready" | "waiting";
 
 const DEFAULT_BACKOFF = { firstMs: 1_000, maxMs: 60_000, resetAfterMs: 60_000 };
 const DNS_WAIT_MS = 20_000;
+const DOWNLOAD_WAIT_MS = 45_000;
 
 /** Resolvers cache a "not found" answer for a time: https://www.rfc-editor.org/rfc/rfc2308 */
 async function inPublicDns(address: string): Promise<void> {
@@ -66,7 +76,9 @@ export class QuickTunnel {
   #child: ChildProcess | undefined;
   #exited: Promise<void> = Promise.resolve();
   #supervising: Promise<void> | undefined;
-  #stopped = false;
+  #download: Download | undefined;
+  #getting: Promise<unknown> | undefined;
+  readonly #stop = new AbortController();
   #error: string | undefined;
   #tail: string[] = [];
   #waiters = new Set<{ resolve: (address: string) => void; reject: (error: Error) => void }>();
@@ -88,10 +100,27 @@ export class QuickTunnel {
     return { state: this.#state, ...(this.#address ? { address: this.#address } : {}), ...(this.#error ? { error: this.#error } : {}) };
   }
 
-  ensure(): Promise<string> {
-    if (this.#stopped) return Promise.reject(new Error("the gateway is stopping"));
-    if (this.#address) return Promise.resolve(this.#address);
-    const waiting = new Promise<string>((resolve, reject) => {
+  get download(): Download | undefined {
+    return this.#download;
+  }
+
+  async ensure(): Promise<string> {
+    this.#stop.signal.throwIfAborted();
+    if (this.#address) return this.#address;
+    this.#supervising ??= this.#supervise().finally(() => (this.#supervising = undefined));
+    if (this.#getting) await this.#got(this.#getting);
+    this.#stop.signal.throwIfAborted();
+    return this.#address ?? this.#wait();
+  }
+
+  async #got(program: Promise<unknown>): Promise<void> {
+    const late = Promise.withResolvers<never>();
+    const timer = setTimeout(() => late.reject(new StillDownloading(this.#download ?? { received: 0 })), this.#options.downloadWaitMs ?? DOWNLOAD_WAIT_MS);
+    await Promise.race([program, late.promise]).finally(() => clearTimeout(timer));
+  }
+
+  #wait(): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
       const waiter = {
         resolve: (address: string) => {
           clearTimeout(timer);
@@ -110,12 +139,10 @@ export class QuickTunnel {
       }, timeout);
       this.#waiters.add(waiter);
     });
-    this.#supervising ??= this.#supervise().finally(() => (this.#supervising = undefined));
-    return waiting;
   }
 
   async stop(): Promise<void> {
-    this.#stopped = true;
+    this.#stop.abort(new Error("the gateway is stopping"));
     this.#endPause?.();
     for (const waiter of this.#waiters) waiter.reject(new Error("the gateway is stopping"));
     this.#waiters.clear();
@@ -133,22 +160,28 @@ export class QuickTunnel {
   async #supervise(): Promise<void> {
     let pause = this.#backoff.firstMs;
     let quickExits = 0;
-    while (!this.#stopped) {
+    while (!this.#stop.signal.aborted) {
       let command: readonly string[];
       try {
-        command = await this.#options.program();
+        const program = this.#options.program({ signal: this.#stop.signal, progress: (download) => (this.#download = download) });
+        this.#getting = program;
+        command = await program;
       } catch (error) {
+        if (this.#stop.signal.aborted) return;
         this.#fail(error instanceof Error ? error.message : String(error));
         this.#state = "off";
         return;
+      } finally {
+        this.#getting = undefined;
+        this.#download = undefined;
       }
-      if (this.#stopped) return;
+      if (this.#stop.signal.aborted) return;
       const started = Date.now();
       let hadAddress = false;
       const code = await this.#run(command, () => (hadAddress = true));
       this.#address = undefined;
       this.#pending = undefined;
-      if (this.#stopped) return;
+      if (this.#stop.signal.aborted) return;
       if (Date.now() - started >= this.#backoff.resetAfterMs) pause = this.#backoff.firstMs;
       quickExits = !hadAddress && Date.now() - started < QUICK_EXIT_MS ? quickExits + 1 : 0;
       this.#error = `cloudflared ended (${code}); starting it again`;
@@ -219,7 +252,7 @@ export class QuickTunnel {
         .catch(() => {})
         .then(() => {
           if (this.#confirming === pending) this.#confirming = undefined;
-          if (this.#stopped || this.#pending !== pending || this.#address) return;
+          if (this.#stop.signal.aborted || this.#pending !== pending || this.#address) return;
           this.#address = pending;
           this.#pending = undefined;
           this.#state = "ready";

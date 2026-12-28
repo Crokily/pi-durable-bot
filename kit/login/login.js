@@ -143,10 +143,10 @@ function outcome(result) {
   if (result.ok) {
     if (result.replaced) details.push(W.replaced);
     details.push(...said(result));
-    if (result.model) details.push(result.modelProblem ? plain(result.modelProblem, W.noAnswer) : fill(W.modelReady, result));
+    if (result.model) details.push(result.modelProblem ? (result.noConnection ? facts.noConnection : plain(result.modelProblem, W.noAnswer)) : fill(W.modelReady, result));
     if (result.judge) details.push(result.judgeProblem ? plain(result.judgeProblem, W.noAnswer) : fill(W.judgeReady, { model: result.judge }));
     if (!result.model && !result.judge) details.push(W.noModels);
-  } else if (!result.cancelled) details.push(result.refused ? W.keyRefused : result.superseded ? W.superseded : plain(result.error));
+  } else if (!result.cancelled) details.push(result.refused ? W.keyRefused : result.superseded ? W.superseded : result.noConnection ? facts.noConnection : plain(result.error));
   const box = alertBox();
   show(
     h(

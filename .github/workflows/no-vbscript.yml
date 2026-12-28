@@ -1,0 +1,64 @@
+# A trial, not for main: Pots on a real Windows without VBScript. scripts/no-vbscript-test.ts says what each scenario does.
+name: Windows without VBScript
+on:
+  push:
+    branches: [trial/windows-no-vbscript-c1188]
+permissions:
+  contents: read
+concurrency:
+  group: no-vbscript-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # main before the fix, and the fix
+  BASE: bf08531e
+  FIX: 2dc6faebd69881885521274f1ed3be1bd63999f7
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          for side in BASE FIX; do
+            git worktree add "$RUNNER_TEMP/$side" "${!side}"
+            (cd "$RUNNER_TEMP/$side" && npm ci --no-audit --no-fund && mkdir -p "$RUNNER_TEMP/packages/$side" && npm pack --pack-destination "$RUNNER_TEMP/packages/$side")
+          done
+          sha256sum "$RUNNER_TEMP"/packages/*/*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages
+  windows:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2025, windows-11-arm]
+        scenario: [missing, healthy, lost, upgrade, chinese]
+    name: ${{ matrix.scenario }} (${{ matrix.image }})
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages
+      - shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: node scripts/no-vbscript-test.ts ${{ matrix.scenario }} "$(ls "$RUNNER_TEMP"/packages/BASE/*.tgz)" "$(ls "$RUNNER_TEMP"/packages/FIX/*.tgz)" "$RUNNER_TEMP/kept"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.scenario }}-${{ matrix.image }}
+          path: ${{ runner.temp }}/kept

@@ -1,4 +1,5 @@
 import type { Language } from "../core/language.ts";
+import { setProxyCommand, shownProxy } from "../core/proxy.ts";
 import { desktopHeaders } from "./desktop-page.ts";
 import { SETUP_WORDS } from "./setup-words.ts";
 
@@ -48,12 +49,19 @@ function connectionNote(options: PageOptions, page: NotePage): string | undefine
   return options.lan ? words.lan : undefined;
 }
 
+function noConnectionNote(lang: Language, run: "pots init" | "pots login"): string {
+  const words = SETUP_WORDS[lang];
+  const proxy = shownProxy(process.env);
+  return fill(proxy ? words.noProxyConnection : words.noConnection, { proxy: proxy ?? "", set: setProxyCommand, run });
+}
+
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {
   const { lang, quickTunnel, lan, local, kit = KIT } = options;
   const words = SETUP_WORDS[lang];
   const page: NotePage | undefined = script === "init/init" ? "init" : script === "login/login" ? "login" : script === "init/chat" ? "chat" : undefined;
   const note = page ? connectionNote(options, page) : undefined;
-  const json = JSON.stringify({ lang, words, quickTunnel, lan, local, note, ...facts }).replace(/</g, "\\u003c");
+  const noConnection = noConnectionNote(lang, page === "init" ? "pots init" : "pots login");
+  const json = JSON.stringify({ lang, words, quickTunnel, lan, local, note, noConnection, ...facts }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en"}">
 <head>

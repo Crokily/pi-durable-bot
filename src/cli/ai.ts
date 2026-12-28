@@ -6,6 +6,7 @@ import { type Context, Console, Effect, Redacted, Terminal } from "effect";
 import { Prompt } from "effect/cli";
 import { ADD_AGY, AGY, addLocalModel, aiChoices, LOCAL_SERVERS, localProblem, serverModels } from "../agent/ai-choices.ts";
 import { runningGateway } from "../core/home.ts";
+import { noConnection, setProxyCommand, shownProxy } from "../core/proxy.ts";
 import { userError } from "./control.ts";
 import { type Words, words } from "./words.ts";
 
@@ -190,7 +191,13 @@ const chooseModel = (models: Models, available: readonly Model<Api>[], piDefault
 
 const piModels = () => import("../agent/models.ts");
 
-const tryModel = (models: Models, model: Model<Api>) => Effect.promise(async () => (await piModels()).modelProblem(models, model));
+const shownProblem = (error: string, url?: string) => (noConnection(error, url) ? words().noConnection(shownProxy(process.env), setProxyCommand) : error);
+
+const tryModel = (models: Models, model: Model<Api>) =>
+  Effect.promise(async () => {
+    const problem = await (await piModels()).modelProblem(models, model);
+    return problem === undefined ? undefined : shownProblem(problem, model.baseUrl);
+  });
 
 const tryLogin = (models: Models, providerId: string, type: AuthType) =>
   Effect.gen(function* () {
@@ -219,7 +226,7 @@ const tryLogin = (models: Models, providerId: string, type: AuthType) =>
     }
     if (Terminal.isQuitError(error)) return yield* Effect.fail(error);
     if (error instanceof pi.KeyRefused) return words().providerRefusedKey;
-    return error instanceof Error ? error.message : String(error);
+    return shownProblem(error instanceof Error ? error.message : String(error));
   });
 
 export const checkJudge = (models: Models, judge: string, mainModel: string) =>

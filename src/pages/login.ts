@@ -5,6 +5,7 @@ import { CredentialSynchronizationError, type ModelRuntime } from "@earendil-wor
 import { ADD_AGY, aiChoices, literalKey } from "../agent/ai-choices.ts";
 import { KeyRefused, piFeatureOff, tryingKeys } from "../agent/models.ts";
 import type { Language } from "../core/language.ts";
+import { noConnection } from "../core/proxy.ts";
 import { safeReason } from "../core/safe-reason.ts";
 import { addMissingColumns, type Sql } from "../core/sql.ts";
 import { formatTime } from "../core/time.ts";
@@ -118,6 +119,7 @@ export type Outcome =
       readonly said?: readonly Said[];
       readonly model?: string;
       readonly modelProblem?: string;
+      readonly noConnection?: boolean;
       readonly judge?: string;
       readonly judgeProblem?: string;
       readonly models: number;
@@ -131,6 +133,7 @@ export type Outcome =
       readonly cancelled: boolean;
       readonly superseded?: boolean;
       readonly refused?: boolean;
+      readonly noConnection?: boolean;
       readonly error: string;
     };
 
@@ -656,7 +659,7 @@ export class BotLogins {
       const refusedKey = error instanceof KeyRefused && !login.stopped;
       const reason =
         login.stopped === "cancelled" ? "Cancelled." : superseded ? `A sign-in to ${login.name} that began later, on another link, took its place.` : safeReason(error, login.typed, "the sign-in failed");
-      failure = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), ...(refusedKey ? { refused: true } : {}), error: clip(reason) };
+      failure = { ok: false, provider: login.provider, name: login.name, ...(login.icon ? { icon: login.icon } : {}), way: login.way, cancelled: login.stopped === "cancelled", ...(superseded ? { superseded } : {}), ...(refusedKey ? { refused: true } : {}), ...(!login.stopped && noConnection(error) ? { noConnection: true } : {}), error: clip(reason) };
     } finally {
       end?.();
       contenders.splice(contenders.indexOf(login), 1);
@@ -709,7 +712,7 @@ export class BotLogins {
       const tried = chat.find((model) => model.id === preferred) ?? chat[0]!;
       const name = `${tried.provider}/${tried.id}`;
       const problem = this.#options.tryModel ? await this.#options.tryModel(models, name) : undefined;
-      return { ...base, model: name, models: chat.length, ...(problem ? { modelProblem: problem } : {}) };
+      return { ...base, model: name, models: chat.length, ...(problem ? { modelProblem: problem } : {}), ...(problem && noConnection(problem, tried.baseUrl) ? { noConnection: true } : {}) };
     }
     const judges = await models.getAvailableOfType("classifier", base.provider);
     if (judges.length > 0) {

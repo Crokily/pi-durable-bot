@@ -20,6 +20,17 @@ describe("safeReason", () => {
     expect(safeReason("{not json")).toBe("not json");
   });
 
+  it("gives the provider's own words when pi wraps them in a long error", () => {
+    const refusal = (status: number, body: string) => {
+      const failed = `HTTP request failed. status=${status}; url=https://platform.claude.com/v1/oauth/token; body=${body}`;
+      const wrapped = "Token exchange request failed. url=https://platform.claude.com/v1/oauth/token; redirect_uri=https://platform.claude.com/oauth/code/callback; response_type=authorization_code";
+      return new Error(`${wrapped}; details=Error: ${failed}; stack=Error: ${failed}\n    at postJson (file:///pi-ai/dist/auth/oauth/anthropic.js:81:15)\n    at async Object.login [as login] (file:///pi-ai/dist/auth/oauth/anthropic.js:249:15)`);
+    };
+    expect(safeReason(refusal(403, '{\n  "error": {\n    "type": "forbidden",\n    "message": "Request not allowed"\n  }\n}'))).toBe("403: Request not allowed");
+    expect(safeReason(refusal(400, '{"error": "invalid_grant", "error_description": "Invalid code"}'))).toBe("400: invalid_grant");
+    expect(safeReason('400 {"error":{"message":"bad"}} {"trace":{"id":1}}')).toBe("400 bad");
+  });
+
   it("keeps one short line and the HTTP status", () => {
     expect(safeReason("first line\nsecond")).toBe("first line");
     expect(safeReason("x".repeat(30).split("").join(" ").repeat(20)).length).toBeLessThanOrEqual(241);

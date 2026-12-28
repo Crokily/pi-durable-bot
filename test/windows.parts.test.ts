@@ -1,16 +1,18 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { deflateRawSync } from "node:zlib";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScreenLeases } from "../src/agent/screen.ts";
 import { decodeVncPasswordFile, KEYSYM, openKeyPresser, type VncTarget } from "../src/pages/rfb.ts";
 import { adminDir, isElevated, registrationScript, runThroughTask, serveRequests, writeAdminLauncher } from "../src/windows/admin.ts";
 import { listenerOf, type LockSystem, parseTasklist, PIN_FILE, WindowsLock } from "../src/windows/lock.ts";
+import { wscriptArguments } from "../src/windows/launcher.ts";
 import { ensureUltraVnc, type OwnVnc, ultraVncPassword, ultraVncSettings, unzipEntry, type UltraVncRelease } from "../src/windows/ultravnc.ts";
 import { waitFor } from "./support/gateway.ts";
 import { FakeVnc } from "./support/vnc.ts";
@@ -168,13 +170,56 @@ describe("pots admin's requests", () => {
     expect(script).toContain("Register-ScheduledTask -TaskName 'Pots admin'");
   });
 
+  const windowsFolder = (vbscript: boolean) => {
+    const windows = temp();
+    mkdirSync(join(windows, "System32"));
+    if (vbscript) writeFileSync(join(windows, "System32", "vbscript.dll"), "");
+    vi.stubEnv("SystemRoot", windows);
+  };
+  afterEach(() => vi.unstubAllEnvs());
+  const entry = fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url));
+
   it("writes a launcher that runs this node and this copy of pots, so the task follows an upgrade without a new prompt", () => {
+    windowsFolder(true);
     const bin = join(home, "bin");
-    const bytes = readFileSync(writeAdminLauncher(bin, home));
-    expect([...bytes.subarray(0, 2)]).toEqual([0xff, 0xfe]);
-    const text = bytes.subarray(2).toString("utf16le");
-    expect(text).toContain(`""${process.execPath}"" ""${fileURLToPath(new URL("../src/cli/pots.ts", import.meta.url))}"" admin --serve`);
-    expect(text).toContain(`shell.Environment("Process")("POTS_HOME") = "${home}"`);
+    const launcher = writeAdminLauncher(bin, home);
+    expect(launcher).toBe(join(bin, "admin.vbs"));
+    const text = [
+      `' Written by Pots. Task Scheduler's task "Pots admin" runs it, with the highest privileges, when pots admin asks.`,
+      'Set shell = CreateObject("WScript.Shell")',
+      `shell.Environment("Process")("POTS_HOME") = "${home}"`,
+      `WScript.Quit shell.Run("""${process.execPath}"" ""${entry}"" admin --serve", 0, True)`,
+      "",
+    ].join("\r\n");
+    expect(readFileSync(launcher).equals(Buffer.from(`\ufeff${text}`, "utf16le"))).toBe(true);
+  });
+
+  it("writes the launcher in JScript on a Windows without VBScript, and has the task name that engine", () => {
+    windowsFolder(false);
+    const bin = join(home, "bin");
+    const launcher = writeAdminLauncher(bin, home);
+    expect(launcher).toBe(join(bin, "admin.js"));
+    expect(readdirSync(bin)).toEqual(["admin.js"]);
+    const text = readFileSync(launcher, "ascii");
+    expect(text).toContain(`shell.Run(${JSON.stringify(`"${process.execPath}" "${entry}" admin --serve`)}, 0, true)`);
+    expect(text).toContain(`.Item("POTS_HOME") = ${JSON.stringify(home)};`);
+    expect(registrationScript(launcher, [])).toContain(`New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '//Nologo //E:JScript "${launcher}"'`);
+  });
+
+  it.runIf(process.platform === "win32" && isElevated())("serves a request through the JScript launcher, with a home whose name is not ASCII", async () => {
+    home = join(home, "张三's home");
+    windowsFolder(false);
+    const launcher = writeAdminLauncher(join(home, "bin"), home);
+    vi.unstubAllEnvs();
+    let out = "";
+    const code = await runThroughTask([process.execPath, "-e", "console.log('served'); process.exit(3)"], {
+      home,
+      start: async () => void (await promisify(execFile)("wscript.exe", ["//B", wscriptArguments(launcher)], { windowsVerbatimArguments: true })),
+      out: (chunk) => (out += chunk.toString()),
+      err: () => {},
+    });
+    expect(code).toBe(3);
+    expect(out.trim()).toBe("served");
   });
 });
 

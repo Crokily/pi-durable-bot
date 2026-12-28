@@ -10,6 +10,7 @@ import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGate
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { pastProxy, proxyOf, setProxyCommand, usable, withoutLogin } from "../core/proxy.ts";
 import { writeVbs } from "../windows/admin.ts";
+import { hasVbscript, jscriptString, launcherFiles, wscriptArguments } from "../windows/launcher.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 import { systemProxy } from "./system-proxy.ts";
 import { words } from "./words.ts";
@@ -357,7 +358,7 @@ export function systemdManager(files = { user: USER_UNIT, system: systemUnit }, 
 }
 
 const TASK = "Pots";
-const launcher = join(POTS_HOME, "bin", "gateway.vbs");
+const launcher = launcherFiles(join(POTS_HOME, "bin"), "gateway");
 const powershellString = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const TASK_LOOKUP = `(& { try { Get-ScheduledTask -TaskName ${powershellString(TASK)} -ErrorAction Stop } catch { if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw } } })`;
 const TASK_STATE = `$task = ${TASK_LOOKUP}; if ($task) { $task.State } else { 'Absent' }`;
@@ -392,6 +393,7 @@ const ended = (pid: number, ms: number) =>
 export interface WindowsSystem {
   readonly exec: typeof run;
   readonly ask: (pid: number) => Promise<boolean>;
+  readonly hasVbscript: () => boolean;
   readonly removeVncService: () => Promise<boolean>;
   readonly removeAdmin: () => Promise<boolean>;
 }
@@ -399,11 +401,12 @@ export interface WindowsSystem {
 const windows: WindowsSystem = {
   exec: run,
   ask: askGatewayToStop,
+  hasVbscript,
   removeVncService: async () => (await import("../windows/ultravnc.ts")).removeVncService(),
   removeAdmin: async () => (await import("../windows/admin.ts")).removeAdmin(),
 };
 
-export function windowsManager({ exec, ask, removeVncService, removeAdmin }: WindowsSystem = windows): ServiceManager {
+export function windowsManager({ exec, ask, hasVbscript, removeVncService, removeAdmin }: WindowsSystem = windows): ServiceManager {
   const powershell = (script: string) => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
   const stopGateway = Effect.gen(function* () {
     const pid = runningGateway();
@@ -424,36 +427,50 @@ export function windowsManager({ exec, ask, removeVncService, removeAdmin }: Win
     rmSync(PID_FILE, { force: true });
   });
 
-  return {
+  const manager: ServiceManager = {
     kind: "Task Scheduler",
-    installed: () => existsSync(launcher),
+    installed: () => existsSync(launcher.vbs) || existsSync(launcher.js),
     install: (options) =>
       Effect.gen(function* () {
-        const fresh = !existsSync(launcher);
-        mkdirSync(dirname(launcher), { recursive: true });
+        const fresh = !manager.installed();
+        const [file, replaced] = hasVbscript() ? [launcher.vbs, launcher.js] : [launcher.js, launcher.vbs];
+        mkdirSync(dirname(file), { recursive: true });
         mkdirSync(LOGS_DIR, { recursive: true });
         const vbscriptString = (text: string) => `"${text.replaceAll('"', '""')}"`;
         const command = `cmd /s /c ""${gateway.node}" "${gateway.entry}" start >> "${LOG_FILE}" 2>&1"`;
-        writeVbs(
-          launcher,
-          [
-            "' Written by pots service install. Task Scheduler runs it at logon.",
-            'Set shell = CreateObject("WScript.Shell")',
-            `shell.Environment("Process")("PATH") = ${vbscriptString(gateway.path)}`,
-            ...(gateway.home ? [`shell.Environment("Process")("POTS_HOME") = ${vbscriptString(gateway.home)}`] : []),
-            "Do",
-            `  code = shell.Run(${vbscriptString(command)}, 0, True)`,
-            "  If code = 0 Then Exit Do",
-            "  WScript.Sleep 5000",
-            "Loop",
-            "",
-          ].join("\r\n"),
-        );
+        if (file === launcher.vbs)
+          writeVbs(
+            file,
+            [
+              "' Written by pots service install. Task Scheduler runs it at logon.",
+              'Set shell = CreateObject("WScript.Shell")',
+              `shell.Environment("Process")("PATH") = ${vbscriptString(gateway.path)}`,
+              ...(gateway.home ? [`shell.Environment("Process")("POTS_HOME") = ${vbscriptString(gateway.home)}`] : []),
+              "Do",
+              `  code = shell.Run(${vbscriptString(command)}, 0, True)`,
+              "  If code = 0 Then Exit Do",
+              "  WScript.Sleep 5000",
+              "Loop",
+              "",
+            ].join("\r\n"),
+          );
+        else
+          writeFileSync(
+            file,
+            [
+              "// Written by pots service install. Task Scheduler runs it at logon.",
+              'var shell = new ActiveXObject("WScript.Shell");',
+              `shell.Environment("Process").Item("PATH") = ${jscriptString(gateway.path)};`,
+              ...(gateway.home ? [`shell.Environment("Process").Item("POTS_HOME") = ${jscriptString(gateway.home)};`] : []),
+              `while (shell.Run(${jscriptString(command)}, 0, true) !== 0) WScript.Sleep(5000);`,
+              "",
+            ].join("\r\n"),
+          );
         yield* stopGateway.pipe(
           Effect.andThen(
             powershell(
               [
-                `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(`"${launcher}"`)}`,
+                `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${powershellString(wscriptArguments(file))}`,
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
                 "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
                 `$level = if (${TASK_LOOKUP}.Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
@@ -463,8 +480,9 @@ export function windowsManager({ exec, ask, removeVncService, removeAdmin }: Win
               ].join("; "),
             ),
           ),
-          Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(launcher, { force: true })) : Effect.void)),
+          Effect.tapError(() => (fresh ? Effect.sync(() => rmSync(file, { force: true })) : Effect.void)),
         );
+        rmSync(replaced, { force: true });
         if (!fresh || options.admin === false) return;
         const { ADMIN_TASK, setupAdmin } = yield* Effect.promise(() => import("../windows/admin.ts"));
         const admin = yield* Effect.promise(() => setupAdmin((line) => console.log(line)));
@@ -481,16 +499,18 @@ export function windowsManager({ exec, ask, removeVncService, removeAdmin }: Win
         yield* powershell(`if ${TASK_LOOKUP} { Unregister-ScheduledTask -TaskName ${powershellString(TASK)} -Confirm:$false -ErrorAction Stop }`).pipe(
           Effect.mapError((error) => userError(`could not remove Windows' task "${TASK}": ${error.message}`)),
         );
-        rmSync(launcher, { force: true });
-        rmSync(adminLauncher(), { force: true });
+        for (const file of [launcher, adminLauncher()].flatMap(({ vbs, js }) => [vbs, js])) rmSync(file, { force: true });
       }),
     restart: () =>
-      Effect.gen(function* () {
-        yield* stopGateway;
-        yield* powershell(`Start-ScheduledTask -TaskName ${powershellString(TASK)}`);
-      }),
+      existsSync(launcher.vbs) && !hasVbscript()
+        ? manager.install({ system: false, admin: false })
+        : Effect.gen(function* () {
+            yield* stopGateway;
+            yield* powershell(`Start-ScheduledTask -TaskName ${powershellString(TASK)}`);
+          }),
     logs: (options) => tailFile(LOG_FILE, options),
   };
+  return manager;
 }
 
 export const GATEWAY_START_WAIT_MS = 90_000;

@@ -52,7 +52,7 @@ function connectionNote(options: PageOptions, page: NotePage): string | undefine
 function noConnectionNote(lang: Language, run: "pots init" | "pots login"): string {
   const words = SETUP_WORDS[lang];
   const proxy = shownProxy();
-  return fill(proxy ? words.noProxyConnection : words.noConnection, { proxy: proxy ?? "", set: setProxyCommand, run });
+  return fill(proxy ? words.noProxyConnection : words.noConnection, { proxy: proxy ?? "", set: setProxyCommand(), run });
 }
 
 export function shell(options: PageOptions, title: string, body: string, script?: "init/init" | "login/login" | "init/chat" | "init/ended", facts = {}): string {

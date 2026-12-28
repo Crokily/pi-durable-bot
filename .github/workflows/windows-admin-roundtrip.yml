@@ -1,0 +1,20 @@
+name: Windows admin task roundtrip without VBScript
+on:
+  push:
+    branches: [trial/windows-admin-roundtrip-c1188]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Real installer, service lifecycle and admin task
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\trial\windows-admin-roundtrip\test.ps1

@@ -77,7 +77,7 @@ export class QuickTunnel {
   #exited: Promise<void> = Promise.resolve();
   #supervising: Promise<void> | undefined;
   #download: Download | undefined;
-  #getting: Promise<unknown> | undefined;
+  #program: Promise<readonly string[]> | undefined;
   readonly #stop = new AbortController();
   #error: string | undefined;
   #tail: string[] = [];
@@ -108,18 +108,18 @@ export class QuickTunnel {
     this.#stop.signal.throwIfAborted();
     if (this.#address) return this.#address;
     this.#supervising ??= this.#supervise().finally(() => (this.#supervising = undefined));
-    if (this.#getting) await this.#got(this.#getting);
+    if (this.#program) await this.#waitForProgram(this.#program);
     this.#stop.signal.throwIfAborted();
-    return this.#address ?? this.#wait();
+    return this.#address ?? this.#waitForAddress();
   }
 
-  async #got(program: Promise<unknown>): Promise<void> {
+  async #waitForProgram(program: Promise<unknown>): Promise<void> {
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(() => late.reject(new StillDownloading(this.#download ?? { received: 0 })), this.#options.downloadWaitMs ?? DOWNLOAD_WAIT_MS);
     await Promise.race([program, late.promise]).finally(() => clearTimeout(timer));
   }
 
-  #wait(): Promise<string> {
+  #waitForAddress(): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const waiter = {
         resolve: (address: string) => {
@@ -163,16 +163,15 @@ export class QuickTunnel {
     while (!this.#stop.signal.aborted) {
       let command: readonly string[];
       try {
-        const program = this.#options.program({ signal: this.#stop.signal, progress: (download) => (this.#download = download) });
-        this.#getting = program;
-        command = await program;
+        this.#program = this.#options.program({ signal: this.#stop.signal, progress: (download) => (this.#download = download) });
+        command = await this.#program;
       } catch (error) {
         if (this.#stop.signal.aborted) return;
         this.#fail(error instanceof Error ? error.message : String(error));
         this.#state = "off";
         return;
       } finally {
-        this.#getting = undefined;
+        this.#program = undefined;
         this.#download = undefined;
       }
       if (this.#stop.signal.aborted) return;

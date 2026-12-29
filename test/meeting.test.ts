@@ -807,8 +807,10 @@ process.stdout.write(wav);`,
     const shown = join(dir, "page.html");
     writeFileSync(shown, "<title>The plan</title><h1>Twenty thousand</h1>");
     const isBack = async () => channel.live!.stoodBack(place) === undefined && (await inPage(channel, "potsSeat.now().doing")) !== "stands back";
-    await channel.send(place, "I leave you two alone.", "s1");
-    await channel.call("stepBack", {});
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const oneStep = [channel.send(place, "I leave you two alone.", "s1"), channel.call("stepBack", {})];
+    clock.mockRestore();
+    await Promise.all(oneStep);
     await until(() => inPage(channel, "potsSeat.log.some((x) => x.e === 'said')"));
     await channel.call("present", { stop: true });
     await channel.send(`${place}/chat`, "(a line of Pots)", "s2", { answering: message! });

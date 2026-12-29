@@ -419,7 +419,7 @@ class MeetingChannel implements ChannelAdapter {
     const given = params.names ?? [];
     if (!Array.isArray(given) || !given.every((name) => text(name))) throw new Error('stepBack takes "names": a list of what people call you there');
     const names = [...new Set([this.#env.botName, ...given.map((name) => text(name)!)])];
-    call.stoodBack = { since: Date.now(), names };
+    call.stoodBack = { since: Math.max(Date.now(), this.#newestSpoken + 1), names };
     await this.#save(room);
     await this.#seat(call.place, "back?.(true)");
     return { done: true, wakesAtOnce: names };

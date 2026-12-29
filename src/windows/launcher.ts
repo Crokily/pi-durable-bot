@@ -16,4 +16,7 @@ export const JSCRIPT_ENGINE = "//E:JScript";
 /** Without //E, wscript takes the engine from what .js is registered to, which can be an editor: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wscript */
 export const wscriptArguments = (launcher: string) => (launcher.endsWith(".js") ? `//Nologo ${JSCRIPT_ENGINE} "${launcher}"` : `"${launcher}"`);
 
+/** https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-enabled-settingstype-element */
+export const taskIsOff = (oneByteOrUtf16: string) => /<Settings>.*<Enabled>false<\/Enabled>.*<\/Settings>/s.test(oneByteOrUtf16.replaceAll("\0", ""));
+
 export const jscriptString = (text: string) => JSON.stringify(text).replace(/[^ -~]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`);

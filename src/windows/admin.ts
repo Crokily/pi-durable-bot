@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BIN_DIR, POTS_HOME, processRunning } from "../core/home.ts";
-import { hasVbscript, JSCRIPT_ENGINE, jscriptString, launcherFiles, wscriptArguments } from "./launcher.ts";
+import { hasVbscript, JSCRIPT_ENGINE, jscriptString, launcherFiles, taskIsOff, wscriptArguments } from "./launcher.ts";
 import { asAdministrator, DECLINED, powershellArguments, psLiteral } from "./powershell.ts";
 
 export const ADMIN_TASK = "Pots admin";
@@ -57,20 +57,22 @@ function adminTaskInstalled(): boolean {
   }
 }
 
-function adminTaskMayNeedVbscript(): boolean {
-  if (hasVbscript()) return false;
+function adminTaskXml(): string {
   try {
-    const oneByteOrUtf16 = execFileSync("schtasks", ["/query", "/tn", ADMIN_TASK, "/xml"], { encoding: "latin1", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-    return !oneByteOrUtf16.replaceAll("\0", "").includes(JSCRIPT_ENGINE);
+    return execFileSync("schtasks", ["/query", "/tn", ADMIN_TASK, "/xml"], { encoding: "latin1", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).replaceAll("\0", "");
   } catch {
-    return true;
+    return "";
   }
 }
+
+const mayNeedVbscript = (xml: string) => !hasVbscript() && !xml.includes(JSCRIPT_ENGINE);
 
 export function adminTaskProblem(): string | undefined {
   const setup = "Windows then asks once, on this computer's screen, whether to let Pots make changes, and a person must answer Yes.";
   if (!adminTaskInstalled()) return `pots admin is not set up on this computer: Windows' task "${ADMIN_TASK}" is missing. pots admin --setup makes it; ${setup}`;
-  if (adminTaskMayNeedVbscript()) return `pots admin does not work on this computer now: this Windows does not have VBScript, and its task "${ADMIN_TASK}" needs VBScript or does not show what it runs. pots admin --setup makes the task again, without VBScript; ${setup}`;
+  const xml = adminTaskXml();
+  if (taskIsOff(xml)) return `pots admin does not work on this computer now: Windows' task "${ADMIN_TASK}" is off. A security program (antivirus) such as 360 can turn it off, and then calls it wscript.exe. Allow it to start there, then run pots admin --setup; ${setup}`;
+  if (mayNeedVbscript(xml)) return `pots admin does not work on this computer now: this Windows does not have VBScript, and its task "${ADMIN_TASK}" needs VBScript or does not show what it runs. pots admin --setup makes the task again, without VBScript; ${setup}`;
   return undefined;
 }
 
@@ -126,8 +128,7 @@ async function startTask(): Promise<void> {
   try {
     await execFileAsync("schtasks", ["/run", "/tn", ADMIN_TASK], { windowsHide: true });
   } catch (error) {
-    const stderr = String((error as { stderr?: string }).stderr ?? "").trim();
-    throw new Error(`Windows' task "${ADMIN_TASK}" did not start${stderr ? `: ${stderr}` : ""}`);
+    throw new Error(`Windows' task "${ADMIN_TASK}" did not start (schtasks gave exit code ${(error as { code?: number | string }).code})`);
   }
 }
 
@@ -408,7 +409,7 @@ export async function setupAdmin(print: (line: string) => void, home = POTS_HOME
 export async function removeAdmin(): Promise<boolean> {
   if (!adminTaskInstalled()) return true;
   const elevated = isElevated();
-  if (!elevated && adminTaskMayNeedVbscript()) return false;
+  if (!elevated && mayNeedVbscript(adminTaskXml())) return false;
   try {
     const code = elevated
       ? (execFileSync("schtasks", ["/delete", "/tn", ADMIN_TASK, "/f"], { windowsHide: true, stdio: "ignore" }), 0)

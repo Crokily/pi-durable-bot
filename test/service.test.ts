@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { psLiteral } from "../src/windows/powershell.ts";
 
 const home = mkdtempSync(join(tmpdir(), "pots-service-"));
 process.env.POTS_HOME = join(home, "pots");
@@ -579,8 +580,10 @@ describe("the Windows service's launcher", () => {
   it("changes to JScript at the restart after Windows lost VBScript, also when the task could not be changed the first time", async () => {
     await install();
     vbscript = false;
-    failing = "Register-ScheduledTask : Access is denied.";
+    failing = "Access is denied (HRESULT 0x80070005,Register-ScheduledTask)";
+    const said = vi.spyOn(console, "log").mockImplementation(() => {});
     await Effect.runPromise(manager.restart());
+    said.mockRestore();
     expect(scripts.at(-1)).toContain(`Start-Process -FilePath wscript.exe -ArgumentList '//Nologo //E:JScript "${JS}"'`);
     expect(existsSync(VBS)).toBe(true);
 
@@ -598,10 +601,11 @@ describe("the Windows service's launcher", () => {
     expect(existsSync(JS)).toBe(false);
   });
 
-  it.runIf(hasPowerShell)("keeps the old launcher, and tries again at the next restart, when Windows refuses the change but still starts the old task", { timeout: 60_000 }, async () => {
+  it.runIf(hasPowerShell)("starts only the new launcher, and tries again at the next restart, when Windows refuses to change a task that it would still start", { timeout: 60_000 }, async () => {
     await install();
     vbscript = false;
     let refuses = true;
+    const started = join(process.env.POTS_HOME!, "started");
     const through = windowsManager({
       exec: (_, args, options) => {
         const standIns = [
@@ -610,7 +614,8 @@ describe("the Windows service's launcher", () => {
           "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
           ...["Action", "Trigger", "SettingsSet", "Principal"].map((part) => `function New-ScheduledTask${part} { 'made' }`),
           `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message '拒绝访问。'" : ""} }`,
-          "function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
+          `function Start-ScheduledTask { [CmdletBinding()] param([string] $TaskName) Add-Content -LiteralPath ${psLiteral(started)} -Value 'the task' }`,
+          `function Start-Process { [CmdletBinding()] param([string] $FilePath, [string] $ArgumentList) Add-Content -LiteralPath ${psLiteral(started)} -Value "$FilePath $ArgumentList" }`,
         ].join("; ");
         return run(POWERSHELL, [...args.slice(0, -1), `${standIns}; ${args.at(-1)}`], options);
       },
@@ -619,13 +624,18 @@ describe("the Windows service's launcher", () => {
       removeVncService: async () => true,
       removeAdmin: async () => true,
     });
-    const said = (await Effect.runPromise(Effect.flip(through.restart()))).message;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await Effect.runPromise(through.restart());
+    const said = String(log.mock.calls[0]![0]);
+    log.mockRestore();
     expect(said).toContain("拒绝访问 (");
     expect(said).not.toContain("New-ScheduledTask");
+    expect(readFileSync(started, "utf8").trim()).toBe(`wscript.exe //Nologo //E:JScript "${JS}"`);
     expect(existsSync(VBS)).toBe(true);
 
     refuses = false;
     await Effect.runPromise(through.restart());
+    expect(readFileSync(started, "utf8").trim().split(/\r?\n/).slice(1)).toEqual(["the task"]);
     expect(existsSync(VBS)).toBe(false);
     expect(existsSync(JS)).toBe(true);
   });

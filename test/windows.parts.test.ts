@@ -234,6 +234,12 @@ describe("pots admin's requests", () => {
       expect(readFileSync(calls, "utf8")).not.toContain("/run");
     });
 
+    it("does not start a task that is off, and says what turns it off", async () => {
+      taskShows(Buffer.from(`\ufeff${js}<Settings><Hidden>false</Hidden><Enabled>false</Enabled></Settings>`, "utf16le"));
+      await expect(runAsAdmin(["whoami"], { home })).rejects.toThrow("A security program (antivirus) such as 360 can turn it off");
+      expect(readFileSync(calls, "utf8")).not.toContain("/run");
+    });
+
     it.each([
       ["one byte a character", js],
       ["UTF-16", Buffer.from(`\ufeff${js}`, "utf16le")],

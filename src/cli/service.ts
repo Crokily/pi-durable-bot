@@ -10,7 +10,7 @@ import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGate
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { pastProxy, proxyOf, setProxyCommand, usable, withoutLogin } from "../core/proxy.ts";
 import { writeVbs } from "../windows/admin.ts";
-import { hasVbscript, jscriptString, launcherFiles, wscriptArguments } from "../windows/launcher.ts";
+import { hasVbscript, jscriptString, launcherFiles, taskIsOff, wscriptArguments } from "../windows/launcher.ts";
 import { powershellArguments, psLiteral } from "../windows/powershell.ts";
 import { botError, control, listBots, userError } from "./control.ts";
 import { systemProxy } from "./system-proxy.ts";
@@ -494,8 +494,9 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
                 `$level = if (${TASK_LOOKUP}.Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
                 "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
                 `Register-ScheduledTask -TaskName ${psLiteral(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force -ErrorAction SilentlyContinue -ErrorVariable refused | Out-Null`,
+                ...(existsSync(replaced) ? ["if ($refused) { throw $refused[0] }"] : []),
                 `Start-ScheduledTask -TaskName ${psLiteral(TASK)} -ErrorAction SilentlyContinue -ErrorVariable +refused`,
-                `if (${existsSync(replaced) ? "" : "-not $? -and "}$refused) { throw $refused[0] }`,
+                "if (-not $? -and $refused) { throw $refused[0] }",
               ].join("; "),
             ),
           ),
@@ -530,7 +531,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
     logs: (options) => tailFile(LOG_FILE, options),
     nothingRan: () => logSize() === loggedBeforeStart,
     startsAtSignIn: Effect.suspend(() => exec("schtasks", ["/query", "/tn", TASK, "/xml"])).pipe(
-      Effect.map((xml) => !/<Settings>.*<Enabled>false<\/Enabled>.*<\/Settings>/s.test(xml.replaceAll("\0", ""))),
+      Effect.map((xml) => !taskIsOff(xml)),
       Effect.orElseSucceed(() => false),
     ),
   };

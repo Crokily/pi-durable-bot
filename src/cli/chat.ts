@@ -11,7 +11,7 @@ import { terminalChannel } from "../channels/terminal/index.ts";
 import { SECRETS_DIR } from "../core/home.ts";
 import type { Handover } from "../gateway/log.ts";
 import { botDir, control, controlAnswer, gatewayCall, resolveBot, userError } from "./control.ts";
-import { openLink, qrCode } from "./page-link.ts";
+import { onceDownloaded, openLink, qrCode } from "./page-link.ts";
 import { words } from "./words.ts";
 
 const dim = (text: string) => (process.stdout.isTTY ? `\x1b[2m${text}\x1b[0m` : text);
@@ -275,7 +275,7 @@ const chatPage = (id: string, here: boolean) =>
     const addresses = yield* gatewayCall("GET", "/setup/address");
     const facts = addresses.ok ? (addresses.result as { via?: string; address?: string }) : {};
     if (facts.via === "quick-tunnel" && !facts.address) yield* Console.log(w.tunnelStarting);
-    const answer = yield* controlAnswer(id, "POST", "/page/chat", { local: false });
+    const answer = yield* onceDownloaded(controlAnswer(id, "POST", "/page/chat", { local: false }));
     let made: { url: string; via: string };
     if (answer.ok) made = answer.result as typeof made;
     else {
@@ -288,4 +288,5 @@ const chatPage = (id: string, here: boolean) =>
     yield* Console.log(`\n${w.chatOnDevice}\n  ${made.url}\n`);
     yield* Console.log(yield* Effect.promise(() => qrCode(made.url)));
     if (made.via === "lan") yield* Console.log(w.lanNote);
+    if ("unconfirmed" in made) yield* Console.log(w.unconfirmedNote);
   });

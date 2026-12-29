@@ -76,7 +76,7 @@ Not sure? Take the Mac or the PC. A Linux computer with a desktop works too, wit
 
 **Good to know**
 
-- If Git for Windows is missing, `winget` downloads it from GitHub. `winget` does not use `https_proxy`. If it cannot download Git, get the [Git for Windows installer](https://git-scm.com/download/win). If this PC cannot reach GitHub, get the [same 64-bit installer from a mirror in China](https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe). Install it, then run the Pots install line again.
+- If Git for Windows is missing, `winget` downloads it from GitHub. If `winget` is not there or cannot get it, Pots gets it from a mirror in China, `registry.npmmirror.com`, and says so. It installs only the file that Git for Windows released: it compares the SHA-256. `winget` does not use `https_proxy`; the download from the mirror does. If both fail, install Git for Windows with [its installer](https://git-scm.com/download/win), then run the Pots install line again.
 - To install programs by itself, your bot needs your **Yes** once, in a Windows prompt on the PC's screen. Do it while you sit at the PC: ask your bot, "Set up pots admin."
 - With that Yes and your Windows PIN, your bot can also work while the PC is locked: it unlocks it, does the job and locks it again. You type the PIN on a one-time page, so it stays out of the chat.
 - After a restart, such as after a Windows update, sign in to the same Windows account. Then Pots starts by itself.

@@ -2,12 +2,12 @@
 #
 #   irm https://pots.sh/install.ps1 | iex
 #
-# Pots needs Git for Windows, for its bash, and Node.js 24 or newer. Git comes from winget when it is missing; Windows
-# may ask you to allow it. This uses the node on PATH when it is new enough and npm can install into its global folder.
-# Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js of your own stays as it is. So it does when that one
-# misreads the names of your folders (Find-Misread). The pots command goes into ~\.pots\bin, first on your PATH. When this
-# computer has bots already, it updates Pots and restarts its service instead of making another bot, so run it again to
-# update.
+# Pots needs Git for Windows, for its bash, and Node.js 24 or newer. Git comes from winget when it is missing, or from a
+# mirror in China when winget cannot get it; Windows may ask you to allow it. This uses the node on PATH when it is new
+# enough and npm can install into its global folder. Else it puts Node.js 24 into ~\.pots\node, only for Pots: a Node.js
+# of your own stays as it is. So it does when that one misreads the names of your folders (Find-Misread). The pots command
+# goes into ~\.pots\bin, first on your PATH. When this computer has bots already, it updates Pots and restarts its service
+# instead of making another bot, so run it again to update.
 #
 # Environment: POTS_NO_INIT=1, install only; POTS_HOME, Pots' folder (~\.pots); POTS_PACKAGE, what npm installs
 # (pi-durable-bot), such as a packed .tgz to test; POTS_NODE_MIRROR, where Node.js comes from (https://nodejs.org/dist).
@@ -103,10 +103,34 @@
     Invoke-WebRequest $Url -OutFile $File -UseBasicParsing
   }
 
+  # This PC's processor, also from a 32-bit PowerShell.
+  function Get-Processor { if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+
+  # Git for Windows from a mirror, for a PC that cannot reach GitHub or has no winget. Only the file whose SHA-256 is
+  # that of the release on GitHub runs: https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2
+  $gitMirror = 'https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2'
+  $gitFile, $gitSum = if ((Get-Processor) -eq 'ARM64') {
+    'Git-2.56.1.2-arm64.exe', '5ff5bb442ad5cfead030b4a3e490dc7e7d74b83f3a6b1ed85c8e66529c36cbff'
+  } else {
+    'Git-2.56.1.2-64-bit.exe', '4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f'
+  }
+  function Install-GitFromMirror {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-git-$([guid]::NewGuid())"
+    New-Item -ItemType Directory $tmp | Out-Null
+    try {
+      $exe = Join-Path $tmp $gitFile
+      try { Get-Download "$gitMirror/$gitFile" $exe } catch { Say $_.Exception.Message; return }
+      if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $gitSum) { Fail "The $gitFile from the mirror is not the one that Git for Windows released: its SHA-256 is different. It did not run. Run the Pots install line again. If that does not help, install Git for Windows from https://git-scm.com/download/win first." }
+      # As winget runs it: https://github.com/microsoft/winget-pkgs/tree/master/manifests/g/Git/Git
+      try { Start-Process $exe -ArgumentList '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait } catch { Say $_.Exception.Message }
+    } finally {
+      Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+  }
+
   # Put Node.js 24 into $nodeDir, from nodejs.org's latest 24 release, checked against its SHA-256.
   function Install-Node([string] $NodeDir) {
-    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $arch = switch ($arch) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($arch). Install Node.js 24 or newer, then run this again." } }
+    $arch = switch (Get-Processor) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($_). Install Node.js 24 or newer, then run this again." } }
     $mirror = if ($env:POTS_NODE_MIRROR) { $env:POTS_NODE_MIRROR } else { 'https://nodejs.org/dist' }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-node-$([guid]::NewGuid())"
     New-Item -ItemType Directory $tmp | Out-Null
@@ -157,6 +181,7 @@
   $env:NPM_CONFIG_UPDATE_NOTIFIER = 'false'
 
   # Git for Windows.
+  $gitFrom = ''
   if (-not (Find-GitBash)) {
     if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
       Say 'Downloading Git for Windows from GitHub with winget. Windows may ask you to allow it.'
@@ -164,9 +189,15 @@
       catch { Say $_.Exception.Message }
       Add-NewPath
     }
-    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, the same 64-bit installer is on a mirror in China: https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe . Install it, then run the Pots install line again.' }
+    if (-not (Find-GitBash)) {
+      Say 'Downloading Git for Windows from registry.npmmirror.com, a mirror in China. Windows may ask you to allow it.'
+      Install-GitFromMirror
+      Add-NewPath
+      $gitFrom = ' (from registry.npmmirror.com)'
+    }
+    if (-not (Find-GitBash)) { Fail "Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, get it from a mirror in China: $gitMirror/$gitFile . Install it, then run the Pots install line again." }
   }
-  Ok 'Git for Windows'
+  Ok "Git for Windows$gitFrom"
 
   # Which Node.js: the one Pots put here before, the one on PATH, or a new one for Pots only.
   $own = $false

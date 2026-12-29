@@ -293,7 +293,13 @@ if (!windows) {
     return must("powershell.exe", ["-NoProfile", ...options, "-Command", command], own);
   };
   await powershell("Set-ExecutionPolicy -Scope LocalMachine Restricted -Force; Set-ExecutionPolicy -Scope CurrentUser Undefined -Force", process.env);
-  const installed = await powershell(`irm ${site}/install.ps1 | iex`, clean, ["-ExecutionPolicy", "Bypass"]);
+  const git = join(process.env.ProgramFiles!, "Git");
+  await must(join(git, "unins000.exe"), ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], process.env);
+  for (const deadline = Date.now() + 120_000; existsSync(join(git, "unins000.exe")) && Date.now() < deadline; ) await pause(500);
+  check(!existsSync(join(git, "bin", "bash.exe")), "Git for Windows is still there");
+  const withoutWinget = withPath(clean, clean.PATH!.split(delimiter).filter((dir) => !/\\WindowsApps\\?$/i.test(dir)).join(delimiter));
+  const installed = await powershell(`irm ${site}/install.ps1 | iex`, withoutWinget, ["-ExecutionPolicy", "Bypass"]);
+  check(installed.includes("Git for Windows (from registry.npmmirror.com)") && existsSync(join(git, "bin", "bash.exe")), "the script did not install Git for Windows from the mirror");
   check(/Node\.js v24\.\d+\.\d+ \(installed in .*\.pots\\node\)/.test(installed), "the script did not install Node.js into ~\\.pots\\node");
   check(installed.includes("There is no terminal here, so pots init did not run."), "the script did not say that pots init did not run");
   check(!installed.includes("Pots install:"), "the script failed");
@@ -354,4 +360,4 @@ if (!windows) {
 await model.close();
 server.close();
 rmSync(models);
-console.log("\nOK: the one-line install installed Pots on a computer without Node.js, and ran or updated it.");
+console.log(`\nOK: the one-line install installed Pots on a computer without Node.js${windows ? " or Git for Windows" : ""}, and ran or updated it.`);

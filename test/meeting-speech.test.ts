@@ -2,7 +2,7 @@ import "../kit/meeting/speech.js";
 import "../kit/meeting/voices.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { PHRASES_MS, voice } from "./support/voice.ts";
+import { voice } from "./support/voice.ts";
 
 interface Room {
   readonly voice: { readonly since: number | undefined; readonly at: number };
@@ -237,13 +237,12 @@ describe("a voice is told from other sounds", () => {
     for (const sound of [tone, noise(3_000, 0.3), knocks]) expect(heardIn(sound).at(-1)!.at).toBe(-Infinity);
   });
 
-  test("the made-up voice of the tests is found for as long as it goes on, wherever the pieces that the detector takes begin", () => {
-    const once = voice(PHRASES_MS);
-    for (const offset of [96, 184, 344, 464]) {
-      const sound = new Float32Array(16_000 + offset + 16 * 15_000);
-      for (let n = 16_000 + offset; n < sound.length; n++) sound[n] = once[(n - 16_000 - offset) % once.length]!;
-      const found = heardIn(sound).slice(21).map(({ at }, n) => (n + 22) * 50 - at);
-      expect(Math.max(...found), `offset ${offset}`).toBeLessThan(850);
+  test("the voice of the tests is found for as long as it goes on, however loud it is and wherever the pieces that the detector takes begin", () => {
+    for (const [offset, loud] of [[64, 0.6], [256, 0.3], [416, 0.1]] as const) {
+      const sound = new Float32Array(16_000 + offset + 16 * 30_000);
+      sound.set(voice(30_000).map((sample) => sample * loud), 16_000 + offset);
+      const silent = heardIn(sound).slice(22).map(({ at }, n) => (n + 23) * 50 - at);
+      expect(Math.max(...silent), `offset ${offset}, ${loud} as loud`).toBeLessThan(700);
     }
   });
 

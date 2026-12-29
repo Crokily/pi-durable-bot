@@ -20,6 +20,17 @@ export function markdownOfAst(ast: Message<unknown>["formatted"]): string {
   return markdownWriter.stringify(ast);
 }
 
+/**
+ * A quote in Slack ends with its line (https://docs.slack.dev/messaging/formatting-message-text/#quotes),
+ * but in Markdown the next line goes on in it, unless a blank line comes between (https://spec.commonmark.org/0.31.2/#paragraph-continuation-text).
+ */
+const LAST_LINE_OF_QUOTE = /^(?!(?:&gt;|>){3})((?:&gt;|>).*\n)(?=[^\n])(?!&gt;|>)/gm;
+const endQuotes = (mrkdwn: string): string =>
+  mrkdwn
+    .split("```")
+    .map((text, i) => (i % 2 ? text : text.replace(LAST_LINE_OF_QUOTE, "$1\n")))
+    .join("```");
+
 interface RunSide {
   marker: string;
   opens: boolean;
@@ -140,7 +151,7 @@ export class GatewaySlackAdapter extends SlackAdapter {
     (this.formatConverter as unknown as { finalize(text: string): string }).finalize = (text) => convertEmojiPlaceholders(text, "slack");
     // The SDK reads a message's mrkdwn as Markdown, then parses it: https://github.com/vercel/chat/blob/a8a5e71f338eb31a1439ecbcd6287ad48be95b43/packages/adapter-slack/src/markdown.ts#L225-L227
     (this.formatConverter as unknown as { toAst(mrkdwn: string): Message<unknown>["formatted"] }).toAst = (mrkdwn) =>
-      markdownReader.parse(slackMrkdwnToMarkdown(mrkdwn)) as Message<unknown>["formatted"];
+      markdownReader.parse(slackMrkdwnToMarkdown(endQuotes(mrkdwn))) as Message<unknown>["formatted"];
     const side = this as unknown as SocketSide;
     const transport = side.socketTransportOptions.bind(this);
     side.socketTransportOptions = () => ({ clientOptions: { ...transport().clientOptions, timeout: config?.webClientOptions?.timeout, retryConfig: { retries: 0 } } });

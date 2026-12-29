@@ -1,5 +1,3 @@
-import { execFileSync as execDiag } from "node:child_process";
-import { readdirSync as readdirDiag } from "node:fs";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,13 +150,7 @@ describe("pi extensions for Pots", { timeout: 60_000 }, () => {
       await gateway.start();
       const part = npm.hold("npm-ext-part");
       writeFileSync(join(gateway.home, "settings.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(gateway.home, "settings.json"), "utf8")), extensions: ["npm:npm-ext"] }));
-      const began = Date.now();
-      await waitFor(part.asked, { what: "the gateway's install" }).catch(async (error: Error) => {
-        const list = process.platform === "win32" ? execDiag("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|npm|cmd' } | ForEach-Object { \"$($_.ProcessId) <- $($_.ParentProcessId) $($_.CreationDate.ToString('HH:mm:ss')) $($_.CommandLine)\" }"], { encoding: "utf8" }).split("\n").map((l) => l.slice(0, 260)) : [];
-        const seen = readdirDiag(gateway.home, { recursive: true }).map(String).filter((f) => /extension|npm|settings/.test(f) && !/node_modules.*node_modules/.test(f)).slice(0, 40);
-        await pause(20_000);
-        throw new Error(`WHY ${JSON.stringify({ after: Date.now() - began, asked: npm.asked, later: part.asked(), output: gateway.output.map((l) => JSON.stringify(l).slice(0, 300)), settings: readFileSync(join(gateway.home, "settings.json"), "utf8"), seen, list })} ${error.message}`);
-      });
+      await waitFor(part.asked, { what: "the gateway's install" });
       const list = gateway.run(["login", "--list"], { env: { ...env, PI_CODING_AGENT_DIR: join(gateway.home, "pi") } });
       await Promise.race([list, pause(8_000)]);
       part.release();

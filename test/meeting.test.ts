@@ -9,6 +9,7 @@ import { Browser, startChrome } from "../src/channels/meeting/chrome.ts";
 import { loadChannel } from "../src/channels/load.ts";
 import { createChannel } from "../src/channels/meeting/index.ts";
 import type { ChannelAdapter, ChannelSink, Happening } from "../src/core/channel.ts";
+import { Working } from "../src/gateway/working.ts";
 import { chromePath } from "./support/chrome.ts";
 import { type FakeMeet, startFakeMeet, startScreen } from "./support/fake-meet.ts";
 import { agentRequests, type FakeModel, isChild, isJudge, lastUser, startFakeModel } from "./support/fake-model.ts";
@@ -1076,6 +1077,27 @@ process.stdout.write(wav);`,
     await until(() => inPage(channel, "window.drew > 0.5"));
     await inPage(channel, "potsSeat.acts(() => { throw new Error('no such colour'); }), 1");
     expect(await until(() => happened.find((each) => each.text?.startsWith("What you drew in your picture failed")))).toMatchObject({ mentionsMe: true, text: expect.stringContaining("no such colour") });
+  });
+
+  test("what is said while it works leaves its picture as it is, also while the page is slow", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    await inPage(channel, "navigator.mediaDevices.getUserMedia({ video: true }).then(() => 1)");
+    const sign = channel.working!;
+    const slowly = async (at: string, signal?: AbortSignal) => {
+      await sign.show(at, signal);
+      await sleep(500);
+    };
+    const working = new Working({ sign: () => ({ ...sign, show: slowly }), print: () => {} });
+    working.start(place, `${place}/1`);
+    await until(async () => (await inPage(channel, "potsSeat.now().doing")) === "works");
+    await inPage(channel, "potsSeat.acts((t) => { window.drew = t; }), 1");
+    working.start(place, `${place}/2`);
+    await sleep(1_500);
+    expect(await inPage(channel, "[window.drew > 1.2, potsSeat.now().doing]")).toEqual([true, "works"]);
+    working.stop(place);
+    await until(async () => (await inPage(channel, "potsSeat.now().doing")) === "rests");
   });
 
   test("its picture is Pots, or one of its own, with pots.sh small on it unless that is off", async () => {

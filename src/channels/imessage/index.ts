@@ -291,6 +291,7 @@ class PhotonChannel extends Addresses implements ChannelAdapter {
 
   readonly working: WorkingSign = {
     every: TYPING_MS,
+    where: (at) => this.placeOf(at) ?? at,
     show: (at, signal) => this.#typing(at, true, signal),
     stop: (at) => this.#typing(at, false),
   };

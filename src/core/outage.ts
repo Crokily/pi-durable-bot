@@ -36,7 +36,7 @@ export const OUTAGE_LINES = {
   waiting: "I am stuck: {cause}. I will carry on by myself {when}.",
   limit: "my model's usage limit is reached",
   overloaded: "my model's provider is overloaded or failing",
-  network: "I cannot reach my model's provider over the network",
+  network: "I cannot reach my model's provider over the network (if this goes on, check the connection or the proxy of the computer I run on)",
   slow: "my model's provider does not answer in time",
   other: "my model does not answer",
   at: "at about {time}",

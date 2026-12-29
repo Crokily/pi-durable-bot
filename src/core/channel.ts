@@ -241,6 +241,7 @@ export interface WorkingSign {
   readonly every: number;
   readonly on?: "message";
   readonly whileWorking?: true;
+  where?(at: Address): Address;
   show(at: Address, signal?: AbortSignal): Promise<void>;
   stop?(at: Address): Promise<void>;
 }

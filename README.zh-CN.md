@@ -89,11 +89,11 @@ Grok Bot、OpenAI dots、Claude Duet、Claude Tag 和 Meta Muse 都是闭源产�
 | **源代码** | 开源，MIT | 闭源 | 闭源 | 闭源 | 闭源 | 闭源 |
 | **在哪运行** | 你的服务器、你的虚拟机、你办公室里的电脑 | SpaceXSI 的云；你允许时也用你的电脑 | OpenAI 的云；可选用你的电脑 | Anthropic 的云；Mac app 能用你允许的 app | Anthropic 的云；可选自托管 runner，服务本身仍在云上 | Meta 的云；Mac app 能用你允许的内容 |
 | **模型** | 任意：订阅登录、40 多家服务商，或本地模型 | SpaceXSI 按任务选，不能自己选 | OpenAI 的 | Claude | Claude | Meta 的 |
-| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams、WhatsApp、iMessage 和 Google Meet 会议（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X；团队 bot 用 Slack 和 Teams | ChatGPT、Slack、邮件；短信测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
+| **在哪跟它说话** | Slack、Discord、Telegram、飞书和 Lark、个人微信、邮件（它自己的地址）、Microsoft Teams、WhatsApp、iMessage 和 Google Meet 会议（预览）；下一个是 QQ（[聊天软件](#channels)） | 桌面和手机 app、Apple Watch、X、iMessage、Slack；团队 bot 还有 Teams；部分套餐有会议 | ChatGPT、Slack、邮件；短信测试中 | 自己的 app（iOS、Android、Mac）和网页 | Slack | Muse app、WhatsApp、Instagram、Messenger、Facebook |
 | **你的数据** | 留在你的机器上，在每个 bot 的文件夹里 | 发给 SpaceXSI | 发给 OpenAI | 发给 Anthropic | 发给 Anthropic | 发给 Meta |
 | **定制** | 想做什么都行。改代码、加工具、接你自己的系统 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 | 厂商允许的范围内 |
 
-<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对，之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
+<sub>其他产品的情况按各厂商自己的公开页面，2026 年 12 月 14 日核对（Grok Bot：12 月 28 日），之后可能有变化。你的数据：agent 和 judge 都用本地模型时，什么都不会离开你的机器；用云端模型时，请求会发给你选的服务商。Grok Bot 是 SpaceXSI（原 xAI）的产品，dots 是 OpenAI 的，Claude Duet 和 Claude Tag 是 Anthropic 的，Muse 是 Meta 的。pi-durable-bot 与它们都没有关联。</sub>
 
 **任何模型。** 用你已经在付的订阅登录一次，或者用 [pi](https://github.com/earendil-works/pi) 支持的 40 多家服务商里任意一家的 API key，或者指向任何 OpenAI 兼容的接口（vLLM、SGLang、代理），或者用 Ollama、LM Studio、llama.cpp 跑本地模型。bot 用的是 pi 自己的模型层，pi 能用的模型，bot 都能用。agent 和 judge 都用本地模型的话，什么都不会离开你的机器。你不会被绑在一家模型厂商上。
 
@@ -229,7 +229,7 @@ irm https://pots.sh/install.ps1 | iex
 
 有问题、卡住了？来 [Discord](https://discord.gg/xuEDHaRts3) 问，里面也有一个 Pots bot 在答。
 
-已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)）。
+已经有 Node.js 24 或更新版本？用 `npm install -g pi-durable-bot`，再运行 `pots init`，效果一样（Windows 上还要有 [Git for Windows](https://git-scm.com/download/win)；如果你的用户文件夹名不全是英文字母，比如 `张三`，请先把 Node.js 更新到同一大版本的最新版）。
 
 `pots init` 先把网关（gateway）作为后台服务启动（之后会自己启动：在 macOS 和 Windows 上是登录电脑时，在 Linux 上是开机时；如果 Linux 不让 Pots 打开这一项，你退出登录后 Pots 就会停，`pots init` 会给出让它一直运行的那条命令），再在浏览器里打开设置页。在没有桌面的电脑上，比如通过 SSH 连的服务器，它会问你在哪里设置：给手机或别的设备的链接（走这台电脑的公网地址或 Quick Tunnel，带二维码）、局域网里的链接（电脑在局域网里有私有地址时），或者就在这个终端里。`pots init --link` 直接给出链接；`pots init --terminal` 在终端里设置。设置页先请你确认 bot 可以完全控制这台电脑，然后问两件事，用你选的语言（中文、英文或巴西葡萄牙语）：
 

@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
-import type { PromptInput } from "@earendil-works/pi-durable";
+import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
@@ -41,7 +41,7 @@ import { renderForms } from "../gateway/forms.ts";
 import { Gateway, type TimersHandle } from "../gateway/gateway.ts";
 import { dmHandover, LINE_ID, LINE_IDS, type OutageNotice } from "../gateway/log.ts";
 import { ANSWER_KINDS } from "../gateway/waker.ts";
-import { Working } from "../gateway/working.ts";
+import { type ChildSign, Working, WORKING_CAP_MS } from "../gateway/working.ts";
 import { describeSchedule, describeWork, type RoutineInput, renderRoutines } from "../gateway/routines.ts";
 import { addWakeIn, type DueTimer, type Timer } from "../gateway/timers.ts";
 import type { PageHost } from "../pages/host.ts";
@@ -128,6 +128,7 @@ interface Typing {
   readonly at: Address;
   readonly eventAt: number;
   readonly wanted: number;
+  readonly child?: string;
   since?: number;
   shown?: boolean;
 }
@@ -174,6 +175,23 @@ function wakeFromSets(definition: BotDefinition): Map<string, ReadonlySet<Addres
 }
 
 const showsWork = ({ channels }: Gateway, place: Address) => channels.find((channel) => channel.owns(place))?.working?.whileWorking === true;
+
+function placeOf(gateway: Gateway, address: Address): Address {
+  try {
+    return gateway.adapterFor(address).placeOf(address) ?? address;
+  } catch {
+    return address;
+  }
+}
+
+function childSigns(gateway: Gateway, agent: Agent, typing: Iterable<Typing>): ChildSign[] {
+  const reportWaits = new Set<string>();
+  if (!agent.retry) for (const { child, shown, wanted } of typing) if (child !== undefined && !shown && Date.now() - wanted < WORKING_CAP_MS) reportWaits.add(child);
+  return agent.children.flatMap(({ id, place, at, since, stoppedAt }) => {
+    if (place === undefined || stoppedAt !== undefined || (since === undefined && !reportWaits.has(id)) || showsWork(gateway, place)) return [];
+    return [{ place: placeOf(gateway, place), at: at ?? place }];
+  });
+}
 
 function waitedOn(wake: PlaceWake): WakeEvent | undefined {
   const answers = (event: WakeEvent) => ANSWER_KINDS.has(event.kind);
@@ -273,6 +291,7 @@ export class Bot implements WakeTarget {
     this.#control = new ControlServer(init.paths.socket, this.#routes());
     this.#working = new Working({
       sign: (at) => this.#gateway.adapterFor(at).working,
+      children: () => childSigns(this.#gateway, this.#agent, this.#typing.values()),
       print: (message, data) => this.#print(message, data),
     });
     this.#typingRun = this.#agent.runInputs ?? [];
@@ -322,6 +341,7 @@ export class Bot implements WakeTarget {
     });
     this.#agent.onChildrenChange(() => {
       for (const place of this.#working.places) if (showsWork(this.#gateway, place)) this.#showNewest(place);
+      this.#working.childrenChanged();
     });
     this.#agent.onRetryChange((retry) => {
       if (retry) this.#tellStuck();
@@ -882,7 +902,7 @@ export class Bot implements WakeTarget {
     }
     if (shows) {
       const waiting = this.#agent.retry !== undefined;
-      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, shows.at, !waiting);
+      await this.#wantTyping(delivered.submission, wake.place.address, at ?? wake.place.address, shows.at, { now: !waiting });
       if (event && waiting) this.#tellStuck();
     }
     return delivered;
@@ -901,7 +921,7 @@ export class Bot implements WakeTarget {
       ...(person ? { person } : {}),
       ...(timer.set_by === "connection" && timer.source ? { told: timer.source } : {}),
     });
-    if (child?.place) await this.#wantTyping(delivered.submission, child.place, child.at ?? child.place, Date.now());
+    if (child?.place) await this.#wantTyping(delivered.submission, placeOf(this.#gateway, child.place), child.at ?? child.place, Date.now(), { child: child.id });
     return delivered;
   }
 
@@ -918,7 +938,7 @@ export class Bot implements WakeTarget {
       await this.#sql
         .run("UPDATE bot_wakes SET waited = 1 WHERE id = ?", id)
         .catch((error: unknown) => this.#print("could not keep that people wait on a wake", { error: String(error) }));
-      await this.#wantTyping(delivered.submission, place, failure.child.at ?? place, Date.now());
+      await this.#wantTyping(delivered.submission, placeOf(this.#gateway, place), failure.child.at ?? place, Date.now(), { child: failure.child.id });
     }
     return delivered.submission;
   }
@@ -1040,7 +1060,7 @@ export class Bot implements WakeTarget {
     const text = waitingLine(this.#lines(), failing.cause, until, now);
     if (!this.#agent.retry || (await this.#agent.failing())?.since !== failing.since) return;
     for (const [place, answering] of places) {
-      this.#stopTyping(place);
+      this.#stopTyping(placeOf(this.#gateway, place));
       this.#postLine({ sendId: `stuck:${failing.since}:${place}`, place, text, answering, since: failing.since });
     }
   }
@@ -1189,6 +1209,7 @@ export class Bot implements WakeTarget {
     if (showsWork(this.#gateway, place)) return;
     const posted = this.#postedAt.get(place) ?? -Infinity;
     this.#answered(place, (typing) => typing.eventAt < at || typing.wanted <= posted);
+    this.#working.afterSend(place);
   }
 
   async react(message: Address, emoji: string, remove: boolean, trace?: TelemetrySpan): Promise<void> {
@@ -1234,11 +1255,12 @@ export class Bot implements WakeTarget {
       places.add(typing.place);
     }
     for (const place of places) this.#showNewest(place);
+    this.#working.childrenChanged();
   }
 
-  async #wantTyping(submission: string, place: Address, at: Address, eventAt: number, now = false): Promise<void> {
+  async #wantTyping(submission: string, place: Address, at: Address, eventAt: number, { now = false, child }: { now?: boolean; child?: string }): Promise<void> {
     if (this.#typing.has(submission) || this.#ended.has(submission)) return;
-    const typing: Typing = { place, at, eventAt, wanted: Date.now() };
+    const typing: Typing = { place, at, eventAt, wanted: Date.now(), ...(child === undefined ? {} : { child }) };
     this.#typing.set(submission, typing);
     await this.#sql
       .run("INSERT OR IGNORE INTO bot_working (submission, place, at, wanted, event_at) VALUES (?, ?, ?, ?, ?)", submission, place, at, typing.wanted, eventAt)
@@ -1404,6 +1426,12 @@ export class Bot implements WakeTarget {
         return { ...status, cache, text: `${renderContext(status)}\n${renderCacheUse(cache)}` };
       },
       "POST /turn-page": async (body: Record<string, unknown>) => this.turnPage(text(body.note, "note")),
+      "GET /tools": async () => ({ tools: await this.#agent.tools() }),
+      "POST /tools/call": async (body: Record<string, unknown>) => {
+        const args = body.arguments ?? {};
+        if (typeof args !== "object" || Array.isArray(args)) throw new Error('"arguments" must be an object');
+        return this.#agent.callTool(randomUUID(), text(body.name, "name"), args as JsonObject);
+      },
       "GET /children": async () => {
         const children = await this.#agent.childrenNow();
         const now = Date.now();

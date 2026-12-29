@@ -147,14 +147,16 @@ class Connection {
   }
 }
 
+export type ChannelChange = "starts" | "connected" | "disconnected";
+
 export class UnsteadyChannel extends MemoryChannel {
   readonly #platform: UnsteadyPlatform;
-  readonly #told: (connected: boolean) => void;
+  readonly #told: (change: ChannelChange) => void;
   #sink: ChannelSink | undefined;
   #starting = new AbortController();
   connection: Connection | undefined;
 
-  constructor(platform: UnsteadyPlatform, told: (connected: boolean) => void) {
+  constructor(platform: UnsteadyPlatform, told: (change: ChannelChange) => void) {
     super();
     this.#platform = platform;
     this.#told = told;
@@ -162,13 +164,14 @@ export class UnsteadyChannel extends MemoryChannel {
 
   override async start(sink: ChannelSink): Promise<void> {
     this.#sink = sink;
+    this.#told("starts");
     const platform = this.#platform;
     const { signal } = (this.#starting = new AbortController());
     const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("the channel stopped while it started"))));
     stopped.catch(() => {});
     const begun = Date.now();
     const tooLate = () => platform.awakeBetween(begun, Date.now()) >= START_LIMIT_MS;
-    let connected = true;
+    let latest: ChannelChange = "connected";
     let started = false;
     try {
       const answer = platform.startAnswer;
@@ -178,8 +181,8 @@ export class UnsteadyChannel extends MemoryChannel {
       await Promise.race([pause(answer.opensAfter), stopped]);
       platform.owedFrom = Math.min(platform.owedFrom, Date.now());
       const connection = (change: ConnectionChange) => {
-        connected = change.state === "back";
-        if (started) this.#told(connected);
+        latest = change.state === "back" ? "connected" : "disconnected";
+        if (started) this.#told(latest);
         sink.connection(change);
       };
       this.connection = new Connection({ ...sink, connection });
@@ -190,7 +193,7 @@ export class UnsteadyChannel extends MemoryChannel {
     }
     if (tooLate()) return;
     started = true;
-    this.#told(connected);
+    this.#told(latest);
   }
 
   async sendsCard(place: string): Promise<void> {

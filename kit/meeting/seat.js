@@ -738,8 +738,12 @@
     return sign > Math.min(at, gave) && now - sign < 2_000;
   };
 
+  let lookedAt = Date.now();
   setInterval(() => {
     const now = Date.now();
+    // A busy computer looks seldom, and a look knows no more than what a meter holds.
+    const passed = Math.min(now - lookedAt, 700);
+    lookedAt = now;
     const before = voice.at;
     if (state === "in") listenOn(now);
     const speaks = voice.at > before;
@@ -749,7 +753,7 @@
     }
     utterances.tick(now);
     speech.tick(now, { voice, words: wordsAt, writes: utterances.writes(someone) || (ring !== undefined && utterances.waits(now)), works: now < worksUntil && now - seat.heardFrom < AWAY });
-    if (speaks && now - captioned > 3_000) deaf += 50;
+    if (speaks && now - captioned > 3_000) deaf += passed;
     else if (now - captioned <= 3_000) deaf = 0;
     if (!toldDeaf && deaf >= (captioned ? DEAF_LATER : DEAF_AT_FIRST)) {
       toldDeaf = true;

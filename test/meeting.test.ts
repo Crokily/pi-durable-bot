@@ -234,6 +234,14 @@ describe.skipIf(!screen)("a call in a real Chrome, on a page that stands in for 
     await until(() => said("(typed in the chat) do you hear us?"));
   });
 
+  test("sound without words is told as soon on a busy computer, whose page looks only a few times in a second", async () => {
+    useMeetScript();
+    const channel = await open();
+    await join_(channel);
+    await inPage(channel, "setInterval(() => { for (const end = Date.now() + 300; Date.now() < end; ); }, 310), fake.voice(60_000), 1");
+    await until(() => happened.find((each) => each.text?.includes("no captions come")), 20_000);
+  });
+
   test("sound without words is told once in a call, and after captions have come only when it goes on for long", async () => {
     useMeetScript();
     const channel = await open();

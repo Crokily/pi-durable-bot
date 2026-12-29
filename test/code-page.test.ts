@@ -48,16 +48,23 @@ function writes(...parts: (string | Buffer)[]): string {
   writeFileSync(join(dir, name), Buffer.concat(parts.map((part) => (typeof part === "string" ? Buffer.from(part) : part))));
   return `cat ${name}`;
 }
-async function run(command: string, encoding: string | undefined = "gbk", saw: (text: string) => void = () => {}): Promise<{ text: string; exitCode: number; file?: Buffer }> {
-  let text = "";
-  const onOutput = (more: string) => {
-    text += more;
-    saw(text);
+interface Ran {
+  text: string;
+  pieces: { stream: "stdout" | "stderr"; text: string }[];
+  exitCode: number;
+  file?: Buffer;
+}
+async function run(command: string, encoding: string | undefined = "gbk", saw: (text: string) => void = () => {}): Promise<Ran> {
+  const pieces: Ran["pieces"] = [];
+  const text = () => pieces.map((piece) => piece.text).join("");
+  const onOutput = (more: string, _context: unknown, { stream }: { stream: "stdout" | "stderr" }) => {
+    pieces.push({ stream, text: more });
+    saw(text());
   };
   const result = await commandEnv({ encoding }, { cwd: dir }).exec(command, { onOutput, spill: { afterBytes: 50 * 1024, afterLines: 2_000 } }, BACKGROUND_CONTEXT);
   if (!result.ok) throw result.error;
   const { exitCode, spillPath } = result.value;
-  return { text, exitCode, ...(spillPath === undefined ? {} : { file: readFileSync(spillPath) }) };
+  return { text: text(), pieces, exitCode, ...(spillPath === undefined ? {} : { file: readFileSync(spillPath) }) };
 }
 
 const NOT_FOUND = "错误: 系统找不到指定的文件。\r\n";
@@ -102,13 +109,22 @@ describe("a command on a Windows whose own programs write code page 936", () => 
     expect(text.startsWith(shown)).toBe(true);
   });
 
+  it.each([
+    ["in UTF-8", Buffer.from('{"file":"Café.txt"}, résumé.pdf: '), '{"file":"Café.txt"}, résumé.pdf: '],
+    ["in the code page", inPage("正在检查 图片/合同.txt: "), "正在检查 图片/合同.txt: "],
+    ["in both", Buffer.concat([Buffer.from("Café/合同："), inPage("位置 图片: ")]), "Café/合同：位置 图片: "],
+  ])("gives in one piece what a program wrote at once %s, also when an error follows it", async (_what, bytes, text) => {
+    const { pieces } = await run(`${writes(bytes)}; cat no-such-file`);
+    expect(pieces.filter(({ stream }) => stream === "stdout")).toEqual([{ stream: "stdout", text }]);
+  });
+
   it("does not lose a line without an end when a process it started keeps its output open", async () => {
     const { text } = await run(`${writes(inPage("正在启动"))}; sleep 2 &`);
     expect(text).toBe("正在启动");
   });
 
   it("leaves everything as it is on a system without such a code page", async () => {
-    const env = commandEnv({ encoding: undefined }, { cwd: dir });
+    const env = commandEnv({}, { cwd: dir });
     let text = "";
     await env.exec(writes(inPage("错误"), "\n节点\n"), { onOutput: (more) => void (text += more) }, BACKGROUND_CONTEXT);
     expect(text).toBe(`${new TextDecoder().decode(inPage("错误"))}\n节点\n`);
@@ -121,20 +137,29 @@ describe("output that mixes a code page and UTF-8", () => {
     expect(read(inPage(`${name}\r\n<DIR> ${name}`))).toBe(`${name}\r\n<DIR> ${name}`);
   });
 
-  it.each(["合同/图片.txt", "Café", "José/déjà vu.txt", "École", "Привет", "🎉", "中"])("reads both in one line that begins with %s in UTF-8", (utf8) => {
-    const line = Buffer.concat([Buffer.from(`${utf8}: `), inPage("第 1 页，C盘的模式 100%"), Buffer.from(" 完成 ✓")]);
-    expect(read(line)).toBe(`${utf8}: 第 1 页，C盘的模式 100% 完成 ✓`);
+  it.each(["合同/图片.txt: ", "Café: ", "José/résumé.txt: ", "🎉 ", "中 ", "任务："])("reads both in one line that begins with %s in UTF-8", (utf8) => {
+    const line = Buffer.concat([Buffer.from(utf8), inPage("第 1 页，C盘的模式 100%"), Buffer.from(" 完成 ✓")]);
+    expect(read(line)).toBe(`${utf8}第 1 页，C盘的模式 100% 完成 ✓`);
   });
 
   it("keeps UTF-8 with a damaged character, as Windows PowerShell writes a file without a byte order mark", () => {
-    const damaged = Buffer.concat([Buffer.from("文件里的中文，一").subarray(0), Buffer.from([0xe8, 0xa1]), Buffer.from("?\r\n")]);
+    const damaged = Buffer.concat([Buffer.from("文件里的中文，一"), Buffer.from([0xe8, 0xa1]), Buffer.from("?\r\n")]);
     expect(read(damaged)).toBe(damaged.toString());
   });
 
-  it("reads the same whatever the pieces it comes in", () => {
-    const bytes = Buffer.concat([inPage(NOT_FOUND), Buffer.from("节点 ✓ Café\n"), inPage("图片\r50%\r100% 已完成"), Buffer.from("\n路径/a.txt: "), inPage("位 拒绝访问。")]);
-    const whole = `${NOT_FOUND}节点 ✓ Café\n图片\r50%\r100% 已完成\n路径/a.txt: 位 拒绝访问。`;
-    for (const pieces of [[1], [2], [3], [4, 1], [5, 2, 9], [7, 1, 1, 3], [11, 4]]) expect(read(bytes, "gbk", pieces)).toBe(whole);
+  it.each([[1], [2], [3], [4, 1], [5, 2, 9], [7, 1, 1, 3]])("gives UTF-8 as soon as today when it comes in pieces of %s", (...sizes) => {
+    const bytes = Buffer.from("节点 ✓ Café\n路径/a.txt: Привет 🎉\r50% ██\r100% déjà");
+    const output = new ProgramOutput("gbk");
+    const [now, today] = [new TextDecoder(), new TextDecoder()];
+    for (let at = 0, piece = 0; at < bytes.length; at += sizes[piece++ % sizes.length]!) {
+      const next = bytes.subarray(at, at + sizes[piece % sizes.length]!);
+      expect(now.decode(output.take(next), { stream: true })).toBe(today.decode(next, { stream: true }));
+    }
+  });
+
+  it("reads a character of the code page that comes in two pieces", () => {
+    const bytes = inPage(NOT_FOUND);
+    for (let cut = 1; cut < bytes.length; cut++) expect(read(bytes, "gbk", [cut, bytes.length])).toBe(NOT_FOUND);
   });
 
   it.each([
@@ -151,7 +176,7 @@ describe("output that mixes a code page and UTF-8", () => {
 
   it.each(["gbk", "big5", "shift_jis", "euc-kr", "windows-874"])("keeps UTF-8 of every language as it is beside %s", (encoding) => {
     expect(LANGUAGES.length).toBeGreaterThan(80);
-    const names = [...LANGUAGES.flatMap(countries), "5 Ω·cm", "ϵ = 0.1", "/bɪɡ/", "½ µs", "Oʻzbekcha", "«Да»", "��", "🎉"];
+    const names = [...LANGUAGES.flatMap(countries), "5 Ω·cm", "ϵ = 0.1", "/bɪɡ/", "½ µs", "Oʻzbekcha", "«Да»", "��", "🎉", "a\u0332b \u0336c"];
     expect(read(Buffer.from(names.join("\n")), encoding).split("\n")).toEqual(names);
   });
 });

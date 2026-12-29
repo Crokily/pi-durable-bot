@@ -16,6 +16,7 @@ import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
 import { traceCommand } from "./trace.ts";
 import { updateCommand } from "./update.ts";
+import { words } from "./words.ts";
 
 const { version } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
@@ -45,6 +46,7 @@ const status = Command.make("status", {}, () =>
     yield* Console.log(`home: ${POTS_HOME}`);
     yield* Console.log(`gateway: ${pid === undefined ? "not running" : `running (process ${pid})`}`);
     yield* Console.log(`service: ${service.installed() ? `installed (${service.kind})` : "not installed"}`);
+    if (service.installed() && service.startsAtSignIn && !(yield* service.startsAtSignIn)) yield* Console.log(words().notAtSignIn);
     yield* ServiceLayer.sayIfItStopsAtLogout;
     yield* Console.log(yield* pageServerLine(pid !== undefined));
     if (pid !== undefined) {
@@ -137,7 +139,7 @@ const serviceInstall = Command.make(
       yield* sayIfNodeMisreads;
       if (yield* ServiceLayer.outsideTheGateway(["service", "install", ...(input.system ? ["--system"] : [])])) return;
       const service = yield* ServiceLayer.Service;
-      const before = ServiceLayer.beforeRestart();
+      const before = ServiceLayer.beforeRestart(service);
       yield* service.install(input);
       yield* Console.log(yield* ServiceLayer.restarted(before, `Installed and started (${service.kind})`));
       yield* ServiceLayer.sayIfItStopsAtLogout;
@@ -157,7 +159,7 @@ const serviceRestart = Command.make("restart", {}, () =>
     yield* sayIfNodeMisreads;
     if (yield* ServiceLayer.outsideTheGateway(["service", "restart"])) return;
     const service = yield* ServiceLayer.Service;
-    const before = ServiceLayer.beforeRestart();
+    const before = ServiceLayer.beforeRestart(service);
     yield* service.restart();
     yield* Console.log(yield* ServiceLayer.restarted(before));
   }),

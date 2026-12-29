@@ -256,8 +256,8 @@
     $env:PSExecutionPolicyPreference = $null
     $env:PSModulePath = $null
     try {
-      $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
-      ((& $Exe -NoProfile -NonInteractive -EncodedCommand $encoded) -join ' ').Trim()
+      # Not -EncodedCommand, which security programs such as Huorong stop. $Command has no double quotes.
+      ((& $Exe -NoProfile -NonInteractive -Command $Command) -join ' ').Trim()
     } catch { '' } finally {
       $env:PSExecutionPolicyPreference = $policy
       $env:PSModulePath = $modules

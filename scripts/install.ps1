@@ -121,13 +121,9 @@
       Say "Downloading $($file -replace '\.zip$', '')..."
       Get-Download "$mirror/latest-v24.x/$file" (Join-Path $tmp $file)
       if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
-      $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-      if (Test-Path $tar) {
-        # In $tmp, without its path: tar.exe takes its arguments in the ANSI code page, which may lack letters of a path.
-        Push-Location -LiteralPath $tmp
-        try { & $tar -xf $file } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" }
-      } else { Expand-Archive (Join-Path $tmp $file) -DestinationPath $tmp }
+      # Not tar.exe, which 360 stops as an attack, and not Expand-Archive, which is slow.
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      try { [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $file), $tmp) } catch { Fail "could not unpack ${file}: $($_.Exception.InnerException.Message)" }
       New-Item -ItemType Directory -Force (Split-Path $NodeDir) | Out-Null
       if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
       Move-Item (Join-Path $tmp ($file -replace '\.zip$', '')) $NodeDir

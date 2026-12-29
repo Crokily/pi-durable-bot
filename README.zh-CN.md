@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文** · [Português (Brasil)](README.pt-BR.md)
 
-<img src="https://pots.sh/docs/media/logo.png" width="112" alt="Pots logo">
+<img src="https://readme-pictures.pots-site.pages.dev/docs/media/logo.png" width="112" alt="Pots logo">
 
 # pi-durable-bot (Pots)
 
@@ -29,7 +29,7 @@
 > **想让 Claude Code、Codex 或 Cursor 帮你装？** 先让它读 [docs/for-agents.md](https://github.com/Crokily/pi-durable-bot/blob/main/docs/for-agents.md)。agent 会装好 Pots、建好 bot，你用 `pots login` 登录，bot 自己去连你的聊天软件。
 
 <p align="center" id="see-it-work">
-  <a href="https://x.com/PotsSh/status/2128748658393039247"><img src="https://pots.sh/docs/media/pots-film-loop.webp" width="900" alt="在 Telegram 上，有人给自己的 Pots bot Juno 发消息：鼠标刚坏了，帮我找个今晚就能买到的。Juno 在他的电脑上查了两家店，找到 10 分钟路程外一家有货的，$148，原价 $270。他回：我去买，能帮我在电脑上装好吗？Juno 装好鼠标软件，告诉他到家就能用。"></a>
+  <a href="https://x.com/PotsSh/status/2128748658393039247"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/pots-film-loop.webp" width="900" alt="在 Telegram 上，有人给自己的 Pots bot Juno 发消息：鼠标刚坏了，帮我找个今晚就能买到的。Juno 在他的电脑上查了两家店，找到 10 分钟路程外一家有货的，$148，原价 $270。他回：我去买，能帮我在电脑上装好吗？Juno 装好鼠标软件，告诉他到家就能用。"></a>
 </p>
 <p align="center"><sub>Pots 作者 <a href="https://x.com/Crokily_">Colin</a> 的真实聊天，换成虚构的名字重新画的。<a href="https://x.com/PotsSh/status/2128748658393039247">看 42 秒完整短片（有声）</a></sub></p>
 
@@ -41,20 +41,20 @@
 
 就在你 chat 里，不需要装新的 app，0 上手成本。Slack、Discord、Telegram、飞书/Lark 和微信都能用，Microsoft Teams、WhatsApp 和 iMessage 是预览版；下一个是 QQ。它还有一个自己的邮箱地址，也能参加 Google Meet 会议。[各软件能做什么](#channels)。
 
-<p align="center"><img src="https://pots.sh/docs/media/chat-apps.webp" width="900" alt="告诉它用哪个软件，它自己去那里装好：Slack、Discord、Telegram、飞书/Lark、微信、Teams（预览）和 WhatsApp（预览）。一个 bot 可以同时在几个软件里，所有软件共用一份记忆。"></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/chat-apps.webp" width="900" alt="告诉它用哪个软件，它自己去那里装好：Slack、Discord、Telegram、飞书/Lark、微信、Teams（预览）和 WhatsApp（预览）。一个 bot 可以同时在几个软件里，所有软件共用一份记忆。"></p>
 
 ## 你已经在付的 AI 订阅
 
 用你的订阅，想用什么模型用什么模型，没有单独的额度限制。也可以用 API key，或者本地模型。[选模型](#choose-the-models)。
 
-<p align="center"><img src="https://pots.sh/docs/media/your-ai.webp" width="900" alt="已经在付 ChatGPT 或 Claude？它就用这个跑。你的订阅：ChatGPT、Claude、Google AI Pro、GitHub Copilot、Grok、Kimi 等。或者 40 多家服务商的 API key，或任何 OpenAI 兼容的接口。或者你自己机器上的本地模型：Ollama、LM Studio、llama.cpp。用 pots login 登录一次，或者在手机上打开它发来的链接登录。"></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/your-ai.webp" width="900" alt="已经在付 ChatGPT 或 Claude？它就用这个跑。你的订阅：ChatGPT、Claude、Google AI Pro、GitHub Copilot、Grok、Kimi 等。或者 40 多家服务商的 API key，或任何 OpenAI 兼容的接口。或者你自己机器上的本地模型：Ollama、LM Studio、llama.cpp。用 pots login 登录一次，或者在手机上打开它发来的链接登录。"></p>
 
 ## 需要你的时候，它发你一个链接
 
 碰到只有你能做的步骤，比如发到你手机上的验证码，或者人机验证，它会发你一个链接。打开就是它的远程桌面页，你直接在它的屏幕上操作。做完这一步，点「完成」，剩下的它接着做。密码和 API key 走单独的一次性密码页，不会出现在聊天里。
 
 <p align="center">
-  <a href="https://x.com/PotsSh/status/2128748938891309559"><img src="https://pots.sh/docs/media/screen-link-loop.webp" width="900" alt="手机上的真实录屏：Acme 要一个 6 位验证码，bot 发来一个链接。手机打开链接，看到 bot 的屏幕停在 Acme 的两步验证页。在手机上输入验证码，Acme 登录成功，点 Done 交还给 bot，bot 发来上个月的发票。"></a>
+  <a href="https://x.com/PotsSh/status/2128748938891309559"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/screen-link-loop.webp" width="900" alt="手机上的真实录屏：Acme 要一个 6 位验证码，bot 发来一个链接。手机打开链接，看到 bot 的屏幕停在 Acme 的两步验证页。在手机上输入验证码，Acme 登录成功，点 Done 交还给 bot，bot 发来上个月的发票。"></a>
   <br><sub>Pots 0.9 在一个演示网站上的真实录屏。</sub>
 </p>
 
@@ -62,7 +62,7 @@
 
 它不是机械的聊天机器人，它能像真实同事一样在群里，会倾听并只在合适的时候发言，聪明，只做该做的事。设了 [judge](#how-it-decides-to-act) 的话，群里聊得再热闹，也几乎不占你的额度。在 Slack、Discord 和飞书/Lark 上，bot 之间也能互相听到。
 
-<p align="center"><img src="https://pots.sh/docs/media/group-chats.webp" width="900" alt="一个 Slack 频道里有两个人和两个 bot：管开发的 Rex 和管市场的 Ivy。Maya 说手机上注册坏了：Rex 被唤醒，修好并部署。Leo 问午饭吃什么：谁也没被唤醒。Leo 要一篇更新日志的帖子：Ivy 被唤醒，写好草稿，等人点头。旁边写着：一个又小又快的模型读每条消息，只唤醒该管这件事的 bot；我们的一个 bot 一周里收到 58 条消息，有 54 条没有唤醒它。"></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/group-chats.webp" width="900" alt="一个 Slack 频道里有两个人和两个 bot：管开发的 Rex 和管市场的 Ivy。Maya 说手机上注册坏了：Rex 被唤醒，修好并部署。Leo 问午饭吃什么：谁也没被唤醒。Leo 要一篇更新日志的帖子：Ivy 被唤醒，写好草稿，等人点头。旁边写着：一个又小又快的模型读每条消息，只唤醒该管这件事的 bot；我们的一个 bot 一周里收到 58 条消息，有 54 条没有唤醒它。"></p>
 
 ## 比云端的个人助理更主动、更有用
 
@@ -72,11 +72,11 @@
 
 良好的异常处理：崩溃了，它从停下的地方接着做；断网、服务商出故障、额度用完，它会等，等能用了自己接着干，还会告诉在等它的人为什么停了。长任务交给后台的子 agent，所以它随时有空回你。所有聊天软件共用一份记忆。碰到要付钱的步骤，它会等你点头。
 
-<p align="center"><img src="https://pots.sh/docs/media/keeps-going.webp" width="900" alt="左：bot 说：我卡住了，我的模型额度用完了，大约 15:00（GMT+11）我会自己接着做。15:00 之后它发出了周报。右：到了一笔 $5.00 的 API 充值、用尾号 4242 的 Visa 卡这一步，bot 问：可以付吗？对方说：ok, go。付款在点头之后才完成。"></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/keeps-going.webp" width="900" alt="左：bot 说：我卡住了，我的模型额度用完了，大约 15:00（GMT+11）我会自己接着做。15:00 之后它发出了周报。右：到了一笔 $5.00 的 API 充值、用尾号 4242 的 Visa 卡这一步，bot 问：可以付吗？对方说：ok, go。付款在点头之后才完成。"></p>
 
 锁着屏的 Windows 电脑，它也能用。在 Mac 上，[经你同意](docs/computer.md)，它也能用你的登录密码解锁。
 
-<p align="center"><img src="https://pots.sh/docs/media/windows.webp" width="900" alt="有 Windows 电脑？锁上屏出门就行。1：它用你的 PIN 解锁。2：它干活，这里是装一个应用。3：它再锁上。Windows 只在设置时要一次管理员权限，手机上看它屏幕的页面在 Windows 上也能用。"></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/windows.webp" width="900" alt="有 Windows 电脑？锁上屏出门就行。1：它用你的 PIN 解锁。2：它干活，这里是装一个应用。3：它再锁上。Windows 只在设置时要一次管理员权限，手机上看它屏幕的页面在 Windows 上也能用。"></p>
 
 <a id="open-and-yours"></a>
 

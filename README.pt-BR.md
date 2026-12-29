@@ -2,7 +2,7 @@
 
 [English](README.md) · **Português (Brasil)** · [简体中文](https://github.com/Crokily/pi-durable-bot/blob/main/README.zh-CN.md)
 
-<img src="https://pots.sh/docs/media/logo.png" width="112" alt="Logo do Pots">
+<img src="https://readme-pictures.pots-site.pages.dev/docs/media/logo.png" width="112" alt="Logo do Pots">
 
 # pi-durable-bot (Pots)
 
@@ -29,7 +29,7 @@ com a assinatura de IA que você já paga.
 > **Vai configurar com Claude Code, Codex ou Cursor?** Peça para o agente ler [docs/for-agents.md](https://github.com/Crokily/pi-durable-bot/blob/main/docs/for-agents.md) primeiro. Ele instala o Pots e cria o bot, você entra com `pots login`, e o bot conecta seus apps de conversa por conta própria.
 
 <p align="center" id="see-it-work">
-  <a href="https://x.com/PotsSh/status/2128748658393039247"><img src="https://pots.sh/docs/media/pots-film-loop.webp" width="900" alt="No Telegram, uma pessoa escreve para Juno, seu bot do Pots: meu mouse acabou de pifar, acha um que eu consiga buscar hoje à noite. No PC da pessoa, Juno consulta duas lojas e encontra um em estoque, a 10 minutos de distância, por US$ 148 em vez de US$ 270. A pessoa responde: vou buscar, pode configurar no meu PC? Juno instala o software do mouse e avisa que estará pronto quando ela voltar."></a>
+  <a href="https://x.com/PotsSh/status/2128748658393039247"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/pots-film-loop.webp" width="900" alt="No Telegram, uma pessoa escreve para Juno, seu bot do Pots: meu mouse acabou de pifar, acha um que eu consiga buscar hoje à noite. No PC da pessoa, Juno consulta duas lojas e encontra um em estoque, a 10 minutos de distância, por US$ 148 em vez de US$ 270. A pessoa responde: vou buscar, pode configurar no meu PC? Juno instala o software do mouse e avisa que estará pronto quando ela voltar."></a>
 </p>
 <p align="center"><sub>Conversas reais de <a href="https://x.com/Crokily_">Colin</a>, criador do Pots, recriadas com nomes fictícios. <a href="https://x.com/PotsSh/status/2128748658393039247">Assista ao vídeo completo de 42 segundos, com som</a></sub></p>
 
@@ -41,20 +41,20 @@ Peça pelo celular. Ele só te chama quando precisa. Mais de 30 empresas também
 
 Slack, Discord, Telegram, Feishu/Lark e WeChat. Microsoft Teams, WhatsApp e iMessage estão em prévia; QQ é o próximo. Ele também tem um endereço de e-mail próprio e participa de chamadas do Google Meet. [Veja o que funciona em cada app](#channels).
 
-<p align="center"><img src="https://pots.sh/docs/media/chat-apps.webp" width="900" alt="Diga qual app você quer usar. O bot se configura lá: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (prévia) e WhatsApp (prévia). Um só bot em vários apps ao mesmo tempo, com a mesma memória em todos."></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/chat-apps.webp" width="900" alt="Diga qual app você quer usar. O bot se configura lá: Slack, Discord, Telegram, Feishu/Lark, WeChat, Teams (prévia) e WhatsApp (prévia). Um só bot em vários apps ao mesmo tempo, com a mesma memória em todos."></p>
 
 ## Com a IA que você já paga
 
 Entre com a assinatura que você já tem ou use uma chave de API ou um modelo local. [Escolha os modelos](#choose-the-models).
 
-<p align="center"><img src="https://pots.sh/docs/media/your-ai.webp" width="900" alt="Já paga pelo ChatGPT ou Claude? O Pots funciona com eles. Use sua assinatura: ChatGPT, Claude, Google AI Pro, GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API de mais de 40 provedores, qualquer endpoint compatível com a OpenAI ou um modelo local no seu computador: Ollama, LM Studio ou llama.cpp. Entre uma vez com pots login ou pelo celular, usando o link que ele envia."></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/your-ai.webp" width="900" alt="Já paga pelo ChatGPT ou Claude? O Pots funciona com eles. Use sua assinatura: ChatGPT, Claude, Google AI Pro, GitHub Copilot, Grok, Kimi e outras. Ou use uma chave de API de mais de 40 provedores, qualquer endpoint compatível com a OpenAI ou um modelo local no seu computador: Ollama, LM Studio ou llama.cpp. Entre uma vez com pots login ou pelo celular, usando o link que ele envia."></p>
 
 ## Quando precisa de você, ele manda um link
 
 Quando chega a uma etapa que só você pode concluir, como digitar um código enviado ao celular ou resolver um CAPTCHA, ele manda um link. Abra para ver a tela dele. Faça o que falta, toque em Done (Concluído) e ele continua de onde parou. Senhas e chaves de API têm uma página de uso único, para não irem parar no chat.
 
 <p align="center">
-  <a href="https://x.com/PotsSh/status/2128748938891309559"><img src="https://pots.sh/docs/media/screen-link-loop.webp" width="900" alt="Gravação real no celular: o bot manda um link porque a Acme pede um código de seis dígitos. O link abre a tela do bot na verificação em duas etapas da Acme. A pessoa digita o código pelo celular, entra na conta, toca em Done para devolver o controle ao bot, e ele envia a fatura do mês passado."></a>
+  <a href="https://x.com/PotsSh/status/2128748938891309559"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/screen-link-loop.webp" width="900" alt="Gravação real no celular: o bot manda um link porque a Acme pede um código de seis dígitos. O link abre a tela do bot na verificação em duas etapas da Acme. A pessoa digita o código pelo celular, entra na conta, toca em Done para devolver o controle ao bot, e ele envia a fatura do mês passado."></a>
   <br><sub>Gravação real do Pots 0.9 em um site de demonstração.</sub>
 </p>
 
@@ -62,7 +62,7 @@ Quando chega a uma etapa que só você pode concluir, como digitar um código en
 
 Ele acompanha a conversa e só fala quando faz sentido. Com um [avaliador](#how-it-decides-to-act) configurado, até um grupo movimentado consome pouco da sua cota. No Slack, no Discord e no Feishu/Lark, os bots também conseguem ler as mensagens uns dos outros.
 
-<p align="center"><img src="https://pots.sh/docs/media/group-chats.webp" width="900" alt="Um canal do Slack com duas pessoas e dois bots: Rex para desenvolvimento e Ivy para marketing. Maya avisa que o cadastro está quebrado no celular. Rex é acionado, corrige e publica a correção. Leo pergunta sobre o almoço: nenhum bot é acionado. Leo pede um post com as novidades da versão: Ivy prepara um rascunho e espera o sinal verde. Ao lado: um modelo pequeno e rápido lê cada mensagem e aciona só o bot a quem ela interessa. Em uma semana, 54 de 58 mensagens não acionaram um dos nossos bots."></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/group-chats.webp" width="900" alt="Um canal do Slack com duas pessoas e dois bots: Rex para desenvolvimento e Ivy para marketing. Maya avisa que o cadastro está quebrado no celular. Rex é acionado, corrige e publica a correção. Leo pergunta sobre o almoço: nenhum bot é acionado. Leo pede um post com as novidades da versão: Ivy prepara um rascunho e espera o sinal verde. Ao lado: um modelo pequeno e rápido lê cada mensagem e aciona só o bot a quem ela interessa. Em uma semana, 54 de 58 mensagens não acionaram um dos nossos bots."></p>
 
 ## Mais proativo e mais útil que um agente na nuvem
 
@@ -72,11 +72,11 @@ Como um assistente que você contratou, ele aprende o que importa pra você e to
 
 Se o processo cair, ele retoma de onde parou. Se um serviço fica fora do ar ou você atinge um limite de uso, ele espera e depois continua sozinho, avisando a quem está esperando por que fez uma pausa. Delega tarefas demoradas para continuar disponível no chat e mantém a mesma memória em todos os apps. Se uma tarefa exige pagamento, ele espera sua aprovação.
 
-<p align="center"><img src="https://pots.sh/docs/media/keeps-going.webp" width="900" alt="À esquerda, o bot avisa que atingiu o limite de uso do modelo e que deve retomar sozinho por volta das 15h (GMT+11). Depois das 15h, ele envia o relatório semanal. À direita, antes de recarregar US$ 5 de crédito de API com um Visa terminado em 4242, o bot pede autorização. A pessoa diz que pode pagar e só então o pagamento é feito."></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/keeps-going.webp" width="900" alt="À esquerda, o bot avisa que atingiu o limite de uso do modelo e que deve retomar sozinho por volta das 15h (GMT+11). Depois das 15h, ele envia o relatório semanal. À direita, antes de recarregar US$ 5 de crédito de API com um Visa terminado em 4242, o bot pede autorização. A pessoa diz que pode pagar e só então o pagamento é feito."></p>
 
 Ele também funciona em um PC Windows bloqueado ou, [se você permitir o uso da sua senha de início de sessão](docs/computer.md), em um Mac bloqueado.
 
-<p align="center"><img src="https://pots.sh/docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na configuração, e você também pode ver a tela dele no seu celular."></p>
+<p align="center"><img src="https://readme-pictures.pots-site.pages.dev/docs/media/windows.webp" width="900" alt="Tem um PC Windows? Deixe-o bloqueado e saia. O bot desbloqueia o PC com seu PIN, faz o trabalho (neste caso, instala um app) e bloqueia o PC de novo. O Windows pede permissão de administrador uma vez, na configuração, e você também pode ver a tela dele no seu celular."></p>
 
 <a id="open-and-yours"></a>
 

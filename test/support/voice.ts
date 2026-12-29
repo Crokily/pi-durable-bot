@@ -30,7 +30,7 @@ export function voice(ms: number): Float32Array<ArrayBuffer> {
     const moved = Math.max(0, part - 0.6) / 0.4;
     seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
     const breath = seed / 2 ** 30 - 1;
-    phase = (phase + (PITCH * (1 + 0.12 * Math.sin(2 * Math.PI * 0.7 * t + 1) + 0.02 * Math.sin(2 * Math.PI * 5 * t) + 0.02 * breath)) / RATE) % 1;
+    phase = (phase + (PITCH * (1 - (0.25 * (t % (PHRASE + BREATH))) / PHRASE + 0.12 * Math.sin(2 * Math.PI * 0.7 * t + 1) + 0.02 * Math.sin(2 * Math.PI * 5 * t) + 0.02 * breath)) / RATE) % 1;
     const throat = phase < 0.6 ? Math.sin((Math.PI * phase) / 0.6) ** 2 : 0;
     const pulse = throat - before + 0.02 * breath;
     before = throat;

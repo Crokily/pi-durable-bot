@@ -2,7 +2,7 @@ import "../kit/meeting/speech.js";
 import "../kit/meeting/voices.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { voice } from "./support/voice.ts";
+import { PHRASES_MS, voice } from "./support/voice.ts";
 
 interface Room {
   readonly voice: { readonly since: number | undefined; readonly at: number };
@@ -235,6 +235,16 @@ describe("a voice is told from other sounds", () => {
     const knocks = new Float32Array(48_000);
     for (let from = 4_000; from < 44_000; from += 5_000) knocks.set(noise(60, 0.8).map((sample, n) => sample * Math.exp(-n / 200)), from);
     for (const sound of [tone, noise(3_000, 0.3), knocks]) expect(heardIn(sound).at(-1)!.at).toBe(-Infinity);
+  });
+
+  test("the made-up voice of the tests is found for as long as it goes on, wherever the pieces that the detector takes begin", () => {
+    const once = voice(PHRASES_MS);
+    for (const offset of [96, 184, 344, 464]) {
+      const sound = new Float32Array(16_000 + offset + 16 * 15_000);
+      for (let n = 16_000 + offset; n < sound.length; n++) sound[n] = once[(n - 16_000 - offset) % once.length]!;
+      const found = heardIn(sound).slice(21).map(({ at }, n) => (n + 22) * 50 - at);
+      expect(Math.max(...found), `offset ${offset}`).toBeLessThan(850);
+    }
   });
 
   test("a voice in noise is a voice, and at another rate, too", () => {

@@ -143,7 +143,7 @@
       catch { Say $_.Exception.Message }
       Add-NewPath
     }
-    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, download the installer on another computer. Install Git for Windows on this PC, then run the Pots install line again.' }
+    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, the same 64-bit installer is on a mirror in China: https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe . Install it, then run the Pots install line again.' }
   }
   Ok 'Git for Windows'
 

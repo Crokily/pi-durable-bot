@@ -68,6 +68,7 @@ import {
   logSection,
   memorySection,
   type ModelNotes,
+  NOTES_CHARS,
   type PostedLine,
   type PromptFacts,
   renderCacheUse,
@@ -79,6 +80,7 @@ import {
   renderLeftScopes,
   renderModelBack,
   renderModelReturn,
+  renderNotesTooLong,
   type StoppedChild,
   renderPlaceWake,
   renderTimerWake,
@@ -1590,7 +1592,8 @@ export class Bot implements WakeTarget {
   }
 
   async turnPage(): Promise<{ notesChars: number }> {
-    const notes = await readFile(this.paths.notes, "utf8").catch(() => "");
+    const notes = (await readFile(this.paths.notes, "utf8").catch(() => "")).trim();
+    if (notes.length > NOTES_CHARS) throw new Error(renderNotesTooLong(this.paths.notes, notes.length));
     await this.#agent.turnPage(renderHandoff(await this.#agent.page(), notes, this.paths.notes, await this.#agent.childrenNow(this.#workingChildren()), this.#agent.backgroundCommands()));
     this.#print("turn page", { notesChars: notes.length });
     return { notesChars: notes.length };

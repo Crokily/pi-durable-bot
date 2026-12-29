@@ -296,13 +296,10 @@ describe("memory parts", () => {
     expect(renderTidy({ since, changed: ["notes.md"] }, [])).toMatch(/^Pots starts this at most once a day, when the bot's files have changed\. Changed since 2026-12-26 [^.]+: notes\.md\.\n\nThe bot's files are an index/);
   });
 
-  it("shows a new page the first 12,000 characters of a longer list, by whole lines, and how many lines are left", () => {
+  it("shows a new page the whole list", () => {
     dir = "";
-    const lines = Array.from({ length: 200 }, (_, index) => `- thing ${String(index + 1).padStart(3, "0")}: ${"x".repeat(86)}`);
-    const list = (count: number) => renderHandoff({ from: 1, to: 2 }, `${lines.slice(0, count).join("\n")}\n`, "/bot/notes.md").split("## What is open (/bot/notes.md)\n")[1];
-    expect(list(120)).toBe(lines.slice(0, 120).join("\n"));
-    expect(list(200)).toBe(`${lines.slice(0, 120).join("\n")}\n(80 more lines are in the file.)`);
-    expect(list(121)).toBe(`${lines.slice(0, 120).join("\n")}\n(1 more line is in the file.)`);
+    const lines = Array.from({ length: 120 }, (_, index) => `- thing ${String(index + 1).padStart(3, "0")}: ${"x".repeat(86)}`);
+    expect(renderHandoff({ from: 1, to: 2 }, `${lines.join("\n")}\n`, "/bot/notes.md").split("## What is open (/bot/notes.md)\n")[1]).toBe(lines.join("\n"));
   });
 
   it("states how full a MEMORY.md is and how many of its lines link to expired memories", () => {

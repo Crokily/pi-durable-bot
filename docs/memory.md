@@ -16,7 +16,7 @@ What it keeps in files is an index to the log and does not stand in for it. They
 
 ## Turning the page
 
-When the context gets full, the bot decides when to **turn the page** (`pots turn-page`): it adds the lines that `notes.md` lacks, takes out those whose thing is done, and starts a fresh context. The new page begins with that list, what still runs, and where the page before it is in the log. The bot writes no summary: it reads in the log what it takes up. A list of more than 12,000 characters is shown up to there, with how many lines the file has more.
+When the context gets full, the bot decides when to **turn the page** (`pots turn-page`): it adds the lines that `notes.md` lacks, takes out those whose thing is done, and starts a fresh context. The new page begins with that list, what still runs, and where the page before it is in the log. The bot writes no summary: it reads in the log what it takes up. The list has at most 12,000 characters: with more, the page does not turn, and `pots turn-page` tells the bot why.
 
 ## The tidy
 

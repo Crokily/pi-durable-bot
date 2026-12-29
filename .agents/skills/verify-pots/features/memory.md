@@ -14,6 +14,7 @@ Each bot has one long conversation across all its channels, and its memory is th
 - `memory-tidy-told` the tidy's last message is in the main agent's next wake, once, also when the gateway died between; a tidy that fails wakes nobody.
 - `context` `pots context` says how much of the context window is used.
 - `turn-page` `pots turn-page` starts a fresh context with `notes.md`, the list of what is open, and names the entries of the page before.
+- `turn-page-limit` with more than 12,000 characters in `notes.md`, `pots turn-page` fails and says why, and the page does not turn.
 - `memory-upgrade` a bot from an older Pots is told once that `notes.md` is now the list; none of its files change.
 
 ## How to get to it (user POV)
@@ -37,7 +38,7 @@ Preconditions:
 - **Off.** Add `"settings": {"autoMemory": false}` to `<bot>/bot.json`. After `definition applied` in `gateway.log`, the next prompt has no index.
 - **Tidy.** Let the script change `notes.md`, `AGENTS.md` or a file in `memory/` in 5 pieces of work, a DM for each: what one piece of work writes counts once. Then `gateway.log` has `tidy started`, and `model.jsonl` has a line of kind `child` whose last message names the files that changed. After it ended (`verify.ts pots <id> children`), `gateway <id> kill`, start it again and send a DM: the wake ends with `Child c1 tidied your files`, and the next one does not. To make a tidy due again, set `memory_dream_at` in `bot_state` back by a day while the gateway is stopped; the day since the tidy child began counts too.
 - **Tidy that fails.** Let the script answer it with a `fail`. `verify.ts pots <id> children` says `failed`, and `bot_wakes` has no new row.
-- **Turn the page.** Run `verify.ts pots <id> context`; it prints how full the context is. Write a line into `<bot>/notes.md` and run `verify.ts pots <id> turn-page`. `gateway.log` has `turn page`, and the next `agent` request starts a fresh conversation with that line and the entries of the page before; `verify.ts db` finds them in `pi_entries`.
+- **Turn the page.** Run `verify.ts pots <id> context`; it prints how full the context is. Write a line into `<bot>/notes.md` and run `verify.ts pots <id> turn-page`. `gateway.log` has `turn page`, and the next `agent` request starts a fresh conversation with that line and the entries of the page before; `verify.ts db` finds them in `pi_entries`. Then write 12,001 characters into `notes.md`: `turn-page` fails with `the page has not turned`, `gateway.log` has no new `turn page`, and the bot goes on in the same conversation.
 - **Upgrade.** `verify.ts checkout <older commit>`, `up <id> --repo <that checkout>`, let the bot write files, `gateway <id> stop`, then `gateway <id> start --repo <this checkout>`. Its files are as they were, and the first wake says `Your notes.md is now the list of what is open`; later ones do not.
 - **Proof.** `prompts.jsonl`, `model.jsonl`, and copies of `<bot>/memory/` and `<home>/memory/` into `<evidence>/` before `down`.
 

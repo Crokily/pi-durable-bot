@@ -383,6 +383,18 @@ createServer((req, res) => {
     expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 0 });
   });
 
+  it("turns the page only when the list is short enough, and says why it did not", async () => {
+    const notes = join(gateway.botDir, "notes.md");
+    writeFileSync(notes, `${"x".repeat(12001)}\n`);
+    expect(await fails("turn-page")).toBe(
+      `ERROR\n  the page has not turned: ${notes} has 12001 characters, and a page turns with at most 12000. One line for each open thing, its name and where it was talked about; take out what is done, and what a line says of how a thing stands.`,
+    );
+    expect(readFileSync(notes, "utf8")).toHaveLength(12002);
+    writeFileSync(notes, `${"y".repeat(12000)}\n`);
+    expect(JSON.parse(await pots("turn-page"))).toEqual({ notesChars: 12000 });
+    rmSync(notes);
+  });
+
   it("talks to the bot in its terminal channel", async () => {
     const answer = await pots("chat", "--message", "are you there?", "--timeout", "60");
     expect(answer).toBe("Coworker: ack: [wake] DM\n");

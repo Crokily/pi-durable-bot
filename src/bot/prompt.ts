@@ -219,7 +219,7 @@ export function contextSection(facts: PromptFacts): string {
   return `# Context and turning the page
 - You have one long-lived conversation. Events from all channels go into it.
 - Each wake tells you how many tokens the context uses, how large the window is, and at what point pi compacts it automatically. You can also check at any time with pots context.
-- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page: pots turn-page starts a new context with the list in ${facts.paths.notes} and what still runs; the new page knows only of what has a line. Before it, put in the lines that are missing and take out those whose thing is done; the others stay as they are. Write no summary: what was said and done stays in the message log and pi_entries, and the new page reads there what it takes up.
+- Automatic compaction replaces the old conversation in your context with a summary written by pi, and details leave the context; pi_entries keeps them. You decide when to turn the page: pots turn-page starts a new context with the list in ${facts.paths.notes} and what still runs; the new page knows only of what has a line. The page turns only when the list has at most ${NOTES_CHARS} characters. Before it, put in the lines that are missing and take out those whose thing is done; the others stay as they are. Write no summary: what was said and done stays in the message log and pi_entries, and the new page reads there what it takes up.
 - A good time to turn the page is around 400k tokens, or sooner when the window is smaller. Anthropic's Claude Code now compacts its 1M-token models near 400k, and OpenAI's Codex compacts at 90% of a 272k or 500k window. Every request sends the whole context: most of it is read from the provider's prompt cache, which is cheap per token but adds up as the context grows, and once the cache expires after a pause (an hour for your conversation on Claude), the next request writes all of it again, at about 40 times the read price on Claude. Models also attend less well to a very long context.
 - Turning the page takes effect when the current round of tool calls ends, and your current run ends with it: the messages of this run that you have not answered are not given to you again. A wake you set with pots wake before you turn the page comes in the new page.
 
@@ -711,14 +711,10 @@ export function renderModelReturn(children: readonly StoppedChild[], now: number
   return lines.join("\n");
 }
 
-const NOTES_CHARS = 12_000;
+export const NOTES_CHARS = 12_000;
 
-function shownNotes(notes: string): string {
-  if (notes.length <= NOTES_CHARS) return notes;
-  const end = notes.lastIndexOf("\n", NOTES_CHARS);
-  const shown = notes.slice(0, end > 0 ? end : NOTES_CHARS);
-  const left = notes.slice(shown.length).trim().split("\n").length;
-  return `${shown}\n(${left} more ${left === 1 ? "line is" : "lines are"} in the file.)`;
+export function renderNotesTooLong(notesPath: string, chars: number): string {
+  return `the page has not turned: ${notesPath} has ${chars} characters, and a page turns with at most ${NOTES_CHARS}. One line for each open thing, its name and where it was talked about; take out what is done, and what a line says of how a thing stands.`;
 }
 
 export function renderHandoff(before: { from: number; to: number }, notes: string, notesPath: string, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
@@ -728,5 +724,5 @@ Now: ${formatTime(Date.now())}
 ${working.length > 0 ? `${working.join("\n")}\n` : ""}What was said and done before is in the message log; the page before this one is pi_entries ${before.from} to ${before.to} of conversation 1. Before you take up one of the things below, or say how it stands, read where it was talked about.
 
 ## What is open (${notesPath})
-${shownNotes(notes.trim()) || "(nothing)"}`;
+${notes.trim() || "(nothing)"}`;
 }

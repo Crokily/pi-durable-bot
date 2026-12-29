@@ -67,10 +67,16 @@ describe("the AIs pi can use", () => {
 });
 
 describe("the model Pots recommends", () => {
-  it("is Opus 5.6 for a Claude login", async () => {
+  it.each([
+    ["a Claude login", "anthropic", "Claude Opus 5.6"],
+    ["a DeepSeek key", "deepseek", "DeepSeek V4.1 Flash"],
+    ["a Z.AI key", "zai", "GLM-5.4"],
+    ["a Zhipu key from China", "zai-coding-cn", "GLM-5.4"],
+  ])("for %s (%s) is %s, which takes images", async (_, provider, name) => {
     const dir = temp();
     const models = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
-    expect(models.getModel("anthropic", (await piDefaultModel("anthropic"))!)?.name).toBe("Claude Opus 5.6");
+    const model = models.getModel(provider, (await piDefaultModel(provider))!);
+    expect({ name: model?.name, input: model?.input }).toEqual({ name, input: expect.arrayContaining(["image"]) });
   });
 });
 

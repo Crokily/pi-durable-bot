@@ -9,6 +9,7 @@ import { Prompt } from "effect/cli";
 import { gatewayPipe, LOGS_DIR, PID_FILE, POTS_HOME, processRunning, runningGateway } from "../core/home.ts";
 import { lingerCommand, USER_UNIT } from "../core/linger.ts";
 import { pastProxy, proxyOf, setProxyCommand, usable, withoutLogin } from "../core/proxy.ts";
+import { readSettings } from "../pages/settings.ts";
 import { writeVbs } from "../windows/admin.ts";
 import { hasVbscript, jscriptString, launcherFiles, taskIsOff, wscriptArguments } from "../windows/launcher.ts";
 import { powershellArguments, psLiteral } from "../windows/powershell.ts";
@@ -385,6 +386,17 @@ const startLauncherUnlessOneRuns = (file: string) =>
  * https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state
  */
 const STOPPED = ["Ready", "Disabled", "Absent"];
+/**
+ * A task gets 7 when nobody names a priority, which is for background tasks: 4 is the lowest with normal CPU, I/O and memory priority.
+ * https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-priority-settingstype-element#remarks
+ */
+const NORMAL_TASK_PRIORITY = 4;
+const taskPriority = Effect.try({
+  try: () => readSettings().taskPriority ?? NORMAL_TASK_PRIORITY,
+  catch: (error) => userError(error instanceof Error ? error.message : String(error)),
+});
+const givePriority = (priority: number) =>
+  `try { $task = Get-ScheduledTask -TaskName '${TASK}' -ErrorAction Stop; if ($task.Settings.Priority -ne ${priority}) { $task.Settings.Priority = ${priority}; Set-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null } } catch { 'refused' }`;
 
 export function askGatewayToStop(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -460,12 +472,20 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
     if (!STOPPED.includes(task.success)) return yield* Effect.fail(userError(`could not tell whether Windows' task "${TASK}" stopped, so it may start the gateway again: Windows gives its state as "${task.success}"`));
     rmSync(PID_FILE, { force: true });
   });
+  const keepPriority = Effect.gen(function* () {
+    const priority = yield* taskPriority;
+    if (!(yield* powershell(givePriority(priority)))) return;
+    const asAdmin = yield* Effect.result(exec(gateway.node, [gateway.entry, "admin", "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", givePriority(priority)]));
+    if (Result.isSuccess(asAdmin) && !asAdmin.success) return;
+    yield* Console.log(`Windows did not let Pots give its task "${TASK}" priority ${priority}, so it keeps the one it has. pots service restart in a PowerShell that runs as administrator sets it.`);
+  }).pipe(Effect.catch(({ userMessage }) => Console.log(`${userMessage}. Windows' task "${TASK}" keeps the priority it has.`)));
 
   const manager: ServiceManager = {
     kind: "Task Scheduler",
     installed: () => existsSync(launcher.vbs) || existsSync(launcher.js),
     install: (options) =>
       Effect.gen(function* () {
+        const priority = yield* taskPriority;
         const fresh = !manager.installed();
         const [file, replaced] = hasVbscript() ? [launcher.vbs, launcher.js] : [launcher.js, launcher.vbs];
         mkdirSync(dirname(file), { recursive: true });
@@ -507,7 +527,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
               [
                 `$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ${psLiteral(wscriptArguments(file))}`,
                 "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
-                "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
+                `$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority ${priority}`,
                 `$level = if (${TASK_LOOKUP}.Principal.RunLevel -eq 'Highest') { 'Highest' } else { 'Limited' }`,
                 "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel $level",
                 `Register-ScheduledTask -TaskName ${psLiteral(TASK)} -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Pots gateway (pi-durable-bot)' -Force -ErrorAction SilentlyContinue -ErrorVariable refused | Out-Null`,
@@ -542,6 +562,7 @@ export function windowsManager({ exec, ask, hasVbscript, removeVncService, remov
       existsSync(launcher.vbs) && !hasVbscript()
         ? manager.install({ system: false, admin: false })
         : Effect.gen(function* () {
+            yield* keepPriority;
             yield* stopGateway;
             yield* startWith(existsSync(launcher.js) ? launcher.js : launcher.vbs, `Start-ScheduledTask -TaskName ${psLiteral(TASK)}`);
           }),

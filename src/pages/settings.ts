@@ -10,6 +10,7 @@ export interface HostSettings {
   publicUrl?: string;
   pagePort?: number;
   extensions?: string[];
+  taskPriority?: number;
 }
 
 export function readSettings(file = SETTINGS_FILE): HostSettings {
@@ -37,6 +38,11 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
       throw new Error(`${file}: "extensions" must be a list of paths or package sources`);
     }
     result.extensions = extensions;
+  }
+  if (settings.taskPriority !== undefined && settings.taskPriority !== null) {
+    const priority = settings.taskPriority;
+    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 10) throw new Error(`${file}: "taskPriority" must be a priority of Windows' Task Scheduler, from 0 to 10`);
+    result.taskPriority = priority;
   }
   return result;
 }

@@ -303,6 +303,7 @@ describe("the Windows service", { timeout: 60_000 }, () => {
         }
         const script = args.at(-1)!;
         const call = script.includes("Unregister-ScheduledTask") ? "unregister" : script.includes("Stop-ScheduledTask") ? "stop task" : script.includes("Start-ScheduledTask") ? "start task" : "task state";
+        if (script.includes("Set-ScheduledTask")) return answer("");
         calls.push(call);
         if (call === "unregister") return answer(answers.unregister ?? "");
         if (call === "start task") return answer("");

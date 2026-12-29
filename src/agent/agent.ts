@@ -74,6 +74,7 @@ import { AN_APP, AppCalls, type AppTool, appTool, calledByApp, notMade, toldOfAp
 import { type CallPictures, withCallPictures } from "./call-pictures.ts";
 import { BackgroundCommands, BackgroundCommandsDoc, type CommandRecord, type RunningCommand } from "./background.ts";
 import type { KnownSecrets } from "../core/secrets.ts";
+import { SQLITE, sqliteErrorIn } from "../core/sql.ts";
 import { TIME_SCALE } from "../core/time.ts";
 import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
@@ -149,14 +150,6 @@ export interface Database extends SqliteDatabase {
   readonly storageError: Error | undefined;
 }
 
-// SQLite says SQLITE_FULL when the disk is full, and SQLITE_IOERR when a read or a write fails otherwise: https://www.sqlite.org/rescode.html
-const STORAGE_ERRORS: ReadonlySet<number> = new Set([10, 13]);
-
-function storageErrorIn(error: unknown): Error | undefined {
-  if (error instanceof AggregateError) return error.errors.map(storageErrorIn).find((each) => each !== undefined);
-  return error instanceof Error && "errcode" in error && STORAGE_ERRORS.has(Number(error.errcode) & 0xff) ? error : undefined;
-}
-
 export async function openDatabase(path: string, options: { busyTimeoutMs?: number } = {}): Promise<Database> {
   const database = await openNodeSqliteDatabase(path, options);
   // pi's setting, NORMAL, can lose the newest commits when the power goes: https://www.sqlite.org/pragma.html#pragma_synchronous
@@ -165,7 +158,7 @@ export async function openDatabase(path: string, options: { busyTimeoutMs?: numb
   let storageError: Error | undefined;
   const watched = <T>(work: Promise<T>): Promise<T> =>
     work.catch((error: unknown) => {
-      storageError ??= storageErrorIn(error);
+      storageError ??= sqliteErrorIn(error, [SQLITE.IOERR, SQLITE.FULL]);
       throw error;
     });
   return {

@@ -70,6 +70,8 @@ POTS_TEST_PLAYGROUND=1 npx vitest run test/teams.playground.test.ts  # Microsoft
 
 **Crash tests.** An empty file in a bot's folder, such as `crash-after-send`, makes the gateway kill itself at one point, once. A `hold-` file holds the gateway at one point while the file is there. These files work only in a gateway with `POTS_TEST_CRASH_FILES=1`, which `test/support/gateway.ts` sets for the gateways it starts. `src/bot/bot.ts` and `src/pages/store.ts` say where each file acts, and `test/support/gateway.ts` has helpers that write the common ones.
 
+**Every stop and every write.** `test/stops.test.ts` runs the gateway and pi's agent with a stand-in for the app and one for the model. It keeps a copy of the database and of the app after each commit and each step in the app, starts Pots again from each copy, and also refuses each write of the bot once, as a locked database does. Each time every message must be answered and logged once, or the bot told that an answer may have gone out. What fails there names the moment or the write.
+
 ## TLA+ models
 
 `spec/` has small [TLA+](https://lamport.azurewebsites.net/tla/tla.html) models of the parts where a crash at the wrong moment could lose or repeat something. TLC, the model checker, tries every order of steps and every crash point within the limits in the `.cfg` files. Each `.tla` file starts with a comment that says what it models.

@@ -1,6 +1,6 @@
-import { Clock, Context, Effect, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Schedule } from "effect";
 import type { Address, AutomaticLine, ButtonPress, Happening, PersonInfo, PlaceInfo, PlaceKind } from "../core/channel.ts";
-import type { Sql, SqlExecutor } from "../core/sql.ts";
+import { type Sql, SQLITE, sqliteErrorIn, type SqlExecutor } from "../core/sql.ts";
 import type { PlaceWake } from "../core/wake.ts";
 import { LogError } from "./errors.ts";
 
@@ -349,6 +349,13 @@ export async function dmHandover(sql: SqlExecutor, message: Address): Promise<Ha
 }
 
 export const db = <A>(run: () => Promise<A>): Effect.Effect<A, LogError> => Effect.tryPromise({ try: run, catch: LogError.from });
+
+export const untilTaken = <A>(write: Effect.Effect<A, LogError>): Effect.Effect<A, LogError> =>
+  Effect.retry(write, {
+    times: 5,
+    schedule: Schedule.exponential("1 second"),
+    while: ({ cause }) => sqliteErrorIn(cause, [SQLITE.BUSY, SQLITE.IOERR, SQLITE.FULL]) !== undefined,
+  });
 
 const dbAt = <A>(run: (now: number) => Promise<A>): Effect.Effect<A, LogError> => Effect.flatMap(Clock.currentTimeMillis, (now) => db(() => run(now)));
 

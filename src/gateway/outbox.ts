@@ -1,11 +1,11 @@
 import { Clock, Context, Effect, Layer, type Tracer } from "effect";
-import { type Address, type AutomaticLine, beforePost, type ChannelAdapter, NotSent, Unclear } from "../core/channel.ts";
+import { type Address, type AutomaticLine, beforePost, type ChannelAdapter, NotSent, type SentMessage, Unclear } from "../core/channel.ts";
 import { notConnected } from "../core/not-connected.ts";
 import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadSend, ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
 import { Inbox } from "./inbox.ts";
-import { MessageLog, type OutageNotice } from "./log.ts";
+import { MessageLog, type OutageNotice, untilTaken } from "./log.ts";
 
 export interface SendResult {
   readonly message: Address;
@@ -80,6 +80,10 @@ export class Outbox extends Context.Service<
           const answering = (record ?? own)?.answering;
           const line: AutomaticLine | undefined = answering ? { answering } : undefined;
           const unclear = (cause: unknown) => ChannelError.from(adapter.id, Unclear.from(cause));
+          const noteSent = (sent: SentMessage) =>
+            untilTaken(Effect.andThen(inbox.receive(adapter.id, `sent:${sendId}`, sent.raw), log.outboxDone(sendId, sent.message))).pipe(
+              Effect.mapError((error) => unclear(error.cause)),
+            );
           let mayHaveGone = false;
           if (record && adapter.findSent && adapter.canFindSent?.(address) !== false) {
             const ofOtherSends = yield* log.messagesOfOtherSends(sendId);
@@ -91,8 +95,7 @@ export class Outbox extends Context.Service<
               Effect.withSpan("channel.findSent", { attributes: { channel: adapter.id } }),
             );
             if (found) {
-              yield* inbox.receive(adapter.id, `sent:${sendId}`, found.raw);
-              yield* log.outboxDone(sendId, found.message);
+              yield* noteSent(found);
               print("send recovered", { sendId });
               yield* Effect.annotateCurrentSpan({ result: "recovered", message: found.message });
               return { message: found.message, place: found.place, recovered: true };
@@ -113,13 +116,12 @@ export class Outbox extends Context.Service<
             return adapter.send(address, record?.text ?? text, sendId, line);
           }).pipe(
             Effect.catch((error) =>
-              neverLeft(error.cause) && !mayHaveGone ? Effect.andThen(log.outboxUnsent(sendId), Effect.fail(error)) : Effect.fail(unclear(error.cause)),
+              neverLeft(error.cause) && !mayHaveGone ? Effect.andThen(Effect.ignore(untilTaken(log.outboxUnsent(sendId))), Effect.fail(error)) : Effect.fail(unclear(error.cause)),
             ),
             Effect.withSpan("channel.send", { attributes: { channel: adapter.id } }),
           );
           hooks.afterPlatformSend?.(sendId);
-          yield* inbox.receive(adapter.id, `sent:${sendId}`, sent.raw);
-          yield* log.outboxDone(sendId, sent.message);
+          yield* noteSent(sent);
           yield* Effect.annotateCurrentSpan({ result: "sent", message: sent.message });
           return { message: sent.message, place: sent.place };
         });

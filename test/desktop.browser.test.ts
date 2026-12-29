@@ -85,9 +85,7 @@ it.skipIf(!path)("a phone can find and tap a field on the second display without
   expect(rotated.visible).toBe(true);
   expect(rotated.scale * 26).toBeGreaterThanOrEqual(43);
 
-  await touch("touchStart", [320, 180]);
-  await touch("touchMove", [356, 180]);
-  await touch("touchEnd");
+  await Promise.all([touch("touchStart", [320, 180]), touch("touchMove", [356, 180]), touch("touchEnd")]);
   expect((await field()).x).toBeGreaterThan(rotated.x + 15);
   await touch("touchStart", [320, 220], [410, 220]);
   await touch("touchMove", [320, 120], [410, 120]);

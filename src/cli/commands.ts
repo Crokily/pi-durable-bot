@@ -4,13 +4,14 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Cause, Console, Effect, Exit, Layer, Option, Runtime } from "effect";
 import { CliError, CliOutput, Command, Flag } from "effect/cli";
 import { POTS_HOME, runningGateway } from "../core/home.ts";
+import { readSettings } from "../pages/settings.ts";
+import { describePageServer, type PageServerStatus } from "../pages/status.ts";
 import { agentCommands } from "./agent.ts";
 import { botCommand } from "./bots.ts";
 import { chatCommand } from "./chat.ts";
 import { control, gatewayCall, listBots, userError } from "./control.ts";
 import { initCommand } from "./init.ts";
 import { loginCommand } from "./login.ts";
-import { mcpCommand } from "./mcp.ts";
 import { sayIfNodeMisreads } from "./misread-folder.ts";
 import { pageCommand } from "./pages.ts";
 import * as ServiceLayer from "./service.ts";
@@ -113,8 +114,6 @@ const status = Command.make("status", {}, () =>
 
 const pageServerLine = (gatewayRuns: boolean) =>
   Effect.gen(function* () {
-    const { describePageServer } = yield* Effect.promise(() => import("../pages/host.ts"));
-    const { readSettings } = yield* Effect.promise(() => import("../pages/settings.ts"));
     const kept = yield* Effect.sync(() => {
       try {
         return readSettings().pagePort;
@@ -125,7 +124,7 @@ const pageServerLine = (gatewayRuns: boolean) =>
     if (gatewayRuns) {
       for (const id of listBots()) {
         const status = yield* control(id, "GET", "/page/server").pipe(Effect.option);
-        if (Option.isSome(status)) return describePageServer(status.value as Parameters<typeof describePageServer>[0], kept);
+        if (Option.isSome(status)) return describePageServer(status.value as PageServerStatus, kept);
       }
     }
     return describePageServer(undefined, kept);
@@ -185,13 +184,17 @@ const service = Command.make("service").pipe(
   Command.withSubcommands([serviceInstall, serviceUninstall, serviceRestart, serviceLogs]),
 );
 
+const mcp = Command.make("mcp").pipe(
+  Command.withDescription("Add, remove and list MCP servers, and sign in to them, as pi mcp does. pots mcp --help shows how."),
+);
+
 const admin = Command.make("admin").pipe(
   Command.withDescription("Windows: run a command as administrator, without Windows' prompt each time. pots admin --help shows how."),
 );
 
 const pots = Command.make("pots").pipe(
   Command.withDescription("Pots (pi-durable-bot): AI coworkers that live on this computer and work in your chat apps."),
-  Command.withSubcommands([initCommand, loginCommand, mcpCommand, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
+  Command.withSubcommands([initCommand, loginCommand, mcp, chatCommand, start, status, service, updateCommand, botCommand, traceCommand, ...agentCommands, pageCommand, admin]),
 );
 
 const presenter = CliOutput.layerPresenter({

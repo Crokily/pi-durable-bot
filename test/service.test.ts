@@ -612,7 +612,7 @@ describe("the Windows service's launcher", () => {
       exec: (_, args, options) => {
         const standIns = [
           "$ProgressPreference = 'SilentlyContinue'",
-          "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ RunLevel = 'Highest' } } }",
+          "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ RunLevel = 'Highest' }; Settings = [pscustomobject]@{ Priority = 4 } } }",
           "function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) }",
           ...["Action", "Trigger", "SettingsSet", "Principal"].map((part) => `function New-ScheduledTask${part} { 'made' }`),
           `function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Settings, $Principal, [string] $Description, [switch] $Force) ${refuses ? "Write-Error -Category PermissionDenied -Message '拒绝访问。'" : ""} }`,

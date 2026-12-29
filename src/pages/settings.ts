@@ -6,11 +6,14 @@ import { POTS_HOME } from "../core/home.ts";
 
 export const SETTINGS_FILE = join(POTS_HOME, "settings.json");
 
+/** The numbers of Windows' Task Scheduler for normal and for behind other programs: https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-priority */
+export type TaskPriority = 4 | 7;
+
 export interface HostSettings {
   publicUrl?: string;
   pagePort?: number;
   extensions?: string[];
-  taskPriority?: number;
+  taskPriority?: TaskPriority;
 }
 
 export function readSettings(file = SETTINGS_FILE): HostSettings {
@@ -41,7 +44,7 @@ export function readSettings(file = SETTINGS_FILE): HostSettings {
   }
   if (settings.taskPriority !== undefined && settings.taskPriority !== null) {
     const priority = settings.taskPriority;
-    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 10) throw new Error(`${file}: "taskPriority" must be a priority of Windows' Task Scheduler, from 0 to 10`);
+    if (priority !== 4 && priority !== 7) throw new Error(`${file}: "taskPriority" must be 4 (normal) or 7 (behind other programs)`);
     result.taskPriority = priority;
   }
   return result;

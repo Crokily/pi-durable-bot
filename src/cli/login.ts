@@ -28,7 +28,7 @@ export const loginCommand = Command.make(
   },
   (input) =>
     Effect.gen(function* () {
-      if (!input.list) yield* takeProxy;
+      if (!input.list) yield* takeProxy(process.stdin.isTTY === true && !input.link);
       const models = yield* Effect.promise(async () => (await import("../agent/models.ts")).openModels());
       if (input.list) return yield* listUsable(models, "pi can use no model on this computer yet. Run pots login in a terminal to sign in or add a key.");
       if (input.link) {

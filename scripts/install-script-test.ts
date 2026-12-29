@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type RequestListener } from "node:http";
@@ -108,11 +109,34 @@ await must(npm, ["pack", "--pack-destination", work], process.env, { cwd: repo }
 const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
 if (!tarball) fail(`npm pack wrote no tarball to ${work}`);
 const pkg = join(work, tarball);
+const upgrading = process.env.POTS_SMOKE_UPGRADE === "1";
+const version = upgrading ? "0.9.16" : "0.9.17";
+const candidate = readFileSync(pkg);
+let initial = pkg;
+const oldScripts = new Map<string, string>();
+if (upgrading) {
+  await must(npm, ["pack", "pi-durable-bot@0.9.16", "--registry=https://registry.npmjs.org/", "--pack-destination", work]);
+  initial = join(work, "pi-durable-bot-0.9.16.tgz");
+  const name = windows ? "install.ps1" : "install.sh";
+  const upstream = await fetch(`https://github.com/Crokily/pi-durable-bot/releases/download/v0.9.16/${name}`);
+  check(upstream.ok, `cannot get the exact 0.9.16 ${name}: HTTP ${upstream.status}`);
+  oldScripts.set(name, await upstream.text());
+}
 
 const serveScripts: RequestListener = (request, response) => {
-  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[new URL(request.url ?? "", "http://pots.test").pathname];
-  if (!file) return void response.writeHead(404).end();
-  response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(readFileSync(join(repo, "scripts", file)));
+  const path = new URL(request.url ?? "/", "http://pots.test").pathname;
+  if (path === "/candidate.tgz") return void response.end(candidate);
+  if (path === "/pi-durable-bot") {
+    const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+    check(manifest.version === "0.9.17", "the candidate manifest is not 0.9.17");
+    const dist = { tarball: `http://${request.headers.host}/candidate.tgz`, integrity: `sha512-${createHash("sha512").update(candidate).digest("base64")}` };
+    return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      name: manifest.name, "dist-tags": { latest: manifest.version }, versions: { [manifest.version]: { ...manifest, dist } },
+    }));
+  }
+  const file = { "/install.sh": "install.sh", "/install.ps1": "install.ps1" }[path];
+  if (!file) return void response.writeHead(302, { location: `https://registry.npmjs.org${path}` }).end();
+  response.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(oldScripts.get(file) ?? readFileSync(join(repo, "scripts", file)));
 };
 const server = createServer(serveScripts);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -128,7 +152,7 @@ writeFileSync(models, JSON.stringify({ providers: { fake } }, null, 2));
 
 const potsDir = join(homedir(), ".pots");
 if (existsSync(potsDir)) fail(`${potsDir} is there already; this needs a computer without Pots`);
-const clean = withPath({ ...process.env, POTS_PACKAGE: pkg, NO_COLOR: "1" }, withoutNode(process.env.PATH ?? ""));
+const clean = withPath({ ...process.env, POTS_PACKAGE: initial, NO_COLOR: "1", npm_config_audit: "false", npm_config_fund: "false" }, withoutNode(process.env.PATH ?? ""));
 for (const key of ["POTS_HOME", "PI_CODING_AGENT_DIR", "POTS_NO_INIT"]) delete clean[key];
 check(spawnSync(windows ? "where" : "sh", windows ? ["node"] : ["-c", "command -v node"], { env: clean }).status !== 0, "a node is still on the PATH without Node.js");
 
@@ -238,6 +262,31 @@ async function onThePage(opened: string): Promise<void> {
   check(made.json.ok === true, `the setup page did not make the bot: ${made.text}`);
 }
 
+async function verifiedVersion(pots: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  const said = await must(pots[0]!, [...pots.slice(1), "--version"], env);
+  check(said.trim() === `pots v${version}`, `initial command is not ${version}: ${said}`);
+}
+
+async function upgrade(pots: string[], env: NodeJS.ProcessEnv, bot: string): Promise<void> {
+  const config = join(potsDir, "bots", bot, "bot.json");
+  const before = readFileSync(config);
+  const reg: NodeJS.ProcessEnv = { ...env, npm_config_registry: `${site}/` };
+  delete reg.POTS_PACKAGE;
+  const updated = await must(pots[0]!, [...pots.slice(1), "update", "0.9.17"], reg);
+  check(updated.includes("The gateway runs Pots 0.9.17."), "the gateway did not switch versions");
+  check((await must(pots[0]!, [...pots.slice(1), "--version"], env)).trim() === "pots v0.9.17", "the CLI did not switch versions");
+  await waitForBot(pots, env, bot);
+  const old = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", bot, "--timeout", "10"], env);
+  check(old.includes("hello") && old.includes("ack:"), "the chat made before the update was not there afterwards");
+  const beforeRequests = model.requests.length;
+  const answer = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", bot, "-m", "after-0917-update", "--timeout", "120"], env);
+  const heard = model.requests.slice(beforeRequests).some((request) => request.messages.some((message) =>
+    message.role === "user" && message.content.includes("after-0917-update")));
+  check(answer.includes("ack:") && heard, "the previous bot did not hear and answer the new message after the update");
+  check(readFileSync(config).equals(before), "the update changed the bot config");
+  check(readdirSync(join(potsDir, "bots")).length === 1, "the update made another bot");
+}
+
 if (!windows) {
   const openers = join(work, "openers");
   const opened = join(work, "opened.txt");
@@ -264,11 +313,16 @@ if (!windows) {
   console.log(`\n$ bash -lc 'command -v pots && pots --version'\n${login.stdout}${login.stderr}`);
   check(login.status === 0 && login.stdout.includes(join(potsDir, "bin", "pots")) && /pots v\d/.test(login.stdout), "a new login shell does not find and run pots in ~/.pots/bin");
   const pots = [join(potsDir, "bin", "pots")];
+  await verifiedVersion(pots, clean);
   await waitForBot(pots, clean, "pots");
   check(JSON.parse(readFileSync(join(potsDir, "bots", "pots", "bot.json"), "utf8")).judge === "off", "pots init set a judge");
   const answer = await must(pots[0]!, ["chat", "--bot", "pots", "-m", "hello", "--timeout", "120"], clean);
   check(/Pots: ack: /.test(answer), "the bot's answer did not come back in pots chat");
 
+  if (upgrading) {
+    await upgrade(pots, clean, "pots");
+    await must(pots[0]!, ["service", "uninstall"], clean);
+  } else {
   const again = await builtBeside(() => must("/bin/sh", ["-c", `curl -fsSL ${site}/install.sh | sh`], chinese, { input: "" }));
   check(again.includes("✔ Node.js v24") && again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2, "the script did not restart the service once");
@@ -284,6 +338,7 @@ if (!windows) {
   check(!existsSync(join(home, "node")), "the script installed a Node.js where one was on PATH");
   check(own.includes("To make your bot, run pots init."), "the script did not say how to go on with --no-init");
   await must(npm, ["uninstall", "--global", "pi-durable-bot"], process.env);
+  }
 } else {
   // PowerShell 7 drops its module paths only when it starts Windows PowerShell itself: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_psmodulepath#starting-windows-powershell-from-powershell-7
   // A process-scope execution policy lives in PSExecutionPolicyPreference: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies#execution-policy-scope-and-precedence
@@ -331,16 +386,21 @@ if (!windows) {
 
   const pots = ["cmd.exe", "/d", "/c", join(potsDir, "bin", "pots.cmd")];
   await must(pots[0]!, [...pots.slice(1), "init", "--yes", "--name", "CI", "--model", "fake/coworker", "--no-chat"], newProgramEnv);
+  await verifiedVersion(pots, newProgramEnv);
   await waitForBot(pots, newProgramEnv, "ci");
   const answer = await must(pots[0]!, [...pots.slice(1), "chat", "--bot", "ci", "-m", "hello", "--timeout", "120"], newProgramEnv);
   check(answer.includes("CI: ack: [wake] DM"), "the bot's answer did not come back in pots chat");
   const service = readFileSync(join(potsDir, "bin", "pots.cmd"), "utf8");
   check(service.includes(join(potsDir, "node", "node.exe")), "the gateway does not run with the Node.js the script installed");
 
+  if (upgrading) {
+    await upgrade(pots, newProgramEnv, "ci");
+  } else {
   const again = await builtBeside(() => powershell(`irm ${site}/install.ps1 | iex`, clean));
   check(again.includes(`(in ${join(potsDir, "node")})`), "the script did not use the Node.js it installed before");
   check(/Installed and started \(.*\): Pots/.test(again) && again.split(" runs as process ").length === 2 && again.includes("Pots is now"), "the script did not update Pots and restart the service once");
   check(readdirSync(join(potsDir, "bots")).length === 1, "the script made another bot");
+  }
   await must(pots[0]!, [...pots.slice(1), "service", "uninstall"], newProgramEnv);
 
   const proxy = await startProxy("user", "p%w:@");
@@ -354,4 +414,4 @@ if (!windows) {
 await model.close();
 server.close();
 rmSync(models);
-console.log("\nOK: the one-line install installed Pots on a computer without Node.js, and ran or updated it.");
+console.log(upgrading ? "\nOK: public 0.9.16 installed and answered; pots update switched to exact 0.9.17 candidate with chat and bot intact." : "\nOK: exact 0.9.17 candidate installed from the one-line script and answered.");

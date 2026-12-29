@@ -442,6 +442,18 @@ describe("a send whose outcome Pots cannot write down, since another program hol
     expect(channel.platform).toHaveLength(1);
   });
 
+  it("tells the bot that the message may have been sent when the disk is full right after the post", async () => {
+    const channel = new NewChannel();
+    const { gateway, sql } = await openGateway(folder(), channel);
+    const long = "word ".repeat(20_000);
+    vi.spyOn(channel, "send").mockImplementationOnce(async (...args) => {
+      await sql.exec("PRAGMA max_page_count = 1");
+      return NewChannel.prototype.send.apply(channel, args);
+    });
+    await expect(gateway.send("s1", "mem:#general", long)).rejects.toThrow(/^database or disk is full; it may have gone through/);
+    expect(channel.platform).toHaveLength(1);
+  });
+
   it("tells the bot why the app refused the message, and the same send ID posts it later", async () => {
     const channel = new NewChannel();
     const { sql, send } = await open(channel, () => {

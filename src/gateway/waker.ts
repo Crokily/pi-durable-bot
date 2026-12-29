@@ -7,7 +7,7 @@ import { GatewayConfig } from "./config.ts";
 import { DeliverError, failureText, JudgeError, type LogError, message, NoWakeTarget } from "./errors.ts";
 import { Attachments, filesOf, sameFile } from "./files.ts";
 import { answeredNeeded, inPlaceView, judgeInput, mentionedPeople, type NewEvent, type NewImage, openThread } from "./judge-input.ts";
-import { type LoggedMessage, MessageLog, type RootlessThread, type UndecidedEvent, untilTaken } from "./log.ts";
+import { type LoggedMessage, MessageLog, onceFree, type RootlessThread, type UndecidedEvent } from "./log.ts";
 import { LINK, Telemetry } from "./telemetry.ts";
 import { WakeSpans } from "./tracing.ts";
 
@@ -162,7 +162,7 @@ export class Waker extends Context.Service<
               }
               const [content, now] = yield* Effect.all([withContent(events, files), call ? callNow(place.address, ids) : Effect.succeed({})], { concurrency: "unbounded" });
               const wake: PlaceWake = { id: id(reason), reason, place, ...content, ...(judged ? { judged } : {}), ...now };
-              yield* untilTaken(log.recordWake(wake, ids, decision));
+              yield* onceFree(log.recordWake(wake, ids, decision));
               yield* handOver(bot, wake);
             });
 

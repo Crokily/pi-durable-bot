@@ -5,7 +5,7 @@ import { Channels, platform } from "./channels.ts";
 import { GatewayConfig } from "./config.ts";
 import { BadSend, ChannelError, type LogError, type NoChannelForAddress } from "./errors.ts";
 import { Inbox } from "./inbox.ts";
-import { MessageLog, type OutageNotice, untilTaken } from "./log.ts";
+import { MessageLog, onceFree, type OutageNotice } from "./log.ts";
 
 export interface SendResult {
   readonly message: Address;
@@ -81,7 +81,7 @@ export class Outbox extends Context.Service<
           const line: AutomaticLine | undefined = answering ? { answering } : undefined;
           const unclear = (cause: unknown) => ChannelError.from(adapter.id, Unclear.from(cause));
           const noteSent = (sent: SentMessage) =>
-            untilTaken(Effect.andThen(inbox.receive(adapter.id, `sent:${sendId}`, sent.raw), log.outboxDone(sendId, sent.message))).pipe(
+            onceFree(Effect.andThen(inbox.receive(adapter.id, `sent:${sendId}`, sent.raw), log.outboxDone(sendId, sent.message))).pipe(
               Effect.mapError((error) => unclear(error.cause)),
             );
           let mayHaveGone = false;
@@ -116,7 +116,7 @@ export class Outbox extends Context.Service<
             return adapter.send(address, record?.text ?? text, sendId, line);
           }).pipe(
             Effect.catch((error) =>
-              neverLeft(error.cause) && !mayHaveGone ? Effect.andThen(Effect.ignore(untilTaken(log.outboxUnsent(sendId))), Effect.fail(error)) : Effect.fail(unclear(error.cause)),
+              neverLeft(error.cause) && !mayHaveGone ? Effect.andThen(Effect.ignore(onceFree(log.outboxUnsent(sendId))), Effect.fail(error)) : Effect.fail(unclear(error.cause)),
             ),
             Effect.withSpan("channel.send", { attributes: { channel: adapter.id } }),
           );

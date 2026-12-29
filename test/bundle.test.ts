@@ -55,3 +55,8 @@ it("the packed pots knows its version, and signs in and sets up MCP servers thro
   expect(pots("mcp", "add", "here", "--", "node").stdout).toContain('Added global MCP server "here"');
   expect(pots("login", "--list")).toMatchObject({ status: 0, stderr: "" });
 });
+
+it("the bundle carries the licenses of the code in it, and of the runtime that rolldown adds", () => {
+  const licenses = readFileSync(join(dist, "cli", "LICENSES.txt"), "utf8");
+  for (const holder of ["Effectful Technologies Inc", "Vercel, Inc.", "VoidZero Inc.", "Evan Wallace"]) expect(licenses).toContain(holder);
+});

@@ -47,7 +47,7 @@ Use an exact repository path. Add `-f ref=<branch, tag or full SHA>` to test ano
 
 To try the install on your computer, run `node scripts/install-test.ts --foreground`. It runs `pots start` instead of the service, with folders of its own.
 
-`npm run build` compiles `src/` to `dist/`, then `scripts/bundle.ts` packs `dist/cli/` with what it imports into a few files, because Windows needs seconds to read the hundreds of files that a `pots` command came to. pi's packages and the gateway (`dist/main.js`) stay files of their own: pi finds parts of itself by path. So a `pots` command that does not need pi imports it with `import()` where it is used; `test/bundle.test.ts` counts the files that some commands read.
+`npm run build` compiles `src/` to `dist/`, then `scripts/bundle.ts` packs `dist/cli/` with what it imports into a few files, because Windows needs seconds to read the hundreds of files that a `pots` command came to. pi's packages and the gateway (`dist/main.js`) stay files of their own: pi finds parts of itself by path. So a `pots` command that does not need pi imports it with `import()` where it is used; `test/bundle.test.ts` counts the files that some commands read. The licenses of the packages in the bundle go into `dist/cli/LICENSES.txt`; the build fails when one is missing or not whole (`scripts/licenses.ts`).
 
 Dependencies are pinned to exact versions. Dependabot (`.github/dependabot.yml`) opens pull requests for new versions, and CI tests them.
 

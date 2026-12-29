@@ -54,7 +54,7 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
       captionAt = at;
       wrote.set(c.who, at);
       c.changed = at;
-      if (!c.open) c.began = at;
+      if (was.length <= bare(c.given).length) c.began = at;
       c.open = true;
     }
     c.text = text;
@@ -91,7 +91,8 @@ globalThis.potsUtterances = (emit, { quiet = 500, settled = 300, unheard = 2_000
       for (const part of c.parts) if (part.start > same) part.start = after && part.start >= was.length - after ? part.start + is.length - was.length : Math.min(part.start, is.length);
       const before = c.parts.at(-1);
       const goesOn = before && last === before && (back ? c.began - before.at < apart : now - before.at < together);
-      if (!before || (!goesOn && same === was.length)) c.parts.push((last = { id: ++count, start: was.length, text: "", at: now, heard, from: before ? Math.max(before.heard, v?.from ?? c.changed) : c.from }));
+      // Meet often corrects the last letter as it writes the next words, so while the bot stands back, longer is enough.
+      if (!before || (!goesOn && (same === was.length || (back && is.length > was.length)))) c.parts.push((last = { id: ++count, start: was.length, text: "", at: now, heard, from: before ? Math.max(before.heard, v?.from ?? c.changed) : c.from }));
       else if (is.length > was.length) Object.assign(before, { at: now, heard });
       c.parts.forEach((part, at) => {
         const text = c.text.slice(letter(c.text, part.start), at + 1 < c.parts.length ? letter(c.text, c.parts[at + 1].start) : undefined).replace(start, "").trim();

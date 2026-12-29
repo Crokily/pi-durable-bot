@@ -68,6 +68,7 @@ describe("what is said is cut into messages", () => {
     const lamp = "the lamp is broken";
     expect(heard(lamp, [`${lamp} well`, `${lamp} well where were we`], 3_000)).toEqual([["message", lamp], ["message", "well where were we"]]);
     expect(heard(lamp, [`${lamp} well`, `${lamp} well where were we`], 3_000, "off")).toEqual([["message", lamp], ["edit", `${lamp} well where were we`]]);
+    expect(heard("我一会儿去搬。", ["我一会儿去斑你", "我一会儿去斑你还在吗"], 3_000)).toEqual([["message", "我一会儿去搬。"], ["edit", "我一会儿去斑"], ["message", "你还在吗"]]);
     const rest = "，能不能帮我查一下明天的天气";
     const long = Array.from({ length: rest.length }, (_, n) => `那个可莉${rest.slice(0, n + 1)}`);
     for (const [first, second] of [["那个可", long], ["Mary", ["Mary Ann", "Mary Ann are you there"]], ["Bob", ["Bobby", "Bobby can you help"]]] as const)

@@ -314,8 +314,9 @@ export async function runGateway(): Promise<void> {
   log("started", { version: VERSION, home: POTS_HOME, bots: [...running.keys()], ...(proxy ? { proxy } : {}) });
 }
 
-async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock }> {
+async function windowsParts(log: (message: string, data?: Record<string, unknown>) => void): Promise<{ vnc: PotsVnc; lock: WindowsLock; encoding: string | undefined }> {
   const { writeAdminLauncher } = await import("./windows/admin.ts");
+  const { encodingOfPrograms } = await import("./windows/code-page.ts");
   const { PotsVnc } = await import("./windows/ultravnc.ts");
   const { WindowsLock } = await import("./windows/lock.ts");
   const { ScreenLeases } = await import("./agent/screen.ts");
@@ -326,7 +327,7 @@ async function windowsParts(log: (message: string, data?: Record<string, unknown
   }
   const vnc = new PotsVnc({ print: log });
   void vnc.adoptLeftovers().catch((error: unknown) => log("could not look for what Pots' VNC server left", { error: String(error) }));
-  return { vnc, lock: new WindowsLock({ vnc: () => vnc, leases: () => ScreenLeases.shared(), screen: "windows", print: log }) };
+  return { vnc, lock: new WindowsLock({ vnc: () => vnc, leases: () => ScreenLeases.shared(), screen: "windows", print: log }), encoding: await encodingOfPrograms() };
 }
 
 async function writeWhole(path: string, text: string): Promise<void> {

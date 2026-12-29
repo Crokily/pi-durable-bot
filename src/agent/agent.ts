@@ -37,7 +37,6 @@ import {
   type ToolRegistration,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { type SqliteDatabase, SqliteStorage, type SqliteValue } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -78,6 +77,7 @@ import { SQLITE, sqliteErrorIn } from "../core/sql.ts";
 import { TIME_SCALE } from "../core/time.ts";
 import { Availability, FIRST_GAP_MS, type Failing, MAX_GAP_MS, MODEL_BACK_ENTRY, priced, readFailing, readTries } from "./availability.ts";
 import type { Codemode } from "./codemode.ts";
+import { commandEnv } from "./command-env.ts";
 import type { Mcp } from "./mcp.ts";
 import { deleteLeftForks, lastAnswer, type MemoryHost, MemoryPasses, readPaths, withAgeNote } from "./memory.ts";
 import { modelRef, notOffered, POTS_IDENTITY, requireModel, within } from "./models.ts";
@@ -199,6 +199,7 @@ export interface AgentOptions {
   workspace: string;
   shellEnv: NodeJS.ProcessEnv;
   scopes?: CommandScopes;
+  encoding?: string | undefined;
   screen: {
     current(): Screen;
     bot: string;
@@ -761,7 +762,7 @@ export class Agent {
             return { ...policy, modelOverrides: Object.fromEntries([...others].map((model) => [model, compactionFor(models, modelRef(model), set)])) };
           },
         },
-        env: () => (options.scopes ? options.scopes.env({ cwd: options.workspace, shellEnv: options.shellEnv }) : new NodeExecutionEnv({ cwd: options.workspace, shellEnv: options.shellEnv })),
+        env: () => commandEnv(options, { cwd: options.workspace, shellEnv: options.shellEnv }),
         ...(options.telemetry ? { telemetry: options.telemetry } : {}),
         onReport: (report) => {
           options.log("pi report", { type: report.kind, error: String(report.error) });

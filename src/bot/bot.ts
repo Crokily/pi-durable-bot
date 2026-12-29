@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import type { JsonObject, PromptInput } from "@earendil-works/pi-durable";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import type { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { Agent, type Database, openDatabase, type Told } from "../agent/agent.ts";
 import type { CommandRecord } from "../agent/background.ts";
@@ -15,6 +15,7 @@ import { type Availability, CHECKS_MS, type Failing, type HoldInfo, MAX_GAP_MS, 
 import { type ChildFailure, type ChildInfo, describeChild, failureRequestId, THINKING_LEVELS } from "../agent/children.ts";
 import type { MemoryNote } from "../agent/memory.ts";
 import { type Codemode, createCodemode } from "../agent/codemode.ts";
+import { commandEnv } from "../agent/command-env.ts";
 import { SCREEN_VARIABLES, screenOf } from "../agent/screen.ts";
 import type { MacLock } from "../macos/lock.ts";
 import type { WindowsLock } from "../windows/lock.ts";
@@ -143,7 +144,7 @@ export interface BotEnvironment {
   models: Models;
   cacheWarming?: () => CacheWarmingMode;
   pages: PageHost;
-  windows?: { vnc: OwnVnc; lock: WindowsLock };
+  windows?: { vnc: OwnVnc; lock: WindowsLock; encoding: string | undefined };
   mac?: MacLock;
   availability?: Availability;
   releaseNotice?: () => string | undefined;
@@ -403,6 +404,7 @@ export class Bot implements WakeTarget {
     };
     const support = await scopeSupport(POTS_HOME);
     const scopes = support ? new CommandScopes(support, id) : undefined;
+    const encoding = env.windows?.encoding;
     const recovered = await scopes?.recover().catch((error: unknown) => {
       print("could not look at the scopes of earlier commands", { error: String(error) });
       return undefined;
@@ -423,7 +425,7 @@ export class Bot implements WakeTarget {
       settings,
       wakeFrom: (channel) => (bot ? bot.#wakeFrom : (startLists ??= wakeFromSets(definition))).get(channel),
       fireTimer: (timer, caller) => self().#deliverTimer(timer, caller),
-      runCommand: commandRunner(paths.workspace, shellEnv, scopes),
+      runCommand: commandRunner(commandEnv({ scopes, encoding }, { cwd: paths.workspace, shellEnv }), shellEnv),
       startChild: async (routine, brief, choice, due) => {
         const started = await self().#agent.startChild(routine, routineBrief(brief, due), choice);
         return "id" in started ? { child: started.id } : "working" in started ? started : { error: started.refused };
@@ -535,6 +537,7 @@ export class Bot implements WakeTarget {
       workspace: paths.workspace,
       shellEnv,
       ...(scopes ? { scopes } : {}),
+      encoding,
       screen: {
         current: () => screenOf(current().screen, process.env),
         bot: paths.dir,
@@ -1568,8 +1571,7 @@ function holdsNow(availability: Availability | undefined, lines: OutageLines, st
   return holds.length === 0 ? {} : { holds };
 }
 
-function commandRunner(workspace: string, shellEnv: Record<string, string>, scopes: CommandScopes | undefined): RunCommand {
-  const shell = scopes ? scopes.env({ cwd: workspace, shellEnv }) : new NodeExecutionEnv({ cwd: workspace, shellEnv });
+function commandRunner(shell: NodeExecutionEnv, shellEnv: Record<string, string>): RunCommand {
   return async (command, env, signal, onOutput) => {
     const result = await shell.exec(command, { env: { ...shellEnv, ...env }, inheritEnv: false, onOutput: (text) => onOutput(text) }, withAbortSignal(signal, BACKGROUND_CONTEXT));
     return result.ok ? { exitCode: result.value.exitCode } : { error: result.error.message };

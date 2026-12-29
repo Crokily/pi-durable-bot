@@ -771,6 +771,33 @@ process.stdout.write(wav);`,
     await until(async () => (await doing(after)) === "stands back");
   });
 
+  test("while it stands back, what someone says after a pause is a message of its own, also when Meet's caption goes on", async () => {
+    useMeetScript();
+    const channel = await open();
+    const { place } = await join_(channel);
+    const grows = (text: string) => inPage(channel, `fake.speaks(2, 300), fake.caption(77, 2, ${JSON.stringify(text)}), 1`);
+    const heard = () => happened.flatMap((each) => (each.message && !each.fromMe && ["message", "edit"].includes(each.kind) ? [[each.kind, each.text]] : []));
+    await grows("the lamp is broken");
+    await until(() => said("the lamp is broken"));
+    await channel.call("stepBack", {});
+    await grows("the lamp is broken turn it off");
+    await until(() => said("turn it off"));
+    await grows("the lamp is broken turn it off well where were we");
+    await until(() => said("well where were we"));
+    await channel.live!.comesBack(place, channel.live!.stoodBack(place)!.since);
+    await grows("the lamp is broken turn it off well where were we with the plan");
+    await until(() => said("with the plan"));
+    await grows("the lamp is broken turn it off well where were we with the plan for May");
+    await until(() => said("with the plan for May"));
+    expect(heard()).toEqual([
+      ["message", "the lamp is broken"],
+      ["message", "turn it off"],
+      ["message", "well where were we"],
+      ["message", "with the plan"],
+      ["edit", "with the plan for May"],
+    ]);
+  });
+
   test("it is back when it says, types, reacts or presents something itself, and not by what it said before, only takes away or nobody hears", async () => {
     useMeetScript();
     const channel = await open();

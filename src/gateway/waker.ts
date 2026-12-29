@@ -40,7 +40,7 @@ const LOOK_EVERY_MS = 200;
 
 const LOOK_MS = 1_000;
 
-const STOOD_BACK_THRESHOLD = 0.7;
+const STOOD_BACK_THRESHOLD = 0.5;
 
 export const DELIVER_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
 

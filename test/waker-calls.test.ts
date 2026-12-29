@@ -419,7 +419,7 @@ describe("someone who has not finished", () => {
 describe("a bot that has stepped back", () => {
   const steppedBack = (options: CoreOptions, body: (recorder: Recorder, live: { back?: StoodBack | undefined; speaking?: string }, judge: ReturnType<typeof answers>) => ReturnType<Parameters<typeof inCall>[1]>, list: JudgeAnswer[] = [NO]) => {
     const judge = answers(...list);
-    return inCall({ judge, ...options }, (recorder, channel) => {
+    return inCall({ judge, settings: { judgeThreshold: 0.35 }, ...options }, (recorder, channel) => {
       const live: { back?: StoodBack | undefined; speaking?: string } = { back: { since: 1_000, names: ["Bob", "鲍勃"] } };
       const more: Partial<LiveCalls> = {
         scene: async () => ({ inside: true, people: ["Ann"], sends: "said aloud", recordings: [], ...(live.back ? { stoodBack: live.back } : {}) }),
@@ -505,14 +505,14 @@ describe("a bot that has stepped back", () => {
     ));
 
   it.effect("is woken without its name only when the judge is sure that both hold, and still stands back then, until it answers", () => {
-    const list = [{ related: 0.9, respond: 0.6 }, { related: 0.6, respond: 0.9 }, { related: 0.7, respond: 0.7 }, { related: 0.6, respond: 0.6 }];
+    const list = [{ related: 0.9, respond: 0.4 }, { related: 0.4, respond: 0.9 }, { related: 0.5, respond: 0.5 }, { related: 0.4, respond: 0.4 }];
     return steppedBack(
       {},
       (recorder, live) =>
         Effect.gen(function* () {
           for (const words of ["one", "two", "three", "four"]) yield* say(message("call-1", words, { at }));
           assert.deepStrictEqual(texts(recorder), [["three"]]);
-          assert.match(first(recorder), /found that .* \(related 0\.70, respond 0\.70\)\. You have stepped back at .*; that ends when you say or show something in the call$/);
+          assert.match(first(recorder), /found that .* \(related 0\.50, respond 0\.50\)\. You have stepped back at .*; that ends when you say or show something in the call$/);
           live.back = undefined;
           yield* say(message("call-1", "five", { at }));
           assert.deepStrictEqual(texts(recorder), [["three"], ["five"]]);
@@ -585,7 +585,7 @@ describe("a bot that has stepped back", () => {
   });
 
   it.effect("is still that for words that wait when Pots starts, before its call is there again", () =>
-    withCore({ judge: answers({ related: 0.6, respond: 0.6 }) }, (recorder) =>
+    withCore({ judge: answers({ related: 0.4, respond: 0.4 }), settings: { judgeThreshold: 0.35 } }, (recorder) =>
       Effect.gen(function* () {
         (yield* Waker).setTarget(recorder.target());
         yield* say(message("call-1", "turn that lamp on", { at }));

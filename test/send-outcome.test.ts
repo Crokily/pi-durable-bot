@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { type AddressInfo, connect, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/agent/agent.ts";
 import { createChannel as emailChannel } from "../src/channels/email/index.ts";
@@ -389,6 +390,66 @@ describe("a channel that can look a message up", () => {
     await expect(gateway.send("s2", "mem:#general", "done")).rejects.toThrow(MAY);
     expect(await gateway.send("s2", "mem:#general", "done")).toMatchObject({ message: "mem:#general/s2" });
     expect(channel.platform.map((each) => each.text)).toEqual(["done", "done"]);
+  });
+});
+
+describe("a send whose outcome Pots cannot write down, since another program holds the database", () => {
+  async function open(channel: MemoryChannel, answer: () => void = () => {}) {
+    const dir = folder();
+    const { gateway, sql } = await openGateway(dir, channel);
+    await sql.exec("PRAGMA busy_timeout = 0");
+    const other = new DatabaseSync(join(dir, "bot.sqlite"));
+    cleanup.push(() => other.close());
+    const post = channel.send.bind(channel);
+    vi.spyOn(channel, "send").mockImplementationOnce(async (...args) => {
+      other.exec("BEGIN IMMEDIATE");
+      answer();
+      return post(...args);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanup.push(() => void vi.useRealTimers());
+    const send = async (releaseAfterMs?: number) => {
+      const ended = gateway.send("s1", "mem:#general", "hi").then(({ message }) => `sent ${message}`, (error: Error) => error.message);
+      if (releaseAfterMs !== undefined) {
+        await vi.advanceTimersByTimeAsync(releaseAfterMs);
+        other.exec("COMMIT");
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      return ended;
+    };
+    return { sql, send, release: () => other.exec("COMMIT") };
+  }
+
+  it("tells the bot that the message went out, and logs it, once the database is free", async () => {
+    const channel = new NewChannel();
+    const { sql, send } = await open(channel);
+    expect(await send(5_000)).toBe("sent mem:#general/s1");
+    expect(await stateOf(sql, "s1")).toBe("sent");
+    await vi.waitFor(async () => expect(await sql.all("SELECT send_id, text FROM gw_messages")).toEqual([{ send_id: "s1", text: "hi" }]));
+    expect(channel.platform).toHaveLength(1);
+  });
+
+  it.each<[string, () => MemoryChannel, RegExp]>([
+    ["can", () => new MemoryChannel(), /^sent mem:#general\/s1$/],
+    ["cannot", () => new NewChannel(), MAY],
+  ])("tells the bot that the message may have been sent when the database stays held, on a channel that %s look it up", async (_, make, later) => {
+    const channel = make();
+    const { send, release } = await open(channel);
+    expect(await send()).toMatch(/^database is locked; it may have gone through/);
+    expect(await send()).toMatch(MAY);
+    release();
+    expect(await send()).toMatch(later);
+    expect(channel.platform).toHaveLength(1);
+  });
+
+  it("tells the bot why the app refused the message, and the same send ID posts it later", async () => {
+    const channel = new NewChannel();
+    const { sql, send } = await open(channel, () => {
+      throw new NotSent("not in the room");
+    });
+    expect(await send(5_000)).toBe("not in the room");
+    expect(await stateOf(sql, "s1")).toBe("unsent");
+    expect(await send()).toBe("sent mem:#general/s1");
   });
 });
 

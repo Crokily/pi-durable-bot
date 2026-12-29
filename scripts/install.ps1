@@ -220,6 +220,9 @@
     } finally { $env:Path = $saved }
     if ($LASTEXITCODE -ne 0) { Fail "npm could not install $package" }
     $entry = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\cli\pots.js'
+    # What pots update could not delete on the Node.js that misreads: from here on, updates look only in $nodeDir.
+    $stages = Join-Path $nodeDir 'node_modules\pi-durable-bot\dist\core\stage.js'
+    if ($misread -and (Test-Path $stages)) { & $node -e 'import(process.argv[1]).then((stage) => stage.removeDeadStages(process.argv[2]))' ([Uri]$stages).AbsoluteUri (Join-Path $prefix 'node_modules') }
   } else {
     $node = $onPath.Source
     $prefix = Read-Utf8 { & npm.cmd prefix -g }

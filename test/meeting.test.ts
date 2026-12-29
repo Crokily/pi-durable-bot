@@ -771,7 +771,7 @@ process.stdout.write(wav);`,
     await until(async () => (await doing(after)) === "stands back");
   });
 
-  test("while it stands back, what someone says after a pause is a message of its own, also when Meet's caption goes on", async () => {
+  test("while it stands back, what someone says after a pause is a message of its own, also when Meet's caption goes on, and a name that comes in two pieces is one", async () => {
     useMeetScript();
     const channel = await open();
     const { place } = await join_(channel);
@@ -782,19 +782,21 @@ process.stdout.write(wav);`,
     await channel.call("stepBack", {});
     await grows("the lamp is broken turn it off");
     await until(() => said("turn it off"));
-    await grows("the lamp is broken turn it off well where were we");
-    await until(() => said("well where were we"));
+    await sleep(2_500);
+    await grows("the lamp is broken turn it off well No");
+    await until(() => said("well No"));
+    await grows("the lamp is broken turn it off well Nova where were we");
+    await until(() => said("well Nova where were we"));
     await channel.live!.comesBack(place, channel.live!.stoodBack(place)!.since);
-    await grows("the lamp is broken turn it off well where were we with the plan");
-    await until(() => said("with the plan"));
-    await grows("the lamp is broken turn it off well where were we with the plan for May");
-    await until(() => said("with the plan for May"));
+    await sleep(2_500);
+    await grows("the lamp is broken turn it off well Nova where were we with the plan");
+    await until(() => said("well Nova where were we with the plan"));
     expect(heard()).toEqual([
       ["message", "the lamp is broken"],
       ["message", "turn it off"],
-      ["message", "well where were we"],
-      ["message", "with the plan"],
-      ["edit", "with the plan for May"],
+      ["message", "well No"],
+      ["edit", "well Nova where were we"],
+      ["edit", "well Nova where were we with the plan"],
     ]);
   });
 

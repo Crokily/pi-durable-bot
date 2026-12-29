@@ -16,10 +16,11 @@ interface Cutter {
   caption(caption: { id: number; who: string; text: string }, at: number): void;
   tick(at: number): void;
   between(): void;
+  standsBack(on: boolean): void;
 }
 const { potsUtterances } = globalThis as unknown as { potsUtterances: (emit: (event: Out) => void) => Cutter };
 
-type Step = readonly [from: number, to: number, kind: "sound" | "mark" | "text" | "between", ...rest: readonly (string | number)[]];
+type Step = readonly [from: number, to: number, kind: "sound" | "mark" | "text" | "between" | "back", ...rest: readonly (string | number)[]];
 
 function run(steps: readonly Step[], until: number): Out[] {
   const out: Out[] = [];
@@ -29,6 +30,7 @@ function run(steps: readonly Step[], until: number): Out[] {
       if (now < from || now > to) continue;
       if (kind === "sound") cutter.sound(now);
       else if (kind === "between") cutter.between();
+      else if (kind === "back") cutter.standsBack(who === "on");
       else if (kind === "mark") cutter.voice(String(who), now);
       else if (now === from) cutter.caption({ id: Number(id ?? 1), who: String(who), text: String(text) }, now);
     }
@@ -55,6 +57,16 @@ describe("what is said is cut into messages", () => {
     expect(corrected("we take 15", "We take 1.5")).toEqual([["message", "we take 15"], ["edit", "We take 1.5"]]);
     expect(corrected("well move", "We'll move")).toEqual([["message", "well move"], ["edit", "We'll move"]]);
     expect(corrected("it costs 3,000 now", "it costs 3,000 now and then")).toEqual([["message", "it costs 3,000 now"], ["edit", "it costs 3,000 now and then"]]);
+  });
+
+  test("while the bot stands back, words after a pause are a message of their own, and the rest of a name or its correction is not", () => {
+    const heard = (first: string, second: string, at: number, back = "on") =>
+      run([[0, 0, "back", back], [0, 1_000, "sound"], [900, 900, "text", "ann", first], [at - 200, at, "sound"], [at, at, "text", "ann", second]], at + 3_000).map(({ e, text }) => [e, text]);
+    const lamp = ["the lamp is broken", "the lamp is broken well where were we"] as const;
+    expect(heard(...lamp, 4_000)).toEqual([["message", "the lamp is broken"], ["message", "well where were we"]]);
+    expect(heard(...lamp, 4_000, "off")).toEqual([["message", lamp[0]], ["edit", lamp[1]]]);
+    for (const [first, second] of [["那个可", "那个可莉，你在吗"], ["Mary", "Mary Ann, are you there?"], ["Col", "Coly?"], ["Bob", "Bobby, can you help?"]] as const)
+      expect(heard(first, second, 3_000)).toEqual([["message", first], ["edit", second]]);
   });
 
   test("what someone says after the bot has answered is a new message", () => {

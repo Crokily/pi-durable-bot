@@ -352,10 +352,8 @@
 
   // The bot has stepped back in the call, or is back. What is said from then on is not a part of what was said before.
   seat.back = (on) => {
-    if (on && !behind) {
-      seat.acts(null);
-      utterances.between();
-    }
+    if (on && !behind) seat.acts(null);
+    if (on !== behind) utterances.standsBack(on);
     behind = on;
   };
 
@@ -602,9 +600,6 @@
   let wordsAt = -Infinity;
   const utterances = potsUtterances((event) => {
     emit({ ...event, ...shown.get(event.who) });
-    // While the bot stands back, each stretch is a message of its own. Else what somebody says to the bot again would be
-    // the end of a long message for others, and nobody could tell which words are new.
-    if (behind) utterances.between();
     // Words that Meet did not write can still come from the bot's second ear.
     if (event.e === "lost" ? ring : someone(event.who)) speech.gave(event.e === "lost" ? `lost-${event.at}` : String(event.id), event.at);
   }, setup.pauses);

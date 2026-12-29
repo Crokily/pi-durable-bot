@@ -73,22 +73,36 @@
     try { [IO.File]::WriteAllText($probe, ''); Remove-Item $probe -Force; return $true } catch { return $false }
   }
 
+  # Windows PowerShell does not read https_proxy. Windows curl does, like PowerShell 7 and npm.
+  function Get-Download([string] $Url, [string] $File) {
+    if ($env:https_proxy -and $PSVersionTable.PSEdition -ne 'Core') {
+      $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+      if (-not (Test-Path $curl)) { Fail 'To install through https_proxy, update Windows to get curl.exe or run the install line in PowerShell 7.' }
+      # Keep the revocation check, but let it work on a network where only the proxy gets out.
+      & $curl -fsSL --ssl-revoke-best-effort -o $File $Url
+      if ($LASTEXITCODE -ne 0) { Fail "Could not download $Url through https_proxy. Check the proxy address and make sure Windows curl is up to date." }
+      return
+    }
+    Invoke-WebRequest $Url -OutFile $File -UseBasicParsing
+  }
+
   # Put Node.js 24 into $nodeDir, from nodejs.org's latest 24 release, checked against its SHA-256.
   function Install-Node([string] $NodeDir) {
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $arch = switch ($arch) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { Fail "Node.js has no build for this processor ($arch). Install Node.js 24 or newer, then run this again." } }
     $mirror = if ($env:POTS_NODE_MIRROR) { $env:POTS_NODE_MIRROR } else { 'https://nodejs.org/dist' }
-    $sums = [Text.Encoding]::UTF8.GetString((Invoke-WebRequest "$mirror/latest-v24.x/SHASUMS256.txt" -UseBasicParsing).RawContentStream.ToArray())
-    $line = $sums -split "`n" | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
-    if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
-    $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
-    $sum = $Matches[1]
-    $file = $Matches[2]
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "pots-node-$([guid]::NewGuid())"
     New-Item -ItemType Directory $tmp | Out-Null
     try {
+      $sums = Join-Path $tmp 'SHASUMS256.txt'
+      Get-Download "$mirror/latest-v24.x/SHASUMS256.txt" $sums
+      $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-f]{64})\s+(node-v24\.[0-9.]+-win-$arch\.zip)\s*$" } | Select-Object -First 1
+      if (-not $line) { Fail "nodejs.org has no Node.js 24 for win-$arch" }
+      $null = $line -match "^([0-9a-f]{64})\s+(\S+)"
+      $sum = $Matches[1]
+      $file = $Matches[2]
       Say "Downloading $($file -replace '\.zip$', '')..."
-      Invoke-WebRequest "$mirror/latest-v24.x/$file" -OutFile (Join-Path $tmp $file) -UseBasicParsing
+      Get-Download "$mirror/latest-v24.x/$file" (Join-Path $tmp $file)
       if ((Get-FileHash (Join-Path $tmp $file) -Algorithm SHA256).Hash -ne $sum.ToUpper()) { Fail "$file does not match its SHA-256 in SHASUMS256.txt" }
       $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
       if (Test-Path $tar) { & $tar -xf (Join-Path $tmp $file) -C $tmp; if ($LASTEXITCODE -ne 0) { Fail "could not unpack $file" } }
@@ -123,11 +137,13 @@
 
   # Git for Windows.
   if (-not (Find-GitBash)) {
-    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { Fail 'Pots needs Git for Windows. Install it from https://git-scm.com/download/win, then run this again.' }
-    Say 'Installing Git for Windows with winget. Windows may ask you to allow it.'
-    winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements
-    Add-NewPath
-    if (-not (Find-GitBash)) { Fail 'Git for Windows did not install. Install it from https://git-scm.com/download/win, then run this again.' }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      Say 'Downloading Git for Windows from GitHub with winget. Windows may ask you to allow it.'
+      try { winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements }
+      catch { Say $_.Exception.Message }
+      Add-NewPath
+    }
+    if (-not (Find-GitBash)) { Fail 'Pots needs Git for Windows with Git Bash. Get the installer at https://git-scm.com/download/win. If this PC cannot reach GitHub, the same 64-bit installer is on a mirror in China: https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe . Install it, then run the Pots install line again.' }
   }
   Ok 'Git for Windows'
 

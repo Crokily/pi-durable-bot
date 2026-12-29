@@ -164,6 +164,8 @@ Your bots and their memory stay in the hidden folder `.pots` in your home folder
 
 ## If something does not work
 
+- **The AI sign-in cannot connect:** on macOS or Windows, run `pots init` in the terminal and accept the system proxy if Pots shows the right address. Or, before running `pots init`, set your proxy in the terminal: `export https_proxy=http://127.0.0.1:7890` (macOS/Linux), or `$env:https_proxy = 'http://127.0.0.1:7890'` (PowerShell). Use your own address. Pots saves it for its background service. If Pots says it could not save the address, fix the pi settings file named in the warning and run `pots login` again. To change the proxy later, set the new address in the terminal and run `pots login`. If Windows has an old proxy in your account's environment variables, change it there too.
+- **The setup link cannot start a tunnel:** set up on this computer with `pots init --terminal`. Use this if Pots cannot download the tunnel program from GitHub or cannot reach Cloudflare. The program is not needed to install Pots. AI sign-in still needs access to its provider.
 - **The link does not open on your phone:** wait a few seconds and try again. A setup link works for an hour. For a new one, type `pots init`.
 - **`pots` is not found:** open a new terminal window.
 - **Pots says that it stops when you log out:** Linux did not let it stay on. Run the one command it shows you, once.

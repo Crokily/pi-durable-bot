@@ -2,6 +2,23 @@
 
 What changed in each version of pi-durable-bot (Pots). To upgrade, run `pots update`. From a version before 0.9.12, run `npm install -g pi-durable-bot@latest`, then `pots service restart`.
 
+## 0.9.15 (2026-12-29)
+
+This release makes it easier to install and sign in on a slow connection or a computer that needs a proxy.
+
+### Changed
+
+- `pots init` and `pots login` remember the HTTP proxy set in the terminal so the background service can reach the model provider. On macOS and Windows, if no proxy is set in the terminal or in pi, they ask before using a simple HTTP proxy from system settings. If pi's settings file cannot be written, Pots warns you and continues setup without saving the new address. [Set or change a proxy.](https://pots.sh/docs/install#if-something-does-not-work) ([#404](https://github.com/Crokily/pi-durable-bot/pull/404), [#406](https://github.com/Crokily/pi-durable-bot/pull/406))
+- When a computer cannot reach a model provider, setup says how to check its connection or proxy. When the provider refuses a sign-in, the setup page shows its reason when available. ([#405](https://github.com/Crokily/pi-durable-bot/pull/405))
+- Windows setup can download Node.js through `https_proxy`. The [Windows install guide](https://pots.sh/docs/install#a-windows-pc) gives the command for Windows PowerShell 5.1. If GitHub is unreachable, the installer error and guide link to the same Git for Windows installer on a mirror in China. Download and install Git yourself; Pots does not use the mirror automatically. ([#407](https://github.com/Crokily/pi-durable-bot/pull/407))
+
+### Fixed
+
+- The first setup or chat link shows download progress instead of giving up after a minute. Pots checks the new address with public DNS over HTTPS, so it does not mistake a fake address from Clash TUN for a ready link. If DNS still cannot confirm the name, the terminal tells you to wait and try the link again. ([#403](https://github.com/Crokily/pi-durable-bot/pull/403))
+- Slack messages: a line below a quote is read as the sender's own words, not part of the quote. ([#400](https://github.com/Crokily/pi-durable-bot/pull/400))
+- Pots starts its background service on Windows computers without VBScript. ([#412](https://github.com/Crokily/pi-durable-bot/pull/412))
+- Pots works on Windows when the user folder has non-ASCII characters, such as a Chinese name. If the Node.js on the computer misreads such folders, the install line gives Pots a newer one of its own. ([#411](https://github.com/Crokily/pi-durable-bot/pull/411))
+
 ## 0.9.14 (2026-12-29)
 
 You can talk with your bot in iMessage, as a preview. In a chat you now see that a child of the bot still works, also after the bot wrote "I am on it". What people make for Pots has a page of its own, [pots.sh/plugins](https://pots.sh/plugins), and an app can use the bot's own tools. And after a full disk, a bot goes on by itself.

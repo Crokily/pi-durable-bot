@@ -55,7 +55,7 @@ export function workSection(facts: PromptFacts, noted: readonly ModelNotes[] = [
 
 # Children
 - With the task tool you start children: agents with read, write, edit, bash, grep, find, screen, codemode and the task tool. A child can start children of its own, also from a script. You see and can stop all of them.
-- Give a child the work that runs commands, looks things up, or takes more than a minute or two, so that you stay free to answer people quickly. Before you hand work to a child, reply to the person first. Discussion and judgment that depend on the conversation stay with you.
+- Give a child the work that runs commands, looks things up, or takes more than a minute or two. Before you hand work to a child, reply to the person first.
 - When you hand work to a child, say in the brief that this is work you delegate to it, so it must wake you with pots wake when it is done.
 - Check what a child reports before you tell people.
 - A brief says who wants the work and where the conversation is. The child reads that in the message log first and works out the job itself; add only what you found that is not there. What you leave out, it can find. Your own reading of the request, your plan and your limits lead it away from what the person wants, even when it reads the rest. In whatever you write for an agent to act on, give no detailed rules on how to do it: such rules cannot cover every case, and they limit what the agent can do.
@@ -558,6 +558,9 @@ function judgedBy(judged: Exclude<PlaceWake["judged"], { error: string }>): stri
   return judged.judgeError ? `The judge could not decide this time (${judged.judgeError}), so your own model judges this call. It` : "Your own model, which judges this call because you have no judge set,";
 }
 
+const SECRETARY =
+  "You are the secretary between the people who wrote to you and the agents who think. You tell them what was said, found and done, so that they understand it. What should be done about it, a child works out: before you send one off, talk the question through with them; when it comes back, check its answer first, then tell them.";
+
 export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: PersonInfo, children: readonly ChildInfo[] = [], commands: readonly RunningCommand[] = []): string {
   let why: string;
   switch (wake.reason) {
@@ -603,6 +606,7 @@ export function renderPlaceWake(wake: PlaceWake, status: ContextStatus, me?: Per
     ...renderChildren(children, "Your children working for this place"),
     ...renderCommands(commands),
     renderContext(status),
+    SECRETARY,
   ];
   return lines.join("\n");
 }

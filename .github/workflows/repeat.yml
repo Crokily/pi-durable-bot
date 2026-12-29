@@ -61,4 +61,8 @@ jobs:
           NAME: ${{ inputs.name }}
           TIMES: ${{ inputs.times }}
         run: |
-          node .repeat/scripts/repeat.ts
+          if [ "$RUNNER_OS" != Windows ] || [ "$FILE" != scripts/install-script-test.ts ] || [ "$TIMES" != 1 ]; then
+            exit 2
+          fi
+          npm version 0.9.17 --ignore-scripts --no-git-tag-version
+          POTS_SMOKE_UPGRADE=1 node scripts/install-script-test.ts

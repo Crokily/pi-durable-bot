@@ -3,6 +3,18 @@ import { WINDOWS_INSTALL_LINE } from "../core/version.ts";
 
 const ended = (reason: string, mark: string): string => (/[.?!。？！]$/.test(reason.trim()) ? reason.trim() : reason.trim() + mark);
 
+const BLOCKED: Record<Language, string> = {
+  en: "A security program (antivirus) can block that, some without asking. Allow Pots in its block log, then run pots service install.",
+  zh: "360、火绒这类安全软件会拦下它，有时不弹窗。请在安全软件的拦截记录里放行 Pots，再运行 pots service install。",
+  pt: "Um programa de segurança (antivírus) pode bloquear isso, às vezes sem perguntar. Libere o Pots no registro de bloqueios dele e rode pots service install.",
+};
+
+const ALLOW: Record<Language, string> = {
+  en: "A security program (antivirus) can turn it off: its window then names wscript.exe, but its list of startup programs names pots. Turn pots on again in that list, then run pots service install. Until then, run pots service restart after each start of the computer.",
+  zh: "360 这类安全软件会关掉它：弹窗里写的是 wscript.exe，启动项列表里写的是 pots。请在启动项列表里重新启用 pots（360 里：优化加速，启动项管理，取消勾选“隐藏已禁用项”，在 pots 那行点“启动”），再运行 pots service install。在那之前，每次开机后运行 pots service restart。",
+  pt: "Um programa de segurança (antivírus) pode desligá-la: a janela dele então fala de wscript.exe, mas a lista de programas de inicialização dele fala de pots. Ligue pots de novo nessa lista e rode pots service install. Até lá, rode pots service restart depois de cada início do computador.",
+};
+
 export interface Words {
   intro: string;
   gitBashMissing: string;
@@ -105,11 +117,16 @@ export interface Words {
   oldGateway: (version: string) => string;
   serviceStarting: string;
   serviceDidNotStart: (seconds: number) => string;
+  taskRefused: (reason: string) => string;
+  nothingRan: (seconds: number) => string;
+  runsOnlyNow: (reason: string) => string;
+  runsElevated: string;
+  notAtSignIn: string;
   serviceDoesNotAnswer: (seconds: number) => string;
   gatewayGone: string;
   restartOld: string;
   noServicePage: string;
-  noServiceAfter: (reason: string) => string;
+  noServiceAfter: string;
   tunnelStarting: string;
   tunnelDownloading: (progress: string) => string;
   tunnelSetupNote: string;
@@ -249,11 +266,16 @@ const en: Words = {
   oldGateway: (version) => `The Pots service that runs is older than this pots command (${version}). It has no setup page.`,
   serviceStarting: "The Pots service is starting. On some computers this takes a minute.",
   serviceDidNotStart: (seconds) => `the Pots service did not start within ${seconds} seconds (pots service logs shows why)`,
+  taskRefused: (reason) => `Windows did not let Pots make or start its scheduled task: ${ended(reason, ".")} ${BLOCKED.en}`,
+  nothingRan: (seconds) => `Windows started the Pots service, but nothing of it ran for ${seconds} seconds. ${BLOCKED.en}`,
+  runsOnlyNow: (reason) => `Pots runs now, but it does not start by itself when you sign in: Windows did not let its scheduled task start, ${ended(reason, ".")} ${ALLOW.en}`,
+  runsElevated: "Pots and its bots have administrator rights now, because this window has them. To run them without: restart the computer, then run pots service restart in a normal window.",
+  notAtSignIn: `Pots does not start by itself when you sign in: Windows' scheduled task for it is off or missing. ${ALLOW.en}`,
   serviceDoesNotAnswer: (seconds) => `the Pots service did not answer within ${seconds} seconds (pots service logs shows why)`,
   gatewayGone: "the Pots gateway that ran has stopped (its log shows why: pots service logs, or the terminal where it ran)",
   restartOld: "the Pots service that runs is older than this pots command: run pots service restart, then pots init again",
   noServicePage: "--no-service, and no Pots service runs to serve it",
-  noServiceAfter: (reason) => `The Pots service could not start (${reason}), so Pots does not try it again now.`,
+  noServiceAfter: "The Pots service could not start, as said above, so Pots does not try it again now.",
   tunnelStarting: "Starting a Cloudflare Quick Tunnel for the link: this takes up to a minute. The first time, Pots also downloads the program for it (20 to 55 MB).",
   tunnelDownloading: (progress) => `Still downloading cloudflared, the program that makes the link (${progress}). A slow connection needs some minutes for it.`,
   tunnelSetupNote:
@@ -393,11 +415,16 @@ const zh: Words = {
   oldGateway: (version) => `正在运行的 Pots 服务比这个 pots 命令（${version}）旧，没有设置页面。`,
   serviceStarting: "Pots 后台服务正在启动，有的电脑上要一分钟左右。",
   serviceDidNotStart: (seconds) => `Pots 后台服务 ${seconds} 秒内没有启动（pots service logs 里有原因）`,
+  taskRefused: (reason) => `Windows 没有让 Pots 建好或启动它的计划任务：${ended(reason, "。")}${BLOCKED.zh}`,
+  nothingRan: (seconds) => `Windows 启动了 Pots 后台服务，但 ${seconds} 秒里什么都没有运行。${BLOCKED.zh}`,
+  runsOnlyNow: (reason) => `Pots 现在在运行，但你登录电脑时它不会自己启动：Windows 没有让它的计划任务启动，${ended(reason, "。")}${ALLOW.zh}`,
+  runsElevated: "Pots 和它的 bot 现在有管理员权限，因为这个窗口有。不想这样：重启电脑，再在普通窗口里运行 pots service restart。",
+  notAtSignIn: `你登录电脑时，Pots 不会自己启动：Windows 里它的计划任务被关掉了，或者不在了。${ALLOW.zh}`,
   serviceDoesNotAnswer: (seconds) => `Pots 后台服务 ${seconds} 秒内没有应答（pots service logs 里有原因）`,
   gatewayGone: "刚才在运行的 Pots 网关停了（它的日志里有原因：pots service logs，或它运行的那个终端）",
   restartOld: "正在运行的 Pots 服务比这个 pots 命令旧：先运行 pots service restart，再运行 pots init",
   noServicePage: "用了 --no-service，也没有 Pots 服务在运行来提供它",
-  noServiceAfter: (reason) => `Pots 服务启动不了（${reason}），所以现在不再试。`,
+  noServiceAfter: "Pots 后台服务启动不了，原因在上面，所以现在不再试。",
   tunnelStarting: "正在为链接启动 Cloudflare Quick Tunnel，最多要一分钟。第一次还要下载它的程序（20 到 55 MB）。",
   tunnelDownloading: (progress) => `还在下载生成链接用的程序 cloudflared（${progress}）。网慢时要几分钟。`,
   tunnelSetupNote: "这个链接经过 Cloudflare 的免费通道，很多网站都这样用：Cloudflare 转发页面上输入的内容（比如密钥），技术上能看到。如果你在意，可以按 Ctrl+C，改在这个终端里设置：pots init --terminal。",
@@ -537,11 +564,16 @@ const pt: Words = {
   oldGateway: (version) => `O serviço do Pots que está rodando é mais antigo que este comando pots (${version}). Ele não tem a página de configuração.`,
   serviceStarting: "O serviço do Pots está iniciando. Em alguns computadores isso leva um minuto.",
   serviceDidNotStart: (seconds) => `o serviço do Pots não iniciou em ${seconds} segundos (pots service logs mostra por quê)`,
+  taskRefused: (reason) => `O Windows não deixou o Pots criar ou iniciar a tarefa agendada dele: ${ended(reason, ".")} ${BLOCKED.pt}`,
+  nothingRan: (seconds) => `O Windows iniciou o serviço do Pots, mas nada dele rodou em ${seconds} segundos. ${BLOCKED.pt}`,
+  runsOnlyNow: (reason) => `O Pots está rodando agora, mas não inicia sozinho quando você entra no computador: o Windows não deixou a tarefa agendada dele iniciar, ${ended(reason, ".")} ${ALLOW.pt}`,
+  runsElevated: "O Pots e os bots dele têm direitos de administrador agora, porque esta janela tem. Para rodá-los sem isso: reinicie o computador e rode pots service restart em uma janela normal.",
+  notAtSignIn: `O Pots não inicia sozinho quando você entra no computador: a tarefa agendada dele no Windows está desligada ou não existe. ${ALLOW.pt}`,
   serviceDoesNotAnswer: (seconds) => `o serviço do Pots não respondeu em ${seconds} segundos (pots service logs mostra por quê)`,
   gatewayGone: "o gateway do Pots que estava rodando parou (o log dele mostra por quê: pots service logs, ou o terminal onde ele rodava)",
   restartOld: "o serviço do Pots que está rodando é mais antigo que este comando pots: rode pots service restart e depois pots init de novo",
   noServicePage: "--no-service, e nenhum serviço do Pots roda para servi-la",
-  noServiceAfter: (reason) => `O serviço do Pots não pôde iniciar (${reason}), então o Pots não tenta de novo agora.`,
+  noServiceAfter: "O serviço do Pots não pôde iniciar, como dito acima, então o Pots não tenta de novo agora.",
   tunnelStarting: "Iniciando um Cloudflare Quick Tunnel para o link: isso leva até um minuto. Na primeira vez, o Pots também baixa o programa dele (20 a 55 MB).",
   tunnelDownloading: (progress) => `Ainda baixando o cloudflared, o programa que faz o link (${progress}). Em uma conexão lenta, isso leva alguns minutos.`,
   tunnelSetupNote:
